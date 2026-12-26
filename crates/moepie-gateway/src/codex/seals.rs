@@ -84,6 +84,13 @@ impl Route<'_> {
     }
 }
 
+/// Test affinity first, then extend `answers` from scoped usage if needed.
+pub fn readable(routes: &[Route<'_>], answers: &[String]) -> bool {
+    routes
+        .iter()
+        .any(|r| r.agent(answers) != Reader::AnotherCandidate)
+}
+
 /// For a group all configured members must opt in. For a direct route pass
 /// only the primary in `members`, but include fallbacks in `planned`.
 pub fn native_for(members: &[Route<'_>], planned: &[Route<'_>]) -> bool {
@@ -187,18 +194,29 @@ impl Requirements {
         }
         Ok(reader)
     }
-    /// When the lead has no reader, substitute ordinary messages first.
-    /// Inspect the returned body again before filtering writers and carriers.
-    pub fn without_reader(&self, body: Vec<u8>) -> Result<Vec<u8>, Denied> {
-        if self.task {
-            return codex::without_sealed_messages(body).map_err(|_| Denied::Task);
+    /// Resolve once over all permitted lanes before filtering individual routes.
+    /// A task reader need not be a checkpoint reader or a trigger carrier.
+    pub fn prepare(
+        mut body: Vec<u8>,
+        routes: &[Route<'_>],
+        answers: &[String],
+        lookup: impl FnMut(DigestKey) -> Option<Writer>,
+    ) -> Result<(Self, Vec<u8>), Denied> {
+        let mut req = Self::inspect(&body, lookup);
+        if req.task && !readable(routes, answers) {
+            body = codex::without_sealed_messages(body).map_err(|_| Denied::Task)?;
+            // Only MESSAGE parts changed. Writer and trigger evidence still applies.
+            req.task = false;
         }
-        if self.writer.is_some() {
-            return Err(Denied::Checkpoint);
+        if (req.writer.is_some() || req.trigger)
+            && !routes.iter().any(|r| req.eligible(*r, answers).is_ok())
+        {
+            return Err(if req.writer.is_some() {
+                Denied::Checkpoint
+            } else {
+                Denied::Carrier
+            });
         }
-        if self.trigger {
-            return Err(Denied::Carrier);
-        }
-        Ok(body)
+        Ok((req, body))
     }
 }

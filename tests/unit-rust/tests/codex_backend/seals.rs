@@ -24,6 +24,8 @@ fn task_and_message() {
         Err(Denied::Task)
     ));
     let answers = ["relay".into()];
+    assert!(!readable(&[route(&relay)], &[]));
+    assert!(readable(&[route(&other), route(&relay)], &answers));
     assert!(matches!(
         req.eligible(route(&relay), &answers),
         Ok(Reader::SameResponsesRelay)
@@ -38,11 +40,21 @@ fn task_and_message() {
         ),
         Err(Denied::Task)
     ));
-    assert_eq!(req.without_reader(agent_body("TASK")), Err(Denied::Task));
+    assert!(matches!(
+        Requirements::prepare(agent_body("TASK"), &[route(&relay)], &[], |_| panic!()),
+        Err(Denied::Task)
+    ));
     let b = agent_body("MESSAGE");
-    let b = Requirements::inspect(&b, |_| panic!())
-        .without_reader(b)
-        .unwrap();
+    let (r, original) = Requirements::prepare(
+        b.clone(),
+        &[route(&other), route(&relay)],
+        &answers,
+        |_| panic!(),
+    )
+    .unwrap();
+    assert!(r.task);
+    assert_eq!(original, b);
+    let (_, b) = Requirements::prepare(b, &[route(&relay)], &[], |_| panic!()).unwrap();
     assert!(String::from_utf8(b).unwrap().contains("cannot open"));
     assert!(Denied::Task.to_string().contains("sealed agent task"));
 }
@@ -69,7 +81,10 @@ fn checkpoints() {
         ),
         Err(Denied::Checkpoint)
     ));
-    assert_eq!(r.without_reader(vec![]), Err(Denied::Checkpoint));
+    assert!(matches!(
+        Requirements::prepare(b.to_vec(), &[route(&other)], &[], |_| Some(Writer::of(&c))),
+        Err(Denied::Checkpoint)
+    ));
     let r = Requirements::inspect(b, |_| Some(Writer::of(&other)));
     assert!(r.eligible(route(&other), &[]).is_ok());
     other.row.key = "relay#two".into();
@@ -108,7 +123,12 @@ fn checkpoints() {
     Arc::make_mut(&mut c.provider).options.native_compaction = true;
     assert!(r.eligible(route(&c), &[]).is_ok());
     assert_eq!(r.writer, None);
-    assert_eq!(r.without_reader(b.to_vec()).unwrap(), b);
+    assert_eq!(
+        Requirements::prepare(b.to_vec(), &[], &[], |_| None)
+            .unwrap()
+            .1,
+        b
+    );
     assert!(Denied::Checkpoint.to_string().contains("checkpoint"));
 }
 #[test]
@@ -155,9 +175,7 @@ fn message_only_changes_the_sealed_part() {
         r#"{before}{{"type":"encrypted_content","encrypted_content":"gAAAAABc-1_=="}}{after}"#
     )
     .into_bytes();
-    let out = Requirements::inspect(&b, |_| panic!())
-        .without_reader(b)
-        .unwrap();
+    let (_, out) = Requirements::prepare(b, &[], &[], |_| panic!()).unwrap();
     let s = String::from_utf8(out).unwrap();
     let part = s.strip_prefix(before).unwrap().strip_suffix(after).unwrap();
     let value: Value = serde_json::from_str(part).unwrap();
@@ -177,17 +195,10 @@ fn message_before_checkpoint_and_trigger() {
         json!({"type":"compaction_trigger"}),
         json!({"type":"compaction","encrypted_content":"known"}),
     ] {
-        let mut v: Value = serde_json::from_slice(&agent_body("MESSAGE")).unwrap();
-        v["input"].as_array_mut().unwrap().push(extra.clone());
-        let b = v.to_string().into_bytes();
-        let inspect = |b: &[u8]| Requirements::inspect(b, |_| Some(Writer::of(&owner)));
-        let req = inspect(&b);
-        assert!(matches!(
-            req.eligible(route(&candidate("gemini")), &[]),
-            Err(Denied::Task)
-        ));
-        let out = req.without_reader(b).unwrap();
-        let r = inspect(&out);
+        let b = with_extra("MESSAGE", extra.clone());
+        let lookup = |_| Some(Writer::of(&owner));
+        let other = candidate("gemini");
+        let (r, out) = Requirements::prepare(b.clone(), &[route(&owner)], &[], lookup).unwrap();
         assert!(!r.task);
         assert_eq!(
             serde_json::from_slice::<Value>(&out).unwrap()["input"][1],
@@ -202,23 +213,81 @@ fn message_before_checkpoint_and_trigger() {
         } else {
             Denied::Checkpoint
         };
-        assert!(matches!(r.eligible(route(&candidate("gemini")),&[]),Err(e) if e==expected));
+        assert!(
+            matches!(Requirements::prepare(b, &[route(&other)], &[], lookup),Err(e) if e==expected)
+        );
     }
+}
+fn with_extra(kind: &str, extra: Value) -> Vec<u8> {
+    let mut body: Value = serde_json::from_slice(&agent_body(kind)).unwrap();
+    body["input"].as_array_mut().unwrap().push(extra);
+    body.to_string().into_bytes()
+}
+#[test]
+fn readable_task_reports_route_constraint() {
+    let codex = candidate("codex");
+    let writer = candidate("");
+    for (extra, responses, expected) in [
+        (
+            json!({"type":"compaction","encrypted_content":"known"}),
+            true,
+            Denied::Checkpoint,
+        ),
+        (json!({"type":"compaction_trigger"}), false, Denied::Carrier),
+    ] {
+        let b = with_extra("NEW_TASK", extra);
+        let r = Requirements::inspect(&b, |_| Some(Writer::of(&writer)));
+        let reader = Route {
+            candidate: &codex,
+            responses,
+        };
+        assert!(readable(&[reader], &[]));
+        assert!(matches!(r.eligible(reader, &[]), Err(ref e) if e == &expected));
+        assert!(
+            matches!(Requirements::prepare(b, &[reader], &[], |_| Some(Writer::of(&writer))), Err(e) if e == expected)
+        );
+    }
+}
+#[test]
+fn different_message_and_checkpoint_readers() {
+    let codex = candidate("codex");
+    let writer = candidate("");
+    let b = with_extra(
+        "MESSAGE",
+        json!({"type":"compaction","encrypted_content":"known"}),
+    );
+    let r = Requirements::inspect(&b, |_| Some(Writer::of(&writer)));
+    assert!(matches!(
+        r.eligible(route(&codex), &[]),
+        Err(Denied::Checkpoint)
+    ));
+    assert!(matches!(r.eligible(route(&writer), &[]), Err(Denied::Task)));
+    let routes = [route(&codex), route(&writer)];
+    let lookup = |_| Some(Writer::of(&writer));
+    assert!(matches!(
+        Requirements::prepare(b.clone(), &routes, &[], lookup),
+        Err(Denied::Checkpoint)
+    ));
+    let (req, original) =
+        Requirements::prepare(b.clone(), &routes, &["relay".into()], lookup).unwrap();
+    assert_eq!(original, b);
+    assert!(req.task);
 }
 #[test]
 fn carriers() {
     let mut c = candidate("copilot");
     let other = candidate("gemini");
-    let r = Requirements::inspect(
-        br#"{"input":[{"type":"compaction_trigger"}]}"#,
-        |_| panic!(),
-    );
+    let trigger = br#"{"input":[{"type":"compaction_trigger"}]}"#;
+    let r = Requirements::inspect(trigger, |_| panic!());
     assert!(r.eligible(route(&c), &[]).is_ok());
     assert!(matches!(
         r.eligible(route(&other), &[]),
         Err(Denied::Carrier)
     ));
-    assert_eq!(r.without_reader(vec![]), Err(Denied::Carrier));
+    assert!(matches!(
+        Requirements::prepare(trigger.to_vec(), &[route(&other)], &[], |_| panic!()),
+        Err(Denied::Carrier)
+    ));
     assert!(!native_for(&[route(&c)], &[route(&c)]));
     Arc::make_mut(&mut c.provider).options.native_compaction = true;
     assert!(native_for(&[route(&c)], &[route(&c)]));
