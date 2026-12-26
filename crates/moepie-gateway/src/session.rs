@@ -87,24 +87,26 @@ fn short(s: &str, limit: usize) -> &str {
     &s[..s.floor_char_boundary(limit.min(s.len()))]
 }
 
+pub(crate) fn session_ids(headers: &HeaderMap) -> (&str, &str) {
+    let native = NATIVE
+        .iter()
+        .map(|s| header(headers, s))
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    let explicit = header(headers, "x-magpie-session");
+    let id = if explicit.is_empty() {
+        native
+    } else {
+        explicit
+    };
+    (short(id, 128), native)
+}
+
 impl Session {
     /// Use original headers and body for identity, restored input for turns.
     pub fn identify(headers: &HeaderMap, body: &[u8], request: &Request) -> Self {
         let get = |name: &str| header(headers, name);
-        let native = NATIVE
-            .iter()
-            .map(|s| get(s))
-            .find(|s| !s.is_empty())
-            .unwrap_or("");
-        let explicit = get("x-magpie-session");
-        let id = short(
-            if explicit.is_empty() {
-                native
-            } else {
-                explicit
-            },
-            128,
-        );
+        let (id, native) = session_ids(headers);
         let top: HashMap<String, &RawValue> = serde_json::from_slice(body).unwrap_or_default();
         let conversation = if native.is_empty() {
             digest(&[b"first", opening(&top).unwrap_or(body)])

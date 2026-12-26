@@ -21,7 +21,7 @@ impl Input {
             "/v1/magpie/route" => {
                 let raw = call.query("session");
                 let id = match raw.trim() {
-                    "" => self.caller.session.as_deref().unwrap_or_default(),
+                    "" => crate::session::session_ids(req.headers()).0,
                     id => id,
                 };
                 let id = &id[..id.floor_char_boundary(id.len().min(128))];

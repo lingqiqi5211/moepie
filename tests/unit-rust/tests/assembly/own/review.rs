@@ -275,3 +275,37 @@ async fn immediate_prune() {
     assert_eq!(listed.keys.len(), 1);
     assert_eq!(listed.keys[0].id, keep.key.id);
 }
+
+#[tokio::test]
+async fn route_header_order() {
+    let h = shared();
+    let s = TestServer::start(&h, environment()).await;
+    let names = [
+        "x-magpie-session",
+        "x-opencode-session",
+        "x-session-affinity",
+        "x-session-id",
+        "session_id",
+        "session-id",
+        "x-claude-code-session-id",
+        "x-conversation-id",
+        "x-deepseek-harness-session-id",
+    ];
+    for i in 0..names.len() {
+        let mut r = s.request(Method::GET, "/v1/magpie/route");
+        for &k in &names[i..] {
+            r = r.header(k, k);
+        }
+        assert_eq!(reply(r, 200).await["session"], names[i]);
+    }
+    assert_eq!(
+        reply(
+            s.request(Method::GET, "/v1/magpie/route?session=query")
+                .header(names[0], "explicit"),
+            200
+        )
+        .await["session"],
+        "query"
+    );
+    s.end().await;
+}
