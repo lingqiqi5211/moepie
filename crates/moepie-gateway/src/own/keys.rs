@@ -63,11 +63,7 @@ fn fields(k: &Key) -> Value {
         v["accounts"] = json!(k.accounts)
     }
     if let Some(limit) = k.limits.as_slice().first() {
-        let mut cap = json!(limit);
-        if let Some(obj) = cap.as_object_mut() {
-            obj.retain(|_, v| v.as_f64() != Some(0.) && v != false);
-        }
-        v["limit"] = cap;
+        v["limit"] = limit.issued_json();
     }
     v
 }

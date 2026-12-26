@@ -56,6 +56,16 @@ pub struct Window {
 }
 
 impl Limit {
+    /// The issued-key response omits empty fields. Stored limits retain the
+    /// full schema so this projection does not change revision checks.
+    pub fn issued_json(&self) -> serde_json::Value {
+        let mut cap = serde_json::json!(self);
+        if let Some(obj) = cap.as_object_mut() {
+            obj.retain(|_, v| v.as_f64() != Some(0.) && v != false);
+        }
+        cap
+    }
+
     /// Validate a new provider cap before persistence, with the same precision
     /// the limiter uses. An explicit removal is handled separately by callers.
     pub fn provider_amount(cost: f64) -> Result<f64, Error> {

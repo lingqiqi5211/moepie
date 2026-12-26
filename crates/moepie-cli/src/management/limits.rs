@@ -152,7 +152,8 @@ pub(super) fn summary(ctx: &Context<'_>, k: &Key, db: Option<&SqliteLedger>) -> 
         }
         words.push(period(s.limit));
         if s.spent() {
-            words.push(format!("(spent until {})", local(s.window.reset)));
+            let reset = TimeZone::system().to_datetime(s.window.reset);
+            words.push(format!("(spent until {})", reset.strftime("%m-%d %H:%M")));
         }
         out.push(words.join(" "));
     }

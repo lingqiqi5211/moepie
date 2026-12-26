@@ -160,7 +160,7 @@ impl Grant {
             value["accounts"] = json!(k.accounts);
         }
         if let Some(limit) = k.limits.as_slice().first() {
-            value["limit"] = json!(limit);
+            value["limit"] = limit.issued_json();
         }
         Ok(format!("{value:#}\n"))
     }

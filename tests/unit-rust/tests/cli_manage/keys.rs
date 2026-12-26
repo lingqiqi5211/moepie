@@ -86,6 +86,11 @@ fn issue_requires_a_live_issuer_and_cannot_expand_its_scope() {
     );
     assert!(!list.contains("expired") && !list.contains("browser only"));
     assert_eq!(result["limit"]["tokens"], 1500);
+    assert_eq!(result["limit"]["cost"], 5.0);
+    assert_eq!(result["limit"]["hours"], 2);
+    for field in ["cacheReads", "days"] {
+        assert!(result["limit"].get(field).is_none(), "{field}");
+    }
     let child = result["key"].as_str().unwrap();
     let who = store.check(child, now()).unwrap();
     assert_eq!(who.models, ["relay/a"]);
@@ -104,6 +109,15 @@ fn issue_requires_a_live_issuer_and_cannot_expand_its_scope() {
     assert!(action("accounts", "all").contains("every account"));
     assert!(action("models", "all").contains("every model"));
     assert!(action("quotas", "off").contains("told no quotas"));
+}
+#[test]
+fn issued_token_cap_omits_the_unused_cost() {
+    let s = fixture();
+    let text = invoke(&s, "gateway-key issue --ttl 1h --tokens 1000 --json");
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let limit = &value["limit"];
+    assert_eq!(limit["tokens"], 1000);
+    assert!(limit.get("cost").is_none());
 }
 #[test]
 fn limits_replace_by_window_and_reset_only_the_requested_slot() {
@@ -183,7 +197,15 @@ fn key_report_reads_the_live_ledger_without_starting_a_second_writer() {
             && out.contains("spent: requests are refused until"),
         "{out}"
     );
-    assert!(invoke(&s, "gateway-key list").contains("spent until"));
+    let list = invoke(&s, "gateway-key list");
+    let until = list
+        .split_once("spent until ")
+        .unwrap()
+        .1
+        .split_once(')')
+        .unwrap()
+        .0;
+    assert_eq!(until.len(), "12-31 23:59".len(), "{until}");
     for (edit, expected) in [
         (Edit::BrowserOnly, "browser only"),
         (Edit::Enabled(false), "disabled"),
