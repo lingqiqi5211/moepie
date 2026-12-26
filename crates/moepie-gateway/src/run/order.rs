@@ -378,6 +378,7 @@ impl Order {
         if (reply.status() == StatusCode::TOO_MANY_REQUESTS
             || reply.extensions().get::<outcome::Overload>().is_some())
             && !reply.headers().contains_key(RETRY_AFTER)
+            && !reply.headers().contains_key("retry-after-ms")
             && let Some(at) = self.soonest(run, now)
         {
             retry_at(&mut reply, at, now);

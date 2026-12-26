@@ -234,6 +234,8 @@ fn reply((code, text): Step) -> Response {
         r.headers_mut().insert("retry-after", 2.into());
     } else if text == "quota in milliseconds" {
         r.headers_mut().insert("retry-after-ms", 420_000.into());
+    } else if text == "quota for two hours" {
+        r.headers_mut().insert("retry-after-ms", 7_200_000.into());
     } else if text == "quota by date" {
         r.headers_mut().insert(
             "retry-after",

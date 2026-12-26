@@ -661,6 +661,46 @@ fn seed_rests(r: &Rig, held: bool) {
     }
 }
 #[tokio::test]
+async fn milliseconds_outlive_the_internal_cooldown_cap() {
+    for (message, seconds, cap) in [
+        ("quota for two hours", 7200, 0),
+        ("quota in milliseconds", 420, 3),
+    ] {
+        let r = Rig::configured(
+            &[(429, message)],
+            |p| {
+                if cap > 0 {
+                    p[1].routing.insert(
+                        "restCap".into(),
+                        serde_json::value::to_raw_value(&cap).unwrap(),
+                    );
+                }
+            },
+            false,
+        )
+        .await;
+        let reply = r
+            .post("/v1/responses", json!({"model":"b/m","input":"hi"}))
+            .await;
+        assert_eq!(reply.status(), 429);
+        assert!(
+            !reply.headers().contains_key("retry-after"),
+            "{:?}",
+            reply.headers()
+        );
+        assert_eq!(
+            reply.headers()["retry-after-ms"],
+            (seconds * 1000).to_string()
+        );
+        assert_eq!(
+            reply.json::<Value>().await.unwrap()["error"]["resets_in_seconds"],
+            seconds
+        );
+        assert_eq!(r.keys(), ["b1"]);
+    }
+}
+
+#[tokio::test]
 async fn skipped_cooling_lane_counts_toward_retry_after() {
     let r = Rig::configured(
         &[(429, "quota with no reset")],
