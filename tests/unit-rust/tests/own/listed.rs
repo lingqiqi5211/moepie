@@ -74,6 +74,51 @@ fn a_group_listed_alone_hides_its_members() {
 }
 
 #[test]
+fn named_clients_keep_signed_in_subscriptions_beside_an_unlisting_group() {
+    let subscription = |id: &str| {
+        let mut p = moepie_core::providers::ProviderSettings::new(id);
+        p.account_only = true;
+        p.models.push("m".into());
+        p
+    };
+    let mut hidden = subscription("private");
+    hidden.discovery.insert(
+        "unlisted".into(),
+        serde_json::value::to_raw_value(&true).unwrap(),
+    );
+    let src = groups::inputs(
+        vec![
+            subscription("codex"),
+            groups::provider("api", &["m"]),
+            hidden,
+            subscription("offline"),
+        ],
+        Preferences::default(),
+    );
+    let config = json!({"noAutoGroups":true,"groups":[
+        {"id":"team","name":"Team","members":["codex/m","api/m"],"unlists":true}
+    ]});
+    let snap = Snapshot::build_with_accounts(
+        src.clone(),
+        serde_json::from_value(config).unwrap(),
+        &["codex".into(), "private".into()].into(),
+    );
+    let req = request("/v1/models");
+    let inv = inventory(&src, &snap, &[]);
+    let ids = |agent| {
+        inv.shown(Call {
+            agent,
+            ..call(&req, None)
+        })
+        .into_iter()
+        .map(|e| e.id.as_str())
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(""), ["group/team"]);
+    assert_eq!(ids("cli"), ["group/team", "codex/m"]);
+}
+
+#[test]
 fn a_client_narrows_and_orders_groups_like_models() {
     let config = json!({"groups":[
         {"id":"mine","name":"Mine","members":["a/m3"],"family":"relay"},

@@ -32,6 +32,9 @@ impl Snapshot {
                 continue;
             }
             let d = catalog::Discovery::read(p).unwrap_or_default();
+            if p.account_only && !d.unlisted {
+                self.subscriptions.insert(p.id.clone());
+            }
             if p.enabled && !(d.no_models && p.models.is_empty()) {
                 self.routable.insert(p.id.clone());
                 for e in &list.available {

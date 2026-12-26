@@ -176,6 +176,8 @@ pub struct Snapshot {
     aliases: HashMap<String, usize>,
     members: Vec<Vec<Member>>,
     entries: Vec<GroupEntry>,
+    // Signed-in providers that publish their models outside routing groups.
+    subscriptions: HashSet<String>,
     unlisted: HashMap<String, Vec<String>>,
     found: HashSet<String>,
     all_auto: HashSet<String>,

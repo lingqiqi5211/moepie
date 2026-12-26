@@ -79,6 +79,7 @@ impl Snapshot {
             aliases: HashMap::new(),
             members: vec![],
             entries: vec![],
+            subscriptions: HashSet::new(),
             unlisted: HashMap::new(),
             found: HashSet::new(),
             all_auto: HashSet::new(),
@@ -251,25 +252,22 @@ impl Snapshot {
     /// lists in their place. A named client keeps its signed-in subscription's
     /// models beside such a group.
     pub fn listed(&self, agent: &str) -> Vec<&Entry> {
-        let subscription = |e: &Entry| {
-            !agent.trim().is_empty()
-                && self
-                    .inputs
-                    .providers
-                    .get(&e.provider)
-                    .is_some_and(|p| p.account_only)
-        };
+        let named = !agent.trim().is_empty();
         let groups = self.entries.iter().map(|g| catalog::Listed {
             entry: &g.entry,
             group: Some(&g.group),
         });
+        // The routing index includes signed-in subscriptions in provider order.
+        // A provider's own visibility setting still wins over the client exception.
         let models = self
-            .inputs
-            .catalog
-            .models()
+            .models
             .iter()
             .map(AsRef::as_ref)
-            .filter(|e| self.unlisted(&e.id).is_empty() || subscription(e))
+            .filter(|e| {
+                let subscription = self.subscriptions.contains(&e.provider);
+                (subscription || self.inputs.catalog.lookup(&e.id).is_some())
+                    && (self.unlisted(&e.id).is_empty() || named && subscription)
+            })
             .map(|entry| catalog::Listed { entry, group: None });
         self.inputs
             .preferences
