@@ -6,22 +6,66 @@ use serde_json::Value;
 const BYTES: usize = 64 * 1024;
 const DEPTH: usize = 12;
 const SEGMENTS: usize = 256;
-const CARRIERS: &[&str] = &[
-    "error",
-    "response",
-    "message",
-    "detail",
-    "details",
-    "description",
-    "msg",
-    "metadata",
-    "raw",
-    "errors",
-    "err",
-    "error_msg",
-    "reason",
-    "error_description",
-];
+// Keep and decode every provider explanation, regardless of its wrapper. Skip
+// only request echoes and structural metadata. Never fall back to serializing
+// an object after filtering it. A refusal without prose can still name a field.
+fn excluded(key: &str) -> bool {
+    matches!(
+        key,
+        "input"
+            | "messages"
+            | "content"
+            | "role"
+            | "schema"
+            | "request"
+            | "payload"
+            | "tools"
+            | "prompt"
+            | "type"
+            | "code"
+            | "status"
+            | "provider"
+            | "model"
+            | "param"
+            | "loc"
+            | "request_id"
+            | "id"
+    )
+}
+
+// Some plain-text relays quote an entire inline envelope. Peel only that
+// layer, leaving escapes inside its JSON strings for the JSON decoder.
+fn envelope(s: &str) -> Option<(Value, usize)> {
+    fn decode(s: &str) -> Option<(Value, usize)> {
+        let mut values = serde_json::Deserializer::from_str(s).into_iter::<Value>();
+        Some((values.next()?.ok()?, values.byte_offset()))
+    }
+    if !s[1..]
+        .trim_start_matches([' ', '\t', '\r', '\n', '{', '['])
+        .starts_with(r#"\""#)
+    {
+        return decode(s);
+    }
+    let mut chars = s.chars().peekable();
+    let decoded: String = std::iter::from_fn(|| {
+        let c = chars.next()?;
+        if c == '\\' && matches!(chars.peek(), Some('"' | '\\')) {
+            chars.next()
+        } else {
+            Some(c)
+        }
+    })
+    .collect();
+    let (v, len) = decode(&decoded)?;
+    let mut end = 0;
+    for c in decoded[..len].chars() {
+        if s[end..].starts_with(r#"\""#) || s[end..].starts_with(r"\\") {
+            end += 1;
+        }
+        end += c.len_utf8();
+    }
+    Some((v, end))
+}
 
 #[derive(Default)]
 pub(super) struct Issue {
@@ -79,15 +123,18 @@ impl Parsed {
     }
 
     fn push(&mut self, s: &str, ctx: &Issue) {
-        if self.issues.len() >= SEGMENTS || self.text.len() >= BYTES {
+        if self.text.len() >= BYTES {
             return;
         }
-        let mut text = s.replace(r#"\""#, "\"");
+        let mut text = s.replace(r#"\""#, "\"").replace(r"\'", "'");
         if !text.is_empty() && !self.text.is_empty() {
             self.text.push('\n');
         }
         text.truncate(text.floor_char_boundary((BYTES - self.text.len()).min(text.len())));
         self.text.push_str(&text);
+        if self.issues.len() >= SEGMENTS {
+            return;
+        }
         self.issues.push(Issue {
             text,
             param: ctx.param.clone(),
@@ -108,28 +155,24 @@ impl Parsed {
         while let Some(offset) = s[cursor..].find(['{', '[']) {
             let at = cursor + offset;
             cursor = at + 1;
-            self.scans += 1;
-            if self.scans > SEGMENTS {
-                return;
+            if self.scans >= SEGMENTS {
+                break;
             }
-            let mut values = serde_json::Deserializer::from_str(&s[at..]).into_iter::<Value>();
-            let Some(Ok(v)) = values.next() else { continue };
-            cursor = at + values.byte_offset();
-            if !v.is_object()
-                && !array(&v)
-                    .iter()
-                    .any(|item| item.is_object() || item.is_array())
+            self.scans += 1;
+            let Some((v, len)) = envelope(&s[at..]) else {
+                continue;
+            };
+            cursor = at + len;
+            if v.as_array().is_some_and(|a| a.iter().all(Value::is_number))
+                || v.as_object()
+                    .is_some_and(|m| m.len() == 1 && v["code"].is_number())
             {
                 continue;
             }
             if start < at {
                 self.push(&s[start..at], ctx);
             }
-            let before = self.issues.len();
             self.visit(&v, ctx, depth + 1);
-            if self.issues.len() == before && depth + 1 < DEPTH {
-                self.push(&s[at..cursor], ctx);
-            }
             start = cursor;
         }
         if start < s.len() {
@@ -157,15 +200,24 @@ impl Parsed {
                 if loc.first().is_some_and(|x| x == "body") {
                     loc = &loc[1..];
                 }
+                if m.contains_key("role") && m.contains_key("content") {
+                    return;
+                }
+                let param = v["param"].as_str().filter(|s| !s.is_empty());
+                let inherit = param.is_none_or(|p| p == parent.param)
+                    && (loc.is_empty() || loc == parent.loc);
                 let ctx = Issue {
-                    param: v["param"].as_str().unwrap_or(&parent.param).to_owned(),
-                    loc: if loc.is_empty() {
+                    param: param
+                        .unwrap_or(if inherit { &parent.param } else { "" })
+                        .to_owned(),
+                    loc: if inherit {
                         parent.loc.clone()
                     } else {
                         loc.to_vec()
                     },
-                    extra: v["type"] == "extra_forbidden",
-                    unsupported: v["code"] == "unsupported_parameter",
+                    extra: v["type"] == "extra_forbidden" || inherit && parent.extra,
+                    unsupported: v["code"] == "unsupported_parameter"
+                        || inherit && parent.unsupported,
                     invalid: parent.invalid
                         || ["code", "type"].iter().any(|k| {
                             matches!(
@@ -178,54 +230,27 @@ impl Parsed {
                 self.missing_model |=
                     v["code"] == "model_not_found" || v["type"] == "model_not_found";
                 let before = self.issues.len();
-                if m.contains_key("role") && m.contains_key("content") {
-                    self.push("", &ctx);
-                    return;
-                }
                 if let Some(code) = v["code"]
                     .as_str()
                     .filter(|c| c.starts_with("invalid_encrypted_"))
                 {
                     self.push(code, &ctx);
                 }
-                for k in CARRIERS {
-                    if let Some(child) = m.get(*k) {
+                for (key, child) in m {
+                    // A standalone {"type": ...} is also used as an inline
+                    // example of the value the provider expects.
+                    if !excluded(key) || key == "type" && m.len() == 1 {
                         self.visit(child, &ctx, depth + 1);
                     }
                 }
-                if self.issues.len() == before {
-                    // Never feed request echoes or validation metadata back to matchers.
-                    let echo = [
-                        "input", "messages", "content", "role", "schema", "request", "payload",
-                        "tools", "prompt",
-                    ];
-                    if !echo.iter().any(|k| m.contains_key(*k))
-                        && !m.keys().any(|k| CARRIERS.contains(&k.as_str()))
-                    {
-                        for (key, val) in m {
-                            if !matches!(
-                                key.as_str(),
-                                "type"
-                                    | "code"
-                                    | "status"
-                                    | "model"
-                                    | "param"
-                                    | "loc"
-                                    | "request_id"
-                                    | "id"
-                            ) && val.is_string()
-                            {
-                                self.visit(val, &ctx, depth + 1);
-                            }
-                        }
-                    }
-                    if self.issues.len() == before
-                        && (echo.iter().any(|k| m.contains_key(*k))
-                            || !ctx.loc.is_empty()
-                            || !ctx.param.is_empty())
-                    {
-                        self.push("", &ctx);
-                    }
+                // An inner error can identify a different field. Keep the
+                // outer structured rejection independently in that case.
+                if (!ctx.loc.is_empty() || !ctx.param.is_empty())
+                    && !self.issues[before..]
+                        .iter()
+                        .any(|i| i.loc == ctx.loc && i.param == ctx.param)
+                {
+                    self.push("", &ctx);
                 }
             }
             _ => (),
