@@ -14,6 +14,7 @@ mod request;
 mod settings;
 pub(crate) mod store;
 
+pub mod probe;
 pub mod vertex;
 pub use keys::split_keys;
 pub use local::address_of;
