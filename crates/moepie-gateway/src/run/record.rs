@@ -1,5 +1,11 @@
 use super::*;
 use moepie_core::{clock::TimeZone, usage::Record};
+pub(super) struct Paid {
+    ticket: billing::Lease,
+    usage: Usage,
+    status: u16,
+    elapsed: Duration,
+}
 fn lane(c: &Candidate) -> trace::Lane {
     let mut l = trace::Lane::new(&c.provider.id, &c.row.member.model, &c.row.key)
         .weighed(&c.row.seat, (0., 0., ""));
@@ -70,6 +76,8 @@ impl Request {
             budget_model: String::new(),
             key: None,
             provider: None,
+            paid: None,
+            settled: false,
             current: None,
             permit: None,
             readings: Default::default(),
@@ -98,6 +106,8 @@ impl Request {
         self.trace.as_mut().unwrap().skip(lane(c), why);
     }
     pub(super) fn begin(&mut self, c: &Candidate, upstream: &str, bytes: usize) {
+        self.hand_over();
+        self.settled = false;
         self.current = Some(c.clone());
         self.row.tries += 1;
         self.row.attempts.push(moepie_core::usage::Attempt {
@@ -163,17 +173,36 @@ impl Request {
             return;
         }
         if let (Some(usage), Some(ticket)) = (f.usage, self.provider.take()) {
+            // The tail may contain only skipped lanes. Keep this call final
+            // until another send starts or a patience wait releases all caps.
+            self.paid = Some(Paid {
+                ticket,
+                usage,
+                status: f.status,
+                elapsed: self.attempt.elapsed(),
+            });
+        }
+        self.release();
+    }
+    pub(super) fn hand_over(&mut self) {
+        if let Some(Paid {
+            ticket,
+            usage,
+            status,
+            elapsed,
+        }) = self.paid.take()
+        {
             let mut row = self.row.clone();
-            row.status = f.status.into();
+            row.status = status.into();
             row.handed_on = true;
             row.attempts = row.attempts.pop().into_iter().collect();
             row.tries = 1;
             tokens(&mut row, usage);
-            if let Ok(call) = row.finish(self.attempt.elapsed()) {
+            if let Ok(call) = row.finish(elapsed) {
                 ticket.settle(call, None);
+                self.settled = true;
             }
         }
-        self.release();
     }
     fn remember(&mut self, c: &Candidate, u: &Usage) {
         let s = self.g.services();
@@ -278,7 +307,13 @@ impl Request {
             served: self.row.served.clone(),
             ..Default::default()
         });
-        if let Some(ticket) = self.key.take() {
+        if let Some(paid) = self.paid.take() {
+            self.provider = Some(paid.ticket);
+            tokens(&mut self.row, paid.usage);
+        }
+        if let Some(ticket) = self.key.take()
+            && !self.settled
+        {
             self.row.status = status.into();
             self.row.err_type = fail.map_or_else(String::new, |f| format!("{f:?}"));
             if let Ok(call) = std::mem::take(&mut self.row).finish(self.started.elapsed()) {

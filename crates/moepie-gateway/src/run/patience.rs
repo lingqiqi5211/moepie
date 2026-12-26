@@ -93,6 +93,7 @@ impl Round {
     ) -> Result<Vec<Candidate>, Response> {
         // Drop the key hold as well. A disconnect here still gets its own
         // final 499 record, separate from any paid handoff.
+        run.hand_over();
         run.release();
         run.key = run
             .g

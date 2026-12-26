@@ -54,6 +54,8 @@ struct Request {
     budget_model: String,
     key: Option<billing::Lease>,
     provider: Option<billing::Lease>,
+    paid: Option<record::Paid>,
+    settled: bool,
     permit: Option<Permit>,
     row: moepie_core::usage::Record,
     started: Instant,

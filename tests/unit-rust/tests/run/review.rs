@@ -175,3 +175,42 @@ async fn strict_owner_is_filtered_before_affinity() {
     assert_eq!(r.keys(), ["a1", "b1", "b1"]);
     r.idle();
 }
+
+fn reject_lane(p: &mut ProviderSettings) {
+    p.routing.insert(
+        "queueLimit".into(),
+        serde_json::value::to_raw_value(&-1).unwrap(),
+    );
+}
+#[tokio::test]
+async fn no_handoff_without_another_send() {
+    let paid = (
+        400,
+        r#"{"error":{"code":"content_filter","message":"filtered"},"usage":{"prompt_tokens":11,"completion_tokens":3}}"#,
+    );
+    let r = Rig::configured(
+        &[paid],
+        |p| {
+            p[0].keys.truncate(1);
+            reject_lane(&mut p[1]);
+        },
+        true,
+    )
+    .await;
+    assert_eq!(r.post(CHAT, request("keep")).await.status(), 400);
+    assert_eq!(r.keys(), ["a1"]);
+    r.idle();
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let rows = db
+        .requests(&Default::default(), &Default::default())
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), 1);
+    let a = &rows[0].record;
+    assert_eq!(
+        (a.input, a.output, a.tries, a.status, a.handed_on),
+        (11, 3, 1, 400, false)
+    );
+    db.close().unwrap();
+}
