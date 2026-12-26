@@ -1,0 +1,123 @@
+//! Only the filesystem adapter is exercised, entirely inside one synthetic home.
+use moepie_cli::{
+    Paths,
+    services::{Actions, System},
+};
+use moepie_unit_tests::TestSandbox;
+use std::{fs, path::Path, time::Duration};
+
+fn erase(system: &System<'_>, root: &Path) {
+    let paths = [root.to_owned()];
+    system.exclusive(root, &paths, Duration::ZERO).unwrap()().unwrap();
+}
+
+#[test]
+fn lease_and_sibling_lock_prevent_cleanup() {
+    sandbox(|system, root| {
+        let dir = root.join(".moepie-runtime");
+        fs::create_dir_all(&dir).unwrap();
+        let lease = fs::File::create(dir.join("run-test")).unwrap();
+        let paths = [root.to_owned()];
+        lease.lock().unwrap();
+        assert!(system.leased(root).unwrap());
+        assert!(system.exclusive(root, &paths, Duration::ZERO).is_err());
+        drop(lease);
+        assert!(!system.leased(root).unwrap());
+        let erase = system.exclusive(root, &paths, Duration::ZERO).unwrap();
+        assert!(system.exclusive(root, &paths, Duration::ZERO).is_err());
+        drop(erase);
+        assert!(dir.is_dir());
+    });
+}
+
+#[test]
+fn failure_removing_other_folders_leaves_the_gate_in_place() {
+    sandbox(|system, root| {
+        let runtime = root.join(".moepie-runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(root.join("usage.jsonl"), b"").unwrap();
+        let file = system.paths.cache.clone();
+        fs::write(&file, b"not a directory").unwrap();
+        let paths = [root.to_owned(), file];
+        let erase = system.exclusive(root, &paths, Duration::ZERO).unwrap();
+        assert!(erase().is_err());
+        assert!(runtime.join("gate").is_file());
+    });
+}
+
+fn sandbox(test: impl FnOnce(&System<'_>, &Path)) {
+    let home = TestSandbox::new();
+    let paths = Paths {
+        home: home.path("home"),
+        config: home.path("config"),
+        app_data: home.path("app"),
+        cache: home.path("cache"),
+        state: home.path("state"),
+        local: home.path("local"),
+        program: home.path("bin/moepie"),
+        image: None,
+        mount: None,
+    };
+    let root = paths.data_root().unwrap();
+    assert_eq!(root, home.path("config/moepie"));
+    test(&System { paths: &paths }, &root);
+}
+
+#[test]
+fn initialized_directory_including_gate_can_be_removed() {
+    sandbox(|system, root| {
+        fs::create_dir_all(root.join("v2")).unwrap();
+        fs::write(root.join("usage.jsonl"), b"existing").unwrap();
+        fs::create_dir(root.join(".moepie-runtime")).unwrap();
+        fs::write(root.join(".moepie-runtime/gate"), b"").unwrap();
+        erase(system, root);
+        assert!(!root.exists());
+    });
+}
+
+#[test]
+fn v2_without_legacy_files_can_be_removed() {
+    sandbox(|system, root| {
+        fs::create_dir_all(root.join("v2")).unwrap();
+        erase(system, root);
+        assert!(!root.exists());
+    });
+}
+
+#[test]
+fn absent_stays_absent_and_empty_is_removed() {
+    sandbox(|system, root| {
+        erase(system, root);
+        assert!(!system.paths.config.exists());
+        fs::create_dir_all(root).unwrap();
+        erase(system, root);
+        assert!(!root.exists());
+    });
+}
+
+#[test]
+fn keep_library_and_do_not_descend_into_directory_links() {
+    sandbox(|system, root| {
+        let library = root.join(if cfg!(windows) { "Library" } else { "library" });
+        let outside = system.paths.home.join("other");
+        for dir in [&outside, &library] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("keep"), b"original").unwrap();
+        }
+        fs::write(root.join("usage.jsonl"), b"").unwrap();
+        let link = root.join("shortcut");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_dir(&outside, &link) {
+            assert_eq!(e.raw_os_error(), Some(1314));
+        }
+        erase(system, root);
+        assert!(fs::symlink_metadata(link).is_err());
+        assert!(!root.join(".moepie-runtime").exists());
+        assert!(!root.join("usage.jsonl").exists());
+        for dir in [&outside, &library] {
+            assert_eq!(fs::read(dir.join("keep")).unwrap(), b"original");
+        }
+    });
+}

@@ -55,6 +55,45 @@ fn execute(tool: Tool) -> io::Result<Reply> {
     })
 }
 
+fn remove_contents(root: &Path) -> io::Result<bool> {
+    let mut library = false;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let matches = |s: &str| {
+            if cfg!(windows) {
+                name.eq_ignore_ascii_case(std::ffi::OsStr::new(s))
+            } else {
+                name == s
+            }
+        };
+        if matches(".moepie-runtime") {
+            continue;
+        }
+        if matches("library") {
+            library = true;
+            continue;
+        }
+        let path = entry.path();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // Directory reparse points (including junctions) need RemoveDirectory.
+            let attributes = fs::symlink_metadata(&path)?.file_attributes();
+            if attributes & 0x410 == 0x410 {
+                fs::remove_dir(path)?;
+                continue;
+            }
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(library)
+}
+
 impl Actions for System<'_> {
     fn read(&self, path: &Path) -> io::Result<Option<String>> {
         check(path)?;
@@ -193,7 +232,7 @@ impl Actions for System<'_> {
             progress: &Console,
             steps: &[],
         };
-        let (selected, data) = env.data().map_err(io::Error::other)?;
+        let selected = env.data().map_err(io::Error::other)?.0;
         if selected != root {
             return Err(io::Error::other("Data directory changed."));
         }
@@ -201,9 +240,9 @@ impl Actions for System<'_> {
             check(path)?;
         }
         let deadline = std::time::Instant::now() + wait;
-        let exclusive = if data != moepie_core::migrate::Data::Empty {
+        let exclusive = if root.try_exists()? {
             loop {
-                match app.migration().offline(root) {
+                match app.migration().offline(&env, root) {
                     Ok(locks) => break Some(locks),
                     Err(moepie_core::migrate::Error::Busy)
                         if std::time::Instant::now() < deadline =>
@@ -218,32 +257,25 @@ impl Actions for System<'_> {
         };
         Ok(Box::new(move || {
             for path in folders {
-                if !path.try_exists()? {
-                    continue;
-                }
-                if path == root {
-                    if exclusive.is_none() {
-                        continue;
-                    }
-                    for entry in fs::read_dir(root)? {
-                        let entry = entry?;
-                        if entry.file_name() == "library" {
-                            continue;
-                        }
-                        if entry.file_type()?.is_dir() {
-                            fs::remove_dir_all(entry.path())?;
-                        } else {
-                            fs::remove_file(entry.path())?;
-                        }
-                    }
-                    if !root.join("library").try_exists()? {
-                        fs::remove_dir(root)?;
-                    }
-                } else {
+                if path != root && path.try_exists()? {
+                    check(path)?;
                     fs::remove_dir_all(path)?;
                 }
             }
-            drop(exclusive);
+            // Never erase a directory created after the confirmation.
+            if let Some((_sibling, gate)) = exclusive {
+                check(root)?;
+                let library = remove_contents(root)?;
+                drop(gate);
+                let runtime = root.join(".moepie-runtime");
+                if runtime.try_exists()? {
+                    check(&runtime)?;
+                    fs::remove_dir_all(runtime)?;
+                }
+                if !library {
+                    fs::remove_dir(root)?;
+                }
+            }
             Ok(())
         }))
     }
