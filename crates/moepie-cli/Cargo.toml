@@ -22,4 +22,6 @@ workspace = true
 clap.workspace = true
 moepie-core.workspace = true
 moepie-server.workspace = true
+serde_json.workspace = true
+url.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }

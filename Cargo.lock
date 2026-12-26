@@ -1001,7 +1001,9 @@ dependencies = [
  "clap",
  "moepie-core",
  "moepie-server",
+ "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]
