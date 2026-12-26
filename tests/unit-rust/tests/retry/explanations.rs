@@ -21,6 +21,7 @@ fn unknown_wrappers_hide_only_echoes() {
     for raw in [
         r#"{"error":{"message":"bad request; debug={\"body\":{\"messages\":[{\"role\":\"user\",\"content\":\"max_tokens limit 8192\"}]}}"}}"#,
         r#"{"code":400,"context":[{"messages":[{"content":"max_tokens limit 8192"}]}]}"#,
+        r#"{"wrap":{"role":"user","content":"hi","info":"max_tokens limit 8192"}}"#,
         r#"{"wrap":{"input":{"message":"max_tokens limit 8192"}}}"#,
     ] {
         assert!(!err(raw).parse().message().contains("8192"), "{raw}");
@@ -31,7 +32,8 @@ fn unknown_wrappers_hide_only_echoes() {
 #[test]
 fn sibling_explanations() {
     for raw in [
-        r#"{"role":"user","content":"ECHO","info":"max_tokens limit 8192"}"#,
+        r#"{"role":"ECHO","info":"max_tokens limit 8192"}"#,
+        r#"{"content":"ECHO","info":"max_tokens limit 8192"}"#,
         r#"{"input":16384,"info":"max_tokens limit 8192"}"#,
         r#"{"error":true,"param":"max_tokens","info":"max_tokens limit 8192"}"#,
         r#"{"error":"bad","data":[{"nested":{"info":"max_tokens limit 8192"}}]}"#,
@@ -88,7 +90,10 @@ fn escaped_inline_object() {
     let parsed = err(raw).parse();
     assert!(!parsed.message().contains("ECHO"));
     assert!(parsed.message().contains("Invalid value"));
-    assert!(parsed.message().ends_with(" tail"));
+    assert_eq!(
+        parsed.message(),
+        "relay: \nInvalid value 'minimal', use low, medium, high\n tail"
+    );
     assert!(ask(Responses, LEVEL, raw).body.is_none());
 }
 

@@ -180,6 +180,39 @@ fn renamed_fill_replay() {
 }
 
 #[test]
+fn enabled_after_earlier_wire_edits() {
+    for raw in [
+        br#"{"max_tokens":8192}"#.as_slice(),
+        br#"{"max_tokens":1024,"thinking":{"type":"disabled"}}"#,
+    ] {
+        assert_eq!(
+            &*prepare(route(Messages), adaptive(raw), &[Fact::Enabled]).0,
+            raw
+        );
+    }
+    let equal = br#"{"max_tokens":16000,"thinking":{"type":"adaptive"}}"#;
+    assert_eq!(
+        prepared(equal, &[Fact::Enabled])["thinking"]["budget_tokens"],
+        15999
+    );
+}
+
+#[test]
+fn opaque_target_is_not_a_missing_field() {
+    let raw = br#"{"max_tokens":4096,"thinking":{"extra":1e400}}"#;
+    assert_eq!(
+        &*prepare(route(Messages), sent(raw), &[Fact::Enabled]).0,
+        raw
+    );
+    assert!(
+        Budget::default()
+            .decide(route(Messages), sent(raw), err(ENABLE))
+            .body
+            .is_none()
+    );
+}
+
+#[test]
 fn opaque_non_history_numbers() {
     for key in ["metadata", "tools", "custom"] {
         let field = format!(r#""{key}":[ {{ "n" : 1e400 }} ]"#);
