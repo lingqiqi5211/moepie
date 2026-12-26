@@ -152,11 +152,11 @@ where
             _ = connection.as_mut() => return,
             () = &mut expired => return,
             _ = stage.wait_for(|s| *s >= next) => {
-                // Nobody waits for an answer on a connection that sent nothing.
-                if closing || pulse.silent() {
+                if closing {
                     return;
                 }
                 closing = true;
+                // Closes at once unless a request is on its way.
                 connection.as_mut().graceful_shutdown();
             }
         }
@@ -209,8 +209,6 @@ impl HttpBody for Answer {
 
 #[derive(Clone, Copy)]
 enum Beat {
-    /// Nothing has arrived yet.
-    Silent(Instant),
     Headers(Instant),
     /// The handler and the reply have their own limits.
     Answering,
@@ -225,7 +223,7 @@ struct Pulse {
 impl Pulse {
     fn new() -> Self {
         Self {
-            beat: Beat::Silent(Instant::now() + HEADERS).into(),
+            beat: Beat::Headers(Instant::now() + HEADERS).into(),
             sooner: Notify::new(),
         }
     }
@@ -233,18 +231,11 @@ impl Pulse {
         *self.beat.lock().unwrap() = beat;
         self.sooner.notify_one();
     }
-    fn silent(&self) -> bool {
-        matches!(*self.beat.lock().unwrap(), Beat::Silent(_))
-    }
     fn read(&self) {
         let mut beat = self.beat.lock().unwrap();
-        match *beat {
-            Beat::Silent(until) => *beat = Beat::Headers(until),
-            Beat::Idle(_) => {
-                *beat = Beat::Headers(Instant::now() + HEADERS);
-                self.sooner.notify_one();
-            }
-            Beat::Headers(_) | Beat::Answering => (),
+        if let Beat::Idle(_) = *beat {
+            *beat = Beat::Headers(Instant::now() + HEADERS);
+            self.sooner.notify_one();
         }
     }
     /// The end of a long reply may still be on its way to a slow client.
@@ -256,7 +247,7 @@ impl Pulse {
     }
     fn until(&self) -> Option<Instant> {
         match *self.beat.lock().unwrap() {
-            Beat::Silent(at) | Beat::Headers(at) | Beat::Idle(at) => Some(at),
+            Beat::Headers(at) | Beat::Idle(at) => Some(at),
             Beat::Answering => None,
         }
     }
