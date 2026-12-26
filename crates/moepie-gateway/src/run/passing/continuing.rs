@@ -81,6 +81,9 @@ struct Reply {
     raw: Option<hold::Outcome>,
     first: Instant,
     pending: Option<(Resume, Error)>,
+    // A cut is not a handoff. Keep the outstanding usage covered even if
+    // the body is dropped while waiting to renew the key reservation.
+    held: Option<billing::Lease>,
 }
 
 pub(super) fn eligible(ready: &Ready<'_>, ask: &Ask<'_>) -> bool {
@@ -136,6 +139,7 @@ pub(super) fn open(
         recall: Completion::new(None, p.dest, true, p.recall),
         raw: None,
         pending: None,
+        held: None,
     });
     let body = stream::unfold(reply, |mut reply| async move {
         let chunk = reply.next().await?;
@@ -171,6 +175,9 @@ impl Reply {
             return;
         };
         self.close_source();
+        if run.provider.is_none() {
+            run.provider = self.held.take();
+        }
         let mut outcome = self.raw.take().expect("first response observed");
         if self.transcript.retries > 0 {
             // Completion adds the last attempt's offset. Keep the original first-byte clock.
@@ -248,6 +255,25 @@ impl Reply {
         }
         (!out.is_empty()).then_some(out)
     }
+    fn denied(&mut self, reply: Response) {
+        // No new upstream attempt began. Settle the delivered stream at the
+        // admission status, without reporting another provider cut (502).
+        let mut run = self.run.take().unwrap();
+        run.provider = self.held.take();
+        let u = self.transcript.usage;
+        let count = |n: Option<u64>| n.unwrap_or_default().min(i64::MAX as u64) as i64;
+        run.row.input = count(u.input);
+        run.row.output = count(u.output);
+        run.row.cache_read = count(u.cache_read);
+        run.row.cache_write = count(u.cache_write);
+        run.row.cache_write_1h = count(u.cache_write_1h);
+        run.row.reasoning = count(u.reasoning);
+        // Planning a continuation requires text or thinking, even when the
+        // upstream did not report usage. This was never an unserved request.
+        run.row.rejected = false;
+        self.recall.finish(Ended::Failed);
+        run.stop(reply, trace::Failure::Http);
+    }
     async fn resume(&mut self, plan: Resume) -> bool {
         let r = &mut self.route;
         let run = self.run.as_mut().unwrap();
@@ -274,12 +300,19 @@ impl Reply {
             purpose: Purpose::Generate,
         };
         run.cut_attempt();
-        if patience::Round::backoff(delay)
+        self.held = run.provider.take();
+        if let Err(reply) = patience::Round::backoff(delay)
             .wait(run, &ask, &mut alive)
             .await
-            .is_err()
-            || run.admit(c, &ask, &mut r.order).await.is_err()
         {
+            self.denied(reply);
+            return false;
+        }
+        // With the key renewed, replace the provider hold. Trying to reserve
+        // against our own outstanding hold could deny the same stream.
+        self.held = None;
+        if let Err(reply) = run.admit(c, &ask, &mut r.order).await {
+            self.denied(reply);
             return false;
         }
         self.transcript.retries += 1;

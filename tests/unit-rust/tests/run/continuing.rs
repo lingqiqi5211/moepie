@@ -60,6 +60,117 @@ fn frames(text: &str) -> Vec<Value> {
         .collect()
 }
 #[tokio::test]
+async fn resumed_key_denial_counts_the_delivered_segment_once() {
+    const UNMETERED: Step = (
+        200,
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+    );
+    for (step, usage) in [(START, (5, 2)), (UNMETERED, (0, 0))] {
+        denied_after_text(step, usage).await;
+    }
+}
+
+async fn denied_after_text(step: Step, usage: (i64, i64)) {
+    use moepie_core::{
+        access::{FILE_NAME, KeyStore, NewKey},
+        budget::Limits,
+    };
+    let mut r = messages(&[step, OK]).await;
+    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
+    let key = keys.add("limited", NewKey::Generated).unwrap();
+    let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
+    who.limits = Limits::read(Ok(br#"[{"period":"day","tokens":1}]"#)).unwrap();
+    let who = Arc::new(who);
+    let (url, task) = listen(moepie_gateway::routes(r.gateway.authenticated(who.clone()))).await;
+    r.tasks.push(task);
+    r.url = url;
+    let db = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
+    let clock = frozen();
+    let request = r
+        .client
+        .post(format!("{}/v1/responses", r.url))
+        .json(&responses());
+    let first = tokio::spawn(async move { request.send().await.unwrap().text().await.unwrap() });
+    patience::waiting(&r, 1).await;
+    // Use up the released key quota while the delivered provider usage is pending.
+    let other = r.post(CHAT, super::request("a/m")).await;
+    assert_eq!(other.status(), 200);
+    assert_eq!(
+        other.json::<Value>().await.unwrap()["usage"]["prompt_tokens"],
+        8
+    );
+    patience::until(|| {
+        db.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+            == 1
+    })
+    .await;
+    let held: i64 = db
+        .query_row(
+            "SELECT count(*) FROM usage_holds WHERE subject='b'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    tokio::time::advance(Duration::from_millis(1002)).await;
+    patience::until(|| first.is_finished()).await;
+    let text = first.await.unwrap();
+    drop(clock);
+    assert!(
+        text.contains("hello") && text.contains("response.failed"),
+        "{text}"
+    );
+    assert_eq!(r.keys(), ["b1", "a1"]);
+    ledger::settled(&r, 2).await;
+    r.gateway.services().shutdown().await.unwrap();
+    let ledger = SqliteLedger::open(r.home.home()).unwrap();
+    let row = ledger.request(2).unwrap().unwrap().record;
+    assert_eq!((row.input, row.output), usage);
+    check_budget(&ledger, &who, usage.0 + usage.1);
+    assert_eq!(held, 1);
+    assert!(!row.rejected && !row.handed_on);
+    assert_eq!(
+        (row.status, row.err_type.as_str()),
+        (429, "gateway_key_limit")
+    );
+    assert_eq!(row.error, "gateway key limit reached");
+    ledger.close().unwrap();
+}
+
+fn check_budget(ledger: &SqliteLedger, who: &moepie_core::access::Identity, delivered: i64) {
+    use moepie_core::{
+        budget::{Account, Limiter, Scope},
+        clock::TimeZone,
+    };
+    let gate = Limiter::new(ledger).unwrap();
+    let provider =
+        moepie_core::budget::Limits::read(Ok(br#"[{"period":"day","cost":1000}]"#)).unwrap();
+    for (scope, id, limits, tokens, calls) in [
+        (
+            Scope::Key,
+            who.key_id.as_str(),
+            &who.limits,
+            10 + delivered,
+            2,
+        ),
+        (Scope::Provider, "b", &provider, delivered, 1),
+    ] {
+        let entry = gate
+            .status(
+                Account { scope, id, limits },
+                SystemClock.now(),
+                &TimeZone::UTC,
+            )
+            .unwrap()[0];
+        assert_eq!(
+            (entry.tokens, entry.calls, entry.in_flight),
+            (tokens, calls, 0),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn two_cuts_keep_one_response_and_one_usage_total() {
     let r = messages(&[(400, "max_tokens limit 512"), START, HALF, FINISH]).await;
     let text = wait_for(
