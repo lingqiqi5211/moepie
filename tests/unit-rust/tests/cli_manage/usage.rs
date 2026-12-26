@@ -1,0 +1,191 @@
+use super::*;
+use moepie_core::{
+    clock::TimeZone,
+    gateway_settings::{GatewayFile, GatewaySettings},
+    usage::{CSV_HEADER, Ledger, Record},
+};
+use std::time::Duration;
+
+fn sample(age: u64, account: &str) -> Record {
+    Record {
+        provider: "relay".into(),
+        model: "alpha".into(),
+        agent: "local".into(),
+        provider_key_id: "k-test".into(),
+        provider_key_name: "work".into(),
+        caller_key_id: "c-test".into(),
+        caller_key_name: "lab".into(),
+        provider_account: account.into(),
+        input: 90,
+        output: 10,
+        cost: Some(2.),
+        cache_read: 9,
+        cache_write: 2,
+        reasoning: 3,
+        status: 200,
+        ms: 1100,
+        ttft_ms: 100,
+        ..Record::start(
+            now().checked_sub(Duration::from_secs(age)).unwrap(),
+            &TimeZone::UTC,
+        )
+    }
+}
+fn record(s: &TestSandbox, rows: impl IntoIterator<Item = Record>) {
+    let ledger = SqliteLedger::open(&s.path("v2")).unwrap();
+    for row in rows {
+        ledger.try_append(row.recorded().unwrap()).unwrap();
+    }
+    ledger.flush().unwrap();
+    ledger.close().unwrap();
+}
+
+#[test]
+fn currency_is_read_only_and_survives_port_publication() {
+    let s = fixture();
+    record(&s, [sample(0, "blue")]);
+    let path = s.path("settings.json");
+    let report = || invoke(&s, "usage all");
+    assert!(!path.exists());
+    assert!(report().contains("≈$2.00"));
+    assert!(!path.exists());
+    for raw in [
+        "broken",
+        "{}",
+        r#"{"currency":"usd"}"#,
+        r#"{"currency":"provider"}"#,
+        r#"{"Currency":"cny","currency":"cny"}"#,
+        r#"{"currency":"usd","currency":"cny"}"#,
+        r#"{"currency":"cny"} extra"#,
+        r#"{"currency":3}"#,
+        r#"{"currency":"CNY"}"#,
+    ] {
+        fs::write(&path, raw).unwrap();
+        assert!(report().contains("≈$2.00"), "{raw}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+    }
+    fs::write(&path, "\u{feff}{\"CuRrEnCy\":\"cny\",\"untouched\":[123]}").unwrap();
+    assert!(report().contains("≈¥14.40"));
+    let gateway = GatewayFile::open(s.home()).unwrap();
+    let before = gateway.snapshot();
+    let mut settings = before.settings.clone();
+    settings.port = 45678;
+    gateway.replace(&before.revision(), settings).unwrap();
+    assert_eq!(GatewaySettings::discovery(s.home()).unwrap().port, 45678);
+    assert!(report().contains("≈¥14.40"));
+    let csv = invoke(&s, "usage --csv all");
+    assert!(csv.starts_with(&CSV_HEADER.join(",")));
+    assert!(csv.contains(",2.000000,"));
+    assert!(!csv.contains("7.2") && !csv.contains('¥'));
+}
+
+#[test]
+fn usage_period_aliases_rolling_windows_and_account_export() {
+    let s = fixture();
+    for (arg, title) in [
+        ("today", "today"),
+        ("DAY", "today"),
+        ("week", "last 7 days"),
+        ("7d", "last 7 days"),
+        ("month", "last 30 days"),
+        ("30d", "last 30 days"),
+        ("", "last 30 days"),
+        ("all", "all time"),
+        ("--last 1s", "last 1 minute"),
+        ("--last 90m1s", "last 91 minutes"),
+        ("--last=24h", "last 1 day"),
+        ("--days=1.5", "last 36 hours"),
+        ("--days 1 --days 2", "last 2 days"),
+    ] {
+        let out = invoke(&s, &format!("usage {arg}"));
+        assert!(out.starts_with(&format!("no calls {title} ·")), "{out}");
+    }
+    record(
+        &s,
+        [
+            sample(3600, "blue"),
+            sample(3601, "red"),
+            sample(36 * 3600, "blue"),
+            sample(36 * 3600 + 1, "red"),
+        ],
+    );
+    let out = invoke(&s, "usage --last 1h");
+    for fragment in [
+        "100 tokens last 1 hour · 1 call · ≈$2.00",
+        "in 90  out 10  cache read 9  cache write 2  reasoning 3",
+        "relay/alpha",
+        "relay / work",
+        "relay / blue",
+        "gateway keys\n  lab",
+        "100%",
+        "ttft 100 ms",
+    ] {
+        assert!(out.contains(fragment), "{fragment} missing in {out}");
+    }
+    assert!(!out.contains("red"));
+    assert!(invoke(&s, "usage --days=1.5").contains("300 tokens last 36 hours · 3 calls"));
+    assert!(invoke(&s, "usage all").contains("400 tokens all time · 4 calls"));
+    let csv = invoke(&s, "usage --account red --csv --last 2h");
+    assert_eq!(csv.lines().count(), 2);
+    assert!(csv.contains(",red,") && !csv.contains(",blue,"));
+}
+
+#[test]
+fn usage_ranks_sessions_and_excludes_rejected_calls() {
+    let s = fixture();
+    record(
+        &s,
+        (1..=13).map(|i| Record {
+            input: 100 * i,
+            output: 0,
+            session: format!("session-{i:02}"),
+            rejected: i == 13,
+            provider_key_name: format!("label-{i}"),
+            credits: Some(0.0001),
+            ..sample((13 - i) as u64, "blue")
+        }),
+    );
+    let report = invoke(&s, "usage all");
+    assert!(
+        report.contains("7.8K tokens all time · 12 calls · ≈$24.00 · <0.01 credits"),
+        "{report}"
+    );
+    assert!(report.contains("relay / label-12"));
+    let (_, sessions) = report.split_once("sessions · top 10 of 12\n").unwrap();
+    assert_eq!(sessions.lines().count(), 10);
+    for (line, i) in sessions.lines().zip((3..=12).rev()) {
+        assert!(line.contains(&format!("session-{i:02}")), "{line}");
+    }
+}
+
+#[test]
+fn invalid_usage_does_not_open_a_store() {
+    let s = TestSandbox::new();
+    fs::create_dir(s.path("v2")).unwrap();
+    for bad in [
+        "usage --days 0",
+        "usage --last=0s",
+        "usage --days 36501",
+        "usage --days NaN",
+        "usage --days -2",
+        "usage --last 10d",
+        "usage --last 1h today",
+        "usage --days 1 --last 1h",
+        "usage --account blue",
+        "usage --csv --account",
+        "usage month today",
+        "usage yesterday",
+    ] {
+        let err = run(s.home(), &bad.split_whitespace().collect::<Vec<_>>()).unwrap_err();
+        assert!(err.to_string().contains("Invalid"), "{bad}: {err}");
+    }
+    for name in ["sessions", "quota", "quotas", "account", "accounts"] {
+        assert!(
+            run(s.home(), &[name, "--all"])
+                .unwrap_err()
+                .to_string()
+                .contains("not available in this release")
+        );
+    }
+    assert_eq!(fs::read_dir(s.path("v2")).unwrap().count(), 0);
+}

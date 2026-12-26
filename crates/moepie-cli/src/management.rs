@@ -21,6 +21,7 @@ mod limits;
 mod network;
 mod oidc;
 mod providers;
+mod usage;
 
 #[derive(clap::Subcommand)]
 pub enum Commands {
@@ -42,6 +43,19 @@ pub enum Commands {
         #[arg(short = 'y', long)]
         yes: bool,
     },
+    /// Summarize calls or export one CSV row per request.
+    Usage(usage::Arguments),
+    /// Sessions are not available in this release.
+    Sessions {
+        #[arg(allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Subscription accounts are not available in this release.
+    #[command(alias = "accounts", alias = "quota", alias = "quotas")]
+    Account {
+        #[arg(allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Manage gateway credentials, scopes and spending limits.
     #[command(
         after_help = "gateway-key add NAME [--key VALUE | --key -]\ngateway-key issue --ttl DURATION [--name NAME] [--models CSV] [--accounts CSV] [--from ID] [--tokens N] [--cost USD] [--json]\ngateway-key issuer <id> [on|off]\ngateway-key oidc [list] | remove RULE_ID\ngateway-key oidc add --key ID [--repo OWNER/NAME] [--owner OWNER] [--ref REF] [--environment NAME] [--claim NAME=VALUE ...] [--issuer URL] [--audience AUD] [--ttl DURATION]\ngateway-key limit ID [list|off|reset [N]|remove N|[add] day|week|month|Nd|Nh [--tokens N] [--cost USD] [--cache-reads]]"
@@ -61,7 +75,15 @@ impl fmt::Debug for Commands {
 
 impl Commands {
     pub fn run(self) -> io::Result<()> {
-        output(self.execute(&paths()?.data_root()?, Timestamp::now())?)
+        let root = paths()?.data_root()?;
+        let now = Timestamp::now();
+        if let Self::Usage(args) = self {
+            use std::io::Write;
+            let mut stdout = io::BufWriter::new(io::stdout().lock());
+            args.write(&Context::open(&root, now)?, &mut stdout)?;
+            return stdout.flush();
+        }
+        output(self.execute(&root, now)?)
     }
 
     /// Use an already selected root. Never search for an alternative directory.
@@ -78,14 +100,18 @@ impl Commands {
         now: Timestamp,
         prompt: impl FnOnce() -> io::Result<String>,
     ) -> io::Result<String> {
-        if !root.is_absolute() || !root.join("v2").is_dir() {
-            return Err(failure(
-                1,
-                "Moepie data directory is missing. Run moepie serve first.",
-            ));
-        }
-        let ctx = Context { root, now };
+        let ctx = Context::open(root, now)?;
         match self {
+            Self::Usage(args) => {
+                let mut buf = Vec::new();
+                args.write(&ctx, &mut buf)?;
+                String::from_utf8(buf).map_err(|_| invalid())
+            }
+            Self::Sessions { .. } => Err(failure(1, "Sessions are not available in this release.")),
+            Self::Account { .. } => Err(failure(
+                1,
+                "Subscription accounts and quotas are not available in this release.",
+            )),
             Self::Presets => Ok(providers::presets()),
             Self::Providers => providers::list(&ctx),
             Self::Provider { args } => providers::run(&ctx, &args),
@@ -99,7 +125,16 @@ struct Context<'a> {
     root: &'a Path,
     now: Timestamp,
 }
-impl Context<'_> {
+impl<'a> Context<'a> {
+    fn open(root: &'a Path, now: Timestamp) -> io::Result<Self> {
+        if !root.is_absolute() || !root.join("v2").is_dir() {
+            return Err(failure(
+                1,
+                "Moepie data directory is missing. Run moepie serve first.",
+            ));
+        }
+        Ok(Self { root, now })
+    }
     fn providers(&self) -> io::Result<ProviderSet> {
         let bytes = fs_store::read(&self.root.join("v2/providers.json"))?
             .ok_or_else(|| failure(1, "Missing providers file"))?;
