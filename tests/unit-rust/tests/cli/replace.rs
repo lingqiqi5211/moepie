@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn launchd_bootout_must_release_its_lease_before_bootstrap() {
+    fixture(Os::Mac, |user, ops| {
+        let old = daemon::file(user, "magpie");
+        ops.write(&old, "legacy", Mode::Private).unwrap();
+        ops.skip.set("exclusive");
+        let error = daemon::run(user, action("install"), Default::default()).unwrap_err();
+        assert!(error.to_string().contains("not started"));
+        let calls = ops.history();
+        assert!(calls.contains("bootout gui/501/com.yetone.magpie.serve"));
+        assert!(calls.contains("exclusive 45"));
+        assert!(!calls.contains("bootstrap "));
+        assert_eq!(ops.entry(&old), "legacy");
+    });
+}
+
+#[test]
 fn replace_old_after_writing_new_before_start_and_verify_owner() {
     for os in [Os::Linux, Os::Mac] {
         fixture(os, |user, ops| {
@@ -41,6 +57,7 @@ fn replace_old_after_writing_new_before_start_and_verify_owner() {
             ops.pid.set(Some(88));
             let output = run("install --no-web").unwrap();
             assert!(output.contains("not answered"));
+            assert!(!run("status").unwrap().contains("Gateway answers"));
             let body = ops.entry(&current);
             assert!(body.contains(if os == Os::Linux {
                 "cert%%$.pem"
@@ -55,6 +72,7 @@ fn replace_old_after_writing_new_before_start_and_verify_owner() {
             assert!(index(&format!("remove {}", old.display())) < index(start));
             ops.pid.set(Some(77));
             assert!(run("install").unwrap().contains("Gateway answers"));
+            assert!(run("status").unwrap().contains("Gateway answers"));
             ops.pid.set(Some(0));
             assert!(!run("install").unwrap().contains("Gateway answers"));
         });

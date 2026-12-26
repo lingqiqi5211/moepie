@@ -285,6 +285,24 @@ fn service_pid(status: &str) -> Option<u32> {
     })
 }
 
+fn retire(user: &User<'_>) -> io::Result<()> {
+    if user.os == Os::Mac {
+        // bootout returns before the process finishes draining. Both names may
+        // be loaded after an interrupted reinstall. Keep the plist until the
+        // previous writer is gone and the directory gate is held.
+        for name in NAMES {
+            launchd(user, name, &Daemon::Stop)?;
+        }
+        let folders = [user.root.to_owned()];
+        let _guard = user
+            .ops
+            .exclusive(user.root, &folders, Duration::from_secs(45))?;
+        user.ops.remove(&file(user, "magpie"))
+    } else {
+        systemd(user, "magpie", &Daemon::Uninstall).map(drop)
+    }
+}
+
 fn install(user: &User<'_>, opts: Install, env: Vars) -> io::Result<()> {
     let exe = user.executable()?;
     let path = file(user, CURRENT);
@@ -311,7 +329,7 @@ fn install(user: &User<'_>, opts: Install, env: Vars) -> io::Result<()> {
     };
     user.ops.write(&path, &body, Mode::Private)?;
     if old.is_some() {
-        manage(user, "magpie", &Daemon::Uninstall).map_err(|e| io::Error::other(format!(
+        retire(user).map_err(|e| io::Error::other(format!(
             "New service file written but moepie was not started. Could not retire magpie: {e}. Check moepie daemon status before retrying."
         )))?;
     }
@@ -365,6 +383,7 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
         result.push_str(&user.login_notice(env.get("XDG_CONFIG_HOME").map(String::as_str))?);
         install(user, opts.clone(), env)?;
     }
+    let mut owners = Vec::new();
     let both = matches!(action, Daemon::Status | Daemon::Stop | Daemon::Uninstall);
     for name in NAMES {
         if !both && name != CURRENT {
@@ -377,6 +396,7 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
         let info = manage(user, name, &action)?;
         result.push_str(&format!("{}\n", path.display()));
         if matches!(action, Daemon::Status) {
+            owners.extend(service_pid(&info));
             result.push_str(&format!("{}\nLogs: {}\n", info.trim(), logs(user, name)));
         }
     }
@@ -422,7 +442,7 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
             .flatten()
             .is_some_and(|pid| {
                 if matches!(action, Daemon::Status) {
-                    return true;
+                    return owners.contains(&pid);
                 }
                 manage(user, CURRENT, &Daemon::Status)
                     .ok()
