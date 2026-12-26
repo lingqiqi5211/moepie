@@ -1,5 +1,5 @@
 use crate::{Gateway, Sockets, chat};
-use axum::{Json, Router, body::to_bytes, extract::State, http::HeaderMap};
+use axum::{Json, Router, body::to_bytes, http::HeaderMap};
 use serde_json::{Value, json};
 use std::future::IntoFuture;
 
@@ -36,7 +36,7 @@ async fn tool_loop(id: &str, name: &str, translated: bool) -> Value {
             )
             .await
         } else {
-            chat::forward(State(g.clone()), HeaderMap::new(), Ok(bytes)).await
+            chat::forward(g.clone(), HeaderMap::new(), Ok(bytes)).await
         };
         let status = r.status();
         let bytes = to_bytes(r.into_body(), 65536).await.unwrap();
