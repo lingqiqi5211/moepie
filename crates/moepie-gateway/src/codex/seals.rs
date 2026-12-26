@@ -6,7 +6,7 @@ use crate::{
 };
 use moepie_protocol::quirks::{
     Rules,
-    codex::{self, Account, Reader, Target, VendorOptions},
+    codex::{self, Account, Reader, Target},
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -111,8 +111,7 @@ impl std::error::Error for Denied {}
 pub struct Requirements {
     pub task: bool,
     pub trigger: bool,
-    pub checkpoints: Vec<Writer>,
-    pub sealed: bool,
+    pub writer: Option<Writer>,
 }
 #[derive(Deserialize)]
 struct Item<'a> {
@@ -123,23 +122,26 @@ struct Item<'a> {
 }
 impl Item<'_> {
     fn digest(&self) -> Option<DigestKey> {
-        if !matches!(self.kind.as_str(), "compaction" | "compaction_summary") {
-            return None;
-        }
         let enc: String = serde_json::from_str(self.encrypted_content?.get()).ok()?;
-        if enc.is_empty() || codex::is_local_checkpoint(&enc) {
-            return None;
-        }
-        Some(Sha256::digest(enc).into())
+        digest(&self.kind, &enc)
     }
+}
+pub(super) fn digest(kind: &str, enc: &str) -> Option<DigestKey> {
+    if !matches!(kind, "compaction" | "compaction_summary")
+        || enc.is_empty()
+        || codex::is_local_checkpoint(enc)
+    {
+        return None;
+    }
+    Some(Sha256::digest(enc).into())
 }
 pub fn checkpoint(raw: &RawValue) -> Option<DigestKey> {
     serde_json::from_str::<Item>(raw.get()).ok()?.digest()
 }
 
 impl Requirements {
-    /// Inspect top-level items only. Unknown external checkpoints still require
-    /// a native carrier. Never discard an older checkpoint on a writer change.
+    /// Only the latest known writer restricts the route. An unknown external
+    /// checkpoint can still be tried upstream, even without native compaction.
     pub fn inspect(body: &[u8], mut lookup: impl FnMut(DigestKey) -> Option<Writer>) -> Self {
         #[derive(Deserialize)]
         struct Input<'a> {
@@ -154,14 +156,12 @@ impl Requirements {
             for item in input
                 .input
                 .into_iter()
+                .rev()
                 .filter_map(|v| serde_json::from_str::<Item>(v.get()).ok())
             {
                 req.trigger |= item.kind == "compaction_trigger";
-                if let Some(key) = item.digest() {
-                    req.sealed = true;
-                    if let Some(w) = lookup(key) {
-                        req.checkpoints.push(w);
-                    }
+                if req.writer.is_none() {
+                    req.writer = item.digest().and_then(&mut lookup);
                 }
             }
         }
@@ -169,40 +169,36 @@ impl Requirements {
     }
     /// `answers` lists the providers that answered this lead or conversation.
     pub fn eligible(&self, route: Route<'_>, answers: &[String]) -> Result<Reader, Denied> {
-        if self.trigger && !route.carrier() {
-            return Err(Denied::Carrier);
-        }
-        if self.sealed
-            && (!route.carrier()
-                || self.checkpoints.iter().any(|w| !w.accepts(route.candidate))
-                || self.checkpoints.is_empty() && !route.native())
-        {
-            return Err(Denied::Checkpoint);
-        }
-        if !self.task {
-            return Ok(Reader::Unavailable);
-        }
-        let reader = route.agent(answers);
+        let reader = if self.task {
+            route.agent(answers)
+        } else {
+            Reader::Unavailable
+        };
         if reader == Reader::AnotherCandidate {
             return Err(Denied::Task);
         }
+        if let Some(writer) = &self.writer
+            && (!route.carrier() || !writer.accepts(route.candidate))
+        {
+            return Err(Denied::Checkpoint);
+        }
+        if self.trigger && !route.carrier() {
+            return Err(Denied::Carrier);
+        }
         Ok(reader)
     }
-    /// Only after all permitted lanes lack a reader. The protocol layer can
-    /// replace an ordinary MESSAGE, but rejects task and unknown headers.
+    /// When the lead has no reader, substitute ordinary messages first.
+    /// Inspect the returned body again before filtering writers and carriers.
     pub fn without_reader(&self, body: Vec<u8>) -> Result<Vec<u8>, Denied> {
-        if self.sealed {
+        if self.task {
+            return codex::without_sealed_messages(body).map_err(|_| Denied::Task);
+        }
+        if self.writer.is_some() {
             return Err(Denied::Checkpoint);
         }
         if self.trigger {
             return Err(Denied::Carrier);
         }
-        let target = Target {
-            rules: Rules::new(moepie_protocol::vendor::OPENAI_API, "", ""),
-            account: Account::None,
-        };
-        target
-            .for_vendor(body, VendorOptions::default())
-            .map_err(|_| Denied::Task)
+        Ok(body)
     }
 }

@@ -82,11 +82,7 @@ fn agent_parts(item: &Object) -> Option<List> {
     }
     aliases(item, "content")
         .filter_map(|k| get::<List>(item, k))
-        .find(|parts| {
-            parts
-                .iter()
-                .any(|p| serde_json::from_str::<Object>(p.get()).is_ok_and(|m| encrypted(&m)))
-        })
+        .find(|parts| parts.iter().any(|p| sealed_part(p)))
 }
 
 pub fn has_sealed_agent(body: &[u8]) -> bool {
@@ -146,8 +142,8 @@ pub(super) fn sealed_transcript(item: &Object) -> Option<String> {
     )
 }
 
-fn substitute(item: &mut Object, mut parts: List) -> Result<Action, AgentError> {
-    if !ordinary_message(item, &parts) {
+fn notice(item: &Object, parts: &List) -> Result<Box<RawValue>, AgentError> {
+    if !ordinary_message(item, parts) {
         return Err(AgentError::SealedTask);
     }
     let from = get::<String>(item, "author")
@@ -156,13 +152,58 @@ fn substitute(item: &mut Object, mut parts: List) -> Result<Action, AgentError> 
     let note = format!(
         "[This message from {from} was sealed by the ChatGPT backend. This model cannot open it. The agent's final result still reaches the agent that spawned it as text.]"
     );
+    Ok(to_raw_value(&json!({"type":"input_text","text":note})).unwrap())
+}
+
+fn sealed_part(part: &RawValue) -> bool {
+    serde_json::from_str::<Object>(part.get()).is_ok_and(|m| encrypted(&m))
+}
+
+fn substitute(item: &mut Object, mut parts: List) -> Result<Action, AgentError> {
+    let replacement = notice(item, &parts)?;
     for part in &mut parts {
-        if serde_json::from_str::<Object>(part.get()).is_ok_and(|m| encrypted(&m)) {
-            *part = to_raw_value(&json!({"type":"input_text","text":note})).unwrap();
+        if sealed_part(part) {
+            *part = replacement.clone();
         }
     }
     put(item, "content", parts);
     Ok(Action::Update)
+}
+
+/// Before vendor selection, replace only sealed MESSAGE fragments. Copy every
+/// other byte from the request, including the original reasoning history.
+pub fn without_sealed_messages(body: Vec<u8>) -> Result<Vec<u8>, AgentError> {
+    let Some(items) = serde_json::from_slice::<Fields>(&body)
+        .ok()
+        .and_then(|root| serde_json::from_str::<Vec<&RawValue>>(root.get("input")?.get()).ok())
+    else {
+        return Ok(body);
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    for raw in items {
+        let Ok(item) = serde_json::from_str::<Object>(raw.get()) else {
+            continue;
+        };
+        let Some(parts) = agent_parts(&item) else {
+            continue;
+        };
+        let replacement = notice(&item, &parts)?;
+        let fields: Fields = serde_json::from_str(raw.get()).expect("parsed item");
+        let original: Vec<&RawValue> =
+            serde_json::from_str(fields["content"].get()).expect("parsed parts");
+        for part in original.into_iter().filter(|p| sealed_part(p)) {
+            let span = crate::chat::span(&body, part);
+            out.extend_from_slice(&body[at..span.start]);
+            out.extend_from_slice(replacement.get().as_bytes());
+            at = span.end;
+        }
+    }
+    if at == 0 {
+        return Ok(body);
+    }
+    out.extend_from_slice(&body[at..]);
+    Ok(out)
 }
 
 impl Target<'_> {

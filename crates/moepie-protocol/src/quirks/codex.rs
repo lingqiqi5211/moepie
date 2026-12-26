@@ -9,7 +9,8 @@ mod items;
 pub use items::{instructions_after_input, quote};
 mod seals;
 pub use seals::{
-    Access, AgentError, Reader, Refusal, VendorOptions, has_sealed_agent, without_unreadable,
+    Access, AgentError, Reader, Refusal, VendorOptions, has_sealed_agent, without_sealed_messages,
+    without_unreadable,
 };
 
 use super::Rules;

@@ -39,7 +39,10 @@ fn task_and_message() {
         Err(Denied::Task)
     ));
     assert_eq!(req.without_reader(agent_body("TASK")), Err(Denied::Task));
-    let b = req.without_reader(agent_body("MESSAGE")).unwrap();
+    let b = agent_body("MESSAGE");
+    let b = Requirements::inspect(&b, |_| panic!())
+        .without_reader(b)
+        .unwrap();
     assert!(String::from_utf8(b).unwrap().contains("cannot open"));
     assert!(Denied::Task.to_string().contains("sealed agent task"));
 }
@@ -49,7 +52,7 @@ fn checkpoints() {
     let mut c = candidate("codex");
     let mut other = candidate("");
     let r = Requirements::inspect(b, |_| Some(Writer::of(&c)));
-    assert_eq!(r.checkpoints.len(), 1);
+    assert_eq!(r.writer, Some(Writer::of(&c)));
     c.row.key = "codex@two".into();
     assert!(r.eligible(route(&c), &[]).is_ok());
     assert!(matches!(
@@ -74,30 +77,125 @@ fn checkpoints() {
         r.eligible(route(&other), &[]),
         Err(Denied::Checkpoint)
     ));
-    let r = Requirements::inspect(b, |_| None);
+    let mut looked_up = Vec::new();
+    let r = Requirements::inspect(b, |key| {
+        looked_up.push(key);
+        None
+    });
+    assert_eq!(looked_up.len(), 1);
+    assert!(matches!(
+        r.eligible(route(&c), &[]),
+        Ok(Reader::Unavailable)
+    ));
+    assert!(matches!(
+        r.eligible(
+            Route {
+                candidate: &other,
+                responses: false
+            },
+            &[]
+        ),
+        Ok(Reader::Unavailable)
+    ));
+    Arc::make_mut(&mut c.provider).options.native_compaction = true;
+    assert!(r.eligible(route(&c), &[]).is_ok());
+    assert_eq!(r.writer, None);
+    assert_eq!(r.without_reader(b.to_vec()).unwrap(), b);
+    assert!(Denied::Checkpoint.to_string().contains("checkpoint"));
+}
+#[test]
+fn latest_known_writer() {
+    let c = candidate("codex");
+    let relay = candidate("");
+    let body = br#"{"input":[{"type":"compaction_trigger"},{"type":"compaction","encrypted_content":"a"},{"type":"compaction_summary","encrypted_content":"b"},{"type":"compaction","encrypted_content":"unknown"}]}"#;
+    let digest = |value| {
+        checkpoint(
+            &serde_json::value::to_raw_value(
+                &json!({"type":"compaction","encrypted_content":value}),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let mut keys = Vec::new();
+    let r = Requirements::inspect(body, |k| {
+        keys.push(k);
+        if k == digest("a") {
+            Some(Writer::of(&c))
+        } else if k == digest("b") {
+            Some(Writer::of(&relay))
+        } else {
+            None
+        }
+    });
+    assert!(matches!(
+        r.eligible(route(&relay), &[]),
+        Ok(Reader::Unavailable)
+    ));
     assert!(matches!(
         r.eligible(route(&c), &[]),
         Err(Denied::Checkpoint)
     ));
-    Arc::make_mut(&mut c.provider).options.native_compaction = true;
-    assert!(r.eligible(route(&c), &[]).is_ok());
-    assert!(!r.checkpoints.iter().any(Writer::pool));
-    assert!(Denied::Checkpoint.to_string().contains("checkpoint"));
+    assert_eq!(keys, [digest("unknown"), digest("b")]);
+    assert!(r.trigger);
 }
 #[test]
-fn conflicting_writers_never_drop_a_checkpoint() {
-    let c = candidate("codex");
-    let relay = candidate("");
-    let mut writers = [Writer::of(&c), Writer::of(&relay)].into_iter();
-    let r=Requirements::inspect(br#"{"input":[{"type":"compaction","encrypted_content":"a"},{"type":"compaction_summary","encrypted_content":"b"}]}"#,|_|writers.next());
-    assert_eq!(r.checkpoints.len(), 2);
-    for target in [&c, &relay] {
+fn message_only_changes_the_sealed_part() {
+    let before = r#"{ "input" : [ { "type":"reasoning", "n":1.0 }, {"type":"reasoning","content":[{"text":"visible"}]}, {"type":"agent_message", "author":"A", "content":[{"type":"input_text","text":"Message Type: MESSAGE\n"}, "#;
+    let after = r#", { "type":"input_text", "text":"keep" }]} ], "access_programs":["x"] }"#;
+    let b = format!(
+        r#"{before}{{"type":"encrypted_content","encrypted_content":"gAAAAABc-1_=="}}{after}"#
+    )
+    .into_bytes();
+    let out = Requirements::inspect(&b, |_| panic!())
+        .without_reader(b)
+        .unwrap();
+    let s = String::from_utf8(out).unwrap();
+    let part = s.strip_prefix(before).unwrap().strip_suffix(after).unwrap();
+    let value: Value = serde_json::from_str(part).unwrap();
+    assert_eq!(value["type"], "input_text");
+    assert!(
+        value["text"]
+            .as_str()
+            .unwrap()
+            .contains("from A was sealed")
+    );
+    assert!(value.get("encrypted_content").is_none());
+}
+#[test]
+fn message_before_checkpoint_and_trigger() {
+    let owner = candidate("");
+    for extra in [
+        json!({"type":"compaction_trigger"}),
+        json!({"type":"compaction","encrypted_content":"known"}),
+    ] {
+        let mut v: Value = serde_json::from_slice(&agent_body("MESSAGE")).unwrap();
+        v["input"].as_array_mut().unwrap().push(extra.clone());
+        let b = v.to_string().into_bytes();
+        let inspect = |b: &[u8]| Requirements::inspect(b, |_| Some(Writer::of(&owner)));
+        let req = inspect(&b);
         assert!(matches!(
-            r.eligible(route(target), &[]),
-            Err(Denied::Checkpoint)
+            req.eligible(route(&candidate("gemini")), &[]),
+            Err(Denied::Task)
         ));
+        let out = req.without_reader(b).unwrap();
+        let r = inspect(&out);
+        assert!(!r.task);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out).unwrap()["input"][1],
+            extra
+        );
+        assert!(matches!(
+            r.eligible(route(&owner), &[]),
+            Ok(Reader::Unavailable)
+        ));
+        let expected = if r.trigger {
+            Denied::Carrier
+        } else {
+            Denied::Checkpoint
+        };
+        assert!(matches!(r.eligible(route(&candidate("gemini")),&[]),Err(e) if e==expected));
     }
-    assert_eq!(r.without_reader(vec![]), Err(Denied::Checkpoint));
 }
 #[test]
 fn carriers() {
