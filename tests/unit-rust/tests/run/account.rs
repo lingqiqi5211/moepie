@@ -316,6 +316,9 @@ impl AccountRig {
                     }
                     p.options.native_compaction = matches!(failure, "native" | "cut" | "drop")
                         || failure.starts_with("native_");
+                    if failure == "timeout" {
+                        p.options.first_token_seconds = 1;
+                    }
                     if failure == "thread" {
                         p.models.push("gpt-6".into());
                     }

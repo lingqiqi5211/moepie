@@ -100,8 +100,9 @@ impl Attempt {
                 Refresh::Revoked => Ok(Http::builder().status(StatusCode::UNAUTHORIZED)
                     .header("content-type", "application/json")
                     .body(reqwest::Body::from(r#"{"error":{"message":"Sign-in was revoked. Sign in again.","code":"token_revoked"}}"#)).unwrap().into()),
-                Refresh::Timeout => Err(SendError::Timeout),
-                Refresh::Unavailable => Err(SendError::Transport),
+                // Signing failed before dispatch. Only a sent request can
+                // consume the provider's first-token budget.
+                Refresh::Timeout | Refresh::Unavailable => Err(SendError::Transport),
             },
             Self::Http(r) => d.execute(&g.client, replace(r)?, None).await,
             Self::Google(r) => google(d.execute(&g.client, replace(r)?, None).await?),

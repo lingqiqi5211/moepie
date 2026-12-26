@@ -97,3 +97,23 @@ async fn codex_account_keeps_thread_effort_updates() {
     );
     r.gateway.services().shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn login_timeout_is_not_a_slow_first_token() {
+    let a = AccountRig::new(CHATGPT, "timeout").await;
+    let r = &a.rig;
+    let mut body = request("a/m");
+    body["stream"] = true.into();
+    let response = r.post(CHAT, body).await;
+    assert_eq!(response.status(), 200);
+    response.bytes().await.unwrap();
+    assert_eq!(r.keys(), ["sk-fake-next"]);
+    let trace = super::super::cases::route(r);
+    let first = &trace.tries[0].result;
+    assert!(
+        !matches!(first.fail, Some(moepie_gateway::trace::Failure::Slow)),
+        "{first:?}"
+    );
+    assert_eq!(first.status, 502);
+    r.gateway.services().shutdown().await.unwrap();
+}
