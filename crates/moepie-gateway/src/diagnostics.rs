@@ -64,13 +64,13 @@ pub(super) fn held(
     } else {
         None
     };
+    let mut detail = filtered(&data.unwrap_or_default(), key, status);
+    if crate::zen_free::is_free_limit_error(status.as_u16(), &f.body) {
+        crate::zen_free::explain_free_limit(&mut detail);
+    }
     reject(
         status,
-        visible(
-            provider,
-            filtered(&data.unwrap_or_default(), key, status),
-            status,
-        ),
+        visible(provider, detail, status),
         retry_after(&f.headers, key),
         client,
     )

@@ -62,8 +62,15 @@ pub(super) async fn finish(
         .unwrap();
     let client = ask.protocol;
     let provider = p.provider;
-    let received =
-        translate::receive(upstream.into(), ask, p.dest, (p.tools, p.repairs), provider).await;
+    let translated = p.translated();
+    let received = translate::receive(
+        upstream.into(),
+        ask,
+        p.dest,
+        (p.tools, p.repairs, p.zen_free),
+        provider,
+    )
+    .await;
     let complete: crate::completion::Done = Box::new(move |usage, ended| {
         let mut seen = observed.lock().unwrap();
         seen.client = Some((usage, ended));
@@ -77,7 +84,8 @@ pub(super) async fn finish(
         }
     };
     let response = reply.write(provider, Some(complete), p.recall).await;
-    let native = (client == Protocol::Responses && p.dest == client).then_some(provider.as_ref());
+    let native = (!translated && client == Protocol::Responses && p.dest == client)
+        .then_some(provider.as_ref());
     match p.pending {
         Some(keep) => keep.capture(response, native),
         None => response,

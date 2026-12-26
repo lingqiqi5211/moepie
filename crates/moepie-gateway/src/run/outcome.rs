@@ -133,6 +133,15 @@ impl Request {
             table.record(rest, now);
         }
     }
+    fn outage_target<'a>(&self, c: &'a Candidate, vendor: Vendor) -> outage::Target<'a> {
+        let mut t = target(c, vendor);
+        if vendor == Vendor::OpenCode {
+            let zero_cost = self.entry(c).is_some_and(|e| e.zen_free);
+            t.own_free =
+                moepie_protocol::quirks::zen_free::is_free_model(&c.row.member.model, zero_cost);
+        }
+        t
+    }
     pub(super) fn late(&self, c: &Candidate, vendor: Vendor, f: hold::Failure) {
         if !matches!(f.kind, Failed::StreamError | Failed::Http) {
             return;
@@ -144,8 +153,9 @@ impl Request {
             body: &f.body,
             now,
         };
+        let t = self.outage_target(c, vendor);
         self.g.services().with(|table, _| {
-            if let Some(mut d) = outage::classify(target(c, vendor), reply, &self.options(c), table)
+            if let Some(mut d) = outage::classify(t, reply, &self.options(c), table)
                 && d.late_rests
             {
                 self.rest(table, c, &mut d, now);
@@ -160,7 +170,7 @@ impl Request {
         (order, alive, client): (&mut Order, &hold::KeepAlive, Protocol),
     ) -> Failure {
         let now = self.now();
-        let t = target(c, vendor);
+        let t = self.outage_target(c, vendor);
         let opts = self.options(c);
         self.g.services().with(|table, _| {
             if f.reason == Reason::Slow {

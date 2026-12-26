@@ -51,6 +51,7 @@ pub(super) struct Listener {
     pub learned: vendor::Learned,
     pub history: history::History,
     pub recall: crate::recall::Recall,
+    pub zen_sessions: crate::zen_free::Sessions,
 }
 
 #[derive(Clone)]
@@ -98,8 +99,12 @@ impl Gateway {
                 learned: Default::default(),
                 history: Default::default(),
                 recall: Default::default(),
+                zen_sessions: Default::default(),
             }),
         }
+    }
+    pub(super) fn caller_key(&self) -> &str {
+        self.identity.as_ref().map_or("", |who| who.key_id.as_str())
     }
     pub(super) fn pin(&self) -> Arc<Frame> {
         (self.source)()

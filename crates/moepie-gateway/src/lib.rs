@@ -57,6 +57,7 @@ mod translate;
 mod vendor;
 #[doc(hidden)]
 pub mod waiting;
+mod zen_free;
 pub use socket::Sockets;
 
 use std::time::Duration;

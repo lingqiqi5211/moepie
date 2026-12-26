@@ -8,6 +8,12 @@ use moepie_core::{
     routes::admission::Limits,
 };
 
+pub(super) struct HoldTarget<'a> {
+    pub ask: &'a Ask<'a>,
+    pub last: bool,
+    pub translated: bool,
+}
+
 pub(super) fn proxy(c: &Candidate) -> Option<&str> {
     match &c.credential {
         Credential::Key(k) => k.proxy.as_deref(),
@@ -179,6 +185,7 @@ impl Request {
                     .any(|s| matches!(s.as_str(), "xhigh" | "max"))
             }),
             cache: self.session.prompt_cache_key(c, &self.ir),
+            zen: crate::zen_free::facts(self.entry(c), &self.frame.generation.settings),
         }
     }
     pub(super) async fn count(mut self, ask: Ask<'_>) -> Response {
@@ -240,15 +247,20 @@ impl Request {
         c: &Candidate,
         dest: Protocol,
         vendor: Vendor,
-        (ask, last): (&Ask<'_>, bool),
+        target: HoldTarget<'_>,
     ) -> hold::HoldRules {
+        let HoldTarget {
+            ask,
+            last,
+            translated,
+        } = target;
         let mut r = hold::HoldRules::new(dest, self.attempt);
         r.model = c.row.member.model.clone();
         r.codec = true;
         r.vendor = vendor;
         r.streaming = ask.stream;
         r.last = last;
-        r.relay_json = last && dest == Protocol::Chat && ask.protocol == dest;
+        r.relay_json = last && !translated && dest == Protocol::Chat && ask.protocol == dest;
         let own = c.provider.options.first_token_seconds;
         let seconds = if own > 0 {
             own as u64

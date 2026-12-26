@@ -22,8 +22,14 @@ pub(super) struct Delivery<'a> {
     pub dest: Protocol,
     pub tools: Tools,
     pub repairs: moepie_protocol::reply::Repairs,
+    pub zen_free: Option<moepie_protocol::quirks::zen_free::Events>,
     pub recall: Option<crate::recall::Tap>,
     pub pending: Option<Pending>,
+}
+impl Delivery<'_> {
+    pub(super) fn translated(&self) -> bool {
+        matches!(self.tools, Tools::Cross(..))
+    }
 }
 
 fn select<'a>(
@@ -104,6 +110,7 @@ pub(super) struct Options<'a> {
     pub supports_high: bool,
     pub effort: String,
     pub cache: Option<String>,
+    pub zen: crate::zen_free::CatalogFacts,
 }
 impl Options<'_> {
     pub(super) fn headers(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -145,21 +152,30 @@ fn rewrite(
     e: &Endpoint<'_>,
     ask: &Ask<'_>,
     opts: &Options<'_>,
-) -> Result<(Vec<u8>, Tools), Box<Response>> {
+    zen_ctx: Option<&moepie_protocol::quirks::zen_free::RequestContext<'_>>,
+) -> Result<
+    (
+        Vec<u8>,
+        Tools,
+        Option<moepie_protocol::quirks::zen_free::Events>,
+    ),
+    Box<Response>,
+> {
     let (client, stream, body, input) = (ask.protocol, ask.stream, ask.body, ask.input);
     let Endpoint {
         model, dest, rules, ..
     } = *e;
     let load = |key: &str| model.provider.signatures.as_ref()?.load(key);
     let error = |status, message| Err(Box::new(crate::failure(status, message, client)));
-    let native_request = dest == client
+    let native_request = zen_ctx.is_none()
+        && dest == client
         && (stream
             || match client {
                 Protocol::Gemini => false,
                 Protocol::Chat => !rules.collect_chat(),
                 _ => true,
             });
-    let (payload, tools) = if native_request {
+    let (payload, tools, zen_events) = if native_request {
         let payload = match input {
             Some(input) => input.native(&model.upstream, client),
             None => body.to_vec(),
@@ -170,7 +186,7 @@ fn rewrite(
             apply_effort(payload, client, &opts.effort)
         };
         let names = Names::native(client, &payload);
-        (payload, crate::translate::Tools::Native(names))
+        (payload, crate::translate::Tools::Native(names), None)
     } else {
         let mut ir = match request::for_upstream(client, dest, body) {
             Ok(ir) => ir,
@@ -210,10 +226,19 @@ fn rewrite(
         if matches!(dest, Protocol::Chat | Protocol::Responses) && ir.cache_key.is_none() {
             ir.cache_key.clone_from(&opts.cache);
         }
-        rules.prepare(&mut ir, dest);
+        let zen_events = if let Some(ctx) = zen_ctx {
+            let original = ir.tools.clone();
+            rules
+                .prepare_zen_free(&mut ir, dest, ctx)
+                .and_then(|plan| plan.events(&original))
+        } else {
+            rules.prepare(&mut ir, dest);
+            None
+        };
         (
             request::encode_for(&ir, dest, rules),
             crate::translate::Tools::Cross(Names::from_tools(&ir.tools), ir.aliases),
+            zen_events,
         )
     };
 
@@ -233,7 +258,7 @@ fn rewrite(
             ..Default::default()
         },
     );
-    Ok((payload, tools))
+    Ok((payload, tools, zen_events))
 }
 
 fn apply_effort(payload: Vec<u8>, wire: Protocol, effort: &str) -> Vec<u8> {
@@ -271,12 +296,20 @@ fn apply_effort(payload: Vec<u8>, wire: Protocol, effort: &str) -> Vec<u8> {
     fields.insert(key.into(), value);
     serde_json::to_vec(&fields).unwrap_or(payload)
 }
+struct BackendWire<'a> {
+    payload: &'a [u8],
+    zen: Option<(
+        &'a moepie_protocol::quirks::zen_free::RequestContext<'a>,
+        u64,
+    )>,
+}
+
 fn backend(
     g: &Gateway,
     e: &Endpoint<'_>,
     ask: &Ask<'_>,
-    payload: &[u8],
     opts: &Options<'_>,
+    wire: BackendWire<'_>,
 ) -> Backend {
     let Endpoint {
         model,
@@ -293,6 +326,11 @@ fn backend(
     if let Some(path) = rules.mantle_path(url.path()) {
         target.set_path(&path);
     }
+    if let Some((ctx, _)) = wire.zen
+        && let Some(path) = rules.zen_free_path(target.path(), dest, ctx.zero_cost)
+    {
+        target.set_path(&path);
+    }
     if dest == Protocol::Gemini {
         let name = model
             .upstream
@@ -306,13 +344,25 @@ fn backend(
     }
     let transport = vendor::Transport::new(rules, target.path());
     let bili = vendor::bili(target.path(), headers);
-    let request = vendor::headers(
+    let header_ctx = vendor::HeaderContext {
+        key: provider.key(),
+        body: wire.payload,
+        seed_body: if wire.zen.is_some() {
+            ask.body
+        } else {
+            wire.payload
+        },
+        zen_free: wire.zen.is_some(),
+        sessions: wire
+            .zen
+            .map(|(_, now_ms)| (&g.listener.zen_sessions, g.caller_key(), now_ms)),
+    };
+    let request = vendor::headers_with(
         (g.post)(&g.client, target),
         rules,
         headers,
         dest,
-        provider.key(),
-        payload,
+        header_ctx,
     )
     .headers(bili)
     .header(CONTENT_TYPE, "application/json");
@@ -333,12 +383,18 @@ pub(super) fn prepare<'a>(
             ask.protocol,
         ))
     })?;
-    let (payload, tools) = rewrite(&e, ask, &opts)?;
+    let zen_free = e.rules.is_zen_free(e.url.path(), opts.zen.zero_cost);
+    if zen_free && !opts.zen.enabled {
+        return Err(crate::zen_free::disabled(ask.protocol));
+    }
+    let now = g.services().clock.now();
+    let zen_ctx = zen_free.then(|| crate::zen_free::context(e.url.path(), &opts.zen, now));
+    let (payload, tools, zen_events) = rewrite(&e, ask, &opts, zen_ctx.as_ref())?;
     let payload = opts.extra(payload, ask.protocol)?;
     let provider = &model.provider;
     let dest = e.dest;
-    let native =
-        (ask.protocol == Protocol::Responses && dest == ask.protocol).then_some(provider.as_ref());
+    let native = (!zen_free && ask.protocol == Protocol::Responses && dest == ask.protocol)
+        .then_some(provider.as_ref());
     let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
     // Only a resolved, qualified name has a user-defined provider prefix.
     let requested = if ask.model == model.id {
@@ -354,9 +410,29 @@ pub(super) fn prepare<'a>(
         Some(tap) => tap.restore(payload, tokio::time::Instant::now()),
         None => payload,
     };
+    let payload = if let Some(ctx) = &zen_ctx
+        && dest == Protocol::Chat
+    {
+        moepie_protocol::quirks::zen_free::chat_body(
+            &payload,
+            moepie_protocol::quirks::zen_free::output_limit(ctx.output_limit),
+        )
+    } else {
+        payload
+    };
     let repairs = e.rules.repairs(dest, &payload);
+    let now_ms = now.as_millisecond().max(0) as u64;
     Ok(Prepared {
-        backend: backend(g, &e, ask, &payload, &opts),
+        backend: backend(
+            g,
+            &e,
+            ask,
+            &opts,
+            BackendWire {
+                payload: &payload,
+                zen: zen_ctx.as_ref().map(|ctx| (ctx, now_ms)),
+            },
+        ),
         body: payload.into(),
         delta: delta.map(Into::into),
         delivery: Delivery {
@@ -364,6 +440,7 @@ pub(super) fn prepare<'a>(
             dest,
             tools,
             repairs,
+            zen_free: zen_events,
             recall,
             pending,
         },

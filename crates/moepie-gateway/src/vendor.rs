@@ -48,13 +48,47 @@ impl Preferences {
     }
 }
 
+pub(super) struct HeaderContext<'a> {
+    pub key: Option<&'a str>,
+    pub body: &'a [u8],
+    pub seed_body: &'a [u8],
+    pub zen_free: bool,
+    pub sessions: Option<(&'a crate::zen_free::Sessions, &'a str, u64)>,
+}
+
 pub(super) fn headers(
-    mut req: RequestBuilder,
+    req: RequestBuilder,
     rules: Rules<'_>,
     incoming: &HeaderMap,
     wire: Protocol,
     key: Option<&str>,
     body: &[u8],
+) -> RequestBuilder {
+    let zen_free = req
+        .try_clone()
+        .and_then(|r| r.build().ok())
+        .is_some_and(|r| rules.is_zen_free(r.url().path(), false));
+    headers_with(
+        req,
+        rules,
+        incoming,
+        wire,
+        HeaderContext {
+            key,
+            body,
+            seed_body: body,
+            zen_free,
+            sessions: None,
+        },
+    )
+}
+
+pub(super) fn headers_with(
+    mut req: RequestBuilder,
+    rules: Rules<'_>,
+    incoming: &HeaderMap,
+    wire: Protocol,
+    ctx: HeaderContext<'_>,
 ) -> RequestBuilder {
     let get = |k: &str| {
         incoming
@@ -62,10 +96,7 @@ pub(super) fn headers(
             .and_then(|s| s.to_str().ok())
             .unwrap_or_default()
     };
-    let zen_free = req
-        .try_clone()
-        .and_then(|r| r.build().ok())
-        .is_some_and(|r| rules.is_zen_free(r.url().path(), false));
+    let zen_free = ctx.zen_free;
     let mut map = HeaderMap::new();
     map.insert(
         ACCEPT,
@@ -90,7 +121,7 @@ pub(super) fn headers(
                 .get_all("anthropic-beta")
                 .iter()
                 .filter_map(|s| s.to_str().ok()),
-            rules.fast(body),
+            rules.fast(ctx.body),
         );
         if !list.is_empty() {
             req = req.header("anthropic-beta", list.join(","));
@@ -113,11 +144,23 @@ pub(super) fn headers(
         for &(k, v) in client_headers {
             map.insert(k, v.parse().unwrap());
         }
-        for (k, v) in crate::lineage::headers(rules, incoming, body) {
+        let session_headers = match ctx.sessions {
+            Some((sessions, caller_key, now_ms)) => sessions.headers(
+                rules,
+                incoming,
+                crate::zen_free::SessionLookup {
+                    caller_key,
+                    now_ms,
+                    body: ctx.seed_body,
+                },
+            ),
+            None => crate::lineage::headers(rules, incoming, ctx.seed_body),
+        };
+        for (k, v) in session_headers {
             req = req.header(k, v);
         }
     }
-    if let Some(key) = key {
+    if let Some(key) = ctx.key {
         let auth = rules.auth(wire);
         if matches!(auth, Auth::Both | Auth::Bearer) {
             req = req.bearer_auth(key);

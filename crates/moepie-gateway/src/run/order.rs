@@ -299,7 +299,17 @@ impl Order {
             .ok()
             .filter(|s| s.is_client_error() || s.is_server_error())
             .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-        let mut reply = crate::failure(status, "all routes temporarily unavailable", protocol);
+        let message = if rest.status == 429
+            && rest
+                .message
+                .to_ascii_lowercase()
+                .contains("opencode free tier")
+        {
+            rest.message.as_str()
+        } else {
+            "all routes temporarily unavailable"
+        };
+        let mut reply = crate::failure(status, message, protocol);
         let delay = (rest.asks_at(now).duration_since(now).as_secs_f64().ceil() as u64).max(1);
         reply.headers_mut().insert(RETRY_AFTER, delay.into());
         reply

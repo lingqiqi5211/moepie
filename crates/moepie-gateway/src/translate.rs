@@ -60,8 +60,11 @@ impl Codec {
     fn new(
         ask: &crate::chat::Ask<'_>,
         dest: Protocol,
-        tools: Tools,
-        repairs: reply::Repairs,
+        (tools, repairs, zen_free): (
+            Tools,
+            reply::Repairs,
+            Option<moepie_protocol::quirks::zen_free::Events>,
+        ),
         provider: &Provider,
     ) -> (Self, Option<Written>) {
         let (client, model, stream) = (ask.protocol, ask.model, ask.stream);
@@ -72,6 +75,9 @@ impl Codec {
                     .with_repairs(repairs)
                     .with_tools(names, &id)
                     .with_aliases(aliases);
+                if let Some(zen_free) = zen_free {
+                    t = t.with_zen_free(zen_free);
+                }
                 if dest == Protocol::Gemini
                     && let Some(store) = provider.signatures.clone()
                 {
@@ -360,12 +366,16 @@ pub(super) async fn receive(
     upstream: reqwest::Response,
     ask: &crate::chat::Ask<'_>,
     dest: Protocol,
-    (tools, repairs): (Tools, reply::Repairs),
+    (tools, repairs, zen_free): (
+        Tools,
+        reply::Repairs,
+        Option<moepie_protocol::quirks::zen_free::Events>,
+    ),
     provider: &Arc<Provider>,
 ) -> Result<Received, Error> {
     let native = matches!(&tools, Tools::Native(_));
     let (client, stream) = (ask.protocol, ask.stream);
-    let (codec, written) = Codec::new(ask, dest, tools, repairs, provider);
+    let (codec, written) = Codec::new(ask, dest, (tools, repairs, zen_free), provider);
     let mut input = Input {
         source: upstream,
         first: None,

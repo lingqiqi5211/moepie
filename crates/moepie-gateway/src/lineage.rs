@@ -62,11 +62,14 @@ fn parent(h: &str, body: &[u8]) -> Option<String> {
         .map(|s| s.trim().into())
 }
 
-pub(super) fn headers(
-    r: Rules<'_>,
-    incoming: &HeaderMap,
-    body: &[u8],
-) -> Vec<(&'static str, String)> {
+pub(crate) struct Extracted {
+    pub id: String,
+    pub parent: String,
+    pub project: String,
+    pub is_opencode: bool,
+}
+
+pub(crate) fn extract(r: Rules<'_>, incoming: &HeaderMap, body: &[u8]) -> Extracted {
     let get = |k: &str| {
         incoming
             .get(k)
@@ -84,13 +87,17 @@ pub(super) fn headers(
     if id.is_empty() {
         id = r.session_seed(body);
     }
-    let nonce = crate::translate::identity().0;
-    if !r
+    let is_opencode = r
         .client_headers()
         .iter()
-        .any(|(key, _)| *key == "x-opencode-client")
-    {
-        return r.session_headers(&id, "", "", &nonce);
+        .any(|(key, _)| *key == "x-opencode-client");
+    if !is_opencode {
+        return Extracted {
+            id,
+            parent: String::new(),
+            project: String::new(),
+            is_opencode: false,
+        };
     }
     let mut root = String::new();
     if !get(SESSION[0]).is_empty() {
@@ -106,5 +113,23 @@ pub(super) fn headers(
     } else if let Some(p) = parent(get(META), body) {
         root = p;
     }
-    r.session_headers(&id, &root, get(PROJECT), &nonce)
+    Extracted {
+        id,
+        parent: root,
+        project: get(PROJECT).to_owned(),
+        is_opencode: true,
+    }
+}
+
+pub(super) fn headers(
+    r: Rules<'_>,
+    incoming: &HeaderMap,
+    body: &[u8],
+) -> Vec<(&'static str, String)> {
+    let extracted = extract(r, incoming, body);
+    let nonce = crate::translate::identity().0;
+    if !extracted.is_opencode {
+        return r.session_headers(&extracted.id, "", "", &nonce);
+    }
+    r.session_headers(&extracted.id, &extracted.parent, &extracted.project, &nonce)
 }
