@@ -19,6 +19,7 @@ mod groups;
 mod import;
 mod keys;
 mod limits;
+mod models;
 mod network;
 mod oidc;
 mod providers;
@@ -44,6 +45,23 @@ pub enum Commands {
         #[arg(short = 'y', long)]
         yes: bool,
     },
+    /// List exposed models and routing groups.
+    Models { agent: Option<String> },
+    /// Inspect or edit model names, capabilities and prices.
+    #[command(
+        after_help = "model name|efforts|context|output|wire|id PROVIDER/MODEL [VALUE | --reset]\nmodel spec PROVIDER/MODEL [--context N] [--output N] [--vision on|off|auto] [--reasoning LEVELS]\nmodel price PROVIDER/MODEL [IN,OUT,READ,WRITE[,HOUR] [--tier SIZE RATES] ...]\nmodel alias MODEL [NAME | --reset]\nmodel names|prices|wires|ids|aliases|specs|disabled\nmodel enable|disable PATTERN ...\nmodel suffix [on|own|off|id|first]\nmodel compact [on|off|SIZE]"
+    )]
+    Model {
+        #[arg(required=true,allow_hyphen_values=true,num_args=1..)]
+        args: Vec<String>,
+    },
+    /// Show saved Agent model restrictions.
+    Visible {
+        #[arg(allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Refresh public model metadata and ready providers' model lists.
+    Sync,
     /// List routing groups and their members.
     Groups,
     /// Show, add, edit, copy or remove a group and manage routing rules.
@@ -123,6 +141,10 @@ impl Commands {
                 1,
                 "Subscription accounts and quotas are not available in this release.",
             )),
+            Self::Models { agent } => models::list(&ctx, agent),
+            Self::Model { args } => models::run(&ctx, &args),
+            Self::Visible { args } => models::visible(&ctx, &args),
+            Self::Sync => network::sync(&ctx),
             Self::Groups => groups::run(&ctx, &[]),
             Self::Group { args } => groups::run(&ctx, &args),
             Self::Presets => Ok(providers::presets()),

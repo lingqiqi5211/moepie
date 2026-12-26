@@ -85,6 +85,42 @@ fn pull(ctx: &Context<'_>, p: &Provider, secs: u64) -> io::Result<String> {
         result.live.models.len()
     ))
 }
+pub(super) fn sync(ctx: &Context<'_>) -> io::Result<String> {
+    let frame = ctx.frame()?;
+    let fetcher = Fetcher::new(frame.connections.clients.as_ref());
+    let root = ctx.root.join("v2");
+    let db = MetadataCache::new(&root);
+    let bad = || failure(1, "Could not sync model metadata");
+    runtime()?.block_on(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let sources =
+            tokio::time::timeout_at(deadline, db.refresh(&fetcher, MetadataCache::API, ctx.now))
+                .await
+                .map_err(|_| bad())?
+                .map_err(|_| bad())?;
+        let mut out = format!(
+            "✓ synced {} providers\n",
+            sources.metadata.providers().count()
+        );
+        for p in &frame.generation.providers.providers {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            if !p.ready(ctx.now) {
+                continue;
+            }
+            let cache = LiveCache::new(&root, &p.id);
+            let end = deadline.min(tokio::time::Instant::now() + Duration::from_secs(8));
+            if let Ok(Ok(result)) =
+                tokio::time::timeout_at(end, cache.refresh(&fetcher, p, &sources.metadata, ctx.now))
+                    .await
+            {
+                out.push_str(&format!("{} ({})\n", p.id, result.live.models.len()));
+            }
+        }
+        Ok(out)
+    })
+}
 pub(super) fn announce(ctx: &Context<'_>, p: &Provider) -> String {
     match pull(ctx, p, 15) {
         Ok(text) => text,

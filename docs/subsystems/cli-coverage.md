@@ -55,6 +55,11 @@ accepts a unit, plist or Run value, or how a login session displays a window.
 | `RunCodexAppLeft`, `RunTakesClaudeMagpie`, `AgentHelpLeavesSnowWired` | Agent integration will restore client settings. This CLI warns before confirmation. |
 | `AfterExit`, `UninstallDataAfterNeedsAProcess`, `InstalledAppsUninstallOpensTheWindow`, `WindowsIconIsResourceThree` | Desktop uninstall, package integration and resource tests await the desktop build. The CLI rejects private desktop arguments. |
 
+Agent-specific `visible` and `model suffix AGENT` lookups and edits require the
+T4 Agent registry for aliases and WSL instances. Until then these commands fail
+without writing anything. `visible` still lists saved restrictions and global
+`model suffix` settings remain editable.
+
 Account and quota commands, provider and model administration, routing groups,
 gateway keys, usage, plugins, agents, sessions, library, sync and updater tests
 belong with their command families. They are outside this startup index.
