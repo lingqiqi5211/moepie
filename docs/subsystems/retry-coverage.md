@@ -171,7 +171,7 @@ Tests are in `retry_effort.rs`.
 | TestStreamCutContinuesOnAnthropic | `resume_marks` |
 | TestStreamCutTrimsPrefillWhitespace | `resume_marks` |
 | TestStreamCutPrefillRefusedEndsAsBefore | `resume_guards`, `cut_refusal` |
-| TestStreamCutUsageSumsTries | 5d-6 integration combines usage through the existing hold/splice path |
+| TestStreamCutUsageSumsTries | `usage_snapshots`, `continued_start` cover translated continuation through `Echo::filter` |
 | TestChatPrefill | `resume_marks`, `resume_guards` use `Rules::prefill` |
 | TestPrefillHow | `resume_marks`, `resume_guards` |
 | TestBuildChatResumePrefillMarks | `resume_marks` |
@@ -182,10 +182,11 @@ Tests are in `retry_effort.rs`.
 ## Integration order
 
 1. Enumerate candidate routes. Bind provider, model, outbound protocol and account (including anonymous) **before** calling `Table::known(route, now_ms)` for each candidate. Filter that candidate with its own channel marks and `learned::takes`. Refresh the snapshot on any identity change. Keep one table per listener beside the credential-specific auth and coding preferences in `vendor::Learned`. Preserve the latter's 1,024-entry LRU. Retry rules and refused block digests have separate FIFO limits of 4,096 and 16,384. Writes prune expired entries, reads ignore them. Channel marks last five minutes, account marks through one hour, other marks one day.
-2. For the chosen route, apply `Forced` using `unforce` on the IR before encoding. Respect `Filled` when deciding whether to add a gateway limit. Encode, run normal protocol rules and normalize betas once. Apply `retry::prepare` last so `Enabled` survives adaptive thinking conversion. Send the returned betas without regenerating them. Unless `NoUpdates` is known, call `Threads::prepare` once on a fresh Responses request. Only on insertion, keep the input bytes as `before_updates`. User-supplied updates never get this marker. Threads are keyed by conversation, cache key, provider, account and model, and limited to 4,096 entries, one day and 128 changes per thread.
-3. Keep one budget per request. Pass the actual bytes, normalized headers, ownership flags, available levels and raw refusal to `Budget::decide`. Before downstream content, a held stream error instead goes to `Budget::stream` with its effective status and any named status. Only a confirmed effort denial can treat an unnamed 502 as 400. On a forced-tool or Vertex signature refusal use the shared budget's `unforce` or Vertex-only `vertex` on the IR, then encode again and replay all accepted edits. Retain the first tools error during a speculative none attempt.
-4. Apply `now` and report `seal` against the rejected bytes even on the last attempt. Honor `restore_tools_error`. Only a returned body authorizes another byte-level send. Carry `next`, the new body and betas forward. Move the gateway fill marker when renaming its field. Keep the baseline as evidence of insertion. Rollback removes updates from the **current** bytes, preserving intervening changes, and clears the marker. Accumulate `on_success` until success on this route. Skip generic normalization on these sends. The limit is 12 edits. On terminal refusal use `endpoint` only for temporary channel errors with another API available. Permanent `Endpoint` needs a separate positive wrong-endpoint signal from integration. Never derive it from broad `Reason::Shape`.
-5. After partial output, only translated Chat and Messages upstreams can request continuation via `resume::plan`. Supply the original request and accumulated cut, at most twice. Switch DeepSeek to the beta API root when `Resume.beta` is true. Responses and Gemini upstreams have no continuation plan. For either eligible upstream, process decoded IR events with `Echo::filter` **before** encoding for any downstream protocol. Forward both events in order when a tool or terminal event releases a partial match. Drain `finish` on EOF. Discard only a complete echo. Keep the existing output encoder and stream open. Raw passthrough has no echo filter or replay after text. The separate hold handover before text uses `hold/splice` for Messages indices and Responses IDs and sequence numbers. Chat and Gemini frames pass through unchanged.
+2. On the selected route, apply `Forced` via `unforce` to the IR. Check `Filled` before supplying a default output limit. Encode and normalize betas once. For Messages, the gateway must pass the learned `Enabled` flag to protocol preparation so that generation skips its enabled-to-adaptive conversion. That option is still needed in the protocol layer. Until it exists, save the encoded body as `Sent.before_adaptive` before `Rules::body`. The rule restores the original enabled budget and drops only synthesized effort. Client adaptive requests stay adaptive. Apply `retry::prepare` with the route snapshot and keep its borrowed or edited bytes and headers. For Responses without `NoUpdates`, call `Threads::prepare` once. Only when it inserts updates, retain the prior bytes as `before_updates`. Threads use conversation, cache key, provider, account and model, limited to 4,096 entries, one day and 128 changes each.
+3. Use one budget per request. Parse each refusal once with `Refusal::parse`. Pass the actual sent bytes, headers, ownership markers and levels to `Budget::decide_parsed`. Before downstream content use `stream_parsed` for held failures. The gateway must add `named: Option<u16>` to `hold::Failure` and keep the raw event. Use effective status for the refusal. Only the event itself can supply a named status. Explicit 502 blocks correction. An unnamed 502 can carry a foreign seal, a thinking requirement, a refused off level or an account restriction. The last records the account fact without lowering an explicit high level.
+4. Record `now` and report `seal` against rejected bytes even on the last attempt. Keep the first tools refusal through a trial of none and honor `restore_tools_error`. Only a returned body authorizes another byte-level send. Carry `next`, bytes and headers forward. Move the fill marker on rename. Roll back only gateway updates on the current bytes and clear the marker. Commit accumulated `on_success` only on route success. For terminal failures, check temporary channel marks only if another API is available. Permanent `Endpoint` needs positive wrong-endpoint evidence.
+5. Keep each accepted `Decision.replay` on this route in send order, at most 12. Ordinary resends use the returned bytes directly. If `unforce_parsed` or Vertex-only `vertex_parsed` changes the IR, re-encode with the initial route snapshot. Then call each `Replay::apply` on the preceding result with matching provenance. Stop on failure. This preserves accepted facts, room and token floor, removal of a gateway fill, between-tools mode, mandatory-off cleanup, missing effort, the tools trial, seal removal and update rollback. Do not learn these temporary edits or apply them on another route.
+6. After partial output, call `resume::plan` only for translated Chat and Messages upstreams. Supply the **actual successful send after retries**, before appending any continuation turn. Reuse that base for both cuts with accumulated text and usage. Switch DeepSeek to the beta API root when `Resume.beta` is set. Keep the downstream encoder open. Feed decoded events through `Echo::filter` before encoding and drain `finish` at EOF. Echo suppresses the new Start and emits cumulative Usage by adding each attempt snapshot to the fixed `Cut.usage` baseline. Pass `Echo::usage()` directly into the next cut and accounting. Forward both events when a partial prefix is released. Raw passthrough has no continuation after text. The earlier handover before text uses `hold/splice` for Messages indices and Responses IDs and sequence numbers.
 
 ## Review regressions
 
@@ -204,46 +205,48 @@ The tests in `retry_review.rs` and `retry/review_paths.rs` cover the review find
 | 12–14 | `unicode_messages`, `escaped_keys`, `reference_words`, `reference_boundaries`, `null_parts` |
 | Block isolation | `bound_capacity` |
 
+Second review regressions live in `retry/envelopes.rs`. Cases 1–3, 6 and 10 use `inline_and_unknown`, `decoded_text_is_bounded_and_not_empty`, `limit_targets`, `nested_parameters`, `nested_locations`, `escaped_level` and `unicode_choice`. Case 4 uses `preserve_budget`, `continued_start`, `usage_snapshots`, `held_cases` and `reencode`. Cases 5, 7, 8 and 9 use `opaque_history`, `shallow_edits`, `cap_boundaries`, `speculative_required` and `unexpected_ref`. `nested_array_echo` guards against interpreting a validation input as a rejection inside multiple levels of arrays. `review_paths.rs` also checks named status, tool failure recovery and explicit targets. `thread_level_after_downgrade` respects client updates, `raw_carrier_and_model_code` distinguishes the channel code and relay body, and `history_outside_dom_range` keeps large numeric literals opaque.
+
 ## Reproduction
 
 From the workspace root, pipe `python3 -B tests/unit-rust/tests/retry/oracle.py OLD SCRATCH --seed 53919` into `cargo run --locked -p moepie-unit-tests --example retry_compare`. Supply the reference tree containing `internal/`, an empty scratch directory and a local Go cache with gjson v1.19.0. The generator extracts Go helpers offline. It uses standard JSON, a provider without proactive changes, and no embedded stream status. It compares decisions, rewritten bytes, account level lists and the scope of off refusals. Predicate-only rows have no output bytes. Echo compares released text.
 
-The randomized set uses eight formats. The column headed Each counts inputs per format for OpenAI JSON, Anthropic JSON, Gemini JSON, nested relay JSON, plain text, escaped Unicode, English with apostrophes and Chinese. Legacy adds the original test literals and constructed server responses indexed by `legacy.py`. Echo uses chunk sequences only. The protocol counts also include 24 parenthesized cap cases (six per protocol) and 24 JSON errors with nonempty parameters (four mandatory and eight stream errors per Chat or Responses). The stream cases include both `error` and `response.error`.
+The randomized set uses eight formats. The column headed Each counts inputs per format for OpenAI JSON, Anthropic JSON, Gemini JSON, nested relay JSON, plain text, escaped Unicode, English with apostrophes and Chinese. Legacy adds the original test literals and constructed server responses indexed by `legacy.py`. Echo uses chunk sequences only. The protocol counts also include 24 parenthesized cap cases (six per protocol) and 24 JSON errors with nonempty parameters (four mandatory and eight stream errors per Chat or Responses). The stream cases include both `error` and `response.error`. Another 36 envelopes cover inline JSON, multiple segments, unknown keys and field paths (18 caps), `response.error` and `metadata.raw` with explicit parameter names (12 account, stream and effort cases), `enable_thinking` (2), escaped text (3) and unexpected references (1).
 
 | Rule | Chat | Responses | Messages | Gemini | Each | Legacy |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| account | 512 | 528 | 0 | 0 | 129 | 8 |
+| account | 512 | 532 | 0 | 0 | 129 | 8 |
 | beta | 0 | 0 | 514 | 0 | 64 | 2 |
 | between | 0 | 0 | 513 | 0 | 64 | 1 |
 | bound | 0 | 0 | 522 | 0 | 64 | 10 |
-| cap | 526 | 518 | 518 | 518 | 256 | 8 |
+| cap | 535 | 527 | 518 | 518 | 256 | 8 |
 | channel | 512 | 518 | 512 | 512 | 256 | 6 |
 | echo | 64 | 0 | 64 | 0 | 0 | 0 |
-| effort | 525 | 527 | 0 | 0 | 130 | 12 |
+| effort | 525 | 531 | 0 | 0 | 130 | 12 |
 | enabled | 0 | 0 | 515 | 0 | 64 | 3 |
 | floor | 525 | 512 | 512 | 512 | 256 | 13 |
-| forced | 0 | 0 | 514 | 0 | 64 | 2 |
+| forced | 0 | 0 | 515 | 0 | 64 | 2 |
 | gemini-level | 0 | 0 | 0 | 524 | 64 | 12 |
 | message | 516 | 0 | 0 | 0 | 64 | 4 |
 | optional | 513 | 572 | 0 | 512 | 192 | 61 |
 | pass | 0 | 519 | 0 | 0 | 64 | 7 |
 | prefill | 515 | 512 | 0 | 513 | 192 | 4 |
-| refs | 0 | 0 | 535 | 0 | 66 | 7 |
-| required | 538 | 4 | 0 | 0 | 65 | 14 |
+| refs | 0 | 0 | 536 | 0 | 66 | 7 |
+| required | 539 | 4 | 0 | 0 | 65 | 14 |
 | room | 518 | 512 | 513 | 512 | 256 | 7 |
 | sampling | 522 | 512 | 512 | 512 | 256 | 10 |
 | seal | 0 | 534 | 0 | 0 | 65 | 14 |
 | shape | 0 | 0 | 530 | 0 | 64 | 18 |
-| stream | 531 | 520 | 0 | 0 | 128 | 11 |
+| stream | 531 | 524 | 0 | 0 | 128 | 11 |
 | strict | 520 | 514 | 0 | 0 | 128 | 10 |
-| thinking | 0 | 0 | 549 | 0 | 65 | 29 |
+| thinking | 0 | 0 | 552 | 0 | 65 | 29 |
 | token | 528 | 0 | 0 | 0 | 65 | 8 |
 | tools | 515 | 0 | 0 | 0 | 64 | 3 |
 | update | 0 | 513 | 0 | 0 | 64 | 1 |
 | vertex | 0 | 0 | 0 | 514 | 64 | 2 |
-| Total | 7,880 | 7,315 | 6,823 | 4,629 | 3,273 | 287 |
+| Total | 7,890 | 7,336 | 6,828 | 4,629 | 3,273 | 287 |
 
-With seed 53919, 26,421 of 26,647 cases agree directly with Go. This includes all 287 legacy rows. In 20 cases the comparator checks intentional corrections. Go takes `2013` from `8192 (2013)` and learns `1210` from `error (1210)` across four protocols. Rust keeps 8192 in the first case and stops in the second. Go also retries 12 refusals naming `messages[1].reasoning_content` or `reasoning.summary`. Rust leaves those requests alone.
+With seed 53919, 26,447 of 26,683 cases agree directly with Go. This includes all 287 legacy rows. In 30 cases the comparator checks intentional corrections. Go takes `2013` from `8192 (2013)` and learns `1210` from `error (1210)` across four protocols. Rust keeps 8192 in the first case and stops in the second. Go also retries 12 refusals naming `messages[1].reasoning_content` or `reasoning.summary`. Rust leaves those requests alone. Six nested `text.verbosity` errors no longer trigger reasoning or account changes. Four legacy misses now trigger corrections for escaped Chinese, a doubly escaped effort level, escaped tool choice and an unexpected tool reference.
 
 The remaining 206 differ on the serialized envelope and match Go on the same plain message. The comparator checks the plain decision, bytes and learned values for each such row and fails on any other difference.
 
