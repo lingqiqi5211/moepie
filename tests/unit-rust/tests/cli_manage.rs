@@ -146,6 +146,18 @@ fn issue_requires_a_live_issuer_and_cannot_expand_its_scope() {
     assert!(issue("relay/b").is_err());
     let result: serde_json::Value = serde_json::from_str(&issue("relay/a").unwrap()).unwrap();
     assert_eq!(result["issuer"], *id);
+    assert_eq!(result["models"], serde_json::json!(["relay/a"]));
+    assert_eq!(
+        result["accounts"],
+        serde_json::json!([format!("relay/{key}")])
+    );
+    let list = invoke(&s, "gateway-key list");
+    assert!(
+        list.contains("issues keys")
+            && list.contains(&format!("(issued by {id})"))
+            && list.contains("until ")
+    );
+    assert!(!list.contains("expired") && !list.contains("browser only"));
     assert_eq!(result["limit"]["tokens"], 1500);
     let child = result["key"].as_str().unwrap();
     let who = store.check(child, now()).unwrap();
@@ -174,10 +186,23 @@ fn limits_replace_by_window_and_reset_only_the_requested_slot() {
     let id = &store.list().unwrap().keys[0].id;
     let limit = |a: &str| invoke(&s, &format!("gateway-key limit {id} {a}"));
     assert!(limit("list").contains("no limit"));
-    assert!(limit("day --tokens=1.5k --cache-reads").contains("1500 left"));
-    assert!(limit("add 5h --cost $2.50").contains("Limit 2"));
+    let first = limit("day --tokens=1.5k --cache-reads");
+    assert!(
+        first.contains("1500 left")
+            && first.contains("and cache reads")
+            && first.contains("State\topen")
+    );
+    assert!(!first.contains("without a known price"));
+    let second = limit("add 5h --cost $2.50");
+    assert!(second.contains("Limit 2") && second.contains("$2.50 left"));
+    assert!(!second.contains("spent"));
     assert!(limit("day --tokens 2m").contains("2000000 left"));
-    assert!(invoke(&s, "gateway-key list").contains("$0.00/$2.50 every 5 hours"));
+    let summary = invoke(&s, "gateway-key list");
+    assert!(
+        summary.contains("$0.00/$2.50 every 5 hours")
+            && summary.contains("0/2000000 tokens")
+            && !summary.contains("spent until")
+    );
     for bad in [
         "reset 0",
         "remove 3",
@@ -207,6 +232,58 @@ fn limits_replace_by_window_and_reset_only_the_requested_slot() {
     assert!(limit("7d --cost 10").contains("every 7 days"));
     assert!(limit("off").contains("no limit"));
 }
+#[test]
+fn key_report_reads_the_live_ledger_without_starting_a_second_writer() {
+    use moepie_core::{
+        access::Edit,
+        clock::TimeZone,
+        usage::{Ledger, Record},
+    };
+    let s = fixture();
+    let store = keys(&s);
+    invoke(&s, "gateway-key add report");
+    let id = &store.list().unwrap().keys[0].id;
+    let db = SqliteLedger::open(&s.path("v2")).unwrap();
+    let record = Record {
+        provider: "relay".into(),
+        model: "unknown".into(),
+        caller_key_id: id.clone(),
+        input: 105,
+        status: 200,
+        ..Record::start(now(), &TimeZone::UTC)
+    };
+    db.try_append(record.recorded().unwrap()).unwrap();
+    db.flush().unwrap();
+    let out = invoke(&s, &format!("gateway-key limit {id} day --tokens 100"));
+    assert!(
+        out.contains("105 used of 100, 0 left")
+            && out.contains("spent: requests are refused until"),
+        "{out}"
+    );
+    assert!(invoke(&s, "gateway-key list").contains("spent until"));
+    for (edit, expected) in [
+        (Edit::BrowserOnly, "browser only"),
+        (Edit::Enabled(false), "disabled"),
+    ] {
+        store
+            .edit(id, &store.list().unwrap().revision, edit, now())
+            .unwrap();
+        assert!(invoke(&s, "gateway-key list").contains(expected));
+    }
+    db.close().unwrap();
+    let raw = invoke(&s, "gateway-key issue --ttl 15m");
+    assert!(store.check(raw.trim(), now()).is_ok());
+    for flag in ["--tokens", "--cost"] {
+        assert!(
+            run(
+                s.home(),
+                &["gateway-key", "issue", "--ttl", "1h", flag, "0"]
+            )
+            .is_err()
+        );
+    }
+}
+
 #[test]
 fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
     let s = fixture();
@@ -290,6 +367,8 @@ fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
     ] {
         assert_eq!(v.pointer(path).unwrap().to_string(), want, "{path}");
     }
+    assert!(invoke(&s, "providers").contains("\toff\t"));
+    assert!(invoke(&s, "provider set relay models=c").contains("replaced: 2 → 1"));
     assert!(cmd("on relay").contains("switched on"));
     assert!(!invoke(&s, "providers").contains("synthetic-replaced"));
     cmd("delete relay");
@@ -430,6 +509,7 @@ fn auto_include_uses_cached_rows_and_does_not_undo_them_on_clear() {
     assert_eq!(d.refresh_every, "");
     assert!(invoke(&s, "provider models relay a").contains("replaced: 4 → 1"));
     assert!(invoke(&s, "provider relay").contains("not picked"));
+    assert!(invoke(&s, "provider relay").contains("+<model>"));
     invoke(&s, "provider models relay best");
     let d = Discovery::read(store.reload().unwrap().get("relay").unwrap()).unwrap();
     assert!(d.best_in_family && !d.no_models);
