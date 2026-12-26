@@ -323,7 +323,13 @@ async fn last_resort_requires_an_outage_and_keeps_its_cause() {
         (PROMPT, OK, 400, vec!["b1"]),
         ((401, "bad key"), OK, 401, vec!["b1"]),
         (QUOTA, (401, "bad key"), 429, vec!["b1", "a1", "a2"]),
-        (QUOTA, (400, "prompt is too long"), 429, vec!["b1", "a1"]),
+        (QUOTA, (400, "prompt is too long"), 400, vec!["b1", "a1"]),
+        (
+            (503, "upstream down"),
+            (400, "prompt is too long"),
+            400,
+            vec!["b1", "a1"],
+        ),
         ((503, "upstream down"), OK, 200, vec!["b1", "a1"]),
     ] {
         let r = Rig::configured(

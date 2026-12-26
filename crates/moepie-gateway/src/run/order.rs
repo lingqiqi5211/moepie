@@ -15,6 +15,7 @@ pub(super) struct Order {
     small: Vec<Candidate>,
     blocked_resort: bool,
     resort: Option<Response>,
+    outgrew: bool,
     unlisted: Vec<Candidate>,
     regional: HashSet<Member>,
     unsupported: HashSet<Member>,
@@ -196,6 +197,7 @@ impl Order {
         self.unlisted.retain(|x| !exclude(x));
     }
     pub fn failed(&mut self, r: &Request, c: &Candidate, f: &Failure) -> bool {
+        self.outgrew = f.reason == Reason::Overflow || f.status == 413;
         let down = f.status >= 500 && matches!(f.reason, Reason::Other | Reason::Overloaded);
         if !f.quota() && !down {
             self.blocked_resort = true;
@@ -271,8 +273,10 @@ impl Order {
         protocol: Protocol,
         now: Timestamp,
     ) -> Response {
+        // Told that a fallback is too small, the client can compact its history.
+        // Any other failure there keeps the cause of asking it.
         self.resort
-            .take()
+            .take_if(|_| !self.outgrew || last.is_none())
             .or(last)
             .unwrap_or_else(|| self.exhausted(protocol, now))
     }
