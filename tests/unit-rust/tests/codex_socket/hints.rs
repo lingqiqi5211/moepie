@@ -3,6 +3,26 @@ use std::time::Duration;
 use tokio::time::advance;
 
 #[test]
+fn changed_global_proxy_separates_idle_connections() {
+    let endpoint = reqwest::Url::parse("https://fixture.invalid/responses").unwrap();
+    let mut request = reqwest::Request::new(reqwest::Method::POST, endpoint.clone());
+    request
+        .headers_mut()
+        .insert("session-id", "test".parse().unwrap());
+    let turn = super::Turn {
+        request,
+        endpoint: &endpoint,
+        account: "one",
+        gateway_key: "client",
+        proxy: None,
+        translated: true,
+        plain_zstd: None,
+    };
+    let key = |proxy| super::key(&turn, "{}", proxy).unwrap();
+    assert_ne!(key("direct"), key("http://proxy.invalid"));
+}
+
+#[test]
 fn handshake_scope() {
     let direct = super::handshake("a", None);
     assert_eq!(direct, super::handshake("a", Some(" ")));

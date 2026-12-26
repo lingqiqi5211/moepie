@@ -38,8 +38,9 @@ pub trait Network: Send + Sync {
     fn oidc_proxy(&self, _url: &reqwest::Url) -> Result<Option<reqwest::Url>, NetworkError> {
         Ok(None)
     }
-    /// The same policy object must authorize HTTP and socket upgrades.
-    fn upgrades(self: Arc<Self>) -> Option<Arc<dyn catalog::Outbound>> {
+    /// Upgrade with this generation's HTTP policy. The global proxy also
+    /// partitions the listener's idle connections across settings changes.
+    fn upgrades(&self) -> Option<(&dyn catalog::Outbound, &str)> {
         None
     }
     fn send_until<'a>(
@@ -56,7 +57,6 @@ pub struct Frame {
     pub generation: Arc<Generation>,
     pub directory: Directory,
     pub network: Option<Arc<dyn Network>>,
-    pub(crate) codex: Option<crate::codex::Transport>,
     pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
 }
 impl Frame {
@@ -64,10 +64,6 @@ impl Frame {
         Self {
             directory: Directory::new(&generation),
             generation,
-            codex: network
-                .clone()
-                .and_then(Network::upgrades)
-                .map(crate::codex::Transport::new),
             network,
             signatures: None,
         }

@@ -149,14 +149,13 @@ impl Accounts for Host {
     }
 }
 struct Loopback {
-    deny_upgrades: bool,
     base: String,
     client: reqwest::Client,
     urls: Mutex<Vec<String>>,
 }
 impl Network for Loopback {
-    fn upgrades(self: Arc<Self>) -> Option<Arc<dyn moepie_core::catalog::Outbound>> {
-        self.deny_upgrades.then_some(self)
+    fn upgrades(&self) -> Option<(&dyn moepie_core::catalog::Outbound, &str)> {
+        Some((self, "pinned"))
     }
     fn send_until<'a>(
         &'a self,
@@ -234,7 +233,6 @@ impl AccountRig {
             .build()
             .unwrap();
         let network = Arc::new(Loopback {
-            deny_upgrades: failure == "denied",
             base: base.clone(),
             client: client.clone(),
             urls: Mutex::default(),
@@ -266,6 +264,14 @@ impl AccountRig {
             .await
             .unwrap();
         services.accounts = Some(host.clone());
+        if matches!(failure, "denied" | "shutdown") {
+            let initial = Arc::new(Loopback {
+                base: base.clone(),
+                client: client.clone(),
+                urls: Mutex::default(),
+            });
+            services.transport = Some(Arc::new(moepie_gateway::codex::Transport::new(initial)));
+        }
         let sockets = moepie_gateway::Sockets::default();
         let fixed = frame.clone();
         let gateway = Gateway::listen(

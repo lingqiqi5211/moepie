@@ -52,6 +52,16 @@ impl Failure {
             SendError::Timeout => {
                 crate::failure(StatusCode::GATEWAY_TIMEOUT, "provider timed out", client)
             }
+            SendError::Blocked => {
+                return Self {
+                    reason: Reason::Proxy,
+                    ..Self::new(crate::failure(
+                        StatusCode::BAD_GATEWAY,
+                        "outbound route unavailable",
+                        client,
+                    ))
+                };
+            }
             SendError::Transport => {
                 crate::failure(StatusCode::BAD_GATEWAY, "cannot reach provider", client)
             }
@@ -199,7 +209,7 @@ impl Request {
                 f.rested = table.slow_start(t, now, &opts).is_some();
                 return;
             }
-            if matches!(f.reason, Reason::Refused | Reason::Cut) {
+            if matches!(f.reason, Reason::Refused | Reason::Cut | Reason::Proxy) {
                 return;
             }
             // Offline attribution belongs here, before classifying the original delay.

@@ -15,6 +15,7 @@ pub(super) enum Backend {
 }
 #[derive(Debug)]
 pub(super) enum SendError {
+    Blocked,
     Timeout,
     Transport,
     Refusal(StatusCode, Box<ErrorDetail>, Option<HeaderValue>),

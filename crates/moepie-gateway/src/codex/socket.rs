@@ -129,21 +129,27 @@ async fn dial(client: &Client, req: &Request) -> Result<Connection, Failure> {
 }
 
 impl Transport {
-    pub(super) async fn attempt(&self, turn: &Turn<'_>) -> Result<Reply, Failure> {
+    pub(super) async fn attempt(
+        &self,
+        turn: &Turn<'_>,
+        (outbound, global): super::Policy<'_>,
+    ) -> Result<Reply, Failure> {
         let req = &turn.request;
         let host = &req.url().origin().ascii_serialization();
-        let route = pool::handshake(host, turn.proxy);
+        let route = pool::handshake(
+            host,
+            turn.proxy.filter(|v| !v.trim().is_empty()).or(Some(global)),
+        );
         if self.pool.blocked(&route, None) {
             return Err(Failure::Bypass);
         }
         let body = eligible(turn).ok_or(Failure::Ineligible)?;
-        let client = self
-            .outbound
+        let client = outbound
             .for_upgrade(req.url(), turn.proxy)
             .await
             .map_err(|_| Failure::Policy)?
             .into_client();
-        let key = pool::key(turn, &body);
+        let key = pool::key(turn, &body, global);
         let mut history = key.and_then(|_| History::parse(&body));
         if let (Some(key), Some(next)) = (key, &history)
             && let Some(kept) = self.pool.take(key).await

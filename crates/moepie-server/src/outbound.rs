@@ -217,6 +217,9 @@ impl Clients {
             ..Self::default()
         }
     }
+    pub(super) fn global_proxy(&self) -> &str {
+        &self.global
+    }
     pub fn new(global: &str) -> Self {
         Self::with_proxies(global, Proxies::from_environment())
     }

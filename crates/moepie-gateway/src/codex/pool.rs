@@ -33,7 +33,7 @@ pub(super) fn handshake(host: &str, proxy: Option<&str>) -> String {
     format!("{host}#{proxy:x}")
 }
 
-pub(super) fn key(turn: &Turn<'_>, body: &str) -> Option<Key> {
+pub(super) fn key(turn: &Turn<'_>, body: &str, global: &str) -> Option<Key> {
     let h = turn.request.headers();
     let mut hash = Sha256::new();
     let mut add = |v: &[u8]| {
@@ -45,6 +45,7 @@ pub(super) fn key(turn: &Turn<'_>, body: &str) -> Option<Key> {
         turn.gateway_key,
         turn.account,
         turn.proxy.unwrap_or_default(),
+        global,
     ] {
         add(v.as_bytes());
     }

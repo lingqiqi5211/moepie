@@ -289,8 +289,21 @@ impl Prepared {
     where
         F: Future<Output = Result<Response, Failure>>,
     {
+        self.send_via((transport, None), gateway_key, proxy, http)
+            .await
+    }
+    pub(super) async fn send_via<F>(
+        self,
+        (transport, policy): (&Transport, Option<super::Policy<'_>>),
+        gateway_key: &str,
+        proxy: Option<&str>,
+        http: impl FnOnce(Request) -> F,
+    ) -> Result<Reply, Failure>
+    where
+        F: Future<Output = Result<Response, Failure>>,
+    {
         transport
-            .send(
+            .send_via(
                 Turn {
                     request: self.request,
                     endpoint: &endpoint(),
@@ -300,6 +313,7 @@ impl Prepared {
                     translated: self.translated,
                     plain_zstd: self.plain.as_deref(),
                 },
+                policy,
                 http,
             )
             .await

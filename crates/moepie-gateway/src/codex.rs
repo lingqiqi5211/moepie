@@ -61,6 +61,8 @@ pub struct Reply {
     pub sent: Sent,
 }
 
+pub(super) type Policy<'a> = (&'a dyn Outbound, &'a str);
+
 /// One per listener. Tokio's monotonic clock drives all deadlines. Account
 /// wall time is supplied separately to `limits::observe`.
 pub struct Transport {
@@ -91,12 +93,24 @@ impl Transport {
     where
         F: Future<Output = Result<Response, Failure>>,
     {
+        self.send_via(turn, None, http).await
+    }
+    pub(super) async fn send_via<F>(
+        &self,
+        turn: Turn<'_>,
+        policy: Option<Policy<'_>>,
+        http: impl FnOnce(Request) -> F,
+    ) -> Result<Reply, Failure>
+    where
+        F: Future<Output = Result<Response, Failure>>,
+    {
+        let policy = policy.unwrap_or((self.outbound.as_ref(), ""));
         let mut stop = self.pool.stop.subscribe();
         tokio::select! {
             biased;
             _=stop.wait_for(|&v|v)=>Err(Failure::Shutdown),
             result=async {
-                match self.attempt(&turn).await {
+                match self.attempt(&turn,policy).await {
                     Ok(reply)=>Ok(reply),
                     Err(Failure::Policy)=>Err(Failure::Policy),
                     Err(reason)=>Ok(Reply{response:http(turn.request).await?,sent:Sent::Http(reason)}),

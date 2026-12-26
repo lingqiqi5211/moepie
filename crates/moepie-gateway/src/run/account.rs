@@ -352,7 +352,7 @@ impl Request {
             opts,
             entry: &self.g.backend,
         };
-        let attempt = turn.sign(login, request, &self.frame)?;
+        let attempt = turn.sign(login, request)?;
         Ok((dest, tools, attempt))
     }
 }
@@ -394,12 +394,7 @@ impl Turn<'_> {
         let p = upstream::relay(relay, t.ids(data, false), None).map_err(|_| bad(ask))?;
         Ok(Attempt::Http(p.request))
     }
-    fn sign(
-        &self,
-        login: Login,
-        request: ir::Request,
-        frame: &Arc<Frame>,
-    ) -> Result<Attempt, Box<Response>> {
+    fn sign(&self, login: Login, request: ir::Request) -> Result<Attempt, Box<Response>> {
         let (ask, name, c, dest, opts) = (self.ask, self.name, self.c, self.dest, &self.opts);
         let encode = || {
             if ask.protocol == dest && dest == Protocol::Responses {
@@ -435,7 +430,7 @@ impl Turn<'_> {
                     upstream::account(c, &creds, ask.headers, body, &prompt)
                 }
                 .map_err(|_| bad(ask))?;
-                Attempt::Codex(p, frame.clone(), c.row.key.clone())
+                Attempt::Codex(p, c.row.key.clone())
             }
             Login::OpenAi { id, token } if upstream::agent(c, &id) == Ok("codex") => {
                 self.openai(&token, encode())?

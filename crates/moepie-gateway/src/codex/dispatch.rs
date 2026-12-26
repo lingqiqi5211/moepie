@@ -2,15 +2,13 @@
 use super::{Failure, host::Refresh, limits, upstream};
 use crate::{
     Gateway,
-    live::Frame,
     send::{Dispatch, SendError},
 };
 use axum::http::{Response as Http, StatusCode};
 use reqwest::{Request, Response, Url};
-use std::sync::Arc;
 
 pub(crate) enum Attempt {
-    Codex(upstream::Prepared, Arc<Frame>, String),
+    Codex(upstream::Prepared, String),
     Http(Request),
     Google(Request),
     Refresh(Url, Refresh),
@@ -60,10 +58,10 @@ impl Attempt {
             },
             Self::Http(r) => d.execute(&g.client, replace(r)?, None).await,
             Self::Google(r) => google(d.execute(&g.client, replace(r)?, None).await?),
-            Self::Codex(p, frame, key) => {
+            Self::Codex(p, key) => {
                 let p = p.with_body(&body).map_err(|_| SendError::Transport)?;
                 let key = key.clone();
-                let r = send(g, frame, d, p).await?;
+                let r = send(g, d, p).await?;
                 let Some(accounts) = g.services().accounts.clone() else { return Ok(r) };
                 Ok(limits::observe(r, g.services().clock.clone(), move |v| accounts.limits(&key,v)))
             }
@@ -73,11 +71,10 @@ impl Attempt {
 
 pub(crate) async fn send(
     g: &Gateway,
-    frame: &Frame,
     d: &Dispatch<'_>,
     p: upstream::Prepared,
 ) -> Result<Response, SendError> {
-    let Some(transport) = &frame.codex else {
+    let Some(transport) = &g.services().transport else {
         return d.execute(&g.client, p.request, None).await;
     };
     if let Some((permit, id, who)) = d.permit {
@@ -88,7 +85,8 @@ pub(crate) async fn send(
     }
     let http = Dispatch { permit: None, ..*d };
     let key = g.identity.as_ref().map_or("", |who| who.key_id.as_str());
-    let work = p.send(transport, key, d.proxy, |req| async {
+    let policy = d.network.and_then(crate::live::Network::upgrades);
+    let work = p.send_via((transport, policy), key, d.proxy, |req| async {
         http.execute(&g.client, req, None)
             .await
             .map_err(|e| match e {
@@ -99,12 +97,10 @@ pub(crate) async fn send(
     let reply = tokio::time::timeout_at(d.deadline, work)
         .await
         .map_err(|_| SendError::Timeout)?
-        .map_err(|e| {
-            if e == Failure::Timeout {
-                SendError::Timeout
-            } else {
-                SendError::Transport
-            }
+        .map_err(|e| match e {
+            Failure::Timeout => SendError::Timeout,
+            Failure::Policy | Failure::Shutdown => SendError::Blocked,
+            _ => SendError::Transport,
         })?;
     Ok(crate::send::silence_limit(reply.response))
 }

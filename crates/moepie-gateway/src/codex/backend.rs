@@ -192,7 +192,7 @@ async fn upstream_request(
         deadline: tokio::time::Instant::now() + Duration::from_secs(60),
         permit: None,
     };
-    dispatch::send(g, frame, &dispatch, req)
+    dispatch::send(g, &dispatch, req)
         .await
         .map_err(|_| error(StatusCode::BAD_GATEWAY, "cannot reach Codex"))
 }
