@@ -280,6 +280,36 @@ mod server;
 #[path = "cli_manage/streams.rs"]
 mod streams;
 
+fn check_provider_probes(s: &TestSandbox) {
+    let before = fs::read(s.path("v2/providers.json")).unwrap();
+    for args in [
+        "test relay --as bogus",
+        "test relay --unknown",
+        "test relay -x",
+        "test relay --as",
+        "refresh relay foo",
+        "set relay id=other",
+        "add Relay bad=1",
+    ] {
+        let words = format!("provider {args}");
+        assert!(run(s.home(), &words.split_whitespace().collect::<Vec<_>>()).is_err());
+        assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), before);
+    }
+    let err = run(
+        s.home(),
+        &["provider", "test", "relay", "--as", "claude-code"],
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("no Claude Code request"));
+    let default = invoke(s, "provider test relay");
+    assert!(default.contains("✓") && default.contains("alpha"));
+    assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), before);
+    let probe = invoke(s, "provider test relay --as=codex alpha");
+    assert!(probe.contains("✓") && probe.contains("alpha"));
+    let err = run(s.home(), &["provider", "test", "relay", "alpha"]).unwrap_err();
+    assert!(!err.to_string().contains("synthetic-injected"));
+}
+
 #[tokio::test]
 async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
     let _policy = server::Local;
@@ -304,33 +334,7 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
         );
         assert!(add.contains("2 models from 127.0.0.1"), "{add}");
         assert!(!add.contains("synthetic-provider"));
-        let before = fs::read(s.path("v2/providers.json")).unwrap();
-        for args in [
-            "test relay --as bogus",
-            "test relay --unknown",
-            "test relay -x",
-            "test relay --as",
-            "refresh relay foo",
-            "set relay id=other",
-            "add Relay bad=1",
-        ] {
-            let words = format!("provider {args}");
-            assert!(run(s.home(), &words.split_whitespace().collect::<Vec<_>>()).is_err());
-            assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), before);
-        }
-        let err = run(
-            s.home(),
-            &["provider", "test", "relay", "--as", "claude-code"],
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("no Claude Code request"));
-        let default = invoke(&s, "provider test relay");
-        assert!(default.contains("✓") && default.contains("alpha"));
-        assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), before);
-        let probe = invoke(&s, "provider test relay --as=codex alpha");
-        assert!(probe.contains("✓") && probe.contains("alpha"));
-        let err = run(s.home(), &["provider", "test", "relay", "alpha"]).unwrap_err();
-        assert!(!err.to_string().contains("synthetic-injected"));
+        check_provider_probes(&s);
         let Command::Management(refresh) = parse(
             ["provider", "fetch", "relay"]
                 .into_iter()
@@ -368,6 +372,10 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
     .await
     .unwrap();
     let requests = upstream.finish().await;
+    check_relay_requests(&requests);
+}
+
+fn check_relay_requests(requests: &[String]) {
     assert_eq!(requests.len(), 7);
     for (i, request) in requests.iter().enumerate() {
         let url = if matches!(i, 2..=4) {

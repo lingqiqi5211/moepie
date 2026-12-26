@@ -673,6 +673,10 @@ async fn cycle(home: &TestSandbox) {
         Some("gateway stopped")
     );
     assert_eq!(leases(&root), 0);
+    check_saved_state(&root);
+}
+
+fn check_saved_state(root: &Path) {
     for file in [
         "providers.json",
         "groups.json",
@@ -698,7 +702,7 @@ async fn cycle(home: &TestSandbox) {
     }
     ledger.close().unwrap();
     if !root.join("moepie-upgraded.json").exists() {
-        assert_one_call(&root);
+        assert_one_call(root);
     }
     assert_eq!(
         fs::read(root.join("usage.jsonl")).unwrap(),

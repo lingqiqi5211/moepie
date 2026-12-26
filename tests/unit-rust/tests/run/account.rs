@@ -317,6 +317,89 @@ fn upstream_reply(kind: &str, failure: &str, first: bool) -> Response {
     )
         .into_response()
 }
+fn account_upstream(kind: &'static str, failure: &'static str, sink: RecordedRequests) -> Router {
+    Router::new().fallback(
+        move |method: axum::http::Method, h: HeaderMap, bytes: Bytes| {
+            let sink = sink.clone();
+            async move {
+                if method == axum::http::Method::CONNECT {
+                    return reply((502, "proxy unavailable"));
+                }
+                assert!(!h.contains_key("x-magpie-private"));
+                let auth = h
+                    .get("authorization")
+                    .map_or("", |v| v.to_str().unwrap())
+                    .strip_prefix("Bearer ")
+                    .unwrap_or_default();
+                let bytes = if h.get("content-encoding").is_some_and(|v| v == "zstd") {
+                    zstd::bulk::decompress(&bytes, 1 << 20).unwrap()
+                } else {
+                    bytes.to_vec()
+                };
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                let attempt = {
+                    let mut lock = sink.lock().unwrap();
+                    lock.push((auth.to_owned(), body));
+                    lock.len()
+                };
+                last::fixture(failure, attempt)
+                    .unwrap_or_else(|| upstream_reply(kind, failure, attempt == 1))
+            }
+        },
+    )
+}
+
+fn account_frame(base: &str, kind: &str, failure: &str) -> Arc<Frame> {
+    let mut frame = Rig::frame_with(
+        base,
+        |ps| {
+            review::providers(failure, ps);
+            last::providers(failure, ps, base);
+            for p in ps {
+                if failure == "pool" && p.id == "a" {
+                    p.id = "codex".into();
+                }
+                p.options.native_compaction =
+                    matches!(failure, "native" | "cut" | "drop") || failure.starts_with("native_");
+                if failure == "timeout" {
+                    p.options.first_token_seconds = 1;
+                }
+                if failure == "http-thread" {
+                    p.endpoints.responses = p.endpoints.chat.take();
+                }
+                if matches!(failure, "thread" | "http-thread") {
+                    p.models.push("gpt-6".into());
+                }
+                if failure.starts_with("gemini-") {
+                    p.models.push("gemini-3-flash".into());
+                }
+                if failure == "continue" || failure.starts_with("vn-") {
+                    p.models.push("claude-test".into());
+                }
+                if failure.starts_with("vn-") {
+                    p.models.push("partner/test".into());
+                }
+                if kind == VERTEX {
+                    p.keys.clear();
+                    p.endpoints = Default::default();
+                    p.preset = Some("google-vertex".into());
+                    p.discovery.insert(
+                        "vertex".into(),
+                        serde_json::value::to_raw_value(&json!({"project":"fixture"})).unwrap(),
+                    );
+                }
+                p.billing.insert(
+                    "budgets".into(),
+                    serde_json::value::to_raw_value(&json!([{"period":"day","usd":1000}])).unwrap(),
+                );
+            }
+        },
+        |prefs| review::preferences(failure, prefs),
+    );
+    review::listing_frame(failure, &mut frame);
+    frame
+}
+
 impl AccountRig {
     async fn new(kind: &'static str, failure: &'static str) -> Self {
         let host = Arc::new(Host {
@@ -325,36 +408,7 @@ impl AccountRig {
             ..Default::default()
         });
         let seen = Arc::new(Mutex::new(vec![]));
-        let sink = seen.clone();
-        let app = Router::new().fallback(
-            move |method: axum::http::Method, h: HeaderMap, bytes: Bytes| {
-                let sink = sink.clone();
-                async move {
-                    if method == axum::http::Method::CONNECT {
-                        return reply((502, "proxy unavailable"));
-                    }
-                    assert!(!h.contains_key("x-magpie-private"));
-                    let auth = h
-                        .get("authorization")
-                        .map_or("", |v| v.to_str().unwrap())
-                        .strip_prefix("Bearer ")
-                        .unwrap_or_default();
-                    let bytes = if h.get("content-encoding").is_some_and(|v| v == "zstd") {
-                        zstd::bulk::decompress(&bytes, 1 << 20).unwrap()
-                    } else {
-                        bytes.to_vec()
-                    };
-                    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-                    let attempt = {
-                        let mut lock = sink.lock().unwrap();
-                        lock.push((auth.to_owned(), body));
-                        lock.len()
-                    };
-                    last::fixture(failure, attempt)
-                        .unwrap_or_else(|| upstream_reply(kind, failure, attempt == 1))
-                }
-            },
-        );
+        let app = account_upstream(kind, failure, seen.clone());
         let (base, peer) = listen(app).await;
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -371,54 +425,7 @@ impl AccountRig {
             seats: Mutex::default(),
             proxies: Mutex::default(),
         });
-        let mut frame = Rig::frame_with(
-            &base,
-            |ps| {
-                review::providers(failure, ps);
-                last::providers(failure, ps, &base);
-                for p in ps {
-                    if failure == "pool" && p.id == "a" {
-                        p.id = "codex".into();
-                    }
-                    p.options.native_compaction = matches!(failure, "native" | "cut" | "drop")
-                        || failure.starts_with("native_");
-                    if failure == "timeout" {
-                        p.options.first_token_seconds = 1;
-                    }
-                    if failure == "http-thread" {
-                        p.endpoints.responses = p.endpoints.chat.take();
-                    }
-                    if matches!(failure, "thread" | "http-thread") {
-                        p.models.push("gpt-6".into());
-                    }
-                    if failure.starts_with("gemini-") {
-                        p.models.push("gemini-3-flash".into());
-                    }
-                    if failure == "continue" || failure.starts_with("vn-") {
-                        p.models.push("claude-test".into());
-                    }
-                    if failure.starts_with("vn-") {
-                        p.models.push("partner/test".into());
-                    }
-                    if kind == VERTEX {
-                        p.keys.clear();
-                        p.endpoints = Default::default();
-                        p.preset = Some("google-vertex".into());
-                        p.discovery.insert(
-                            "vertex".into(),
-                            serde_json::value::to_raw_value(&json!({"project":"fixture"})).unwrap(),
-                        );
-                    }
-                    p.billing.insert(
-                        "budgets".into(),
-                        serde_json::value::to_raw_value(&json!([{"period":"day","usd":1000}]))
-                            .unwrap(),
-                    );
-                }
-            },
-            |prefs| review::preferences(failure, prefs),
-        );
-        review::listing_frame(failure, &mut frame);
+        let frame = account_frame(&base, kind, failure);
         let frame = Arc::new(Frame::new(frame.generation.clone(), Some(network.clone())));
         let home = TestSandbox::new();
         let mut services = Services::open(home.home(), frame.clone(), Arc::new(SystemClock))

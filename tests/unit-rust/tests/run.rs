@@ -5,6 +5,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
+use futures_util::StreamExt;
 use moepie_core::{
     clock::{Clock, SystemClock},
     providers::{GatewayConfig, ProviderSettings},
@@ -200,6 +201,11 @@ fn reply((code, text): Step) -> Response {
         body,
     )
         .into_response();
+    apply_reply_headers(&mut r, (code, text));
+    r
+}
+
+fn apply_reply_headers(r: &mut Response, (code, text): Step) {
     // The 0.1.17 fallback fixture sends a bare rate limit without a reset.
     if text == "shape marker" {
         r.headers_mut().insert("x-magpie-shape-told", 1.into());
@@ -244,15 +250,69 @@ fn reply((code, text): Step) -> Response {
     } else if code == 429 && !matches!(text, "slow down" | "quota with no reset") {
         r.headers_mut().insert("retry-after", 18000.into());
     }
-    r
 }
-use futures_util::StreamExt;
+
+async fn scripted_reply(step: Step, channels: Arc<tokio::sync::Barrier>) -> Response {
+    if step.0 == 10 {
+        tokio::time::advance(Duration::from_millis(5250)).await;
+        return reply((503, step.1));
+    }
+    if step.0 == 12 {
+        return Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from_stream(
+                futures_util::stream::once(async move { Ok::<_, std::io::Error>(step.1) })
+                    .chain(futures_util::stream::pending()),
+            ))
+            .unwrap();
+    }
+    if step.0 == 11 {
+        channels.wait().await;
+        return reply((404, "no available channel"));
+    }
+    if step.0 == 8 {
+        // Before the first comment, but 2 + 239 exceeds the Responses quiet limit.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let mut response = reply((503, "back later"));
+        response.headers_mut().insert("retry-after", 239.into());
+        return response;
+    }
+    if step.0 == 9 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        return reply(MISS);
+    }
+    if step.0 == 7 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        return reply(QUOTA);
+    }
+    if step.0 == 5 {
+        tokio::time::advance(Duration::from_secs(5)).await;
+        return reply((503, "busy for nine"));
+    }
+    if step.0 == 2 {
+        return memory::large_reply();
+    }
+    if step.0 == 1 {
+        let timer = tokio::spawn(async {
+            let _clock = frozen();
+            // Advance only this attempt. A cancelled peer may outlive
+            // the response and must not leave the next call paused.
+            tokio::time::advance(Duration::from_millis(1100)).await;
+        });
+        timer.await.unwrap();
+        return reply(OK);
+    }
+    reply(step)
+}
+
+type RecordedRequests = Arc<Mutex<Vec<(String, Value)>>>;
+
 struct Rig {
     url: String,
     client: reqwest::Client,
     gateway: Gateway,
     frame: Arc<Frame>,
-    seen: Arc<Mutex<Vec<(String, Value)>>>,
+    seen: RecordedRequests,
     sockets: moepie_gateway::Sockets,
     tasks: Vec<JoinHandle<std::io::Result<()>>>,
     home: TestSandbox,
@@ -317,61 +377,7 @@ impl Rig {
             }
             sink.lock().unwrap().push((key, input));
             let step = steps.lock().unwrap().pop_front().unwrap_or(OK);
-            let channels = channels.clone();
-            async move {
-                if step.0 == 10 {
-                    tokio::time::advance(Duration::from_millis(5250)).await;
-                    return reply((503, step.1));
-                }
-                if step.0 == 12 {
-                    return Response::builder()
-                        .header("content-type", "text/event-stream")
-                        .body(Body::from_stream(
-                            futures_util::stream::once(
-                                async move { Ok::<_, std::io::Error>(step.1) },
-                            )
-                            .chain(futures_util::stream::pending()),
-                        ))
-                        .unwrap();
-                }
-                if step.0 == 11 {
-                    channels.wait().await;
-                    return reply((404, "no available channel"));
-                }
-                if step.0 == 8 {
-                    // Before the first comment, but 2 + 239 exceeds the Responses quiet limit.
-                    tokio::time::advance(Duration::from_secs(2)).await;
-                    let mut response = reply((503, "back later"));
-                    response.headers_mut().insert("retry-after", 239.into());
-                    return response;
-                }
-                if step.0 == 9 {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    return reply(MISS);
-                }
-                if step.0 == 7 {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    return reply(QUOTA);
-                }
-                if step.0 == 5 {
-                    tokio::time::advance(Duration::from_secs(5)).await;
-                    return reply((503, "busy for nine"));
-                }
-                if step.0 == 2 {
-                    return memory::large_reply();
-                }
-                if step.0 == 1 {
-                    let timer = tokio::spawn(async {
-                        let _clock = frozen();
-                        // Advance only this attempt. A cancelled peer may outlive
-                        // the response and must not leave the next call paused.
-                        tokio::time::advance(Duration::from_millis(1100)).await;
-                    });
-                    timer.await.unwrap();
-                    return reply(OK);
-                }
-                reply(step)
-            }
+            scripted_reply(step, channels.clone())
         });
         let (base, peer) = listen(app).await;
         let mut frame = Self::frame(&base, edit);
