@@ -343,6 +343,12 @@ pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
             "This version cannot rename a provider ID yet. Add a new provider, then remove the old one.",
         ));
     }
+    if matches!(
+        verb.as_str(),
+        "pool" | "account-weight" | "account-weights" | "account-cap" | "account-caps"
+    ) {
+        return Err(super::pool::subscription());
+    }
     let set = ctx.providers()?;
     if verb == "test" {
         return network::test(ctx, &set, rest);
@@ -412,6 +418,9 @@ pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
         ("listed", [value]) if matches!(value.as_str(), "yes" | "no") => {
             fields::put(&mut p.discovery, "unlisted", (value == "no").into())?;
             format!("✓ {} listed {value}\n", safe(&p.name))
+        }
+        ("account-model" | "account-models" | "account-concurrency" | "account-limit", _) => {
+            super::pool::run(&mut p, verb, args)?
         }
         _ => controls::run(ctx, &mut p, verb, args)?,
     };

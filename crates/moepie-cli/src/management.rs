@@ -22,6 +22,7 @@ mod limits;
 mod models;
 mod network;
 mod oidc;
+mod pool;
 mod providers;
 mod usage;
 
@@ -33,7 +34,7 @@ pub enum Commands {
     Presets,
     /// Show a provider by ID, add or set fields, change key, models, fallback or test.
     #[command(
-        after_help = "provider add NAME [KEY] [FIELD=VALUE ...]\nprovider set ID FIELD=VALUE ...\nprovider key ID KEY (use - for stdin)\nprovider models ID [all|best|none|MODEL ...|+MODEL -MODEL ...]\nprovider test ID [--as codex|claude-code] [MODEL ...]\nprovider fallback ID [none|TARGET ...]\nOther actions: rm, icon, on, off, listed, refresh, fetch, refresh-every, auto-include, budget, queue, rpm, first-token, at-once, accounts-at-once, quota-rest, rest-cap"
+        after_help = "provider add NAME [KEY] [FIELD=VALUE ...]\nprovider set ID FIELD=VALUE ...\nprovider key ID KEY (use - for stdin)\nprovider models ID [all|best|none|MODEL ...|+MODEL -MODEL ...]\nprovider test ID [--as codex|claude-code] [MODEL ...]\nprovider fallback ID [none|TARGET ...]\nOther actions: rm, icon, on, off, listed, refresh, fetch, refresh-every, auto-include, account-models, account-concurrency, pool, account-cap, account-weight, budget, queue, rpm, first-token, at-once, accounts-at-once, quota-rest, rest-cap"
     )]
     Provider {
         #[arg(required=true,allow_hyphen_values=true,num_args=1..)]

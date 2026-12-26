@@ -47,6 +47,33 @@ fn seed(s: &TestSandbox) -> String {
     id
 }
 #[test]
+fn key_specific_model_lists_and_limits_accept_labels_and_stable_ids() {
+    let s = fixture();
+    let key = seed(&s);
+    let out = invoke(&s, "provider account-models relay BLUE a b a");
+    assert!(out.contains(&key) && out.contains("a, b") && !out.contains("synthetic"));
+    let state = || providers(&s).snapshot().get("relay").unwrap().keys[0].clone();
+    assert_eq!(state().models.unwrap(), ["a", "b"]);
+    invoke(&s, &format!("provider account-model relay {key} all"));
+    assert_eq!(state().models, None);
+    for (word, expected) in [("3", Some(3)), ("off", Some(0)), ("inherit", None)] {
+        invoke(&s, &format!("provider account-limit relay blue {word}"));
+        assert_eq!(state().max_concurrency, expected);
+    }
+    let before = fs::read(s.path("v2/providers.json")).unwrap();
+    for command in [
+        "account-models relay unknown a",
+        "account-concurrency relay blue 1001",
+        "pool relay --accounts red --for 7d",
+        "account-weight relay blue 2",
+        "account-cap relay blue 30% --window weekly",
+    ] {
+        let cmd = format!("provider {command}");
+        assert!(run(s.home(), &cmd.split_whitespace().collect::<Vec<_>>()).is_err());
+        assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), before);
+    }
+}
+#[test]
 fn parser_hides_private_input_and_never_falls_back() {
     let s = TestSandbox::new();
     for cmd in [
@@ -80,12 +107,12 @@ fn parser_hides_private_input_and_never_falls_back() {
     assert!(!s.path("v2").exists());
     assert!(run(Path::new("relative"), &["providers"]).is_err());
 }
-#[path = "cli_manage/models.rs"]
-mod model_commands;
 #[path = "cli_manage/groups.rs"]
 mod group_commands;
 #[path = "cli_manage/keys.rs"]
 mod key_commands;
+#[path = "cli_manage/models.rs"]
+mod model_commands;
 #[path = "cli_manage/oidc.rs"]
 mod oidc_commands;
 #[path = "cli_manage/usage.rs"]
