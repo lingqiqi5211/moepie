@@ -37,8 +37,8 @@ impl Patience {
     pub fn exclude(&mut self, skip: impl Fn(&Candidate) -> bool) {
         self.busy.retain(|b| !skip(&b.lane));
     }
-    pub fn solo(&self) -> bool {
-        self.busy.is_empty() && self.exhausted.is_none()
+    pub fn can_pass(&self, busy: bool) -> bool {
+        self.exhausted.is_none() && (!busy || self.busy.is_empty())
     }
     pub fn spent(&self, c: &Candidate) -> bool {
         !self.overloads.is_empty()
@@ -48,8 +48,10 @@ impl Patience {
                 .is_some_and(|n| *n >= 2)
     }
     pub fn note(&mut self, run: &Request, c: &Candidate, f: &Failure, last: bool) {
-        // A short same-lane retry before any member joins a round belongs
-        // to the passing policy. Overloaded models must honor their own rest.
+        // A same-lane retry has not exhausted the queue, even on the last lane.
+        if f.repeat {
+            return;
+        }
         let overloaded = f.reason == Reason::Overloaded;
         if last
             && !f.busy
@@ -59,7 +61,6 @@ impl Patience {
             self.busy.clear();
         }
         if !f.busy
-            || f.repeat
             || self.spent(c)
             || c.policy.patience == 0
             || last && self.busy.is_empty() && !overloaded && f.delay.is_some() && self.rounds == 0

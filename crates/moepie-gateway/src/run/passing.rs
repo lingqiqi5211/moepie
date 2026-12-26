@@ -99,7 +99,7 @@ impl Order {
         }
         if !self.kept(call, c, f) {
             if !self.last()
-                || !self.patience.solo()
+                || !self.patience.can_pass(f.busy)
                 || matches!(
                     f.reason,
                     Reason::Overloaded

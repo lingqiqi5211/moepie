@@ -383,6 +383,14 @@ async fn region_is_retried_once_and_clears_waiting_peers() {
 }
 
 #[tokio::test]
+async fn region_before_first_round_repeats_with_a_waiting_peer() {
+    let r = Rig::new(&[SHORT, REGION, OK]).await;
+    let reply = delayed(&r, request("a/m"), &[(2, 1)]).await;
+    assert_eq!(r.keys(), ["a1", "a2", "a2"]);
+    assert_eq!(reply.status(), 200);
+}
+
+#[tokio::test]
 async fn last_lane_delays_are_bounded_even_when_patience_is_off() {
     for (step, tries) in [(SHORT, 3), (RATE, 4), (REGION, 2)] {
         let r = Rig::configured(&[step; 5], |p| p[1].options.patience_seconds = -1, false).await;
