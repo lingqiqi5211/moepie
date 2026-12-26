@@ -239,7 +239,7 @@ fn reply((code, text): Step) -> Response {
             "retry-after",
             "Thu, 01 Jan 2099 00:00:00 GMT".parse().unwrap(),
         );
-    } else if code == 429 && text != "slow down" {
+    } else if code == 429 && !matches!(text, "slow down" | "quota with no reset") {
         r.headers_mut().insert("retry-after", 18000.into());
     }
     r

@@ -661,6 +661,26 @@ fn seed_rests(r: &Rig, held: bool) {
     }
 }
 #[tokio::test]
+async fn skipped_cooling_lane_counts_toward_retry_after() {
+    let r = Rig::configured(
+        &[(429, "quota with no reset")],
+        |p| {
+            p[1].routing.insert(
+                "quotaRest".into(),
+                serde_json::value::to_raw_value(&7).unwrap(),
+            );
+        },
+        false,
+    )
+    .await;
+    let _clock = frozen();
+    seed_rests(&r, false);
+    let reply = r.post(CHAT, request("team")).await;
+    assert_eq!(r.keys(), ["b1"]);
+    assert_eq!(reply.status(), 429);
+    assert_eq!(reply.headers()["retry-after"], "60");
+}
+#[tokio::test]
 async fn earliest_ask_beats_shortest_rest() {
     // probe_one keeps the 300s lane. Compare two skipped lanes as well as
     // the probe to make the earlier ask on the 900s rest observable.

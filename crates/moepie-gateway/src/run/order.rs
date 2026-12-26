@@ -347,7 +347,7 @@ impl Order {
     // Like soonestBack, a single ready lane means there is no shared delay.
     fn soonest(&self, run: &Request, now: Timestamp) -> Option<Timestamp> {
         run.g.services().with(|table, _| {
-            let mut first = None;
+            let mut first = self.earliest.as_ref().map(|rest| rest.asks_at(now));
             for (key, model) in &self.tried {
                 let target = outage::Target {
                     key,
