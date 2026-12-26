@@ -105,6 +105,11 @@ not prove full macOS business-suite or race coverage. For that, run Test
 manually with `full_macos` enabled; the full suite and race detector share one
 Mac runner in a separate workflow queue.
 
+`.github/workflows/macos-on-linux.yml` tries the same smoke checks on an ARM
+Linux runner, where iDroid stands in for macOS and no Mac is needed. It is a
+trial: a failure does not fail the run and a release does not wait for it. The
+macOS files, Xcode and iDroid it fetches are not used for release builds.
+
 Browser tests run separately with Playwright. A release still requires the
 whole main-push Test workflow to pass for its exact commit, including the
 macOS smoke check. Both Intel and Apple Silicon release builds remain native
