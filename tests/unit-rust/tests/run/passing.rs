@@ -314,6 +314,54 @@ async fn translated_choice_replays_the_accepted_cap() {
 }
 
 #[tokio::test]
+async fn reencoding_keeps_recalled_reasoning_and_gemini_signatures() {
+    const CALL: Step = (
+        200,
+        r#"{"id":"answer","model":"m","choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"saved plan","tool_calls":[{"id":"call_ping","type":"function","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
+    );
+    for model in ["deepseek-test", "gemini-test"] {
+        let r = Rig::configured(
+            &[
+                CALL,
+                (400, "tool_choice type tool and any are not supported"),
+                OK,
+            ],
+            |p| p[1].models.push(model.into()),
+            false,
+        )
+        .await;
+        let mut body = request(&format!("b/{model}"));
+        body["tools"] = json!([{"name":"ping","input_schema":{"type":"object"}}]);
+        body["max_tokens"] = 4096.into();
+        let first = r.post("/v1/messages", body.clone()).await;
+        assert_eq!(first.status(), 200);
+        first.bytes().await.unwrap();
+        body["messages"].as_array_mut().unwrap().extend([
+            json!({"role":"assistant","content":[{"type":"tool_use","id":"call_ping","name":"ping","input":{}}]}),
+            json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"call_ping","content":"done"}]}),
+        ]);
+        body["tool_choice"] = json!({"type":"any"});
+        let reply = r.post("/v1/messages", body).await;
+        assert_eq!(reply.status(), 200);
+        reply.bytes().await.unwrap();
+        let seen = r.seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        for (_, value) in &seen[1..] {
+            let assistant = &value["messages"][1];
+            if model == "deepseek-test" {
+                assert_eq!(assistant["reasoning_content"], "saved plan", "{assistant}");
+            } else {
+                assert_eq!(
+                    assistant["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+                    "skip_thought_signature_validator",
+                    "{assistant}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn refused_channel_uses_the_other_api_without_switching_account() {
     for refusal in [
         (400, "not a chat model, use /v1/responses"),
@@ -388,6 +436,24 @@ async fn region_before_first_round_repeats_with_a_waiting_peer() {
     let reply = delayed(&r, request("a/m"), &[(2, 1)]).await;
     assert_eq!(r.keys(), ["a1", "a2", "a2"]);
     assert_eq!(reply.status(), 200);
+}
+
+#[tokio::test]
+async fn regional_repeat_preserves_busy_peers_and_stops_after_round_start() {
+    let r = Rig::configured(
+        &[SHORT, REGION, SHORT, OK],
+        |p| p[0].keys.truncate(1),
+        false,
+    )
+    .await;
+    let reply = delayed(&r, request("keep"), &[(2, 1), (3, 2)]).await;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(r.keys(), ["a1", "b1", "b1", "a1"]);
+
+    let r = Rig::new(&[SHORT, SHORT, DENY, REGION, OK]).await;
+    let reply = delayed(&r, request("a/m"), &[(2, 2)]).await;
+    assert_eq!(reply.status(), 403);
+    assert_eq!(r.keys(), ["a1", "a2", "a1", "a2"]);
 }
 
 #[tokio::test]
