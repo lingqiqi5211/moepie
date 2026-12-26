@@ -35,13 +35,21 @@ both primary and backup files for listings and metadata. A listing recovered
 from backup remains the previous model set for automatic inclusion. Its age
 is ignored at the next scheduled check, subject to the normal retry limit
 (the shorter of the refresh interval and 15 minutes). Explicitly disabled
-refresh stays disabled. Metadata falls back to a usable backup or bundled data.
+refresh stays disabled. Account-only and decision-only listings have no
+recurring fetch. On a regular check, the worker revalidates a damaged primary
+and its backup under the writer lock, archives the damage and restores the
+exact backup bytes. A concurrent repair or removal wins. A failed repair
+leaves the warning visible and does not trigger a download.
+Metadata falls back to a usable backup or bundled data.
 A damaged primary is due at the next metadata check (five seconds after startup,
 then hourly or on failure backoff). `Workers::problems()` combines assembly
 errors, isolated rows, cache damage and failed saves without listing credentials
 or request URLs. A clean poll clears read errors. A successful save clears the
-corresponding write error. Each provider has at most one outstanding listing
-error, discarded with its schedule on the next beat after removal.
+corresponding write error. A different, fresh primary timestamp also clears a
+listing or metadata save error. The retry delay alone cannot clear it. Listing
+and provider write errors each occupy at most one entry per provider ID. The
+next list check drops them for removed, disabled or temporarily stopped rows
+and for ordinary providers with automatic refresh turned off.
 On a coarse filesystem a same-size edit within one timestamp tick can escape
 the cheap poll. Use `changed()` after saving to force a content read.
 
@@ -51,14 +59,22 @@ or shutdown. A listing also requires the same baseline timestamp and provider
 revision, an enabled provider and an unexpired deadline. The update uses the
 latest preferences and metadata. When the provider store cannot safely edit an
 envelope with an isolated row, healthy listings still advance. The original
-provider bytes stay intact and the worker reports the deferred edits.
+provider bytes stay intact. Matching private `.bad-N` files are reused even
+across gaps in the numbering. Unix copies with broad permissions are secured.
 
 The worker saves the listing and backup before changing provider models. A
 failed cache write cannot reintroduce a manually removed model. Shutdown drains
 an already started pair. These are separate atomic commits. An edit detected
-before the save leaves the old baseline intact. A provider write failure or a
-conflict after the cache commit can leave a newer listing without the matching
-provider edits. 3c must supply actual signed-in readiness
+before the save leaves the old baseline intact. A conflicting revision during
+the provider write gets up to two local retries. Each reload uses the original
+listing delta with the latest rules, preferences and metadata. A disabled or
+temporarily stopped row, changed endpoints, changed proxy or replaced listing
+blocks the retry. The worker never rewinds the committed cache.
+
+An isolated bad row, persistent write failure or exhausted retries can leave
+a listing ahead of the provider file. The warning reports missed additions.
+Fixing the file will not replay that delta. A crash between commits can also
+lose additions. 3c must supply actual signed-in readiness
 for `account_only` discovery because `ProviderSettings::ready` lacks that state.
 
 `Workers::start` belongs to the serving listener. Register `ProbeHost` once and
@@ -126,7 +142,11 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 | Provider, group, listing, preference, price and proxy changes | `provider_group_catalog_and_proxy_changes_replace_only_complete_frames`, `readers_pin_complete_generations_while_a_writer_is_building` |
 | Broken row versus broken envelope | `bad_row_is_local_but_bad_envelopes_keep_the_previous_generation`, `isolated_row_preserves_bytes_and_all_healthy_listings_refresh` |
 | Backup watches, early repair and retry delay | `poll_tracks_a_listing_backup_and_primary_recovery_with_identical_bytes`, `fresh_backup_triggers_early_repair_with_bounded_retry`, `unreadable_cache_path_and_replaced_backup_do_not_block_publication` (checks the new context limit) |
-| Write failure, recovery and paired shutdown | `failed_cache_writes_do_not_restore_deleted_models`, `metadata_damage_and_write_failures_are_reported_until_repaired`, `a_committed_provider_keeps_its_listing_during_shutdown` |
+| Stop after the listing commit, before the provider update | `a_committed_provider_keeps_its_listing_during_shutdown` checks both files before signalling and again after draining |
+| Save errors, backoff, disablement and external repair | `failed_cache_writes_do_not_restore_deleted_models`, `metadata_damage_and_write_failures_are_reported_until_repaired`, `a_failed_listing_save_survives_backoff_until_disabled_or_repaired`, `a_new_metadata_file_clears_the_save_error_before_retry`, `a_missing_or_unchanged_file_is_not_a_repair` |
+| Provider write failures and bounded local retries | `blocked_provider_backup_reports_the_missed_addition_without_rewinding`, `only_revision_conflicts_get_two_retries_and_save_errors_are_visible`, `same_row_conflicts_reapply_only_the_original_delta_with_current_policy` |
+| Offline restoration and concurrent replacement | `account_and_decision_listings_restore_exact_backup_without_fetching`, `local_repair_waits_for_the_regular_check_and_wakes_the_reader`, `catalog_recovery::restore_rechecks_current_primary_and_backup_without_using_memory` |
+| Quarantine modification time, gaps and permissions | `provider_store::bad_edits_are_set_aside_once_never_publish_and_recover_after_repair`, `an_existing_quarantine_copy_survives_a_gap_in_the_numbering`, `unreadable_quarantine_slot_never_gets_replaced` |
 | Proxy, temporary stop, preferences and shutdown during download | `metadata_rechecks_disk_proxy_after_download`, `shutdown_during_metadata_commit_check_leaves_the_file_alone`, `stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory`, `auto_include_uses_the_latest_published_alias` |
 | Replaced, returned and excess probe claims | `only_the_outstanding_claim_can_be_dispatched_or_lifted`, `repeated_cancel_returns_a_single_claim`, `an_overproducing_host_cannot_overbook_the_eight_slots` |
 | Bad listing, metadata with and without a backup, inaccessible cache paths | `corrupt_listing_keeps_manual_routes_and_heals_on_schedule`, `metadata_damage_never_blocks_config_or_postpones_repair`, `unreadable_cache_path_and_replaced_backup_do_not_block_publication`, `unreadable_metadata_path_keeps_bundled_data_and_manual_routes` |
