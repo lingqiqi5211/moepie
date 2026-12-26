@@ -152,13 +152,21 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
         assert!(!text.contains("chat-key") && !text.contains("privateXYZ"));
         assert_eq!(status, if stream { 200 } else { 502 });
         let data = if stream {
-            assert!(text.ends_with("\n\n"));
-            text.trim_start().strip_prefix("data: ").unwrap()
+            let records = text.strip_suffix("\n\n").unwrap();
+            let (opening, error) = records.split_once("\n\n").unwrap();
+            let start: Value =
+                serde_json::from_str(opening.strip_prefix("data: ").unwrap()).unwrap();
+            assert_eq!(start["model"], "chat/m");
+            assert_eq!(
+                start["choices"][0]["delta"],
+                json!({"role":"assistant","content":""})
+            );
+            assert!(start["choices"][0]["finish_reason"].is_null());
+            error.strip_prefix("data: ").unwrap()
         } else {
             &text
         };
-        // Parsing the whole body also rejects stray fragments and any
-        // extra records before or after the gateway's error.
+        // Parse the entire remainder to reject stray fragments or extra records.
         assert_eq!(
             serde_json::from_str::<Value>(data).unwrap(),
             json!({"error":{
