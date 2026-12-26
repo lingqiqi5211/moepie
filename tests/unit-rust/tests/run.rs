@@ -49,6 +49,8 @@ mod patience;
 mod review;
 #[path = "run/runtime.rs"]
 mod runtime;
+#[path = "run/shutdown.rs"]
+mod shutdown;
 #[path = "run/unlisted.rs"]
 mod unlisted;
 
@@ -614,7 +616,6 @@ async fn fifty_requests_settle_then_shutdown() {
     r.idle();
     assert_eq!(r.keys().len(), 50);
     // A completed client body can still have a settlement on the budget worker.
-    ledger::settled(&r, 50).await;
     r.gateway.services().shutdown().await.unwrap();
     let db = SqliteLedger::open(r.home.home()).unwrap();
     let totals = db.totals(&Default::default()).unwrap();

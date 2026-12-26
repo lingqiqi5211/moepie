@@ -6,6 +6,14 @@ use crate::{
 use moepie_core::routes::{Mode, Planning, TimeZone, groups::RuleRequest};
 use moepie_protocol::request::TextOnly;
 
+pub(super) fn shutting_down(ask: &Ask<'_>) -> Response {
+    crate::failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "gateway shutting down",
+        ask.protocol,
+    )
+}
+
 fn unavailable() -> NoRoute {
     NoRoute {
         status: 503,
@@ -82,6 +90,11 @@ impl Request {
             return Ok(());
         }
         let limit = if let Some(b) = &self.g.services().billing {
+            // Count the request during the wait. On cancellation or shutdown
+            // this lease owns the final row until the reservation replaces it.
+            if self.key.is_none() && self.g.identity.as_ref().is_some_and(|who| who.limited()) {
+                self.key = b.unreserved();
+            }
             match b
                 .take(self, None, self.budget_model.clone(), ask.body.len() as i64)
                 .await
@@ -90,13 +103,8 @@ impl Request {
                     self.key = Some(ticket);
                     return Ok(());
                 }
-                Err(limit) => {
-                    // On wake we already own the unreserved final record.
-                    if self.key.is_none() {
-                        self.key = b.unreserved();
-                    }
-                    limit
-                }
+                Err(_) if b.closing() => return Err(shutting_down(ask)),
+                Err(limit) => limit,
             }
         } else if self.g.identity.as_ref().is_some_and(|who| who.limited()) {
             None

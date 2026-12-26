@@ -314,7 +314,13 @@ impl Request {
                     ask.body.len() as i64,
                 )
                 .await
-                .map_err(|limit| denied(limit.map(|(delay, _)| delay)))?,
+                .map_err(|limit| {
+                    if b.closing() {
+                        super::planning::shutting_down(ask)
+                    } else {
+                        denied(limit.map(|(delay, _)| delay))
+                    }
+                })?,
             )
         } else {
             None

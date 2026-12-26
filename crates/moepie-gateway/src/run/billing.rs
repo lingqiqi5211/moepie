@@ -22,7 +22,7 @@ use std::{
 use tokio::sync::{
     OwnedSemaphorePermit, Semaphore,
     mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-    oneshot,
+    oneshot, watch,
 };
 
 use tokio::time::{Instant, sleep_until};
@@ -59,13 +59,14 @@ enum Job {
         Option<Box<CompletedCall>>,
         OwnedSemaphorePermit,
     ),
-    Stop(oneshot::Sender<io::Result<()>>),
+    Stop(Instant, oneshot::Sender<io::Result<()>>),
 }
 pub(crate) struct Billing {
     tx: UnboundedSender<Job>,
     writer: Arc<Writer>,
     next: AtomicU64,
     room: Arc<Semaphore>,
+    closing: watch::Sender<bool>,
 }
 pub(super) enum Lease {
     Direct(Direct),
@@ -264,13 +265,7 @@ impl Waiting {
             .and_then(|()| reserve(l, &t, zone));
         let reply = match result {
             Ok(first) => {
-                tickets.slots.insert(
-                    t.id,
-                    Entry {
-                        first,
-                        pending: None,
-                    },
-                );
+                tickets.slots.insert(t.id, first);
                 Ok(())
             }
             Err(budget::Denied::Exhausted { status, .. }) => Err(Some((
@@ -293,27 +288,19 @@ fn view(db: &SqliteLedger, g: &Generation) -> Result<(), Error> {
         ..Default::default()
     })
 }
-// One slot per admitted ticket, including a failed settlement until it commits.
-// Moving the second ticket here keeps its hold in the same atomic transaction.
-struct Entry<'a> {
+// Completed calls retain a permit from the same bounded pool. Moving both
+// reservations into the queue keeps their release and append atomic.
+struct Settlement<'a> {
     first: Reservation<'a>,
-    pending: Option<(
-        Box<CompletedCall>,
-        Option<Reservation<'a>>,
-        OwnedSemaphorePermit,
-    )>,
+    other: Option<Reservation<'a>>,
+    call: Box<CompletedCall>,
+    _permit: OwnedSemaphorePermit,
 }
-impl Entry<'_> {
-    fn retry(&mut self) -> bool {
-        let Some((call, other, _slot)) = self.pending.as_mut() else {
-            return false;
-        };
-        self.first.settle(call, other.as_mut()).is_ok()
-    }
-}
+#[derive(Default)]
 struct Tickets<'a> {
-    slots: HashMap<u64, Entry<'a>>,
-    pending: usize,
+    slots: HashMap<u64, Reservation<'a>>,
+    pending: VecDeque<Settlement<'a>>,
+    retry: Option<Instant>,
 }
 impl Tickets<'_> {
     fn finish(
@@ -323,33 +310,36 @@ impl Tickets<'_> {
         call: Option<Box<CompletedCall>>,
         permit: OwnedSemaphorePermit,
     ) {
-        let other = second
-            .and_then(|id| self.slots.remove(&id))
-            .map(|e| e.first);
-        let Some(mut entry) = self.slots.remove(&id) else {
-            return;
-        };
-        let Some(call) = call else { return };
-        entry.pending = Some((call, other, permit));
-        if !entry.retry() {
-            self.pending += 1;
-            self.slots.insert(id, entry);
+        let other = second.and_then(|id| self.slots.remove(&id));
+        if let (Some(first), Some(call)) = (self.slots.remove(&id), call) {
+            self.pending.push_back(Settlement {
+                first,
+                other,
+                call,
+                _permit: permit,
+            });
         }
     }
-    fn retry(&mut self, closing: bool) {
-        let mut failed = false;
-        self.slots.retain(|_, entry| {
-            if entry.pending.is_none() || failed && !closing {
-                return true;
+    // One transaction per turn so a slow disk cannot starve Stop or End.
+    fn settle(&mut self) -> Result<(), Error> {
+        let entry = self.pending.front_mut().expect("pending call");
+        entry.first.settle(&entry.call, entry.other.as_mut())?;
+        self.pending.pop_front();
+        Ok(())
+    }
+    async fn drain(&mut self, until: Instant) -> usize {
+        let mut missing = 0;
+        while !self.pending.is_empty() && Instant::now() < until {
+            match self.settle() {
+                Ok(()) => (),
+                Err(Error::Retry(_)) => sleep_until(until.min(Instant::now() + RETRY)).await,
+                Err(_) => {
+                    self.pending.pop_front();
+                    missing += 1;
+                }
             }
-            if entry.retry() {
-                self.pending -= 1;
-                false
-            } else {
-                failed = true;
-                true
-            }
-        });
+        }
+        missing + self.pending.len()
     }
 }
 async fn work(
@@ -361,34 +351,30 @@ async fn work(
     let Ok(l) = Limiter::new(&db) else { return };
     let l = l.with_busy_timeout(RETRY);
     let zone = TimeZone::system();
-    let mut tickets = Tickets {
-        slots: HashMap::new(),
-        pending: 0,
-    };
-    let mut stop = None;
+    let mut tickets = Tickets::default();
     let _ = ready.send(());
     let mut waiting = Waiting::default();
-    let mut retry = None;
-    loop {
-        let pending = tickets.pending != 0;
+    let (stop, until) = loop {
+        let pending = !tickets.pending.is_empty();
         let at = if pending {
-            Some(*retry.get_or_insert_with(|| Instant::now() + RETRY))
+            tickets.retry
         } else {
             waiting.retry
         };
         let job = tokio::select! {
             job = rx.recv() => job,
-            _ = async {if let Some(at)=at {sleep_until(at).await;}}, if pending || !waiting.queue.is_empty() => {
+            _ = async { if let Some(at) = at { sleep_until(at).await; } }, if pending || !waiting.queue.is_empty() => {
                 if pending {
-                    tickets.retry(false);
-                    retry = None;
+                    tickets.retry = tickets.settle().err().map(|_| Instant::now() + RETRY);
                 } else {
                     waiting.poll(&l, &mut tickets, &db, &zone);
                 }
                 continue;
             }
         };
-        let Some(job) = job else { break };
+        let Some(job) = job else {
+            break (None, Instant::now() + RESERVE_WAIT);
+        };
         match job {
             Job::Read(g, subscriptions, now, tx, _slot) => {
                 let _ = tx.send(if !pending && view(&db, &g).is_ok() {
@@ -399,20 +385,16 @@ async fn work(
             }
             Job::Reserve(t) => waiting.queue.push_back(t),
             Job::End(id, other, call, slot) => {
-                if call.is_none() && !tickets.slots.contains_key(&id) {
-                    waiting.queue.retain(|t| t.id != id);
-                }
+                // End can arrive before the worker grants a hold. Prune
+                // cancelled waiters even during a long settlement outage.
+                waiting.queue.retain(|t| t.id != id);
                 tickets.finish(id, other, call, slot);
             }
-            Job::Stop(tx) => {
-                stop = Some(tx);
-                break;
-            }
+            Job::Stop(until, tx) => break (Some(tx), until),
         }
-    }
-    tickets.retry(true);
-    let mut missing = tickets.pending + writer.seal();
-    let active = tickets.slots.len() - tickets.pending;
+    };
+    let mut missing = tickets.drain(until).await + writer.seal();
+    let active = tickets.slots.len();
     drop(tickets);
     drop(l);
     // seal waited for all try_append borrows and prevents any new ones.
@@ -449,6 +431,7 @@ impl Billing {
             writer,
             next: AtomicU64::new(1),
             room: Arc::new(Semaphore::new(4096)),
+            closing: watch::Sender::new(false),
         })
     }
     pub async fn read(
@@ -466,6 +449,9 @@ impl Billing {
             .ok()?;
         rx.await.ok()
     }
+    pub(super) fn closing(&self) -> bool {
+        *self.closing.borrow()
+    }
     pub(super) fn unreserved(&self) -> Option<Lease> {
         self.writer.enter(true).map(Lease::Direct)
     }
@@ -476,6 +462,10 @@ impl Billing {
         model: String,
         bytes: i64,
     ) -> Result<Lease, Denial> {
+        let mut closing = self.closing.subscribe();
+        if *closing.borrow() {
+            return Err(None);
+        }
         let provider = if let Some(id) = provider {
             let p = run.frame.generation.providers.get(&id).ok_or(None)?;
             let policy = if p.account_only || run.readings.accounts.contains_key(&id) {
@@ -521,16 +511,21 @@ impl Billing {
             id,
             permit: Some(permit),
         });
-        tokio::time::timeout(RESERVE_WAIT, rx)
-            .await
-            .map_err(|_| None)?
-            .map_err(|_| None)??;
+        tokio::select! {
+            biased;
+            _ = closing.changed() => return Err(None),
+            result = tokio::time::timeout(RESERVE_WAIT, rx) => result.map_err(|_| None)?.map_err(|_| None)??,
+        }
         Ok(lease)
     }
     pub async fn shutdown(&self) -> io::Result<()> {
+        // Services::shutdown allows 30 s including the direct drain (5 s).
+        // Leave db.close its full 5 s retry window plus 3 s for joins/IO.
+        let until = Instant::now() + Duration::from_secs(22);
+        self.closing.send_replace(true);
         self.writer.drain().await;
         let (tx, rx) = oneshot::channel();
-        let _ = self.tx.send(Job::Stop(tx));
+        let _ = self.tx.send(Job::Stop(until, tx));
         rx.await
             .map_err(|_| io::Error::other("usage worker stopped"))?
     }

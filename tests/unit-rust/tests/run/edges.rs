@@ -250,7 +250,6 @@ async fn settlement_of_live_provider_lease_blocks_a_second_call_and_releases_on_
     assert_eq!(next.status(), 200, "{}", next.text().await.unwrap());
     assert_eq!(r.keys(), ["a1", "a1"]);
     r.idle();
-    super::ledger::settled(&r, 3).await;
     r.gateway.services().shutdown().await.unwrap();
 }
 

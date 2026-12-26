@@ -246,9 +246,6 @@ async fn scoped_classifier_respects_accounts_and_a_single_reservation() {
         reply.bytes().await.unwrap();
         assert_eq!(r.keys(), [if account { "b1" } else { "a1" }]);
         assert_eq!(r.seen.lock().unwrap()[0].1["model"], "m");
-        if !account {
-            super::ledger::settled(&r, 2).await;
-        }
         r.gateway.services().shutdown().await.unwrap();
         let db = SqliteLedger::open(r.home.home()).unwrap();
         assert_eq!(db.totals(&Default::default()).unwrap().input, 8);

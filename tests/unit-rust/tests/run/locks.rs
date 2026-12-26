@@ -55,6 +55,27 @@ async fn brief_write_lock_keeps_the_key_and_provider_candidate() {
 }
 
 #[tokio::test]
+async fn corrupted_hold_table_fails_closed_without_waiting_for_a_retry() {
+    let (r, url, db) = ledger::broken(&[]).await;
+    db.execute_batch("DROP TRIGGER fault; CREATE TRIGGER damaged BEFORE INSERT ON usage_holds BEGIN SELECT RAISE(ABORT,'damaged'); END").unwrap();
+    let clock = frozen();
+    let start = tokio::time::Instant::now();
+    let res = r
+        .client
+        .post(format!("{url}{CHAT}"))
+        .json(&request("a/m"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 503);
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    drop(clock);
+    assert!(r.keys().is_empty());
+    r.gateway.services().shutdown().await.unwrap();
+    assert_eq!(ledger::holds(&db), 0);
+}
+
+#[tokio::test]
 async fn write_lock_has_one_deadline_and_disconnect_removes_the_waiter() {
     for cancel in [false, true] {
         let (r, url, db) = ledger::broken(&[]).await;
