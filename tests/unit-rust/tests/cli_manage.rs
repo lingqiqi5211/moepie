@@ -151,6 +151,8 @@ fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
         "set relay name=temp unknown=synthetic-private",
         "set relay compaction=native",
         "set relay patience=241s",
+        "set relay patience=+",
+        "set relay patience=+ms",
         "set relay strategy=manual",
         "set relay search=maybe",
         "set relay balance.method=PUT",

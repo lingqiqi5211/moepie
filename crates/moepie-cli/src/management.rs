@@ -183,6 +183,9 @@ fn tokens(value: &str) -> io::Result<i64> {
 }
 fn duration(value: &str) -> io::Result<Duration> {
     let mut rest = value.strip_prefix('+').unwrap_or(value);
+    if rest.is_empty() {
+        return Err(invalid());
+    }
     let mut secs = 0.;
     while !rest.is_empty() {
         let n = rest
