@@ -139,8 +139,14 @@ async fn direct_shutdown_drains_completion_while_closing() {
     });
     result.unwrap();
     let ledger = SqliteLedger::open(r.home.home()).unwrap();
-    assert_eq!(ledger.request(1).unwrap().unwrap().record.status, 499);
-    assert!(ledger.request(2).unwrap().is_none());
+    let mut rows = [1, 2].map(|i| ledger.request(i).unwrap().unwrap().record);
+    // The denied request can reach the writer before the retry succeeds.
+    rows.sort_by_key(|row| row.status);
+    assert_eq!(rows[0].status, 499);
+    assert_eq!(rows[1].status, 503);
+    assert!(rows[1].rejected);
+    assert_eq!(rows[1].err_type, "gateway_key_limit_off");
+    assert!(ledger.request(3).unwrap().is_none());
     ledger.close().unwrap();
 }
 

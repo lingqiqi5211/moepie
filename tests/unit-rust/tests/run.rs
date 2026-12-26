@@ -415,11 +415,9 @@ impl Rig {
             .send()
             .await
             .unwrap();
-        assert!(
-            r.headers()
-                .keys()
-                .all(|k| !k.as_str().starts_with("x-magpie-"))
-        );
+        assert!(r.headers().keys().all(|k| {
+            !k.as_str().starts_with("x-magpie-") || r.status() == 429 && k == "x-magpie-limit-reset"
+        }));
         r
     }
     fn keys(&self) -> Vec<String> {
