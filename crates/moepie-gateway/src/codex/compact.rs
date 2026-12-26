@@ -92,6 +92,7 @@ pub async fn collect(mut r: reqwest::Response, mode: InputMode) -> Result<Buffer
 #[derive(Default, Debug)]
 struct Parsed {
     id: String,
+    served: String,
     usage: Option<Value>,
     items: Vec<Value>,
     status: String,
@@ -99,6 +100,15 @@ struct Parsed {
     reason: String,
 }
 impl Parsed {
+    // Capture names during the existing checkpoint scan. Responses may
+    // name the model only in response.created, before any output items.
+    fn note_model(&mut self, value: &Value) {
+        for field in [&value["response"]["model"], &value["model"]] {
+            if let Some(name) = field.as_str().filter(|s| !s.is_empty() && s.len() <= 1024) {
+                name.clone_into(&mut self.served);
+            }
+        }
+    }
     // The last checkpoint on either channel wins, independently of the
     // summary's preference for output_item.done over the final output array.
     fn observe(&mut self, item: &Value) {
@@ -154,6 +164,7 @@ fn parse(raw: &[u8]) -> Result<Parsed, Error> {
             return Err(failed(&v));
         }
         r.id = v["id"].as_str().unwrap_or_default().into();
+        r.note_model(&v);
         r.response(&mut v, "");
         return r.finish();
     }
@@ -164,6 +175,7 @@ fn parse(raw: &[u8]) -> Result<Parsed, Error> {
         let Ok(mut v) = serde_json::from_slice::<Value>(&ev.data) else {
             return false;
         };
+        r.note_model(&v);
         let response = &v["response"];
         if let Some(id) = response["id"].as_str().filter(|s| !s.is_empty()) {
             r.id = id.into();
@@ -207,9 +219,11 @@ impl Buffered {
         if !self.status.is_success() {
             return Err(Error::Failed(self.message()));
         }
-        self.checkpoint().map(|(digest, _)| digest)
+        self.checkpoint().map(|(digest, ..)| digest)
     }
-    pub(super) fn checkpoint(&self) -> Result<(DigestKey, moepie_protocol::ir::Usage), Error> {
+    pub(super) fn checkpoint(
+        &self,
+    ) -> Result<(DigestKey, moepie_protocol::ir::Usage, String), Error> {
         let parsed = parse(&self.body)?;
         let mut usage = moepie_protocol::reply::UsageAccumulator::default();
         if let Some(counters) = parsed.usage {
@@ -218,6 +232,7 @@ impl Buffered {
         Ok((
             parsed.checkpoint.ok_or(Error::NoCheckpoint)?,
             usage.snapshot(),
+            parsed.served,
         ))
     }
     fn message(&self) -> String {

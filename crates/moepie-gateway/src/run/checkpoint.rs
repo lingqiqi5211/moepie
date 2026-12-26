@@ -209,7 +209,7 @@ impl Request {
     }
     pub(super) fn deliver_compact(
         self,
-        reply: Checked,
+        mut reply: Checked,
         c: &Candidate,
         (vendor, edits, dest): (Vendor, Box<passing::Edits>, Protocol),
     ) -> Response {
@@ -217,6 +217,7 @@ impl Request {
         let scope = self.row.caller_key_id.clone();
         let writer = Writer::of(c);
         let digest = reply.digest;
+        let served = std::mem::take(&mut reply.served);
         let done = edits.completion(self, c, dest, vendor);
         reply.deliver(Box::new(move |outcome| {
             if outcome.ended == Ended::Complete
@@ -224,7 +225,7 @@ impl Request {
             {
                 index.wrote(&scope, digest, writer);
             }
-            done(outcome, String::new());
+            done(outcome, served);
         }))
     }
 }

@@ -15,6 +15,7 @@ use moepie_protocol::{Protocol, ir::Usage, quirks::codex::InputMode};
 pub(crate) struct Checked {
     pub digest: DigestKey,
     pub usage: Usage,
+    pub served: String,
     reply: Buffered,
 }
 pub(crate) enum Rejected {
@@ -26,8 +27,8 @@ impl Checked {
         let reply = compact::collect(response, mode)
             .await
             .map_err(|_| Rejected::Incomplete)?;
-        let (digest, usage) = match reply.checkpoint() {
-            Ok(pair) => pair,
+        let (digest, usage, served) = match reply.checkpoint() {
+            Ok(parts) => parts,
             Err(Error::Failed(_) | Error::Incomplete(_)) => {
                 return Err(Rejected::Reported(Box::new(reply)));
             }
@@ -36,6 +37,7 @@ impl Checked {
         Ok(Self {
             digest,
             usage,
+            served,
             reply,
         })
     }

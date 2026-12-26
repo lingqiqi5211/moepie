@@ -269,7 +269,9 @@ impl Request {
             {
                 ResultOf::Ready(ready) => return ready.deliver(self, &lane, &model, order).await,
                 ResultOf::Checked(reply, vendor, edits, dest) => {
-                    return self.deliver_compact(*reply, &c, (vendor, edits, dest));
+                    let mut response = self.deliver_compact(*reply, &c, (vendor, edits, dest));
+                    Self::member_headers(&model, response.headers_mut());
+                    return response;
                 }
                 ResultOf::Skip(reply) => {
                     order.expand(&c);

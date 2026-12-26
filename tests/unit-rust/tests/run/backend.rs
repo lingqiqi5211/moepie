@@ -14,6 +14,11 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
             200,
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"discard-me\"}}\n\n",
         )),
+        "native_json" => reply((200, NAMED)),
+        "native_stream" => Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(named_stream()))
+            .unwrap(),
         "native_partial" if first => reply((
             200,
             "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"error\":{\"status\":400,\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\"}}}\n\n",
@@ -111,6 +116,53 @@ async fn native_failure_routes_rate_limit_to_next_account() {
     assert_eq!(trace.tries[0].result.status, 429);
     assert!(trace.tries[0].result.rested);
     r.gateway.services().shutdown().await.unwrap();
+}
+
+const NAMED: &str = r#"{"model":"served-1","status":"completed","output":[{"type":"compaction","encrypted_content":"sealed-result"}]}"#;
+fn named_stream() -> String {
+    use std::fmt::Write as _;
+    let mut stream = String::new();
+    for (kind, model) in [
+        ("response.created", "served-1"),
+        ("response.in_progress", ""),
+        ("response.in_progress", &"x".repeat(1025)),
+    ] {
+        let event = json!({"type":kind, "response":{"model":model}});
+        write!(stream, "data: {event}\n\n").unwrap();
+    }
+    stream.push_str("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"compaction\",\"encrypted_content\":\"sealed-result\"}]}}\n\n");
+    stream
+}
+
+#[tokio::test]
+async fn native_compaction_records_the_name_and_identifies_the_member() {
+    for (case, raw, restricted) in [
+        ("native_json", NAMED.to_owned(), false),
+        ("native_stream", named_stream(), false),
+        ("native_stream", named_stream(), true),
+    ] {
+        let mut a = AccountRig::new(CHATGPT, case).await;
+        if restricted {
+            a.restrict(&["a/first"]).await;
+        }
+        let r = &a.rig;
+        let reply = r.post(POST, trigger()).await;
+        let headers = reply.headers().clone();
+        assert_eq!(reply.text().await.unwrap(), raw);
+        assert_eq!(super::super::cases::route(r).result.served, "served-1");
+        r.gateway.services().shutdown().await.unwrap();
+        let db = SqliteLedger::open(r.home.home()).unwrap();
+        let row = db.request(1).unwrap().unwrap().record;
+        assert_eq!(row.served, "served-1");
+        db.close().unwrap();
+        if restricted {
+            assert!(!headers.contains_key("x-magpie-provider"));
+            assert!(!headers.contains_key("x-magpie-model"));
+        } else {
+            assert_eq!(headers["x-magpie-provider"], "a");
+            assert_eq!(headers["x-magpie-model"], "a/m");
+        }
+    }
 }
 
 #[tokio::test]
