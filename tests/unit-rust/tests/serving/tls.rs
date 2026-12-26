@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::{
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpSocket, TcpStream},
     time::timeout,
 };
 
@@ -193,6 +193,48 @@ async fn a_crowd_without_a_handshake_loses_its_oldest() {
     for i in [1, WAITING / 2, WAITING - 1] {
         assert_eq!(within(crowd[i].get("/")).await.body, "a", "{i}");
     }
+}
+
+#[tokio::test]
+async fn a_busy_source_cannot_evict_another_sources_handshake() {
+    let pair = Pair::new();
+    let tls = pair.load();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let mut crowd = Vec::new();
+    let mut clients = Vec::new();
+    let mut other = None;
+    let mut request = None;
+    // Fill every slot, start a real HTTPS handshake from a second IP, then
+    // turn over the entire queue before polling that handshake again.
+    for i in 0..=2 * WAITING {
+        if i == WAITING {
+            let client = trusting(FIRST[0]);
+            request = Some(tokio::spawn(async move {
+                fetch(&client, format!("https://{at}/")).await
+            }));
+        } else {
+            let socket = TcpSocket::new_v4().unwrap();
+            socket.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+            clients.push(socket.connect(at).await.unwrap());
+        }
+        let (stream, peer) = within(listener.accept()).await.unwrap();
+        assert_eq!(peer.ip() == at.ip(), i == WAITING);
+        let mut pending = Box::pin(tls.admit(stream, false));
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        if i == WAITING {
+            other = Some(pending);
+        } else {
+            crowd.push(pending);
+        }
+    }
+    let ready = within(other.unwrap()).await;
+    let asked = request.unwrap();
+    asked.abort();
+    let _ = asked.await;
+    assert!(matches!(ready, Some(Admitted::Secure(_))));
+    assert!(futures_util::poll!(&mut crowd[WAITING]).is_ready());
+    assert!(futures_util::poll!(&mut crowd[WAITING + 1]).is_pending());
 }
 
 #[tokio::test]

@@ -3,8 +3,9 @@
 //! certificate for a server's name covers.
 use moepie_core::fs_store;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
@@ -32,7 +33,7 @@ use tokio_rustls::{
 const FIRST_BYTE: Duration = Duration::from_secs(10);
 const HANDSHAKE: Duration = Duration::from_secs(30);
 /// Connections that have not finished a handshake, counted apart for this
-/// computer and for others. One more closes the oldest.
+/// computer and for others. Evict the oldest from the busiest source.
 pub const WAITING: usize = 256;
 
 #[derive(Debug, Error)]
@@ -174,7 +175,7 @@ impl Tls {
     /// says nothing holds up nobody else. None closes the connection.
     pub async fn admit(self: &Arc<Self>, stream: TcpStream, here: bool) -> Option<Admitted> {
         let waiting = if here { &self.here } else { &self.others };
-        let evicted = waiting.enter();
+        let evicted = waiting.enter(stream.peer_addr().ok()?.ip());
         tokio::select! {
             biased;
             _ = evicted => None,
@@ -223,21 +224,45 @@ async fn refuse(mut stream: TcpStream, first: u8) -> io::Result<()> {
     Ok(())
 }
 
+struct Entry {
+    source: IpAddr,
+    hold: oneshot::Sender<()>,
+}
+
 /// Oldest first. An entry is over once its receiver is gone.
 #[derive(Default)]
-struct Waiting(Mutex<VecDeque<oneshot::Sender<()>>>);
+struct Waiting(Mutex<VecDeque<Entry>>);
 impl Waiting {
     /// Resolves when this connection has to make room for a newer one.
-    fn enter(&self) -> oneshot::Receiver<()> {
+    fn enter(&self, peer: IpAddr) -> oneshot::Receiver<()> {
+        // IPv6 privacy addresses on one /64 share their count.
+        let source = match peer.to_canonical() {
+            IpAddr::V6(ip) => IpAddr::V6((ip.to_bits() & (u128::MAX << 64)).into()),
+            ip => ip,
+        };
         let (hold, evicted) = oneshot::channel();
         let mut queue = self.0.lock().unwrap();
         if queue.len() >= WAITING {
-            queue.retain(|entry| !entry.is_closed());
+            queue.retain(|entry| !entry.hold.is_closed());
         }
         if queue.len() >= WAITING {
-            queue.pop_front();
+            // Include the arrival. Break ties in queue order, never hash order.
+            let mut counts = HashMap::from([(source, 1usize)]);
+            for entry in queue.iter() {
+                *counts.entry(entry.source).or_default() += 1;
+            }
+            let most = counts.values().max().unwrap();
+            let oldest = queue
+                .iter()
+                .position(|e| counts[&e.source] == *most)
+                .unwrap();
+            queue.remove(oldest);
         }
-        queue.push_back(hold);
+        queue.push_back(Entry { source, hold });
         evicted
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/tests/serving/queue.rs"]
+mod queue;
