@@ -101,9 +101,19 @@ pub(crate) fn probe_replace(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
-    let (mut file, _temp) = Temp::create(path)?;
-    file.write_all(&[0])?;
-    file.sync_all()
+    with_probe(Temp::create(path)?, |file| {
+        file.write_all(&[0])?;
+        file.sync_all()
+    })
+}
+
+// Tuple fields drop in declaration order, including on a failed write or sync.
+// Keep the pair intact so the file closes before Temp tries to unlink it.
+fn with_probe<F, Cleanup>(
+    mut pair: (F, Cleanup),
+    check: impl FnOnce(&mut F) -> io::Result<()>,
+) -> io::Result<()> {
+    check(&mut pair.0)
 }
 
 /// Windows refuses to open a file that is being replaced, and to replace one

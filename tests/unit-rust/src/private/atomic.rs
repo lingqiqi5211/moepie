@@ -30,6 +30,29 @@ fn a_name_is_found_while_the_file_is_replaced() {
 }
 
 #[test]
+fn probe_always_closes_before_removing() {
+    struct Record<'a>(&'a std::cell::RefCell<Vec<&'static str>>, &'static str);
+    impl Drop for Record<'_> {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push(self.1);
+        }
+    }
+    for fail in [false, true] {
+        let events = std::cell::RefCell::default();
+        let pair = (Record(&events, "close"), Record(&events, "remove"));
+        let result = with_probe(pair, |_| {
+            if fail {
+                Err(io::Error::other("sync"))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result.is_err(), fail);
+        assert_eq!(events.into_inner(), ["close", "remove"]);
+    }
+}
+
+#[test]
 fn a_missing_file_has_no_name() {
     let home = tempfile::tempdir().unwrap();
     for name in ["keys.json", "folder/keys.json"] {
