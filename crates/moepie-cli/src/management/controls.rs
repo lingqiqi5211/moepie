@@ -7,7 +7,7 @@ use super::{
 };
 use crate::failure;
 use moepie_core::{
-    budget::{Account, Limit, Limits, Scope},
+    budget::{Account, Limit, Limits, Period, Scope},
     catalog::{Discovery, Refresh, Schedule, refresh_interval},
     clock::TimeZone,
     gateway_settings::Inputs,
@@ -184,9 +184,6 @@ fn budget(ctx: &Context<'_>, p: &mut Provider, args: &[&str]) -> io::Result<Stri
     } else if !args.is_empty() {
         return Err(invalid());
     }
-    if rows.is_empty() {
-        return Ok("no budget".into());
-    }
     let limits = Limits::new(
         rows.iter()
             .map(|r| {
@@ -199,6 +196,9 @@ fn budget(ctx: &Context<'_>, p: &mut Provider, args: &[&str]) -> io::Result<Stri
             .collect::<io::Result<Vec<_>>>()?,
     )
     .map_err(|_| invalid())?;
+    if limits.as_slice().is_empty() {
+        return Ok("no budget".into());
+    }
     let db = SqliteLedger::reporting(
         &ctx.root.join("v2"),
         UsageView {
@@ -299,7 +299,11 @@ pub(super) fn run(
         }
         ("first-token", [] | [_]) => {
             if let Some(s) = words.first() {
-                p.options.first_token_seconds = num(s.strip_suffix('s').unwrap_or(s), 600)?;
+                let token = s.trim().to_ascii_lowercase();
+                p.options.first_token_seconds = match token.strip_suffix('s') {
+                    Some(digits) => bounded(digits, 600)?,
+                    None => num(&token, 600)?,
+                };
             }
             format!("{}s", p.options.first_token_seconds)
         }
@@ -311,9 +315,8 @@ pub(super) fn run(
                 let mut schedule = v.trim().to_lowercase();
                 if refresh_interval(v).map_err(|_| invalid())?.is_none() {
                     let mut defaults = p.clone();
-                    defaults.enabled = true;
                     defaults.discovery.remove("refreshEvery");
-                    schedule = if Schedule::interval(&defaults, ctx.now).is_some() {
+                    schedule = if Schedule::configured_interval(&defaults, ctx.now).is_some() {
                         "off".into()
                     } else {
                         String::new()
@@ -322,7 +325,7 @@ pub(super) fn run(
                 put(&mut p.discovery, "refreshEvery", json!(schedule))?;
             }
             let every = Discovery::read(p).map_err(|_| invalid())?.refresh_every;
-            match Schedule::interval(p, ctx.now) {
+            match Schedule::configured_interval(p, ctx.now) {
                 None => "only when asked".into(),
                 Some(_) if !every.is_empty() => every,
                 Some(period) => {

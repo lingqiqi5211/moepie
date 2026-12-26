@@ -81,3 +81,35 @@ fn duration_units_only_follow_numbers() {
     );
     assert!(invoke(&s, "provider first-token relay off").contains(" 0s"));
 }
+
+#[test]
+fn disabled_provider_reports_the_configured_interval() {
+    let s = fixture();
+    seed(&s);
+    invoke(&s, "provider off relay");
+    assert!(invoke(&s, "provider refresh-every relay 6h").ends_with(" 6h\n"));
+    assert!(invoke(&s, "provider refresh-every relay").ends_with(" 6h\n"));
+    assert!(!providers(&s).snapshot().providers[0].enabled);
+}
+
+#[test]
+fn skipped_empty_budget_does_not_shift_active_periods() {
+    let s = fixture();
+    seed(&s);
+    let store = providers(&s);
+    let rev = store.snapshot().providers[0].revision();
+    store
+        .update("relay", &rev, |p| {
+            p.billing.insert(
+                "budgets".into(),
+                serde_json::value::to_raw_value(
+                    &serde_json::json!([{"period":"day","usd":0},{"period":"week","usd":8}]),
+                )
+                .unwrap(),
+            );
+            Ok(())
+        })
+        .unwrap();
+    let text = invoke(&s, "provider budget relay");
+    assert!(text.contains("$8.00 this week · $8.00 left"), "{text}");
+}

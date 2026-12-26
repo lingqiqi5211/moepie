@@ -98,7 +98,14 @@ impl Schedule {
     }
     /// Recurring schedule independent of the last attempt and its backoff.
     pub fn interval(p: &ProviderSettings, now: Timestamp) -> Option<Duration> {
-        if !p.enabled || Self::initial_only(p) {
+        if !p.enabled {
+            return None;
+        }
+        Self::configured_interval(p, now)
+    }
+    /// The saved interval remains visible while the provider is paused.
+    pub fn configured_interval(p: &ProviderSettings, now: Timestamp) -> Option<Duration> {
+        if Self::initial_only(p) {
             return None;
         }
         let d = Discovery::read(p).ok()?;
