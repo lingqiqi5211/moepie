@@ -76,19 +76,19 @@ async fn sharing_changes_cover_old_connections_and_preserve_authentication_debt(
         Ok(at)
     );
     expect(local_proxy(), 401).await;
+    // Keep Tokio from advancing to the next request deadline while waiting
+    // for real socket I/O. The watchdog only detects a stalled test.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let watchdog = tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(15)));
     tokio::time::pause();
-    let deadline = async {
-        let start = std::time::Instant::now();
-        while start.elapsed() < Duration::from_secs(15) {
-            tokio::task::yield_now().await;
-        }
-        panic!("pending authentication across reload");
-    };
+    let start = tokio::time::Instant::now();
     tokio::select! {
         () = debt_after_reload(&srv, &h, at) => (),
-        () = deadline => unreachable!(),
+        _ = watchdog => panic!("pending authentication across reload"),
     }
+    assert_eq!(start.elapsed(), Duration::ZERO, "throttle clock advanced");
     tokio::time::resume();
+    drop(release);
     srv.end().await;
 }
 
