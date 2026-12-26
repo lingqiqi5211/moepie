@@ -1,0 +1,90 @@
+use crate::{args, platform::Facts, signals};
+use moepie_core::gateway_settings::GatewaySettings;
+use moepie_server::{
+    assembly::{Environment, GatewayServer},
+    listen::{Place, advertise::PublicUrl},
+    live::Runtime,
+    tls::Files,
+};
+use std::{io, net::SocketAddr, path::Path, sync::Arc};
+
+pub fn variables(key: &str) -> io::Result<String> {
+    std::env::var_os(key)
+        .unwrap_or_default()
+        .into_string()
+        .map_err(|_| io::Error::other(format!("invalid {key}")))
+}
+
+pub fn environment(
+    tls: args::Tls,
+    facts: Facts,
+    get: impl Fn(&str) -> io::Result<String>,
+) -> io::Result<Environment> {
+    let addr = get("MAGPIE_ADDR")?;
+    Place::new(&addr, None)?;
+    let cert = tls.tls_cert.map_or_else(|| get("MAGPIE_TLS_CERT"), Ok)?;
+    let key = tls.tls_key.map_or_else(|| get("MAGPIE_TLS_KEY"), Ok)?;
+    Files::given(&cert, &key).map_err(io::Error::other)?;
+    let hostname = facts.hostname.split('.').next().unwrap_or_default().trim();
+    let hostname = if hostname.len() <= 64 && hostname.bytes().all(|b| b.is_ascii_graphic()) {
+        hostname.to_owned()
+    } else {
+        String::new()
+    };
+    Ok(Environment {
+        addr,
+        cert,
+        key,
+        hostname,
+        memory: facts.memory,
+        trust_proxy: matches!(
+            get("MAGPIE_TRUST_PROXY")?.trim(),
+            "1" | "t" | "T" | "true" | "TRUE" | "True"
+        ),
+        allow_ips: get("MAGPIE_ALLOW_IPS")?,
+        public_url: get("MAGPIE_PUBLIC_URL")?,
+        agents: Default::default(),
+        wsl: None,
+        metadata: None,
+    })
+}
+
+pub fn probe_addr(addr: &str, root: Option<&Path>) -> io::Result<SocketAddr> {
+    let settings = root.map(GatewaySettings::discovery).transpose()?;
+    let place = Place::new(addr, settings.as_ref())?;
+    let url = place.local_url();
+    let raw = url.trim_start_matches("http://");
+    if raw.starts_with("localhost:") {
+        return Ok(([127, 0, 0, 1], place.port()).into());
+    }
+    moepie_server::local_addr(raw)
+}
+
+pub async fn run(runtime: Arc<Runtime>, env: Environment) -> io::Result<()> {
+    signals::watch(false, |stop| listen(runtime, env, stop)).await
+}
+
+pub async fn listen(
+    runtime: Arc<Runtime>,
+    env: Environment,
+    stop: tokio::sync::oneshot::Receiver<()>,
+) -> io::Result<()> {
+    let tls = !env.cert.trim().is_empty();
+    let public = PublicUrl::parse(&env.public_url, tls).ok().flatten();
+    let cert = env.cert.clone();
+    let server = GatewayServer::open(runtime, env).await?;
+    if let Some(at) = server.control().address() {
+        eprintln!("gateway listening on http://{at}");
+    }
+    if let Some(url) = public {
+        eprintln!("public gateway: {}", url.as_str());
+    }
+    if tls {
+        eprintln!("TLS: {cert} (HTTPS for other computers, HTTP also accepted locally)");
+    }
+    server
+        .run(async {
+            let _ = stop.await;
+        })
+        .await
+}
