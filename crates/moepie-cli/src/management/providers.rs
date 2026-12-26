@@ -304,12 +304,8 @@ fn fallback(ctx: &Context<'_>, p: &mut Provider, args: &[String]) -> io::Result<
         let targets = if args == ["none"] { &[][..] } else { args };
         let f = ctx.frame()?;
         for t in targets {
-            let g = &f.generation;
-            if g.catalog.resolve(t).is_none()
-                && !t
-                    .strip_prefix("group/")
-                    .is_some_and(|id| g.groups.find(id).is_some())
-            {
+            let groups = &f.generation.groups;
+            if groups.find(t).is_none() && groups.route(t).is_none() {
                 return Err(failure(1, "Unknown model or group"));
             }
         }

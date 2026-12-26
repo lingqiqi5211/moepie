@@ -18,6 +18,31 @@ fn rejected(s: &TestSandbox, commands: &[&str]) {
     }
 }
 #[test]
+fn fallback_uses_the_same_targets_as_routing() {
+    let s = fixture();
+    seed(&s);
+    let mut p = ProviderSettings::new("hidden");
+    p.endpoints.chat = Some("https://other.invalid/v1".into());
+    p.add_key("synthetic-hidden", None).unwrap();
+    p.models = vec!["a".into()];
+    providers(&s).insert(p).unwrap();
+    invoke(&s, "group add Backup models=relay/b");
+    invoke(&s, "group auto on");
+    invoke(&s, "provider listed hidden no");
+    invoke(&s, "provider fallback relay group/backup auto/a hidden/a");
+    let path = s.path("v2/providers.json");
+    let before = fs::read(&path).unwrap();
+    assert!(invoke(&s, "provider fallback relay").contains("group/backup → auto/a → hidden/a"));
+    assert!(
+        run(
+            s.home(),
+            &["provider", "fallback", "relay", "group/group/backup"]
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+#[test]
 fn group_edits_keep_references_and_reject_invalid_changes() {
     let s = fixture();
     seed(&s);
