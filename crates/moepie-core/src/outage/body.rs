@@ -314,6 +314,7 @@ fn refused(v: &Value, event: Option<&str>) -> Option<String> {
 }
 
 pub(super) struct ErrorBody {
+    pub named: Option<u16>,
     pub status: u16,
     pub words: String,
     /// `words` ends where the scan did, perhaps inside a word.
@@ -466,6 +467,7 @@ impl super::Fault {
 impl Verdict {
     fn with_json(self, json: Value) -> ErrorBody {
         ErrorBody {
+            named: self.named,
             status: self.status,
             words: self.words,
             cut: self.cut,
@@ -477,6 +479,7 @@ impl Verdict {
 
 /// What `assess` finds. The caller keeps the JSON it was read from.
 pub(super) struct Verdict {
+    pub named: Option<u16>,
     pub status: u16,
     pub words: String,
     pub cut: bool,
@@ -495,6 +498,7 @@ pub(super) fn assess(
     event: Option<StreamEvent<'_>>,
     v: &Value,
 ) -> Option<Verdict> {
+    let mut explicit_status = None;
     let prior = event.as_ref().is_some_and(|e| e.prior);
     let event = event.map(|e| e.name);
     let mut refusal = if status >= 400 {
@@ -541,7 +545,8 @@ pub(super) fn assess(
             }
         } else if explicit || has_error || event.is_some() && some(e) {
             refusal = policy(vendor, if e.is_object() { e } else { envelope });
-            status = named(e).unwrap_or_else(|| {
+            explicit_status = named(e);
+            status = explicit_status.unwrap_or_else(|| {
                 if event.is_some() {
                     event_status(body, explicit && some(nested), v)
                 } else {
@@ -569,6 +574,7 @@ pub(super) fn assess(
         }
     }
     Some(Verdict {
+        named: explicit_status,
         status,
         words,
         cut,

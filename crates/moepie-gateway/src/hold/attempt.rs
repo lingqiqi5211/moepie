@@ -331,6 +331,7 @@ impl Attempt {
             headers: self.headers.clone(),
             body,
             effective_status: status,
+            named: f.as_ref().and_then(|e| e.named),
             kind,
             refusal: f.and_then(|e| e.refusal),
             usage: [

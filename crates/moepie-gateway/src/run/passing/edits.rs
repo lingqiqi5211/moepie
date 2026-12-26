@@ -176,17 +176,30 @@ impl Edits {
         trial: (&mut Passing, &mut Failure),
     ) -> bool {
         let (outer, f) = trial;
-        if f.body.is_empty() || f.reason != Reason::Other || f.in_band {
+        if f.body.is_empty() || f.reason != Reason::Other {
             return false;
         }
         let c = lane.c;
         let r = route(c, p.delivery.dest);
+        let event = f
+            .in_band
+            .then(|| crate::diagnostics::stream_detail(&f.body))
+            .flatten();
+        let message = match event {
+            Some(detail) => Cow::Owned(detail.to_string()),
+            None => String::from_utf8_lossy(&f.body),
+        };
         let parsed = retry::Refusal {
             status: f.status,
-            message: &String::from_utf8_lossy(&f.body),
+            message: &message,
         }
         .parse();
-        let d = self.budget.decide_parsed(r, self.sent(call, c, p), &parsed);
+        let sent = self.sent(call, c, p);
+        let (d, http) = if f.in_band {
+            (self.budget.stream_parsed(r, sent, parsed, f.named), None)
+        } else {
+            (self.budget.decide_parsed(r, sent, &parsed), Some(parsed))
+        };
         call.note(c, r.wire, &d.now);
         if let Some(kind) = d.seal {
             call.g.services().affinity.refused(
@@ -203,7 +216,8 @@ impl Edits {
             return false;
         }
         let Some(body) = d.body else {
-            if p.encoding.alternate
+            if let Some(parsed) = &http
+                && p.encoding.alternate
                 && let Some(mark) = parsed.channel().or_else(|| {
                     outage::wrong_endpoint(f.status, parsed.message()).then_some(Fact::Endpoint)
                 })
@@ -214,7 +228,7 @@ impl Edits {
             if d.now.iter().any(|x| matches!(x, Fact::Account { .. })) {
                 f.account_refused = true;
             }
-            return self.change_ir(call, lane, p, &parsed);
+            return http.is_some_and(|parsed| self.change_ir(call, lane, p, &parsed));
         };
         if d.replay.trial_none() {
             self.first_tools = f.reply.take();
@@ -264,7 +278,7 @@ impl Request {
             .routing_key
             .unwrap_or_else(|| self.session.key(&self.row.caller_key_id, &self.plan.scope))
     }
-    fn note(&self, c: &Candidate, wire: Protocol, facts: &[Fact]) {
+    pub(super) fn note(&self, c: &Candidate, wire: Protocol, facts: &[Fact]) {
         if !facts.is_empty() {
             self.g.listener.retry.lock().unwrap().remember(
                 route(c, wire),

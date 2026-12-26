@@ -7,6 +7,8 @@ use serde_json::Value;
 
 /// What a reply says went wrong, before anyone decides whom to blame.
 pub struct Fault {
+    /// Status supplied by the error payload, before inference or fallback.
+    pub named: Option<u16>,
     pub status: u16,
     pub refusal: Option<String>,
 }
@@ -47,6 +49,7 @@ impl Fault {
 impl From<body::Verdict> for Fault {
     fn from(found: body::Verdict) -> Self {
         Self {
+            named: found.named,
             status: found.status,
             refusal: found.refusal,
         }
@@ -55,6 +58,7 @@ impl From<body::Verdict> for Fault {
 
 fn summary(error: ErrorBody) -> Fault {
     Fault {
+        named: error.named,
         status: error.status,
         refusal: error.refusal,
     }

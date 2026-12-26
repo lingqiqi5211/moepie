@@ -80,7 +80,7 @@ pub(super) fn held(
 
 // A rejected stream still has its SSE framing. Only pass the error envelope
 // through the same field allowlist and credential filter as an HTTP failure.
-fn stream_detail(bytes: &[u8]) -> Option<Value> {
+pub(super) fn stream_detail(bytes: &[u8]) -> Option<Value> {
     use moepie_protocol::sse;
     let mut found = None;
     sse::records(bytes, |record| {

@@ -93,6 +93,7 @@ pub struct Failure {
     pub headers: HeaderMap,
     pub body: Bytes,
     pub effective_status: u16,
+    pub named: Option<u16>,
     pub kind: Failed,
     pub refusal: Option<String>,
     pub usage: Option<Usage>,

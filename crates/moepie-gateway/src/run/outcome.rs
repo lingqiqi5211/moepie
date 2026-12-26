@@ -14,6 +14,7 @@ pub(super) struct Failure {
     pub retryable: bool,
     pub empty: bool,
     pub in_band: bool,
+    pub named: Option<u16>,
     pub alternate: bool,
     pub account_refused: bool,
     pub repeat: bool,
@@ -34,6 +35,7 @@ impl Failure {
             retryable: true,
             empty: false,
             in_band: false,
+            named: None,
             alternate: false,
             account_refused: false,
             repeat: false,
@@ -94,6 +96,7 @@ impl Request {
             reply.extensions_mut().insert(stream::InBand);
         }
         let mut problem = Failure::new(reply);
+        problem.named = f.named;
         problem.in_band = f.kind == Failed::StreamError;
         problem.empty = f.kind == Failed::Empty;
         problem.status = f.effective_status;
