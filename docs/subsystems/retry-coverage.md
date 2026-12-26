@@ -1,6 +1,10 @@
 # Same-route retry coverage
 
-The source is `internal/gateway` at `53919f2f82`. Each name below includes the Go `Test` prefix. The Rust tests exercise decisions on sent requests. The 5d-6 integration step still owns HTTP attempt counts, reuse across real requests, stream handover and candidate selection. These modules have no live callers yet.
+The source is `internal/gateway` at `53919f2f82`. Each name below includes the Go `Test` prefix. The decision tests exercise sent requests. `run/passing.rs` drives real HTTP requests through the main loop and a loopback provider.
+
+`four_entries_pay_each_refusal_and_rewrite_before_switching` and `four_entries_exhaust_the_edit_then_switch_or_return_the_last_error` check Chat, Messages, Responses and Gemini callers against Chat. Each checks attempt order, the retry bytes, the paid failure and final ledger row, provider slots and outstanding reservations. `tools_trial_is_fresh_on_each_account`, `edits_do_not_leak_to_the_next_account_or_delayed_visit` and `room_survives_a_delay_only_for_its_owner` cover visit-local state. `rejected_tools_trial_returns_first_error_and_prevents_a_new_trial`, `commit_optional_fields_only_on_complete_delivery` and `translated_choice_replays_the_accepted_cap` distinguish immediate facts, conditional facts and replay. `refused_channel_uses_the_other_api_without_switching_account` checks permanent and temporary API selection.
+
+`last_lane_delays_are_bounded_even_when_patience_is_off` covers short 503 and 429 waits and a lone region rejection. Other eligible accounts go first after a region rejection. A second rejection skips the remaining accounts for that provider and model (`gateway.go` 4173–4191). `run/patience.rs` covers cooldowns, multiple busy lanes and both overloads on a retained lane. `run/review.rs` checks the small-window fallback after short retries.
 
 ## Fields and limits
 
@@ -237,7 +241,7 @@ The third review adds 105 cases. The 81 Chat cap cases cover excess brackets (16
 | beta | 0 | 0 | 514 | 0 | 64 | 2 |
 | between | 0 | 0 | 513 | 0 | 64 | 1 |
 | bound | 0 | 0 | 522 | 0 | 64 | 10 |
-| cap | 616 | 527 | 523 | 518 | 256 | 8 |
+| cap | 618 | 527 | 523 | 520 | 256 | 8 |
 | channel | 512 | 518 | 512 | 512 | 256 | 6 |
 | echo | 65 | 0 | 65 | 0 | 0 | 0 |
 | effort | 527 | 531 | 0 | 0 | 130 | 12 |
@@ -246,9 +250,9 @@ The third review adds 105 cases. The 81 Chat cap cases cover excess brackets (16
 | floor | 525 | 512 | 512 | 512 | 256 | 13 |
 | forced | 0 | 0 | 516 | 0 | 64 | 2 |
 | gemini-level | 0 | 0 | 0 | 524 | 64 | 12 |
-| merged | 0 | 0 | 2 | 0 | 0 | 0 |
+| merged | 0 | 0 | 4 | 0 | 0 | 0 |
 | message | 516 | 0 | 0 | 0 | 64 | 4 |
-| optional | 518 | 572 | 0 | 512 | 192 | 61 |
+| optional | 520 | 572 | 0 | 512 | 192 | 61 |
 | pass | 0 | 519 | 0 | 0 | 64 | 7 |
 | prefill | 515 | 512 | 0 | 513 | 192 | 4 |
 | refs | 0 | 0 | 536 | 0 | 66 | 7 |
@@ -262,18 +266,20 @@ The third review adds 105 cases. The 81 Chat cap cases cover excess brackets (16
 | thinking | 0 | 0 | 552 | 0 | 65 | 29 |
 | token | 528 | 0 | 0 | 0 | 65 | 8 |
 | tools | 515 | 0 | 0 | 0 | 64 | 3 |
-| trial | 4 | 0 | 0 | 0 | 0 | 0 |
+| trial | 7 | 0 | 0 | 0 | 0 | 0 |
 | update | 0 | 514 | 0 | 0 | 64 | 1 |
 | vertex | 0 | 0 | 0 | 515 | 64 | 2 |
-| Total | 7,984 | 7,337 | 6,837 | 4,630 | 3,273 | 287 |
+| Total | 7,991 | 7,337 | 6,839 | 4,632 | 3,273 | 287 |
 
-With seed 53919, 26,516 of 26,788 cases agree directly with Go. This includes all 287 legacy rows. The comparator verifies 66 intentional corrections, including 30 from prior rounds. Go takes `2013` from `8192 (2013)` and learns `1210` from `error (1210)` across four protocols. Rust keeps 8192 in the first case and stops in the second. Go also retries 12 refusals naming `messages[1].reasoning_content` or `reasoning.summary`. Rust leaves those requests alone. Six nested `text.verbosity` errors no longer trigger reasoning or account changes. Four legacy misses now trigger corrections for escaped Chinese, a doubly escaped effort level, escaped tool choice and an unexpected tool reference.
+With seed 53919, 26,522 of 26,799 cases agree directly with Go. This includes all 287 legacy rows. The comparator verifies 71 intentional corrections, including 30 from prior rounds. Go takes `2013` from `8192 (2013)` and learns `1210` from `error (1210)` across four protocols. Rust keeps 8192 in the first case and stops in the second. Go also retries 12 refusals naming `messages[1].reasoning_content` or `reasoning.summary`. Rust leaves those requests alone. Six nested `text.verbosity` errors no longer trigger reasoning or account changes. Four legacy misses now trigger corrections for escaped Chinese, a doubly escaped effort level, escaped tool choice and an unexpected tool reference.
 
 The third review checks independent expected results for both implementations on all 81 Chat caps and four trials. Of these, 36 differ.
 
 - Go reads 16 echoed caps under unknown wrappers and one in a quoted inline request. Rust ignores all 17.
 - The cap lies beyond Go's 120-byte search window in 16 `param` or `loc` errors. Rust reads the complete targeted explanation and excludes the request amount, request ID and error code.
 - Go's non-Vertex Chat restore predicate at `gateway.go:7402` accepts the priority list but misses the enabled requirement and Gemini's refusal of none. Go also has earlier thinking and Gemini branches at lines 7322 and 7333, and only Vertex gets the Gemini test at 7402. Rust restores the first tools error for both refusals and leaves priority alone. The trial column compares the restoration predicate, not the complete Go dispatch loop.
+
+The follow-up adds 11 cases. Both implementations agree on two malformed 64 KiB inputs, two blank assistant tails and two effort lists. Five differences have separate expected values for each side. Go accepts two limits echoed by Gemini, treats a priority list as an effort refusal and uses the outer field for two nested `invalid_value` cases. Rust excludes echoed turns, requires an effort target and drops `store` only if the invalid value belongs to a different field.
 
 The remaining 206 differ on the serialized envelope and match Go on the same plain message. The comparator checks the plain decision, bytes and learned values for each such row and fails on any other difference.
 
@@ -282,4 +288,4 @@ The remaining 206 differ on the serialized envelope and match Go on the same pla
 - Two raw JSON rows match an unrelated `invalid` in the envelope after `tool_reference`. The decoded message only mentions a missing field.
 - Five account rows retain `none,low` from escaped double quotes where the old parser returned an empty list.
 
-The protocol columns include all formats. Status totals are 200 (128), 400 (12,819), 401 (1), 403 (1), 404 (835), 422 (5,612), 429 (2), 500 (5,377), 502 (409) and 503 (1,604). The tests also check multi-step retries, eviction, protected client fields, compact prompts, Vertex IR edits, continuation limits and stream boundaries directly. The oracle does not simulate live connections, credential changes, clocks or an HTTP server.
+The protocol columns include all formats. Status totals are 200 (128), 400 (12,830), 401 (1), 403 (1), 404 (835), 422 (5,612), 429 (2), 500 (5,377), 502 (409) and 503 (1,604). The tests also check multi-step retries, eviction, protected client fields, compact prompts, Vertex IR edits, continuation limits and stream boundaries directly. The oracle does not simulate live connections, credential changes, clocks or an HTTP server.
