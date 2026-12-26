@@ -9,6 +9,7 @@ use moepie_protocol::{
     Protocol, ir,
     quirks::code_assist::{self, Account},
     reply,
+    vendor::{AI_CODE, ANTIGRAVITY as AGY, CODE_ASSIST as GEMINI},
 };
 use reqwest::{Request, Url};
 use serde_json::value::{RawValue, to_raw_value};
@@ -16,10 +17,6 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 type Fields = BTreeMap<String, Box<RawValue>>;
-const GEMINI: &str = "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
-const AGY: &str =
-    "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
-const AI_CODE: &str = "https://aicode.googleapis.com/v1beta:streamGenerateContent?alt=sse";
 
 pub struct Login<'a> {
     pub id: &'a str,

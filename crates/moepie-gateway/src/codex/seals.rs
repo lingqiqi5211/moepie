@@ -198,7 +198,7 @@ impl Requirements {
             return Err(Denied::Carrier);
         }
         let target = Target {
-            rules: Rules::new("api.openai.com", "", ""),
+            rules: Rules::new(moepie_protocol::vendor::OPENAI_API, "", ""),
             account: Account::None,
         };
         target

@@ -8,8 +8,8 @@ use moepie_protocol::quirks::{
 };
 use reqwest::{Request, Response, Url};
 
-pub const BASE: &str = "https://chatgpt.com/backend-api/codex";
-const API: &str = "https://api.openai.com/v1";
+pub use moepie_protocol::vendor::CODEX_BASE as BASE;
+use moepie_protocol::vendor::{CHATGPT, OPENAI_BASE as API};
 pub const PIN: &str = "x-magpie-account";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -39,7 +39,7 @@ pub struct Prepared {
 
 pub(super) fn target(model: &str) -> Target<'_> {
     Target {
-        rules: Rules::new("chatgpt.com", "", model),
+        rules: Rules::new(CHATGPT, "", model),
         account: Account::Codex,
     }
 }

@@ -49,9 +49,17 @@ fn domain(host: &str, suffix: &str) -> bool {
     host == suffix || host.strip_suffix(suffix).is_some_and(|s| s.ends_with('.'))
 }
 
-const OPENAI_API: &str = "api.openai.com";
+pub const OPENAI_API: &str = "api.openai.com";
+// Fixed account endpoints, independent of catalog presets and key relays.
+pub const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
+pub const OPENAI_BASE: &str = "https://api.openai.com/v1";
+pub const CODE_ASSIST: &str =
+    "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
+pub const ANTIGRAVITY: &str =
+    "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
+pub const AI_CODE: &str = "https://aicode.googleapis.com/v1beta:streamGenerateContent?alt=sse";
 const XAI_API: &str = "api.x.ai";
-const CHATGPT: &str = "chatgpt.com";
+pub const CHATGPT: &str = "chatgpt.com";
 const AZURE_OPENAI: &str = ".openai.azure.com";
 const AZURE_AI: &str = ".services.ai.azure.com";
 
