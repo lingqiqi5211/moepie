@@ -40,7 +40,7 @@ async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mod
     };
     // A refusal is learned for this provider and model. Exercise success first.
     let modes: &[&str] = if model == "msg/m" {
-        &["cancel", "complete", "resume", "reset"]
+        &["cancel", "complete", "resume", "other refusal", "reset"]
     } else {
         &["cancel", "complete", "reset"]
     };
@@ -79,8 +79,16 @@ async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mod
             timeout(WAIT, async {
                 if model == "msg/m" && mode != "complete" {
                     // The resumed stream echoes the entire prefix before adding new text.
-                    let answer = (mode == "resume")
-                        .then(|| sse(format!("{}{M_END}", M_HEAD.replace("先到🪶", "先到🪶再见"))));
+                    let answer = match mode {
+                        "resume" => Some(sse(format!("{}{M_END}", M_HEAD.replace("先到🪶", "先到🪶再见")))),
+                        // TestStreamCutPrefillRefusedEndsAsBefore uses a message
+                        // that does not match the reference refusal detector.
+                        "other refusal" => Some(Response::builder().status(400)
+                            .header("content-type", "application/json")
+                            .body(Body::from(r#"{"type":"error","error":{"type":"invalid_request_error","message":"prefill is not supported for this model"}}"#))
+                            .unwrap()),
+                        _ => None,
+                    };
                     continuation(up, "先到🪶", answer).await;
                 }
                 out.extend(res.bytes().await.unwrap());
@@ -124,7 +132,11 @@ async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mod
                     );
                 }
             }
-            if mode == "reset" {
+            if mode == "other refusal" {
+                failure(&s, path);
+                assert!(s.contains("prefill is not supported for this model"), "{s}");
+                assert!(!s.contains("connection lost mid-reply"), "{s}");
+            } else if mode == "reset" {
                 failure(&s, path);
                 assert!(s.contains("connection lost mid-reply"), "{s}");
             } else {
