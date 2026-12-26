@@ -143,7 +143,7 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
         now: ctx.now,
         client_headers: None,
     };
-    let wait = Duration::from_secs(if models.is_empty() { 30 } else { 90 });
+    let wait = Probe::timeout(models);
     let rows = runtime()?
         .block_on(async { tokio::time::timeout(wait, probe.test(p, client, models)).await })
         .map_err(|_| failure(1, "Provider test timed out"))?;

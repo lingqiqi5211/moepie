@@ -35,6 +35,11 @@ pub struct ResultRow {
 }
 
 impl Probe<'_> {
+    /// Shared overall deadline, including discovery, for a CLI or API test.
+    pub fn timeout(models: &[String]) -> Duration {
+        Duration::from_secs(if models.is_empty() { 30 } else { 90 })
+    }
+
     /// Probe the current upstream list without editing the administrator's
     /// picks or publishing a partial refresh to the live cache.
     async fn discover(&self, p: &ProviderSettings) -> Option<Listing> {
