@@ -249,6 +249,17 @@ async fn scoped_classifier_respects_accounts_and_a_single_reservation() {
         r.gateway.services().shutdown().await.unwrap();
         let db = SqliteLedger::open(r.home.home()).unwrap();
         assert_eq!(db.totals(&Default::default()).unwrap().input, 8);
+        if !account {
+            let mut calls = [1, 2].map(|id| db.request(id).unwrap().unwrap().record);
+            calls.sort_by_key(|row| row.status);
+            assert_eq!((calls[0].status, calls[0].input), (200, 8));
+            assert!(calls[1].rejected);
+            assert_eq!(
+                (calls[1].status, calls[1].err_type.as_str(), calls[1].input),
+                (429, "gateway_key_limit", 0)
+            );
+            assert!(db.request(3).unwrap().is_none());
+        }
         db.close().unwrap();
     }
 }

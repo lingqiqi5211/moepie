@@ -9,12 +9,6 @@ use rusqlite::Connection;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 async fn limited(steps: &[Step], issuer: bool) -> Rig {
-    limited_identity(steps, issuer).await.0
-}
-async fn limited_identity(
-    steps: &[Step],
-    issuer: bool,
-) -> (Rig, Arc<moepie_core::access::Identity>) {
     let mut r = Rig::configured(steps, |_| {}, true).await;
     let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
     let key = keys.add("limited", NewKey::Generated).unwrap();
@@ -30,11 +24,13 @@ async fn limited_identity(
     } else {
         who.limits = limits;
     }
-    let who = Arc::new(who);
-    let (url, task) = listen(moepie_gateway::routes(r.gateway.authenticated(who.clone()))).await;
+    let (url, task) = listen(moepie_gateway::routes(
+        r.gateway.authenticated(Arc::new(who)),
+    ))
+    .await;
     r.tasks.push(task);
     r.url = url;
-    (r, who)
+    r
 }
 
 async fn post(r: &Rig) -> reqwest::Response {
@@ -119,6 +115,65 @@ async fn key_ledger_unavailable_is_not_exhaustion() {
 }
 
 #[tokio::test]
+async fn protocol_limits_distinguish_refusal_from_unavailable() {
+    for exhausted in [false, true] {
+        let r = limited(&[OK], false).await;
+        if exhausted {
+            consume_limit(&r).await;
+        } else {
+            Connection::open(r.home.path("usage.sqlite3")).unwrap().execute_batch("CREATE TRIGGER damaged BEFORE INSERT ON usage_holds BEGIN SELECT RAISE(ABORT,'damaged'); END").unwrap();
+        }
+        let (code, kind, status, message) = if exhausted {
+            (
+                429,
+                "rate_limit_error",
+                "RESOURCE_EXHAUSTED",
+                "gateway key limit reached",
+            )
+        } else {
+            (
+                503,
+                "api_error",
+                "UNAVAILABLE",
+                "gateway key limit unavailable",
+            )
+        };
+        for (path, body) in [
+            (
+                "/v1/messages",
+                json!({"model":"b/m","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}),
+            ),
+            ("/v1/responses", json!({"model":"b/m","input":"hi"})),
+            (
+                "/v1beta/models/b/m:generateContent",
+                json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}),
+            ),
+        ] {
+            let reply = r.post(path, body).await;
+            assert_eq!(reply.status().as_u16(), code, "{path}");
+            let headers = reply.headers();
+            assert_eq!(headers["x-should-retry"], "false");
+            for name in ["retry-after", "x-magpie-limit-reset"] {
+                assert_eq!(headers.contains_key(name), exhausted, "{path} {name}");
+            }
+            let body = reply.json::<Value>().await.unwrap();
+            assert_eq!(body["error"]["message"], message);
+            if path.starts_with("/v1beta/") {
+                assert_eq!(body["error"]["code"], code);
+                assert_eq!(body["error"]["status"], status);
+            } else {
+                assert_eq!(body["error"]["type"], kind);
+                if path == "/v1/messages" {
+                    assert_eq!(body["type"], "error");
+                }
+            }
+        }
+        assert_eq!(r.keys().len(), usize::from(exhausted));
+        r.gateway.services().shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn count_does_not_reserve_an_exhausted_key() {
     let r = limited(&[OK], false).await;
     consume_limit(&r).await;
@@ -175,41 +230,62 @@ async fn paid_attempt_exhausts_key_before_reacquiring_after_a_wait() {
 }
 #[tokio::test]
 async fn load_only_stops_before_gateway_admission() {
+    use moepie_core::{access::Edit, budget::Limit};
     use moepie_gateway::{
-        ollama::{self, Mode},
-        own::{Call, models::Inventory},
+        body::{Reader, room::Room},
+        guard::{Guard, Policy},
+        guarded_routes,
     };
-    let (r, who) = limited_identity(&[OK], false).await;
-    consume_limit(&r).await;
-    assert_eq!(post(&r).await.status(), 429);
-    let generation = &r.frame.generation;
-    let inv = Inventory {
-        catalog: &generation.catalog,
-        groups: &generation.groups,
-        preferences: &Default::default(),
-        accounts: &[],
-        extra: &[],
+    let mut r = Rig::configured(&[OK], |_| {}, true).await;
+    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
+    let key = keys.add("load", NewKey::Generated).unwrap();
+    keys.edit(
+        &key.key.id,
+        &keys.list().unwrap().revision,
+        Edit::Limit(
+            None,
+            Limit {
+                tokens: 1,
+                ..Default::default()
+            },
+        ),
+        SystemClock.now(),
+    )
+    .unwrap();
+    let guard = Guard {
+        policy: Arc::new(Policy::new(None, "")),
+        keys,
+        throttle: Default::default(),
+        clock: r.gateway.services().clock.clone(),
     };
-    let req = axum::http::Request::post("/api/generate")
-        .body(br#"{"model":"b/m"}"#.as_slice())
-        .unwrap();
-    let call = Call {
-        request: &req,
-        who: Some(&who),
-        local: false,
-        agent: "fixture",
-    };
-    let load = ollama::prepare(call, &inv, Mode::Generate, SystemClock.now())
-        .err()
-        .unwrap();
-    assert_eq!(load.status(), 200);
-    let body = axum::body::to_bytes(load.into_body(), 4096).await.unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&body).unwrap()["done_reason"],
-        "load"
+    let app = guarded_routes(
+        r.gateway.clone(),
+        Reader::catalog(Room::for_memory(0)),
+        Router::new(),
+        tokio::sync::watch::channel(guard).1,
     );
+    let (url, task) = listen(app).await;
+    r.tasks.push(task);
+    let send = |path: &str, body: Value| {
+        r.client
+            .post(format!("{url}{path}"))
+            .bearer_auth(key.secret())
+            .json(&body)
+            .send()
+    };
+    for expected in [200, 429] {
+        let res = send(CHAT, request("b/m")).await.unwrap();
+        assert_eq!(res.status(), expected);
+        res.bytes().await.unwrap();
+    }
+    let load = send("/api/generate", json!({"model":"b/m"})).await.unwrap();
+    assert_eq!(load.status(), 200);
+    assert_eq!(load.json::<Value>().await.unwrap()["done_reason"], "load");
     assert_eq!(r.keys(), ["b1"]);
     r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    assert!(db.request(3).unwrap().is_none());
+    db.close().unwrap();
 }
 #[tokio::test]
 async fn responses_socket_checks_each_turn_but_skips_warmups() {
