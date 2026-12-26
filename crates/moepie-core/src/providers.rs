@@ -191,6 +191,22 @@ impl GatewayConfig {
 }
 
 impl Provider {
+    /// Reply metadata for a host-signed request. Only the account adapter
+    /// may choose its destination. No endpoint or secret is inherited.
+    pub fn account(p: &ProviderSettings, signatures: Option<Arc<fs_store::Signatures>>) -> Self {
+        Self {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            hide_identity: false,
+            chat: None,
+            responses: None,
+            anthropic: None,
+            gemini: None,
+            signatures,
+            key: None,
+        }
+    }
+
     pub fn selected(
         p: &ProviderSettings,
         key: Option<&ProviderKey>,
