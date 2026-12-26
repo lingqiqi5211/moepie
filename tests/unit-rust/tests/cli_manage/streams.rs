@@ -20,9 +20,10 @@ async fn codex_probe_discovers_the_model_and_requests_a_stream() {
             "/v1/chat/completions",
             post(|Json(body): Json<Value>| async move {
                 if body["model"] == "alpha" && body["stream"] == true {
-                    Json(json!({"choices":[{"message":{"content":"ok"}}]}))
+                    // The last SSE record can end at EOF without a blank line.
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}"
                 } else {
-                    Json(json!({"error":"unexpected model or stream mode"}))
+                    "data: {\"error\":\"unexpected model or stream mode\"}"
                 }
             }),
         );
