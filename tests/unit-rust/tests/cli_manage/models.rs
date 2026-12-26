@@ -122,6 +122,7 @@ fn list_names_wires_disabled_and_saved_agent_restrictions() {
     let s = fixture();
     seed(&s);
     assert!(invoke(&s, "models").contains("relay/a"));
+    assert!(invoke(&s, "model names").contains("No model overrides"));
     invoke(&s, "model rename relay/a Short Name");
     assert!(invoke(&s, "model ls").contains("relay/a\tShort Name"));
     invoke(&s, "model upstream relay/* prefix-*");
@@ -139,7 +140,7 @@ fn list_names_wires_disabled_and_saved_agent_restrictions() {
         assert_eq!(preferences(&s).suffix(), mode);
     }
     assert!(invoke(&s, "visible").contains("every agent"));
-    assert!(invoke(&s, "model names").contains("No model overrides"));
+    assert!(invoke(&s, "model names").contains("relay/a\tShort Name"));
     assert!(invoke(&s, "model compact").contains("272000"));
     assert!(invoke(&s, "model compact 272k").contains("272000"));
     assert_eq!(preferences(&s).compact_at, 0);
