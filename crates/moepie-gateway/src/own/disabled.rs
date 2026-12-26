@@ -27,20 +27,53 @@ fn policy(frame: &crate::live::Frame) -> Policy<'_> {
     }
 }
 pub(crate) fn check_load(frame: &crate::live::Frame, model: &str) -> Option<Response> {
-    policy(frame).refusal(Check::Requested(model), Protocol::Responses)
+    preflight(frame, model, Protocol::Responses, false)
 }
 pub(crate) fn count(
     frame: &crate::live::Frame,
     model: &str,
     protocol: Protocol,
 ) -> Option<Response> {
-    policy(frame).refusal(Check::Count(model), protocol)
+    preflight(frame, model, protocol, true)
 }
 pub(crate) fn check(frame: &crate::live::Frame, ask: crate::chat::Ask<'_>) -> Option<Response> {
-    if ask.purpose == crate::chat::Purpose::Count {
-        return count(frame, ask.model, ask.protocol);
+    preflight(
+        frame,
+        ask.model,
+        ask.protocol,
+        ask.purpose == crate::chat::Purpose::Count,
+    )
+}
+fn preflight(
+    frame: &crate::live::Frame,
+    model: &str,
+    protocol: Protocol,
+    count: bool,
+) -> Option<Response> {
+    if frame
+        .generation
+        .settings
+        .preferences
+        .disabled_models
+        .is_empty()
+    {
+        return None;
     }
-    policy(frame).refusal(Check::Requested(ask.model), ask.protocol)
+    // Use exactly the planner's spelling rules, including literal names that
+    // resemble effort suffixes. Counting alone also follows stand-ins.
+    let query = crate::plan::Query {
+        model,
+        protocol,
+        pin: "",
+        request: None,
+    };
+    let resolved = crate::plan::resolve(&frame.generation, &frame.directory, &query).ok()?;
+    let check = if count {
+        Check::Count(&resolved.name)
+    } else {
+        Check::Requested(&resolved.name)
+    };
+    policy(frame).refusal(check, protocol)
 }
 impl Policy<'_> {
     pub fn denied(&self, check: Check<'_>) -> Option<&'static str> {

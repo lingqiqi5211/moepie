@@ -203,3 +203,52 @@ async fn group_with_unlisted_member() {
     s.end().await;
     peer.abort();
 }
+
+#[tokio::test]
+async fn normalized_disabled() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    let h = shared();
+    let peer = socket().await;
+    providers(&h, address(&peer));
+    groups(
+        &h,
+        json!({"groups":[{"id":"empty","members":["visible/m"]}]}),
+    );
+    let s = TestServer::start(&h, environment()).await;
+    disable(&s, &h);
+    let (mut ws, _) = connect_async(format!("ws://{}/v1/responses", s.at()))
+        .await
+        .unwrap();
+    for name in [
+        "visible/m:off",
+        "visible/m:OFF[1m]",
+        "anthropic/visible/m:off",
+        "anthropic/visible/m",
+        "group/empty:off",
+    ] {
+        for path in [CHAT, &format!("/v1beta/models/{name}:countTokens")] {
+            let v=reply(s.request(Method::POST,path).json(&json!({"model":name,"messages":[{"role":"user","content":"hi"}],"contents":[{"parts":[{"text":"hi"}]}]})),403).await;
+            assert!(
+                v["error"]["message"].as_str().unwrap().contains("disabled"),
+                "{v}"
+            );
+        }
+        ws.send(Message::Text(
+            json!({"type":"response.create","model":name,"generate":false,"input":"hi"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let msg = timeout(Duration::from_secs(3), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&msg.into_data()).unwrap();
+        assert_eq!(v["status"], 403, "{v}");
+    }
+    ws.close(None).await.unwrap();
+    s.end().await;
+}
