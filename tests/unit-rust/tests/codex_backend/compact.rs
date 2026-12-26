@@ -92,7 +92,7 @@ fn complete_native_only() {
     );
     for (wire, e) in [
         ("{", Error::Invalid),
-        (r#"{"status":"in_progress"}"#, Error::Short),
+        (r#"{"status":"in_progress"}"#, Error::Empty),
         (
             r#"{"status":"incomplete","incomplete_details":{"reason":"limit"}}"#,
             Error::Incomplete("limit".into()),
@@ -112,6 +112,107 @@ fn complete_native_only() {
         buffer(403, r#"{"error":{"message":"blocked"}}"#).native(),
         Err(Error::Failed("blocked".into()))
     );
+}
+#[test]
+fn last_checkpoint_across_both_sources() {
+    let old = json!({"type":"compaction","encrypted_content":"old"});
+    let new = json!({"type":"compaction_summary","encrypted_content":"new"});
+    let key = buffer(200, &json!({"output":[new]}).to_string())
+        .native()
+        .unwrap();
+    let done = |item| event("response.output_item.done", json!({"item":item}));
+    let end = |output| event("response.completed", json!({"response":{"output":output}}));
+    for item in [json!({"type":"reasoning"}), old.clone()] {
+        let stream = done(item) + &end(json!([old,new,{"type":"message"}]));
+        assert_eq!(buffer(200, &stream).native(), Ok(key));
+    }
+    let stream = done(new) + &end(json!([{"type":"reasoning"}]));
+    assert_eq!(buffer(200, &stream).native(), Ok(key));
+    let stream = done(json!({"type":"message","content":[{"text":"first"}]}))
+        + &end(json!([{"type":"message","content":[{"text":"second"}]}]));
+    expect_summary(
+        ask()
+            .summary(buffer(200, &stream), Attempt::Original, "id")
+            .unwrap(),
+        "first",
+    );
+}
+#[test]
+fn plain_error_body() {
+    for body in [
+        "upstream unavailable",
+        "<html><title>upstream unavailable</title></html>",
+    ] {
+        assert!(
+            matches!(buffer(502,body).native(),Err(Error::Failed(s)) if s.contains("upstream unavailable"))
+        );
+    }
+}
+#[test]
+fn short_plain_reply_falls_back_locally() {
+    let run = |code| {
+        ask()
+            .summary(
+                buffer(code, "upstream: the reply ended before it was complete\n"),
+                Attempt::Original,
+                "id",
+            )
+            .unwrap()
+    };
+    let Next::Deliver(b) = run(502) else {
+        panic!("missing local summary")
+    };
+    assert_eq!(b.status, 200);
+    assert!(String::from_utf8(b.body).unwrap().contains("magpie1:"));
+    assert!(matches!(run(500), Next::Refused(_)));
+}
+#[test]
+fn empty_error_shapes() {
+    for error in [json!({}), json!(""), json!(false), json!({"message":""})] {
+        let body = json!({"error":error,"output":[{"type":"message","content":[{"text":"ok"}]}]})
+            .to_string();
+        expect_summary(
+            ask()
+                .summary(buffer(200, &body), Attempt::Original, "id")
+                .unwrap(),
+            "ok",
+        );
+    }
+    assert_eq!(
+        buffer(200, r#"{"status":"failed","error":{}}"#).native(),
+        Err(Error::Failed("the model failed".into()))
+    );
+}
+#[test]
+fn whole_unfinished_is_not_a_cut_stream() {
+    for status in ["in_progress", "cancelled"] {
+        let body = json!({"status":status,"output":[]}).to_string();
+        assert!(matches!(
+            ask().summary(buffer(200, &body), Attempt::Original, "id"),
+            Ok(Next::Failed(Error::Empty))
+        ));
+    }
+}
+#[tokio::test]
+async fn native_limit() {
+    for (mode, limit) in [
+        (InputMode::Native, 64 << 20),
+        (InputMode::Own, 64 << 20),
+        (InputMode::Summary, 32 << 20),
+    ] {
+        for size in [limit, limit + 1] {
+            let r = axum::http::Response::new(reqwest::Body::from(vec![0; size]));
+            let got = collect(r.into(), mode).await.map(|b| b.body.len());
+            assert_eq!(
+                got,
+                if size == limit {
+                    Ok(size)
+                } else {
+                    Err(Error::Limit)
+                }
+            );
+        }
+    }
 }
 #[tokio::test]
 async fn stage_loopback_and_cut() {
@@ -134,7 +235,7 @@ async fn stage_loopback_and_cut() {
         .send()
         .await
         .unwrap();
-    let b = collect(r).await.unwrap();
+    let b = collect(r, InputMode::Native).await.unwrap();
     server.abort();
     assert_eq!(b.headers["content-type"], "application/json");
     assert_eq!(
@@ -147,9 +248,10 @@ async fn stage_loopback_and_cut() {
     );
     let stream = stream::iter([Ok("{\"output\":[]}"), Err(std::io::Error::other("cut"))]);
     let r = axum::http::Response::new(reqwest::Body::wrap_stream(stream));
-    assert_eq!(collect(r.into()).await.unwrap_err(), Error::Read);
-    let r = axum::http::Response::new(reqwest::Body::from(vec![0; (32 << 20) + 1]));
-    assert_eq!(collect(r.into()).await.unwrap_err(), Error::Limit);
+    assert_eq!(
+        collect(r.into(), InputMode::Summary).await.unwrap_err(),
+        Error::Read
+    );
 }
 #[test]
 fn decisions() {

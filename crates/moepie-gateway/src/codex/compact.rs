@@ -2,16 +2,20 @@
 //! The caller, never this module, initiates retries and charges each attempt.
 use super::seals::{self, DigestKey};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use moepie_core::outage::{error_message, exceeds_context, protection_unavailable};
+use moepie_core::outage::{
+    Vendor, error_message, exceeds_context, http_error_text, protection_unavailable,
+};
 use moepie_protocol::{
     quirks::codex::{self, AgentError, InputMode, PreparedInput},
+    reply::has_error,
     sse,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
-const LIMIT: usize = 32 << 20;
+const SUMMARY_LIMIT: usize = 32 << 20;
+const NATIVE_LIMIT: usize = 64 << 20;
 const TURN: &str = "x-codex-turn-metadata";
 const SHORT: &str = "the reply ended before it was complete";
 
@@ -66,10 +70,14 @@ pub enum Error {
     NoCheckpoint,
 }
 
-pub async fn collect(mut r: reqwest::Response) -> Result<Buffered, Error> {
+pub async fn collect(mut r: reqwest::Response, mode: InputMode) -> Result<Buffered, Error> {
+    let limit = match mode {
+        InputMode::Summary => SUMMARY_LIMIT,
+        InputMode::Own | InputMode::Native => NATIVE_LIMIT,
+    };
     let mut body = Vec::new();
     while let Some(chunk) = r.chunk().await.map_err(|_| Error::Read)? {
-        if chunk.len() > LIMIT - body.len() {
+        if chunk.len() > limit - body.len() {
             return Err(Error::Limit);
         }
         body.extend_from_slice(&chunk);
@@ -87,10 +95,20 @@ struct Parsed {
     usage: Option<Value>,
     items: Vec<Value>,
     status: String,
+    checkpoint: Option<DigestKey>,
     reason: String,
 }
 impl Parsed {
-    fn response(&mut self, v: &Value, status: &str) {
+    // The last checkpoint on either channel wins, independently of the
+    // summary's preference for output_item.done over the final output array.
+    fn observe(&mut self, item: &Value) {
+        if let (Some(kind), Some(enc)) = (item["type"].as_str(), item["encrypted_content"].as_str())
+            && let Some(key) = seals::digest(kind, enc)
+        {
+            self.checkpoint = Some(key);
+        }
+    }
+    fn response(&mut self, v: &mut Value, status: &str) {
         self.status = v["status"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -101,13 +119,18 @@ impl Parsed {
             .unwrap_or("unknown")
             .into();
         self.usage = v.get("usage").cloned();
-        self.items = v["output"].as_array().cloned().unwrap_or_default();
+        if let Some(output) = v.get_mut("output").and_then(Value::as_array_mut) {
+            for item in output.iter() {
+                self.observe(item);
+            }
+            self.items = std::mem::take(output);
+        }
     }
     fn finish(self) -> Result<Self, Error> {
         match self.status.as_str() {
             "incomplete" => Err(Error::Incomplete(self.reason)),
             "completed" | "" => Ok(self),
-            _ => Err(Error::Short),
+            _ => Err(Error::Empty),
         }
     }
     fn summary(&self) -> String {
@@ -126,19 +149,19 @@ fn failed(v: &Value) -> Error {
 fn parse(raw: &[u8]) -> Result<Parsed, Error> {
     let mut r = Parsed::default();
     if raw.trim_ascii_start().starts_with(b"{") {
-        let v: Value = serde_json::from_slice(raw).map_err(|_| Error::Invalid)?;
-        if v["status"] == "failed" || !v["error"].is_null() {
+        let mut v: Value = serde_json::from_slice(raw).map_err(|_| Error::Invalid)?;
+        if v["status"] == "failed" || has_error(&v["error"]) {
             return Err(failed(&v));
         }
         r.id = v["id"].as_str().unwrap_or_default().into();
-        r.response(&v, "");
+        r.response(&mut v, "");
         return r.finish();
     }
     let mut items = Vec::new();
     let mut error = None;
     sse::records(raw, |rec| {
         let ev = sse::event(rec, sse::Format::Lines);
-        let Ok(v) = serde_json::from_slice::<Value>(&ev.data) else {
+        let Ok(mut v) = serde_json::from_slice::<Value>(&ev.data) else {
             return false;
         };
         let response = &v["response"];
@@ -147,8 +170,19 @@ fn parse(raw: &[u8]) -> Result<Parsed, Error> {
         }
         let kind = v["type"].as_str().or(ev.name).unwrap_or_default();
         match kind {
-            "response.output_item.done" => items.push(v["item"].clone()),
-            "response.completed" | "response.incomplete" => r.response(response, &kind[9..]),
+            "response.output_item.done" => {
+                r.observe(&v["item"]);
+                items.push(v.get_mut("item").map(Value::take).unwrap_or_default());
+            }
+            "response.completed" | "response.incomplete" => {
+                let status = if kind == "response.completed" {
+                    "completed"
+                } else {
+                    "incomplete"
+                };
+                let mut response = v.get_mut("response").map(Value::take).unwrap_or_default();
+                r.response(&mut response, status);
+            }
             "response.failed" | "error" => error = Some(failed(&v)),
             _ => (),
         }
@@ -173,22 +207,10 @@ impl Buffered {
         if !self.status.is_success() {
             return Err(Error::Failed(self.message()));
         }
-        let parsed = parse(&self.body)?;
-        parsed
-            .items
-            .iter()
-            .rev()
-            .find_map(|item| {
-                let raw = serde_json::value::to_raw_value(item).ok()?;
-                seals::checkpoint(&raw)
-            })
-            .ok_or(Error::NoCheckpoint)
+        parse(&self.body)?.checkpoint.ok_or(Error::NoCheckpoint)
     }
     fn message(&self) -> String {
-        let v = serde_json::from_slice(&self.body).unwrap_or_default();
-        error_message(&v)
-            .unwrap_or_else(|| self.status.canonical_reason().unwrap_or_default())
-            .into()
+        http_error_text(Vendor::OpenAi, self.status, &self.headers, &self.body)
     }
     fn retry_plain(&self, result: &Result<Parsed, Error>) -> bool {
         let code = self.status.as_u16();
@@ -272,7 +294,7 @@ impl Ask {
                     || attempt == Attempt::Plain && !matches!(e, Error::Incomplete(_))
                     || e == Error::Short
                     || response.status == StatusCode::BAD_GATEWAY
-                        && response.message().ends_with(SHORT) =>
+                        && matches!(&e,Error::Failed(msg) if msg.ends_with(SHORT)) =>
             {
                 return local("the summary request failed");
             }
