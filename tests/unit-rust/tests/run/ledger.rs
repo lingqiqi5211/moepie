@@ -88,7 +88,6 @@ async fn retry_keeps_both_guards_but_unlimited_calls_still_run() {
     })
     .await;
     recover(&db).await;
-    settled(&r, 4).await;
     assert_eq!(limited(&r, &url).await, 200);
     assert_eq!(r.post(CHAT, request("b/m")).await.status(), 200);
     r.gateway.services().shutdown().await.unwrap();

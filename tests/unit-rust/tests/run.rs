@@ -35,6 +35,8 @@ mod images;
 mod ledger;
 #[path = "run/limits.rs"]
 mod limits;
+#[path = "run/locks.rs"]
+mod locks;
 #[path = "run/memory.rs"]
 mod memory;
 #[path = "run/parity.rs"]

@@ -278,7 +278,6 @@ async fn settlement_of_paid_refusal_keeps_key_budget_and_closes_both_tickets() {
         first.json::<Value>().await.unwrap()["usage"]["prompt_tokens"],
         8
     );
-    super::ledger::settled(&r, 2).await;
     let denied = r.post(CHAT, request("team")).await;
     assert_eq!(denied.status(), 429, "{}", denied.text().await.unwrap());
     assert!(denied.headers().contains_key("retry-after"));

@@ -53,7 +53,6 @@ async fn consume_limit(r: &Rig) {
         reply.json::<Value>().await.unwrap()["usage"]["prompt_tokens"],
         8
     );
-    super::ledger::settled(r, 1).await;
 }
 
 #[tokio::test]
@@ -217,7 +216,6 @@ async fn responses_socket_checks_each_turn_but_skips_warmups() {
     let r = limited(&[OK], false).await;
     let url = format!("{}/v1/responses", r.url.replace("http:", "ws:"));
     let (mut ws, _) = connect_async(url).await.unwrap();
-    let mut calls = 0;
     for (generate, expected) in [(true, 200), (false, 200), (true, 429), (true, 429)] {
         let v = json!({"type":"response.create","model":"b/m","input":"hi","generate":generate,"stream":true,"store":false});
         ws.send(Message::text(v.to_string())).await.unwrap();
@@ -246,10 +244,6 @@ async fn responses_socket_checks_each_turn_but_skips_warmups() {
             }
         }
         assert!(done);
-        // A denial appends its own record. The following reservation should
-        // see the exhausted key, without racing that independent writer.
-        calls += i64::from(generate);
-        super::ledger::settled(&r, calls).await;
     }
     ws.close(None).await.unwrap();
     assert_eq!(r.keys(), ["b1"]);

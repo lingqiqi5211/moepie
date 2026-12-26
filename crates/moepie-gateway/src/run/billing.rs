@@ -6,10 +6,10 @@ use moepie_core::{
     access::Identity,
     budget::{self, Account, Estimate, Limiter, Limits, Reservation, Scope},
     clock::{TimeZone, Timestamp},
-    usage::{CompletedCall, SqliteLedger, UsageView},
+    usage::{CompletedCall, Error, SqliteLedger, UsageView},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io,
     path::Path,
     sync::{
@@ -24,6 +24,13 @@ use tokio::sync::{
     mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
     oneshot,
 };
+
+use tokio::time::{Instant, sleep_until};
+
+// Twenty of the usage writer's 250 ms busy intervals. Queueing and
+// retries share one deadline, on both the key and provider paths.
+const RESERVE_WAIT: Duration = Duration::from_secs(5);
+const RETRY: Duration = Duration::from_millis(25);
 
 pub(super) type Denial = Option<(u64, Timestamp)>;
 type Budgets = HashMap<String, Budget>;
@@ -181,7 +188,11 @@ fn readings(
     }
     out
 }
-fn reserve<'a>(l: &'a Limiter<'a>, t: &Take, zone: &TimeZone) -> Result<Reservation<'a>, Denial> {
+fn reserve<'a>(
+    l: &'a Limiter<'a>,
+    t: &Take,
+    zone: &TimeZone,
+) -> Result<Reservation<'a>, budget::Denied> {
     let mut accounts = Vec::new();
     if let Some((id, policy)) = &t.provider {
         accounts.push(Account {
@@ -224,12 +235,63 @@ fn reserve<'a>(l: &'a Limiter<'a>, t: &Take, zone: &TimeZone) -> Result<Reservat
         ..Default::default()
     };
     l.reserve(Ok(&accounts), estimate, t.now, zone)
-        .map_err(|e| match e {
-            budget::Denied::Exhausted { status, .. } => {
-                Some((status.retry_after(t.now) as u64, status.window.reset))
+}
+
+// FIFO bounded by Billing::room. End removes cancelled waiters and also
+// releases any hold whose transaction raced cancellation.
+#[derive(Default)]
+struct Waiting {
+    queue: VecDeque<Take>,
+    retry: Option<Instant>,
+}
+impl Waiting {
+    fn poll<'a>(
+        &mut self,
+        l: &'a Limiter<'a>,
+        tickets: &mut Tickets<'a>,
+        db: &SqliteLedger,
+        zone: &TimeZone,
+    ) {
+        self.retry = None;
+        let Some(t) = self.queue.pop_front() else {
+            return;
+        };
+        if t.reply.is_closed() {
+            return;
+        }
+        let result = view(db, &t.generation)
+            .map_err(budget::Denied::from)
+            .and_then(|()| reserve(l, &t, zone));
+        let reply = match result {
+            Ok(first) => {
+                tickets.slots.insert(
+                    t.id,
+                    Entry {
+                        first,
+                        pending: None,
+                    },
+                );
+                Ok(())
             }
-            _ => None,
-        })
+            Err(budget::Denied::Exhausted { status, .. }) => Err(Some((
+                status.retry_after(t.now) as u64,
+                status.window.reset,
+            ))),
+            Err(budget::Denied::Unavailable(Error::Retry(_))) => {
+                self.queue.push_front(t);
+                self.retry = Some(Instant::now() + RETRY);
+                return;
+            }
+            Err(_) => Err(None),
+        };
+        let _ = t.reply.send(reply);
+    }
+}
+fn view(db: &SqliteLedger, g: &Generation) -> Result<(), Error> {
+    db.set_view(UsageView {
+        prices: g.prices.clone(),
+        ..Default::default()
+    })
 }
 // One slot per admitted ticket, including a failed settlement until it commits.
 // Moving the second ticket here keeps its hold in the same atomic transaction.
@@ -297,7 +359,7 @@ async fn work(
     writer: Arc<Writer>,
 ) {
     let Ok(l) = Limiter::new(&db) else { return };
-    let l = l.with_busy_timeout(Duration::from_millis(25));
+    let l = l.with_busy_timeout(RETRY);
     let zone = TimeZone::system();
     let mut tickets = Tickets {
         slots: HashMap::new(),
@@ -305,57 +367,43 @@ async fn work(
     };
     let mut stop = None;
     let _ = ready.send(());
+    let mut waiting = Waiting::default();
     let mut retry = None;
     loop {
-        let job = if tickets.pending > 0 {
-            let at = *retry
-                .get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(250));
-            tokio::select! {
-                biased;
-                _ = tokio::time::sleep_until(at) => {
+        let pending = tickets.pending != 0;
+        let at = if pending {
+            Some(*retry.get_or_insert_with(|| Instant::now() + RETRY))
+        } else {
+            waiting.retry
+        };
+        let job = tokio::select! {
+            job = rx.recv() => job,
+            _ = async {if let Some(at)=at {sleep_until(at).await;}}, if pending || !waiting.queue.is_empty() => {
+                if pending {
                     tickets.retry(false);
                     retry = None;
-                    continue;
+                } else {
+                    waiting.poll(&l, &mut tickets, &db, &zone);
                 }
-                job = rx.recv() => job,
+                continue;
             }
-        } else {
-            rx.recv().await
         };
         let Some(job) = job else { break };
-        let healthy = tickets.pending == 0;
-        let view = |g: &Generation| {
-            db.set_view(UsageView {
-                prices: g.prices.clone(),
-                ..Default::default()
-            })
-            .is_ok()
-        };
         match job {
             Job::Read(g, subscriptions, now, tx, _slot) => {
-                let _ = tx.send(if healthy && view(&g) {
+                let _ = tx.send(if !pending && view(&db, &g).is_ok() {
                     readings(&l, &g, &subscriptions, now, &zone)
                 } else {
                     Budgets::new()
                 });
             }
-            Job::Reserve(t) => {
-                let result = if healthy && view(&t.generation) {
-                    reserve(&l, &t, &zone)
-                } else {
-                    Err(None)
-                };
-                let _ = t.reply.send(result.map(|ticket| {
-                    tickets.slots.insert(
-                        t.id,
-                        Entry {
-                            first: ticket,
-                            pending: None,
-                        },
-                    );
-                }));
+            Job::Reserve(t) => waiting.queue.push_back(t),
+            Job::End(id, other, call, slot) => {
+                if call.is_none() && !tickets.slots.contains_key(&id) {
+                    waiting.queue.retain(|t| t.id != id);
+                }
+                tickets.finish(id, other, call, slot);
             }
-            Job::End(id, other, call, slot) => tickets.finish(id, other, call, slot),
             Job::Stop(tx) => {
                 stop = Some(tx);
                 break;
@@ -473,7 +521,10 @@ impl Billing {
             id,
             permit: Some(permit),
         });
-        rx.await.map_err(|_| None)??;
+        tokio::time::timeout(RESERVE_WAIT, rx)
+            .await
+            .map_err(|_| None)?
+            .map_err(|_| None)??;
         Ok(lease)
     }
     pub async fn shutdown(&self) -> io::Result<()> {
