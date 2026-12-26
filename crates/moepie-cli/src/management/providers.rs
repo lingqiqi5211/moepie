@@ -228,7 +228,26 @@ fn add(
 }
 pub(super) fn announce(ctx: &Context<'_>, id: &str) -> String {
     match ctx.providers().ok().and_then(|set| set.get(id).cloned()) {
-        Some(p) => redact(&p, network::announce(ctx, &p)),
+        Some(p) => {
+            let mut text = network::announce(ctx, &p);
+            if !moepie_core::catalog::Schedule::initial_only(&p)
+                && let Ok(frame) = ctx.frame()
+            {
+                let n = frame
+                    .generation
+                    .catalog
+                    .listing(id)
+                    .map_or(0, |l| l.exposed.len());
+                if n == 0 {
+                    text.push_str(&format!(
+                        "! no models exposed yet · moepie provider models {id} <ids…>\n"
+                    ));
+                } else {
+                    text.push_str(&format!("  {n} models in the catalog · moepie models\n"));
+                }
+            }
+            redact(&p, text)
+        }
         None => "! Provider changed after saving\n".into(),
     }
 }

@@ -414,13 +414,13 @@ fn auto_include_uses_cached_rows_and_does_not_undo_them_on_clear() {
         ..Default::default()
     };
     LiveCache::new(&s.path("v2"), "relay").store(live).unwrap();
-    invoke(&s, "provider auto-include relay next-*");
+    assert!(invoke(&s, "provider auto-include relay next-*").contains("exposed now"));
     let store = providers(&s);
     assert_eq!(
         store.snapshot().get("relay").unwrap().models,
         ["next-1", "next-2", "a", "b"]
     );
-    invoke(&s, "provider auto-include relay none");
+    assert!(invoke(&s, "provider auto-include relay none").contains("no auto-include rules"));
     invoke(&s, "provider refresh-every relay off");
     let set = store.reload().unwrap();
     let p = set.get("relay").unwrap();
@@ -574,6 +574,77 @@ fn vertex_and_local_addresses_do_not_expose_credential_files() {
             .as_deref(),
         Some("http://localhost:1234/v1")
     );
+}
+
+#[test]
+fn provider_timing_and_decision_fields() {
+    let s = fixture();
+    seed(&s);
+    let cmd = |args: &str| invoke(&s, &format!("provider {args}"));
+    for (raw, want) in [
+        ("7d", "7 days"),
+        ("6h", "6 hours"),
+        ("1h30m", "90 minutes"),
+        ("1", "1 minute"),
+        ("default", "default"),
+        ("until 08:00+08:00", "until 08:00+08:00"),
+    ] {
+        assert!(cmd(&format!("quota-rest relay {raw}")).contains(want));
+        assert!(cmd("quota-rest relay").contains(want));
+    }
+    assert!(cmd("rest-cap relay off").contains("off"));
+    assert!(cmd("rest-cap relay default").contains("default"));
+    assert!(cmd("queue relay 5 123").contains("wait 123s"));
+    assert!(cmd("at-once relay default").contains("default"));
+    assert!(cmd("first-token relay off").contains("0s"));
+    assert!(cmd("refresh-every relay 6h").contains("6h"));
+    assert!(cmd("refresh-every relay off").contains("only when asked"));
+    cmd("set relay decide=https://{WorkspaceId}.example/v1 workspace=ws-1");
+    let store = providers(&s);
+    assert_eq!(
+        store.snapshot().get("relay").unwrap().decide.as_deref(),
+        Some("https://ws-1.example/v1")
+    );
+    assert!(run(s.home(), &["provider", "set", "relay", "workspace=ws-2"]).is_err());
+    assert!(cmd("fallback relay none").contains("has no fallback"));
+    assert!(cmd("fallback relay relay/b").contains("falls back to relay/b"));
+    assert!(cmd("fallback relay").contains("falls back to relay/b"));
+    assert!(cmd("off relay").contains("switched off"));
+    assert!(cmd("relay").contains("switched off"));
+}
+
+#[tokio::test]
+async fn remote_add_keeps_the_provider_on_fetch_failure() {
+    let upstream =
+        server::Server::new([server::reply(403, r#"{"error":"synthetic-no-echo"}"#)]).await;
+    let url = upstream.base.clone();
+    assert!(!url.ends_with(":3425") && !url.ends_with(":3430"));
+    tokio::task::spawn_blocking(move || {
+        let s = fixture();
+        let out = invoke(
+            &s,
+            &format!("provider add remote-magpie synthetic-remote url={url} id=office"),
+        );
+        assert!(
+            out.contains("no models exposed yet") && out.contains("Provider saved"),
+            "{out}"
+        );
+        assert!(!out.contains("synthetic-") && !out.contains("classifier="));
+        assert!(providers(&s).snapshot().get("office").unwrap().is_remote());
+        invoke(&s, "provider refresh-every office off");
+        let set = providers(&s).snapshot();
+        assert_eq!(
+            moepie_core::catalog::Discovery::read(set.get("office").unwrap())
+                .unwrap()
+                .refresh_every,
+            "off"
+        );
+    })
+    .await
+    .unwrap();
+    let requests = upstream.finish().await;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("get /v1/models"));
 }
 
 #[test]

@@ -29,7 +29,8 @@ fn num(s: &str, max: u32) -> io::Result<u32> {
     }
 }
 fn rest(s: &str) -> io::Result<i32> {
-    let n = match s {
+    let s = s.trim().to_ascii_lowercase();
+    let n = match s.as_str() {
         "default" | "off" | "none" | "-" => 0,
         v if v.ends_with('d') => num(&v[..v.len() - 1], 8)? * 1440,
         v if v.parse::<u32>().is_ok() => num(v, 11520)?,
@@ -89,6 +90,23 @@ fn timing(ctx: &Context<'_>, p: &mut Provider, cmd: &str, values: &[&str]) -> io
             ", wait {}s",
             get(m, "queueWait").unwrap_or(json!(0))
         ));
+    }
+    if matches!(field, "restCap" | "quotaRest") {
+        let minutes = get(m, field).and_then(|v| v.as_i64()).unwrap_or_default();
+        text = match minutes {
+            -1 => "off".into(),
+            0 => "default".into(),
+            n => {
+                let (count, unit) = if n % 1440 == 0 {
+                    (n / 1440, "day")
+                } else if n % 60 == 0 {
+                    (n / 60, "hour")
+                } else {
+                    (n, "minute")
+                };
+                format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
+            }
+        };
     }
     if cmd == "quota-rest"
         && let Some(Value::String(time)) = get(m, "quotaResetAt")
