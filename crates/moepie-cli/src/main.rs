@@ -151,11 +151,18 @@ fn installation<T>(run: impl FnOnce(Installation<'_>) -> io::Result<T>) -> io::R
         #[cfg(windows)]
         system_root: platform::system_root()?,
     };
+    // Keep production imports closed until the integrated registry is verified.
+    // Sandbox callers inject the standard steps directly to exercise upgrades.
+    const MIGRATION_READY: bool = false;
     run(Installation {
         paths: &paths,
         host: &host,
         progress: &Console,
-        steps: standard_steps(),
+        steps: if MIGRATION_READY {
+            standard_steps()
+        } else {
+            &[]
+        },
     })
 }
 
