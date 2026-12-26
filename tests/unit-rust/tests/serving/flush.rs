@@ -6,7 +6,15 @@ use axum::{
     body::{Body, Bytes, HttpBody},
     routing::{get, post},
 };
-use std::{future::poll_fn, pin::Pin, sync::Arc, time::Duration};
+use hyper::body::{Frame, SizeHint};
+use std::{
+    convert::Infallible,
+    future::poll_fn,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex},
     sync::mpsc,
@@ -124,4 +132,51 @@ async fn upload_tail_does_not_cut_the_reply() {
     client.write_all(b"bcd").await.unwrap();
     assert_eq!(uploads.recv().await.unwrap(), "bcd");
     read_late(&mut client).await;
+}
+
+/// Ready again before hyper yields. The last frame fills its buffer, so it
+/// flushes the frame first and drops the body afterwards.
+struct Late(u8);
+const FULL: usize = 1 << 20;
+impl HttpBody for Late {
+    type Data = Bytes;
+    type Error = Infallible;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0 += 1;
+        match self.0 {
+            1 => Poll::Pending,
+            2 => Poll::Ready(Some(Ok(Frame::data(vec![b'x'; FULL].into())))),
+            _ => Poll::Ready(None),
+        }
+    }
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(FULL as u64)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_starts_when_the_body_outlives_its_flush() {
+    let app = Router::new().route("/", get(async || Body::new(Late(0))));
+    let hub = Arc::new(Hub::new(app));
+    let at = "127.0.0.1:0".parse().unwrap();
+    let facts = Connection {
+        local: at,
+        peer: at,
+        tls: false,
+    };
+    // The request is there before the connection is polled at all.
+    let (io, client) = duplex(2 * FULL);
+    let mut client = BufReader::new(client);
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::spawn(async move { http(&hub, io, facts, hub.stage.subscribe()).await });
+    head(&mut client).await;
+    let mut body = vec![0; FULL];
+    client.read_exact(&mut body).await.unwrap();
+    closes_after(&mut client, 300).await;
 }

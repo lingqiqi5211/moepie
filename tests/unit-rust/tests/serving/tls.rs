@@ -273,13 +273,16 @@ async fn busy_source() {
         } else {
             crowd.push(pending);
         }
+        // Finish the evicted one at once, which also frees its socket.
+        if let Some(evicted) = i.checked_sub(WAITING) {
+            assert!(futures_util::poll!(&mut crowd[evicted]).is_ready());
+        }
     }
     let ready = other.unwrap().await;
     let asked = request.unwrap();
     asked.abort();
     let _ = asked.await;
     assert!(matches!(ready, Some(Admitted::Secure(_))));
-    assert!(futures_util::poll!(&mut crowd[WAITING]).is_ready());
     assert!(futures_util::poll!(&mut crowd[WAITING + 1]).is_pending());
 }
 

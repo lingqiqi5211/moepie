@@ -14,6 +14,7 @@ use hyper::{
 };
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use std::{
+    future::poll_fn,
     io,
     net::{IpAddr, SocketAddr},
     pin::Pin,
@@ -145,6 +146,11 @@ where
     tokio::pin!(connection);
     let expired = pulse.expired();
     tokio::pin!(expired);
+    // hyper can take a last frame without another flush. Wait for `sooner`
+    // before its first poll, so a change of the pulse always polls it again.
+    if poll_fn(|cx| Poll::Ready(expired.as_mut().poll(cx).is_ready())).await {
+        return;
+    }
     let mut closing = false;
     loop {
         let next = if closing { Stage::Cut } else { Stage::Closing };

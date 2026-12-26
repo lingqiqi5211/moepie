@@ -90,6 +90,12 @@ fn mapped_addresses_have_one_identity() {
         on_link(mapped, &[(ip("::ffff:0.0.0.0"), 96)]),
         net("10.0.0.4", 32)
     );
+    // Shorter than the mapped part, so not a network of IPv4 addresses.
+    for bits in [1, 24, 64, 95] {
+        assert_eq!(on_link(mapped, &[(ip("::ffff:10.0.0.0"), bits)]).bits, 32);
+        assert!(net("::ffff:10.0.0.1", bits).contains(ip("10.0.0.1")));
+        assert!(!net("::ffff:10.0.0.1", bits).contains(ip("10.0.0.2")));
+    }
     assert!(net("::ffff:10.0.0.1", 120).contains(ip("10.0.0.4")));
     assert!(!net("::ffff:10.0.0.1", 120).contains(ip("10.0.1.4")));
     assert!(lets_in(mapped, ip("10.0.0.4"), &[]));
@@ -358,7 +364,11 @@ async fn the_same_address_switches_between_network_and_via() {
     back.networks.push(net("127.0.0.6", 32));
     fake.set(Some(back), &server);
     answers(SocketAddr::new(ip("127.0.0.6"), server.at.port()), true).await;
-    assert_eq!(within(quick(at)).await, "a");
+    // From another address. Every door lets this computer call its own.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.3:0".parse().unwrap()).unwrap();
+    let mut client = Client::on(socket.connect(at).await.unwrap());
+    assert_eq!(within(client.get("/")).await.body, "a");
     server.stop();
     within(server.ended()).await.unwrap();
 }

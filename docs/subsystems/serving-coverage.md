@@ -135,6 +135,9 @@ installed. `Place` and `bind` accept other addresses, so don't pass them before.
 
 - **4.** When hyper already buffered a partial next header with the previous
   request and reads no new bytes, only the five-minute idle timer applies.
+- Bytes that arrive while a reply flushes count as the next header, even the
+  tail of the request body. Such a connection closes after 30 idle seconds,
+  not five minutes.
 - **9.** As in 0.1.17, a copied listener keeps its port until released. A move
   on that port can lose the previous address, and a port change can leave an
   unattended socket. T5-4 must reject port and listen-address changes before

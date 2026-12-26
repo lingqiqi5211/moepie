@@ -20,10 +20,11 @@ impl Network {
     pub(crate) fn canonical(self) -> Self {
         let address = self.address.to_canonical();
         // A mapped IPv6 prefix includes the 96 bits before the IPv4 address.
-        let bits = if address != self.address && self.bits >= 96 {
-            self.bits - 96
-        } else {
+        // A shorter one names no IPv4 network, so it covers the address only.
+        let bits = if address == self.address {
             self.bits
+        } else {
+            self.bits.checked_sub(96).unwrap_or(32)
         };
         Self { address, bits }
     }
