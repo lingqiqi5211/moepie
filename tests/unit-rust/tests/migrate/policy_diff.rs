@@ -1,10 +1,26 @@
 //! The optional 0.1.17 probe calls Go functions only, with HOME and all
 //! configuration paths inside this case. No processes from the user's install.
 use super::*;
+use axum::{
+    body::Body,
+    extract::{ConnectInfo, Request},
+};
+use moepie_core::routes::groups::RuleRequest;
+use moepie_gateway::guard::{Guard, Policy};
 use serde_json::Value;
-use std::process::Command;
+use std::{net::SocketAddr, process::Command};
 
-fn case(root: &Path, n: usize) {
+struct Seed(u64);
+impl Seed {
+    fn draw(&mut self, limit: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 32) % limit
+    }
+}
+fn case(root: &Path, n: usize, seed: &mut Seed) -> u64 {
     let mut providers: Value = serde_json::from_str(GROUPS).unwrap();
     providers["groups"].as_array_mut().unwrap().truncate(2);
     let first = n.is_multiple_of(2);
@@ -13,39 +29,81 @@ fn case(root: &Path, n: usize) {
     } else {
         json!(["east/c", "group/sub"])
     };
-    providers["providers"][0]["models"] = json!(["a", "b", "c"]);
+    let weight = 2 + seed.draw(999);
+    providers["providers"][0]["models"] = json!(["a", "b", "c", "shared", "hidden"]);
+    providers["providers"][1] = json!({"id":"west","key":"synthetic-west","chat":"https://west.invalid/v1","models":["shared","hidden"]});
+    providers["noAutoGroups"] = json!(false);
+    providers["autoGroupSkip"] = if n % 3 == 1 {
+        json!(["west"])
+    } else {
+        json!([])
+    };
+    let from = if first { "00:00" } else { "01:00" };
+    let until = format!("{:02}:00", 2 + seed.draw(21));
+    let time = json!({"from":from,"to":until,"days":["fri"],"zone":"UTC"});
+    let target = if seed.draw(2) == 0 {
+        "east/c"
+    } else {
+        "group/sub"
+    };
     providers["groups"][0] = json!({
-        "id":"main", "name":"Main", "members":members, "weights":{"group/sub":n+2},
+        "id":"main", "name":"Main", "members":members, "weights":{"group/sub":weight},
         "routing": (["order","rotate","weight","usage"][n%4]),
         "patience": ([0,9,-1,240][n%4]), "firstToken": ([0,3,-1][n%3]),
-        "noSink": n.is_multiple_of(3), "rules":[{"use":"east/c","images":true}]
+        "noSink": n.is_multiple_of(3), "rules":[{"use":target,"images":n%3!=1,"time":time},
+          {"use":"east/c","agents":["codex"],"pause":true,"time":time}]
     });
+    providers["groups"].as_array_mut().unwrap().extend([
+        json!({"id":"auto-hidden","hidden":true}),
+        json!({"id":"pattern","match":[if first {"east/a*"}else{"east/b*"}]}),
+    ]);
     if n.is_multiple_of(3) {
         providers["groups"][1]["members"] = json!(["east/a", "east/b"]);
     }
     let mut settings: Value = serde_json::from_str(SETTINGS).unwrap();
-    settings["port"] = json!(5100 + n);
+    settings["port"] = json!(10000 + seed.draw(50000));
+    settings["allowIPs"] = match n % 3 {
+        0 => json!([]),
+        1 => json!(["192.0.2.0/24"]),
+        _ => json!(["198.51.100.1"]),
+    };
+    settings["corsOrigins"] = match n % 3 {
+        0 => json!(["https://a.invalid"]),
+        1 => json!(["https://b.invalid"]),
+        _ => json!([]),
+    };
+    settings["lanKey"] = json!("synthetic-mirror");
+    settings["retryAfterCap"] = json!(seed.draw(90));
+    settings["refusalRetries"] = json!(seed.draw(4));
+    settings["busyLoad"] = json!(50 + seed.draw(50));
+    settings["fallback"] = json!([if first { "group/main" } else { "group/sub" }]);
+    settings["groupFirstToken"] = json!(1 + seed.draw(40));
+    settings["groupPatience"] = json!(1 + seed.draw(240));
+    settings["hiddenModels"] = json!({"east":[format!("private-{}",seed.draw(100000))]});
     settings["lan"] = json!(first);
     settings["classifyTimeout"] = json!([0, 2, 60][n % 3]);
     settings["groupSink"] = json!(n % 4 < 2);
     settings["noLoopGuard"] = json!(!first);
     settings["memberModel"] = json!(first);
     settings["proxy"] = json!(if first { "direct" } else { "" });
-    settings["modelIDs"] = json!({"east/unused":"alias"});
+    settings["modelIDs"] = json!({"east/c":format!("mapped-{}",seed.draw(100000))});
+    let rules = json!([{"id":format!("ci-{}",seed.draw(9999)),"key":"owner","issuer":"https://issuer.invalid","audience":"ci","claims":{"repository":format!("org/{}",seed.draw(9999))},"ttl":600+seed.draw(3000)}]);
     let mut keys: Value = serde_json::from_str(KEYS).unwrap();
     keys[3] = json!({"id":"off","secret":"synthetic-off","off":true});
-    keys[0]["lan"] = json!(first);
+    keys[0]["lan"] = json!(n.is_multiple_of(4));
     keys[1]["browser"] = json!(!first);
     keys[1]["models"] = json!([if first { "east/a" } else { "east/b" }]);
     for (name, v) in [
+        ("oidc-rules", rules),
         ("settings", settings),
         ("providers", providers),
         ("caller-keys", keys),
     ] {
         fs::write(root.join(format!("{name}.json")), v.to_string()).unwrap();
     }
+    weight
 }
-fn old(exe: &Path, root: &Path) -> Value {
+fn old(exe: &Path, root: &Path, mirror_only: bool) -> Value {
     let base = root.parent().unwrap();
     let home = base.join("home");
     fs::create_dir(&home).unwrap();
@@ -55,6 +113,7 @@ fn old(exe: &Path, root: &Path) -> Value {
         .env_clear()
         .current_dir(&home)
         .env("T18_ROOT", root)
+        .env("T18_MIRROR_ONLY", if mirror_only { "1" } else { "0" })
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", base)
         .env("XDG_CACHE_HOME", &cache)
@@ -69,7 +128,36 @@ fn old(exe: &Path, root: &Path) -> Value {
     );
     serde_json::from_slice(&output.stdout).unwrap()
 }
-fn current(root: &Path) -> Value {
+async fn guard(root: &Path, policy: Policy) -> Vec<bool> {
+    let mut result: Vec<_> = ["192.0.2.7", "198.51.100.1"]
+        .map(|ip| policy.allow.permits(ip.parse().unwrap(), &[]))
+        .into();
+    let guard = Guard {
+        policy: Arc::new(policy),
+        clock: Arc::new(Fixed),
+        keys: keyring(root),
+        throttle: Arc::default(),
+    };
+    for origin in ["https://a.invalid", "https://b.invalid"] {
+        let mut req = Request::builder()
+            .uri("/v1/models")
+            .header("host", "localhost")
+            .header("origin", origin)
+            .header("x-api-key", "synthetic-owner")
+            .extension(ConnectInfo(
+                "127.0.0.1:12345".parse::<SocketAddr>().unwrap(),
+            ))
+            .body(Body::empty())
+            .unwrap();
+        result.push(guard.authorize(&mut req).await.is_ok_and(|c| {
+            c.headers
+                .get("access-control-allow-origin")
+                .is_some_and(|h| h == origin)
+        }));
+    }
+    result
+}
+async fn current(root: &Path) -> Value {
     let runtime = Runtime::open(root, Arc::new(Fixed)).unwrap();
     let f = runtime.pin();
     let s = &f.generation.settings;
@@ -106,31 +194,85 @@ fn current(root: &Path) -> Value {
             k.limits.as_slice().len()
         ])
     });
-    json!({"paths":paths,"group":[g.routing,policy.first_token,policy.patience,policy.sink,g.weights["group/sub"],g.rules[0].target],"keys":keys,"settings":[format!("127.0.0.1:{}",s.listen_port()),s.lan,s.allow_ips,s.cors_origins,s.proxy,s.retry_after_cap,s.refusal_retries,s.classify_wait().as_secs(),s.member_model,s.no_loop_guard,s.busy_load,s.fallback,s.preferences.hidden_models,s.preferences.model_ids]})
+    let extra = ["auto-shared", "auto-hidden", "pattern"].map(|id| {
+        match groups.find(&format!("group/{id}")) {
+            Some((_, ms)) => json!([true, ms.iter().map(|m| &m.path[0]).collect::<Vec<_>>()]),
+            None => json!([false, []]),
+        }
+    });
+    let q = RuleRequest {
+        at: Some(Fixed.now()),
+        agent: "codex".into(),
+        images: true,
+        ..Default::default()
+    };
+    let decisions = guard(root, Policy::new(Some(s), "")).await;
+    let mirror = keyring(root).check("synthetic-mirror", Fixed.now()).is_ok();
+    json!({"paths":paths,"extra":extra,
+        "group":[g.routing,policy.first_token,policy.patience,policy.sink,g.weights["group/sub"],g.rules[0].target,g.rules[0].images,g.rules[0].matches(&q),g.rules[1].pauses(&q)],
+        "keys":keys,"mirror":mirror,"oidc":json(root.join("v2/oidc-rules.json")),"guard":decisions,
+        "settings":[format!("127.0.0.1:{}",s.listen_port()),s.lan,s.allow_ips,s.cors_origins,s.proxy,s.retry_after_cap,s.refusal_retries,s.classify_wait().as_secs(),s.member_model,s.no_loop_guard,s.busy_load,s.fallback,s.preferences.hidden_models,s.preferences.model_ids,s.group_first_token,s.group_patience,s.group_sink]})
 }
-#[test]
-fn differential() {
-    let seed = std::env::var("T18_SEED").map_or(20261226, |s| s.parse::<usize>().unwrap());
+#[tokio::test]
+async fn differential() {
+    let seed = std::env::var("T18_SEED").map_or(20261226, |s| s.parse::<u64>().unwrap());
+    let mut generator = Seed(seed);
     let probe = std::env::var_os("T18_ORACLE").map(std::path::PathBuf::from);
-    for index in 0..12 {
-        let n = (seed % 12 + index * 5) % 12;
+    if probe.is_none() {
+        eprintln!("未做对照 (T18_ORACLE unset), Rust assertions only");
+    }
+    for n in 0usize..12 {
+        eprintln!("T18_SEED={seed} case {n}");
         let (_tmp, env) = sandbox("standard");
         let root = env.locate().unwrap().unwrap();
-        case(&root, n);
-        let expected = probe.as_ref().map(|p| old(p, &root));
+        let weight = case(&root, n, &mut generator);
+        let expected = probe.as_ref().map(|p| old(p, &root, false));
         standard(&Control::default(), &env)
             .import_legacy(false)
             .unwrap();
-        let actual = current(&root);
+        let actual = current(&root).await;
         if let Some(expected) = expected {
             assert_eq!(actual, expected, "case {n}");
         }
         assert_eq!(actual["paths"].as_array().unwrap().len(), 3);
         assert_eq!(actual["keys"][1][5], n.is_multiple_of(2));
-        assert_eq!(actual["group"][4], n + 2);
+        assert_eq!(actual["group"][4], weight);
+        assert_eq!(actual["group"][8], n.is_multiple_of(2));
+        assert_eq!(actual["mirror"], n % 4 == 2);
+        assert_eq!(actual["extra"][0][0], n % 3 != 1);
+        assert_eq!(actual["extra"][1][0], false);
+        assert_eq!(actual["extra"][2][1].as_array().unwrap().len(), 1);
+        assert_eq!(
+            actual["guard"],
+            json!([n % 3 != 2, n % 3 != 1, n % 3 == 0, n % 3 == 1])
+        );
     }
-    eprintln!(
-        "seed {seed}, 12 cases, 60 key decisions, Go 0.1.17 comparison = {}",
-        probe.is_some()
-    );
+    if let Some(exe) = probe {
+        for body in [
+            "[123]",
+            r#"[{"id":"a","secret":"synthetic-key","lan":"yes"}]"#,
+            "[null]",
+            "[]",
+        ] {
+            let (_tmp, env) = sandbox("standard");
+            let root = env.locate().unwrap().unwrap();
+            fs::write(
+                root.join("settings.json"),
+                r#"{"lan":true,"lanKey":"synthetic-mirror"}"#,
+            )
+            .unwrap();
+            fs::write(root.join("caller-keys.json"), body).unwrap();
+            let want = old(&exe, &root, true);
+            standard(&Control::default(), &env)
+                .import_legacy(false)
+                .unwrap();
+            assert_eq!(
+                keyring(&root)
+                    .check("synthetic-mirror", Fixed.now())
+                    .is_ok(),
+                want
+            );
+        }
+        eprintln!("T18_SEED={seed} compared 12 cases and 4 mirror decisions with 0.1.17");
+    }
 }
