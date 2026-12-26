@@ -330,6 +330,11 @@ fn auto_include_uses_cached_rows_and_does_not_undo_them_on_clear() {
     invoke(&s, "provider models relay best");
     let d = Discovery::read(store.reload().unwrap().get("relay").unwrap()).unwrap();
     assert!(d.best_in_family && !d.no_models);
+    invoke(&s, "provider models relay all");
+    invoke(&s, "provider models relay +custom");
+    let selected = store.reload().unwrap();
+    let picks = &selected.get("relay").unwrap().models;
+    assert!(picks.iter().any(|m| m == "a") && picks.iter().any(|m| m == "custom"));
     invoke(&s, "provider models relay none");
     let d = Discovery::read(store.reload().unwrap().get("relay").unwrap()).unwrap();
     assert!(!d.best_in_family && d.no_models);
