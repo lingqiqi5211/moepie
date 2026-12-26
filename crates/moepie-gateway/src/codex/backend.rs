@@ -103,30 +103,49 @@ pub(crate) fn clean(headers: &mut HeaderMap) {
         headers.remove(header::AUTHORIZATION);
     }
 }
+#[derive(Clone)]
+pub(crate) struct ClientLogin(pub axum::http::HeaderValue);
+
 pub(crate) async fn handler(
     State(mut g): State<Gateway>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     axum::Extension(reader): axum::Extension<body::Reader>,
     req: Request,
 ) -> Response {
+    let uri = req.uri().clone();
+    let endpoint = match routes::endpoint(req.method(), uri.path(), req.headers()) {
+        Ok(e) => e,
+        Err(e) => return refuse(e),
+    };
+    let (req, decoded) = match endpoint {
+        Endpoint::Responses | Endpoint::Search | Endpoint::Compact => {
+            match reader.prepare(req).await {
+                Ok((req, bytes)) => (req, Some(bytes)),
+                Err(e) => return e.into_response(),
+            }
+        }
+        _ => (req, None),
+    };
     let (mut parts, body) = req.into_parts();
     let Some(caller) = parts.extensions.get::<Caller>() else {
         return StatusCode::FORBIDDEN.into_response();
     };
     g.identity.clone_from(&caller.who);
-    g.caller = caller.agent.clone().into();
-    let endpoint = match routes::endpoint(&parts.method, parts.uri.path(), &parts.headers) {
-        Ok(e) => e,
-        Err(e) => return refuse(e),
-    };
+    g.caller = caller.agent.as_str().into();
+    if let Some(ClientLogin(login)) = parts.extensions.remove::<ClientLogin>() {
+        parts.headers.insert(header::AUTHORIZATION, login);
+    }
     if endpoint == Endpoint::Socket {
         g.backend = Entry::Socket;
         let ws = WebSocketUpgrade::from_request_parts(&mut parts, &()).await;
         return crate::socket::upgrade(g, ConnectInfo(peer), parts.headers, ws).await;
     }
-    let bytes = match reader.read(&mut parts.headers, body).await {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
+    let bytes = match decoded {
+        Some(bytes) => bytes,
+        None => match reader.read(&mut parts.headers, body).await {
+            Ok(v) => v,
+            Err(e) => return e.into_response(),
+        },
     };
     match endpoint {
         Endpoint::Models => models_reply(&g, parts.headers, &parts.uri).await,

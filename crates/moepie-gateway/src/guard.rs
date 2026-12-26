@@ -250,6 +250,8 @@ impl Guard {
                 .as_ref()?
                 .consume(source.peer, dest, &mut keys, &mut bearer_jwt)
         });
+        let peer_login =
+            wsl.is_none() && source.local && req.uri().path().starts_with("/backend-api/codex/");
         source.local |= wsl.is_some();
         if !source.local && !policy.permits(source.peer).await {
             return Err(Error::Forbidden);
@@ -288,6 +290,15 @@ impl Guard {
             .as_deref()
             .or(if keyed { None } else { placeholder.as_deref() });
         let caller = Caller::take(req.headers_mut(), policy, source, who, hint)?;
+        // Only an unkeyed local Codex client may supply its own upstream login.
+        // Keep the ordinary header map scrubbed, including for route fallbacks.
+        if peer_login
+            && !keyed
+            && let Some(login) = req.headers().get("authorization").cloned()
+        {
+            req.extensions_mut()
+                .insert(crate::codex::backend::ClientLogin(login));
+        }
         caller::scrub(req, keep_token);
         req.extensions_mut().insert(caller);
         Ok(cors)
