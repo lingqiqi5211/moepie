@@ -30,6 +30,8 @@ pub enum Problem {
     Failed(String),
     #[error("{0}. The previous address could not be taken back either")]
     Lost(Box<Problem>),
+    #[error("cannot change the listening address while a listener copy is in use")]
+    Shared,
     #[error("the gateway is stopping")]
     Stopping,
 }
@@ -90,6 +92,9 @@ impl Place {
             shared,
             pinned: !host.is_empty() && !ip.is_some_and(|ip| ip.is_unspecified()),
         })
+    }
+    pub(crate) fn host(&self) -> &str {
+        &self.host
     }
     pub fn port(&self) -> u16 {
         self.port

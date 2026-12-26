@@ -4,7 +4,7 @@ use crate::{Gateway, chat};
 use axum::{
     Json,
     body::Bytes,
-    extract::{Path, State, rejection::BytesRejection},
+    extract::{Path, rejection::BytesRejection},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -95,7 +95,7 @@ fn short(model: &Model) -> &str {
     (status=200,description="Configured models and their generation methods",body=GeminiModels),
     (status=403,description="Local access required",body=GoogleError)
 ))]
-pub(super) async fn models(State(g): State<Gateway>) -> Response {
+pub(super) async fn models(g: Gateway) -> Response {
     let frame = g.pin();
     let all = frame.generation.catalog.models();
     let mut owners = HashMap::new();
@@ -183,7 +183,7 @@ async fn stream(g: Gateway, headers: HeaderMap, body: &[u8], model: &str) -> Res
         (status="default",description="Upstream error",body=GoogleError)
 ))]
 pub(super) async fn call(
-    State(g): State<Gateway>,
+    g: Gateway,
     Path(path): Path<String>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,

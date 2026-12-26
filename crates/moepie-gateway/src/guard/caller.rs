@@ -33,7 +33,7 @@ pub struct Caller {
 }
 
 /// Supplied by the Agent registry. Aliases are accepted only when registered.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Agents {
     pub ids: Vec<(String, String)>,
     pub prefixes: Vec<(String, String)>,

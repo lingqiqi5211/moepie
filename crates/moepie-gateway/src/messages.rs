@@ -3,7 +3,7 @@ use crate::{ErrorDetail, Gateway, chat, diagnostics};
 use axum::{
     Json,
     body::{Body, Bytes},
-    extract::{State, rejection::BytesRejection},
+    extract::rejection::BytesRejection,
     http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
@@ -80,7 +80,7 @@ struct TokenCount {
     )
 )]
 pub(super) async fn forward(
-    State(g): State<Gateway>,
+    g: Gateway,
     uri: axum::http::Uri,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -141,7 +141,7 @@ fn error(status: StatusCode, message: &'static str) -> Response {
     )
 )]
 pub(super) async fn token_count(
-    State(g): State<Gateway>,
+    g: Gateway,
     incoming: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {

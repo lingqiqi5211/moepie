@@ -4,6 +4,8 @@
 mod access;
 #[doc(hidden)]
 pub mod affinity;
+#[doc(hidden)]
+pub mod body;
 mod chat;
 #[doc(hidden)]
 pub mod classify;
@@ -68,7 +70,7 @@ use axum::{
     http::StatusCode,
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
 };
 use moepie_core::providers::GatewayConfig;
 use moepie_protocol::Protocol;
@@ -102,30 +104,70 @@ pub fn with_sockets(catalog: GatewayConfig, sockets: Sockets) -> Result<Router, 
     Ok(routes(Gateway::new(catalog, sockets, client)))
 }
 pub fn routes(state: Gateway) -> Router {
-    Router::new()
-        .route("/", get(discovery::info))
-        .route(INFO_ALIASES[0], get(discovery::info))
-        .route(INFO_ALIASES[1], get(discovery::info))
-        .route("/api/hello", get(discovery::hello))
-        .route("/v1/models", get(discovery::models))
-        .route(SHORT_MODELS, get(discovery::models))
-        .route("/v1/models/{*id}", get(discovery::model))
-        .route(INTERACTIONS, post(interactions::create))
-        .route("/v1beta/models", get(gemini::models))
-        .route("/v1beta/models/{*call}", post(gemini::call))
-        .route(CHAT, post(chat::forward))
-        .route(SHORT_CHAT, post(chat::forward))
-        .route(RESPONSES, post(chat::responses).get(socket::upgrade))
-        .route(SHORT_RESPONSES, post(chat::responses).get(socket::upgrade))
-        .route(MESSAGES, post(messages::forward))
-        .route(SHORT_MESSAGES, post(messages::forward))
-        .route(COUNT, post(messages::token_count))
+    let guard = guard::Guard {
+        policy: std::sync::Arc::new(guard::Policy::new(None, "")),
+        keys: moepie_core::access::KeyStore::unconfigured(),
+        throttle: Default::default(),
+        clock: state.services().clock.clone(),
+    };
+    guarded_routes(
+        state,
+        body::room::Room::for_memory(0),
+        Router::new(),
+        tokio::sync::watch::channel(guard).1,
+    )
+}
+
+/// Additional services and both kinds of fallback use the same access policy.
+#[doc(hidden)]
+pub fn guarded_routes(
+    state: Gateway,
+    room: std::sync::Arc<body::room::Room>,
+    additional: Router,
+    guard: tokio::sync::watch::Receiver<guard::Guard>,
+) -> Router {
+    let reader = body::Reader::new(room, body::LIMIT);
+    let app = models(reader)
         .method_not_allowed_fallback(missing)
         .fallback(missing)
-        .layer(DefaultBodyLimit::max(access::BODY_LIMIT))
-        .layer(middleware::from_fn(access::guard))
+        .layer(DefaultBodyLimit::max(body::LIMIT))
         .with_state(state)
+        .merge(additional);
+    guard::Guard::follow(app, guard)
 }
+
+// The real-socket test enumerates this same registration list.
+macro_rules! model_routes {
+    ($json:ident, $($path:expr => $method:expr),+ $(,)?) => {
+        #[doc(hidden)]
+        pub const MODEL_PATHS: &[&str] = &[$($path),+];
+        fn models(reader: body::Reader) -> Router<Gateway> {
+            let $json = |route: MethodRouter<Gateway>| {
+                route.route_layer(middleware::from_fn_with_state(reader.clone(), access::intake))
+            };
+            Router::new()$(.route($path, $method))+
+        }
+    };
+}
+model_routes!(json,
+    "/" => get(discovery::info),
+    INFO_ALIASES[0] => get(discovery::info),
+    INFO_ALIASES[1] => get(discovery::info),
+    "/api/hello" => get(discovery::hello),
+    "/v1/models" => get(discovery::models),
+    SHORT_MODELS => get(discovery::models),
+    "/v1/models/{*id}" => get(discovery::model),
+    "/v1beta/models" => get(gemini::models),
+    INTERACTIONS => json(post(interactions::create)),
+    "/v1beta/models/{*call}" => json(post(gemini::call)),
+    CHAT => json(post(chat::forward)),
+    SHORT_CHAT => json(post(chat::forward)),
+    RESPONSES => json(post(chat::responses)).get(socket::upgrade),
+    SHORT_RESPONSES => json(post(chat::responses)).get(socket::upgrade),
+    MESSAGES => json(post(messages::forward)),
+    SHORT_MESSAGES => json(post(messages::forward)),
+    COUNT => json(post(messages::token_count)),
+);
 
 async fn missing() -> Response {
     error(StatusCode::NOT_FOUND, "unknown gateway route")

@@ -175,9 +175,14 @@ fn public_page(req: &Request) -> bool {
 impl Guard {
     /// A fallback service puts prefix removal before axum's path matching.
     pub fn wrap(self, routes: Router) -> Router {
+        Self::follow(routes, tokio::sync::watch::channel(self).1)
+    }
+    /// Take one snapshot before inspecting any part of the request. Keep the
+    /// fallback outside the router so Agent path rewriting precedes matching.
+    pub fn follow(routes: Router, current: tokio::sync::watch::Receiver<Self>) -> Router {
         Router::new()
             .fallback_service(routes)
-            .layer(middleware::from_fn_with_state(self, enter))
+            .layer(middleware::from_fn_with_state(current, enter))
     }
     async fn check(&self, keys: Vec<String>, required: bool) -> Result<Option<Identity>, Error> {
         let collect = required && self.throttle.screen(Instant::now(), &self.keys, &keys)?;
@@ -211,7 +216,8 @@ impl Guard {
             Denied::Unknown | Denied::Refused(_) => Error::Unauthorized,
         })
     }
-    pub(crate) async fn authorize(&self, req: &mut Request) -> Result<origin::Cors, Error> {
+    #[doc(hidden)]
+    pub async fn authorize(&self, req: &mut Request) -> Result<origin::Cors, Error> {
         let policy = &self.policy;
         let mut source = policy.source(req)?;
         let page = Check::inspect(req.uri(), req.headers(), policy)?;
@@ -268,10 +274,11 @@ impl Guard {
     }
 }
 async fn enter(
-    State(guard): State<Guard>,
+    State(current): State<tokio::sync::watch::Receiver<Guard>>,
     mut req: Request,
     next: Next,
 ) -> Result<Response, Error> {
+    let guard = current.borrow().clone();
     let cors = guard.authorize(&mut req).await?;
     let mut reply = if cors.preflight {
         StatusCode::NO_CONTENT.into_response()

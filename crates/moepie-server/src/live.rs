@@ -63,6 +63,7 @@ pub struct Runtime {
     pub(crate) clock: Arc<dyn Clock>,
     zone: TimeZone,
     slot: RwLock<Arc<Frame>>,
+    published: tokio::sync::watch::Sender<()>,
 }
 impl Live for Runtime {
     fn current(&self) -> Arc<Generation> {
@@ -94,10 +95,15 @@ impl Runtime {
                     clock,
                     zone,
                     slot: RwLock::new(Arc::new(frame)),
+                    published: tokio::sync::watch::channel(()).0,
                 });
             }
         }
         Err(Problem::Changed)
+    }
+    /// Subscribe before pinning the initial frame to avoid losing a reload.
+    pub(crate) fn publications(&self) -> tokio::sync::watch::Receiver<()> {
+        self.published.subscribe()
     }
     pub fn pin(&self) -> Arc<Frame> {
         self.slot.read().unwrap().clone()
@@ -150,6 +156,9 @@ impl Runtime {
             }
             if Arc::ptr_eq(&old, &slot) {
                 *slot = next;
+                if changed {
+                    self.published.send_replace(());
+                }
                 return Ok(changed);
             }
         }

@@ -141,6 +141,8 @@ pub struct Services {
     pub clock: Arc<dyn Clock>,
     pub accounts: Option<Arc<dyn Accounts>>,
     pub affinity: Affinity,
+    /// The host supplies one upstream socket pool per listening gateway.
+    pub transport: Option<Arc<crate::codex::Transport>>,
     pub(super) billing: Option<Billing>,
     tables: Tables,
 }
@@ -150,6 +152,7 @@ impl Services {
             clock,
             accounts: None,
             affinity: Default::default(),
+            transport: None,
             billing: None,
             tables: Tables::Memory(Default::default()),
         }
@@ -183,6 +186,7 @@ impl Services {
             clock,
             accounts: None,
             affinity: Affinity::open(root.join("affinity.json"), now.as_millisecond()).await,
+            transport: None,
             billing: Some(billing),
             tables: Tables::Disk(OutageStore::new(root, rests, served, move || timer.now())),
         })
@@ -197,14 +201,28 @@ impl Services {
         }
     }
     pub async fn shutdown(&self) -> io::Result<()> {
-        let a = self.affinity.flush().await;
-        let b = match &self.billing {
-            Some(b) => b.shutdown().await,
-            None => Ok(()),
+        // Independent writers. A blocked file must not prevent either of
+        // the other writers from receiving its final save request.
+        let save = async {
+            let (affinity, ledger, outage) = tokio::join!(
+                self.affinity.flush(),
+                async {
+                    match &self.billing {
+                        Some(b) => b.shutdown().await,
+                        None => Ok(()),
+                    }
+                },
+                async {
+                    match &self.tables {
+                        Tables::Disk(t) => t.shutdown().await,
+                        Tables::Memory(_) => Ok(()),
+                    }
+                }
+            );
+            affinity.and(ledger).and(outage)
         };
-        if let Tables::Disk(t) = &self.tables {
-            t.shutdown().await?;
-        }
-        a.and(b)
+        tokio::time::timeout(std::time::Duration::from_secs(30), save)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gateway storage shutdown"))?
     }
 }

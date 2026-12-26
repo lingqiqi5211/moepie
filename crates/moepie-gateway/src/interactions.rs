@@ -6,7 +6,7 @@ use crate::{
 };
 use axum::{
     body::{Body, Bytes, to_bytes},
-    extract::{Path, State, rejection::BytesRejection},
+    extract::{Path, rejection::BytesRejection},
     http::{
         HeaderMap, StatusCode,
         header::{CACHE_CONTROL, CONTENT_TYPE},
@@ -37,7 +37,7 @@ fn stamp() -> String {
         (status="default",description="Upstream error",body=GoogleError)
 ))]
 pub(super) async fn create(
-    state: State<Gateway>,
+    state: Gateway,
     headers: HeaderMap,
     bytes: Result<Bytes, BytesRejection>,
 ) -> Response {

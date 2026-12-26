@@ -7,7 +7,7 @@ use std::io::Read;
 // RFC 8878 section 3.1.1.1. Size the reservation before asking the decoder
 // to allocate its history. The decoder must still enforce its own window cap
 // and check the complete stream. Skippable and legacy frames are not bodies.
-pub(crate) fn zstd_window(input: &[u8], limit: usize) -> Result<usize, Error> {
+pub fn zstd_window(input: &[u8], limit: usize) -> Result<usize, Error> {
     let [0x28, 0xb5, 0x2f, 0xfd, descriptor, rest @ ..] = input else {
         return Err(Error::Invalid);
     };

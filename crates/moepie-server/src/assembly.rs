@@ -1,0 +1,269 @@
+//! One listener owner for explicit catalogs and the persistent gateway.
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/tests/assembly/peers.rs"]
+mod peers;
+mod reload;
+use crate::{
+    Running,
+    handover::Restart,
+    listen::{Place, Problem, advertise::PublicUrl},
+    live::Runtime,
+    refresh::Workers,
+    serve::{Connection, Handle, Options, Server},
+    tls::{Files, Tls},
+    wsl::{self, Look},
+};
+use axum::{
+    Router,
+    extract::Request,
+    middleware::{self, Next},
+    response::Response,
+};
+use moepie_core::{
+    access::{self, KeyStore},
+    gateway_settings::GatewaySettings,
+    providers::GatewayConfig,
+};
+use moepie_gateway::{
+    Sockets,
+    body::room::Room,
+    guard::{Caller, Guard, Policy, allow::Destination, caller::Agents},
+};
+use reload::Owner;
+use std::{
+    io,
+    net::{SocketAddr, TcpListener},
+    sync::Arc,
+};
+use tokio::sync::{OwnedRwLockReadGuard, RwLock, watch};
+
+/// Values supplied by the embedding host. No environment or home discovery.
+#[derive(Default)]
+pub struct Environment {
+    pub addr: String,
+    pub allow_ips: String,
+    pub public_url: String,
+    pub hostname: String,
+    pub trust_proxy: bool,
+    pub cert: String,
+    pub key: String,
+    pub memory: usize,
+    pub agents: Agents,
+    pub wsl: Option<Look>,
+    pub metadata: Option<String>,
+}
+
+enum Source {
+    Directory(Arc<Runtime>),
+    Catalog(GatewayConfig),
+}
+
+type Outcome = Result<SocketAddr, Problem>;
+#[derive(Clone)]
+pub struct Control {
+    listener: Handle,
+    gate: Arc<RwLock<()>>,
+    keys: KeyStore,
+    applied: watch::Receiver<Outcome>,
+}
+/// Keep this lease until the receiving process has closed the duplicate.
+pub struct Copy {
+    listener: TcpListener,
+    _lease: OwnedRwLockReadGuard<()>,
+}
+impl Copy {
+    pub fn listener(&self) -> &TcpListener {
+        &self.listener
+    }
+}
+impl Control {
+    pub fn keys(&self) -> KeyStore {
+        self.keys.clone()
+    }
+    pub fn address(&self) -> Option<SocketAddr> {
+        self.listener.address()
+    }
+    pub fn changes(&self) -> watch::Receiver<Outcome> {
+        let mut changes = self.applied.clone();
+        changes.mark_unchanged();
+        changes
+    }
+    pub async fn share_listener(&self) -> io::Result<Copy> {
+        let lease = self.gate.clone().read_owned().await;
+        let listener = self.listener.share_listener().await?;
+        Ok(Copy {
+            listener,
+            _lease: lease,
+        })
+    }
+}
+
+pub struct GatewayServer {
+    server: Server,
+    running: Running,
+    control: Control,
+    owner: Option<Owner>,
+}
+impl GatewayServer {
+    pub async fn open(runtime: Arc<Runtime>, env: Environment) -> io::Result<Self> {
+        Self::assemble(Source::Directory(runtime), env).await
+    }
+    pub(crate) async fn explicit(addr: SocketAddr, catalog: GatewayConfig) -> io::Result<Self> {
+        let env = Environment {
+            addr: addr.to_string(),
+            ..Default::default()
+        };
+        Self::assemble(Source::Catalog(catalog), env).await
+    }
+    async fn assemble(source: Source, mut env: Environment) -> io::Result<Self> {
+        let live = match &source {
+            Source::Directory(runtime) => Some((runtime.clone(), runtime.publications())),
+            Source::Catalog(_) => None,
+        };
+        let settings = live
+            .as_ref()
+            .map(|(r, _)| r.pin().generation.settings.clone());
+        let place = Place::new(&env.addr, settings.as_deref())?;
+        let addresses = place.addresses().await?;
+        let tls = load_tls(&env).await?;
+        let mut hosts = vec![place.host().to_owned(), env.hostname.clone()];
+        match PublicUrl::parse(&env.public_url, tls.is_some()) {
+            Ok(Some(public)) => hosts.push(public.host().into()),
+            Err(error) => eprintln!("{error}"),
+            Ok(None) => (),
+        }
+        let sockets = Sockets::default();
+        let mut options = Options::new(addresses, sockets.clone());
+        options.tls = tls;
+        let (running, keys) = match source {
+            Source::Catalog(config) => (
+                Running::from_catalog(config, sockets)?,
+                KeyStore::unconfigured(),
+            ),
+            Source::Directory(runtime) => {
+                let keys = KeyStore::new(runtime.root.join("v2").join(access::FILE_NAME));
+                options.wsl = env.wsl.take().or_else(|| wsl::system(runtime.root.clone()));
+                let running = match env.metadata.take() {
+                    Some(api) => {
+                        Running::with_host(runtime, sockets, None, |r| {
+                            Workers::with_metadata(r, api)
+                        })
+                        .await?
+                    }
+                    None => Running::open(runtime, sockets).await?,
+                };
+                (running, keys)
+            }
+        };
+        let mut policy = policy(&place, settings.as_deref(), &env);
+        policy.hosts = hosts;
+        let guard = Guard {
+            policy: Arc::new(policy),
+            keys: keys.clone(),
+            clock: running.gateway.services().clock.clone(),
+            throttle: Default::default(),
+        };
+        let (publish, guard) = watch::channel(guard);
+        let routes = mount(&running, Room::for_memory(env.memory), guard);
+        let look = options.wsl.clone();
+        let server = match Server::open(routes, options) {
+            Ok(server) => server,
+            Err(error) => {
+                running.shutdown().await?;
+                return Err(error.into());
+            }
+        };
+        let listener = server.handle();
+        let (applied, changes) = watch::channel(listener.address().ok_or(Problem::Stopping));
+        let control = Control {
+            listener,
+            keys,
+            gate: Arc::default(),
+            applied: changes,
+        };
+        let owner = live
+            .zip(settings)
+            .map(|((runtime, input), settings)| Owner {
+                runtime,
+                input,
+                settings,
+                env,
+                place,
+                publish,
+                applied,
+                look,
+            });
+        Ok(Self {
+            server,
+            running,
+            control,
+            owner,
+        })
+    }
+    pub fn trace(&self) -> &moepie_gateway::trace::Trace {
+        self.running.gateway.trace()
+    }
+    pub fn control(&self) -> Control {
+        self.control.clone()
+    }
+    pub async fn run(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
+        let Self {
+            server,
+            running,
+            control,
+            owner,
+        } = self;
+        let stop = async move {
+            if let Some(owner) = owner {
+                tokio::select! {
+                    biased;
+                    () = shutdown => (),
+                    () = owner.follow(control) => (),
+                }
+            } else {
+                shutdown.await;
+            }
+        };
+        server.run(stop, running.shutdown()).await
+    }
+}
+
+/// Persistent hosts that do not need a control handle use this entry point.
+pub async fn serve(
+    runtime: Arc<Runtime>,
+    env: Environment,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
+    GatewayServer::open(runtime, env).await?.run(shutdown).await
+}
+fn mount(running: &Running, room: Arc<Room>, guard: watch::Receiver<Guard>) -> Router {
+    let restart = Restart::default()
+        .routes(|parts| parts.extensions.get::<Caller>().is_some_and(|c| c.local));
+    moepie_gateway::guarded_routes(running.gateway.clone(), room, restart, guard)
+        .layer(middleware::from_fn(destination))
+}
+async fn load_tls(env: &Environment) -> io::Result<Option<Arc<Tls>>> {
+    let files = Files::given(&env.cert, &env.key).map_err(io::Error::other)?;
+    tokio::task::spawn_blocking(move || {
+        files
+            .map(Tls::load)
+            .transpose()
+            .map(|tls| tls.map(Arc::new))
+    })
+    .await?
+    .map_err(io::Error::other)
+}
+fn policy(place: &Place, settings: Option<&GatewaySettings>, env: &Environment) -> Policy {
+    let mut policy = Policy::new(settings, &env.allow_ips);
+    policy.shared = place.serves_others();
+    policy.trust_proxy = env.trust_proxy;
+    policy.agents = env.agents.clone();
+    policy
+}
+async fn destination(mut req: Request, next: Next) -> Response {
+    if let Some(connection) = req.extensions().get::<Connection>().copied() {
+        req.extensions_mut()
+            .insert(Destination(connection.local.ip()));
+    }
+    next.run(req).await
+}

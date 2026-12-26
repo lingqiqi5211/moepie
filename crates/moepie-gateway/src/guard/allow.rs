@@ -138,6 +138,7 @@ pub(super) fn forwarded(h: &HeaderMap) -> bool {
 #[derive(Clone, Copy)]
 pub struct Destination(pub IpAddr);
 
+#[derive(Clone)]
 pub struct WslKey(hmac::Tag);
 fn comparator() -> hmac::Key {
     hmac::Key::new(hmac::HMAC_SHA256, b"gateway WSL comparison v1")
@@ -191,6 +192,7 @@ impl WslKey {
     }
 }
 
+#[derive(Clone)]
 pub struct Wsl {
     key: WslKey,
     interfaces: Vec<Network>,

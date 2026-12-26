@@ -1,6 +1,7 @@
 //! Server assembly shared by the CLI and future desktop shell. The gateway
 //! listener serves only data-plane routes. No management methods are mounted.
 
+pub mod assembly;
 mod gateway;
 #[doc(hidden)]
 pub mod handover;

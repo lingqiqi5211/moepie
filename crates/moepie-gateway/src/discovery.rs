@@ -3,7 +3,7 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -47,7 +47,7 @@ pub(super) async fn hello() -> Json<Hello> {
     (status = 200, description = "Gateway identity and available APIs", body = GatewayInfo),
     (status = 403, description = "Local access required", body = GatewayError)
 ))]
-pub(super) async fn info(State(g): State<Gateway>) -> Json<GatewayInfo> {
+pub(super) async fn info(g: Gateway) -> Json<GatewayInfo> {
     Json(GatewayInfo {
         identity: IDENTITY,
         apis: vec![
@@ -130,7 +130,7 @@ fn model_object<'a>(model: &'a Model, providers: &ProviderSet) -> ModelInfo<'a> 
     (status = 200, description = "Configured models", body = ModelList),
     (status = 403, description = "Local access required", body = GatewayError)
 ))]
-pub(super) async fn models(State(g): State<Gateway>) -> Response {
+pub(super) async fn models(g: Gateway) -> Response {
     let frame = g.pin();
     let models = frame.generation.catalog.models();
     let data = models
@@ -159,7 +159,7 @@ pub(super) async fn models(State(g): State<Gateway>) -> Response {
         (status = 404, description = "Unknown model", body = GatewayError)
     )
 )]
-pub(super) async fn model(State(g): State<Gateway>, Path(id): Path<String>) -> Response {
+pub(super) async fn model(g: Gateway, Path(id): Path<String>) -> Response {
     let frame = g.pin();
     match frame.generation.catalog.lookup(&id) {
         Some(m) => Json(model_object(m, &frame.generation.providers)).into_response(),

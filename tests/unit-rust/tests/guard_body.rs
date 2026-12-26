@@ -1,7 +1,3 @@
-#[path = "../../../crates/moepie-gateway/src/body.rs"]
-pub mod body;
-#[path = "../../../crates/moepie-gateway/src/guard.rs"]
-pub mod guard;
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -14,6 +10,7 @@ use body::{
     room::{Room, THRESHOLD as MIB},
 };
 use futures_util::{StreamExt, poll, stream};
+pub use moepie_gateway::{body, guard};
 use std::{io::Write, time::Duration};
 use tokio::time::{Instant, advance};
 #[path = "guard/intake.rs"]

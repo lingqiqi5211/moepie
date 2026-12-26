@@ -5,7 +5,7 @@ use crate::{Gateway, access::BODY_LIMIT, chat};
 use axum::{
     body::Bytes,
     extract::{
-        ConnectInfo, State,
+        ConnectInfo,
         ws::{
             CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code,
             rejection::WebSocketUpgradeRejection,
@@ -62,7 +62,7 @@ impl Sockets {
     (status=400,description="Invalid WebSocket handshake"),(status=403,description="Local same-origin access required"),
     (status=405,description="Use POST or a WebSocket upgrade"),(status=503,description="Gateway draining")))]
 pub(super) async fn upgrade(
-    State(g): State<Gateway>,
+    g: Gateway,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,

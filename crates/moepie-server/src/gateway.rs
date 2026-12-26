@@ -13,6 +13,7 @@ use moepie_core::{
 };
 use moepie_gateway::{
     Gateway, Services, Sockets,
+    codex::Transport,
     live::{Frame, Network, NetworkError},
 };
 use std::{
@@ -55,21 +56,30 @@ fn builder() -> io::Result<reqwest::Client> {
 }
 pub(super) fn explicit(config: GatewayConfig, sockets: Sockets) -> io::Result<Gateway> {
     let mut frame = Frame::explicit(config);
-    frame.network = Some(Arc::new(Clients::fixed_endpoints()));
+    let clients = Arc::new(Clients::fixed_endpoints());
+    frame.network = Some(clients.clone());
+    let mut services = Services::memory(Arc::new(SystemClock));
+    services.transport = Some(Arc::new(Transport::new(clients)));
     let frame = Arc::new(frame);
     Ok(Gateway::listen(
         move || frame.clone(),
         sockets,
         builder()?,
-        Services::memory(Arc::new(SystemClock)),
+        services,
     ))
 }
 
 pub struct Running {
     pub gateway: Gateway,
-    workers: crate::refresh::Workers,
+    workers: Option<crate::refresh::Workers>,
 }
 impl Running {
+    pub(crate) fn from_catalog(config: GatewayConfig, sockets: Sockets) -> io::Result<Self> {
+        Ok(Self {
+            gateway: explicit(config, sockets)?,
+            workers: None,
+        })
+    }
     pub async fn open(runtime: Arc<Runtime>, sockets: Sockets) -> io::Result<Self> {
         Self::with_host(runtime, sockets, None, crate::refresh::Workers::start).await
     }
@@ -105,6 +115,9 @@ impl Running {
         let client = builder()?;
         let mut services = Services::open(&dir, pin(), runtime.clock.clone()).await?;
         services.accounts = accounts;
+        services.transport = Some(Arc::new(Transport::new(
+            runtime.pin().connections.clients.clone(),
+        )));
         let gateway = Gateway::listen(pin, sockets, client, services);
         let mut workers = start(runtime.clone());
         workers.probes(
@@ -114,14 +127,48 @@ impl Running {
                 gateway: gateway.clone(),
             }),
         );
-        Ok(Self { gateway, workers })
+        Ok(Self {
+            gateway,
+            workers: Some(workers),
+        })
     }
     /// Call after stopping admission and draining HTTP bodies and sockets.
     pub async fn shutdown(self) -> io::Result<()> {
-        let joined = self.workers.shutdown().await;
-        self.gateway.services().shutdown().await?;
-        joined.map_err(io::Error::other)
+        let services = self.gateway.services();
+        finish(
+            async {
+                if let Some(pool) = &services.transport {
+                    pool.shutdown().await;
+                }
+            },
+            async {
+                if let Some(workers) = self.workers {
+                    workers.shutdown().await.map_err(io::Error::other)?;
+                }
+                Ok(())
+            },
+            services.shutdown(),
+        )
+        .await
     }
+}
+
+pub(super) async fn finish(
+    upstream: impl Future<Output = ()>,
+    workers: impl Future<Output = io::Result<()>>,
+    store: impl Future<Output = io::Result<()>>,
+) -> io::Result<()> {
+    let sockets = bounded("gateway upstream sockets", upstream).await;
+    let tasks = bounded("gateway workers", workers)
+        .await
+        .and_then(std::convert::identity);
+    store.await.and(tasks).and(sockets)
+}
+
+async fn bounded<T>(name: &'static str, work: impl Future<Output = T>) -> io::Result<T> {
+    tokio::time::timeout(Duration::from_secs(10), work)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, name))
 }
 struct Probes {
     runtime: Arc<Runtime>,

@@ -2,7 +2,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use axum::{
     body::{Body, Bytes},
-    extract::{ConnectInfo, State, rejection::BytesRejection},
+    extract::{ConnectInfo, rejection::BytesRejection},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -45,7 +45,7 @@ struct ChatRequest {
     )
 )]
 pub(super) async fn forward(
-    State(g): State<Gateway>,
+    g: Gateway,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -93,7 +93,7 @@ struct ResponsesRequest {
     )
 )]
 pub(super) async fn responses(
-    State(g): State<Gateway>,
+    g: Gateway,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,

@@ -2,7 +2,8 @@
 //! Route handlers keep the returned Bytes (or a clone) for as long as they
 //! retain the payload. No read deadline follows the response stream.
 #[path = "body/decode.rs"]
-pub(crate) mod decode;
+#[doc(hidden)]
+pub mod decode;
 #[path = "body/room.rs"]
 pub mod room;
 
@@ -312,6 +313,17 @@ impl Reader {
         }
         Ok(wire)
     }
+    pub(crate) async fn prepare(&self, req: Request) -> Result<(Request, Bytes), Error> {
+        if !accepts(
+            req.headers(),
+            req.extensions().get::<crate::guard::Caller>().is_some(),
+        ) {
+            return Err(Error::Unsupported);
+        }
+        let (mut parts, body) = req.into_parts();
+        let bytes = self.read(&mut parts.headers, body).await?;
+        Ok((Request::from_parts(parts, Body::from(bytes.clone())), bytes))
+    }
     /// Apply inside the identity guard to routes that take a JSON body.
     pub fn wrap(self, routes: Router) -> Router {
         routes.layer(middleware::from_fn_with_state(self, read_json))
@@ -325,18 +337,8 @@ async fn read_json(
     if !matches!(*req.method(), Method::POST | Method::PUT | Method::PATCH) {
         return Ok(next.run(req).await);
     }
-    if !accepts(
-        req.headers(),
-        req.extensions().get::<crate::guard::Caller>().is_some(),
-    ) {
-        return Err(Error::Unsupported);
-    }
-    let (mut parts, body) = req.into_parts();
-    let bytes = reader.read(&mut parts.headers, body).await?;
-    let retained = bytes.clone();
-    let reply = next
-        .run(Request::from_parts(parts, Body::from(bytes)))
-        .await;
+    let (req, retained) = reader.prepare(req).await?;
+    let reply = next.run(req).await;
     drop(retained);
     Ok(reply)
 }

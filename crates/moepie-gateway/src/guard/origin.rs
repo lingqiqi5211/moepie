@@ -211,7 +211,10 @@ impl Check {
             }
         };
         Ok(Self {
-            rebound: browser(headers) && !target.own(&policy.hosts),
+            // WebSocket clients can omit Origin. Validate the handshake host
+            // even when the usual browser headers are absent.
+            rebound: (browser(headers) || headers.contains_key("upgrade"))
+                && !target.own(&policy.hosts),
             access,
         })
     }
@@ -226,7 +229,8 @@ impl Check {
 }
 
 #[derive(Default)]
-pub(crate) struct Cors {
+#[doc(hidden)]
+pub struct Cors {
     pub headers: HeaderMap,
     pub preflight: bool,
     pub needs_key: bool,

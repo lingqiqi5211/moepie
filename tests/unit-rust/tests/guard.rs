@@ -1,10 +1,6 @@
-// Staged source. Replace the path import with moepie_gateway::guard at wiring.
-#[path = "../../../crates/moepie-gateway/src/body.rs"]
-pub mod body;
+pub use moepie_gateway::{body, guard};
 #[path = "guard/differential.rs"]
 mod differential;
-#[path = "../../../crates/moepie-gateway/src/guard.rs"]
-pub mod guard;
 #[path = "guard/cases.rs"]
 mod guard_cases;
 #[path = "guard/review.rs"]

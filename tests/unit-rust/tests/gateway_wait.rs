@@ -114,13 +114,13 @@ async fn the_header_deadline_does_not_cut_off_an_open_stream() {
 }
 
 #[tokio::test]
-async fn inference_rejects_encoded_bytes_before_json_parsing() {
+async fn inference_distinguishes_damaged_encodings_from_unsupported_ones() {
     let app = moepie_gateway::router(GatewayConfig::default()).unwrap();
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1/responses", gateway.local_addr().unwrap());
     let client = async {
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        for (coding, expected) in [("gzip", 415), ("zstd", 415), ("br", 415), ("identity", 400)] {
+        for (coding, expected) in [("gzip", 400), ("zstd", 400), ("br", 415), ("identity", 400)] {
             let reply = http
                 .post(&url)
                 .header("Content-Encoding", coding)
@@ -130,7 +130,13 @@ async fn inference_rejects_encoded_bytes_before_json_parsing() {
                 .unwrap();
             assert_eq!(reply.status(), expected);
             if expected == 415 {
-                assert!(reply.text().await.unwrap().contains("Content-Encoding"));
+                assert!(
+                    reply
+                        .text()
+                        .await
+                        .unwrap()
+                        .contains("unsupported request encoding")
+                );
             }
         }
     };

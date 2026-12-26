@@ -220,8 +220,8 @@ impl Server {
     }
 
     /// Serves until `shutdown`, then answers what it took and runs `finish`:
-    /// stop the background workers, close the upstream connections, save who
-    /// answered what. By then no request is left. `finish` has no time limit.
+    /// close upstream connections, stop the workers, then persist usage and rests.
+    /// Each component bounds its own wait so a stall cannot skip the next save.
     pub async fn run(
         self,
         shutdown: impl Future<Output = ()>,
@@ -271,7 +271,7 @@ impl Server {
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:3425";
 
-/// No LAN listener until the gateway has shared-key and allowlist enforcement.
+/// The CLI address parser and the healthcheck stay local.
 pub fn local_addr(value: &str) -> io::Result<SocketAddr> {
     value
         .parse::<SocketAddr>()
@@ -290,25 +290,17 @@ pub async fn serve(
     config: Option<PathBuf>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    if !addr.ip().is_loopback() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "only loopback is supported",
-        ));
-    }
     let catalog = match config {
         Some(path) => tokio::task::spawn_blocking(move || GatewayConfig::load(&path))
             .await?
             .map_err(io::Error::other)?,
         None => GatewayConfig::default(),
     };
-    let sockets = Sockets::default();
-    let router = moepie_gateway::routes(crate::gateway::explicit(catalog, sockets.clone())?);
-    let server = Server::open(router, Options::new(vec![addr], sockets))?;
-    if let Some(at) = server.handle().address() {
+    let server = crate::assembly::GatewayServer::explicit(addr, catalog).await?;
+    if let Some(at) = server.control().address() {
         eprintln!("gateway listening on http://{at}");
     }
-    server.run(shutdown, async { Ok(()) }).await
+    server.run(shutdown).await
 }
 
 pub async fn healthcheck(addr: SocketAddr) -> io::Result<()> {
