@@ -114,3 +114,26 @@ async fn resumed_model_starts_with_a_clean_frame_and_retains_prior_observations(
         assert_eq!(row.served, expected);
     }
 }
+
+#[tokio::test]
+async fn resumed_transport_reports_connection_loss_for_connect_and_proxy() {
+    for fault in ["connect", "proxy"] {
+        for restricted in [false, true] {
+            let (r, text) = resume_after_cut(START.1.into(), Some(fault), restricted).await;
+            assert!(text.contains("response.failed"), "{text}");
+            assert!(
+                text.contains("connection lost mid-reply"),
+                "{fault} {restricted} {text}"
+            );
+            assert!(!text.contains("provider rejected the request"));
+            if restricted {
+                assert!(
+                    text.contains("provider: connection lost mid-reply"),
+                    "{text}"
+                );
+            }
+            assert_eq!(cases::route(&r).tries.len(), 3);
+            r.gateway.services().shutdown().await.unwrap();
+        }
+    }
+}

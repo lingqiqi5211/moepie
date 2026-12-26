@@ -8,7 +8,7 @@ use crate::{
         Fact,
         resume::{End, Resume},
     },
-    send::Backend,
+    send::{Backend, SendError},
 };
 use axum::body::{BodyDataStream, Bytes};
 use futures_util::{StreamExt, stream};
@@ -426,7 +426,7 @@ impl Reply {
             .await;
         let transport = matches!(
             &up,
-            Err(crate::send::SendError::Transport | crate::send::SendError::Timeout)
+            Err(SendError::Transport | SendError::Timeout | SendError::Connect | SendError::Proxy)
         );
         let mut echo = plan.echo;
         match run.receive(up, rules, alive, (&r.provider, r.client)).await {
