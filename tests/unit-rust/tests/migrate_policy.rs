@@ -134,7 +134,8 @@ fn all_catalog_preferences_and_private_settings_keep_their_boundaries() {
         "modelCompacts":{"east/x":100},"modelWires":{"east/x":"alias"},"modelIDs":{"east/x":"upstream"},
         "modelAPIs":{"east/x":"responses"},"modelSameAs":{"east/x":"other"},"modelKinds":{"east/m":"image"},
         "plainNames":true,"plainOwnNames":true,"idNames":true,"providerFirst":true,
-        "agentSuffix":{"agent":"suffix"},"bareModelIDs":true,"compactAt":600,"fullContext":true
+        "agentSuffix":{"agent":"suffix"},"bareModelIDs":true,"compactAt":600,"fullContext":true,
+        "usageAliases":{"alpha":"beta"}
     });
     let mut old = prefs.clone();
     let private = json!({"proxyCustom":"synthetic-private","tlsCert":"synthetic-cert","tlsKey":"synthetic-key",
@@ -159,6 +160,135 @@ fn all_catalog_preferences_and_private_settings_keep_their_boundaries() {
         assert!(gateway["settings"].get(key).is_none());
     }
     assert!(!root.join("v2/disabled").exists());
+}
+
+fn migrated_usage(root: &Path) -> String {
+    let cli = moepie_cli::parse::parse(vec!["usage".into(), "all".into()]).unwrap();
+    let moepie_cli::Command::Management(cmd) = cli.command else {
+        panic!("expected the usage command")
+    };
+    cmd.execute(root, Fixed.now()).unwrap()
+}
+
+// The two calls are distinguishable even when one disappears behind a clear.
+const CALLS: &str = r#"{"t":"2026-01-01T23:00:00Z","provider":"east","model":"alpha","in":11}
+{"t":"2026-01-01T23:15:00Z","provider":"east","model":"beta","in":17}
+"#;
+
+#[test]
+fn legacy_usage_aliases_merge_imported_calls() {
+    // 0.1.17 wrote this after `model alias alpha beta` and `model alias beta merged`.
+    let settings = r#"{
+  "theme": "system",
+  "lang": "system",
+  "tray": "panel",
+  "currency": "usd",
+  "dockSettled": true,
+  "otel": {},
+  "updateEvery": 360,
+  "trayUsageEvery": 3,
+  "textSize": 110,
+  "usageAliases": {
+    "alpha": "beta",
+    "beta": "merged"
+  }
+}
+"#;
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    fs::write(root.join("settings.json"), settings).unwrap();
+    fs::write(root.join("usage.jsonl"), CALLS).unwrap();
+    standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    let gateway = json(root.join("v2/gateway.json"));
+    assert_eq!(
+        gateway["settings"]["preferences"]["usageAliases"],
+        json!({"alpha":"beta","beta":"merged"})
+    );
+    // After migration the legacy file must not be consulted for aliases.
+    fs::write(
+        root.join("settings.json"),
+        r#"{"usageAliases":{"alpha":"stale"}}"#,
+    )
+    .unwrap();
+    let out = migrated_usage(&root);
+    assert!(out.starts_with("28 tokens all time · 2 calls"), "{out}");
+    assert!(
+        out.lines()
+            .any(|line| line.contains("east/merged") && line.contains("2 calls")),
+        "{out}"
+    );
+}
+
+#[test]
+fn empty_and_null_usage_aliases_keep_the_original_models() {
+    for settings in [r#"{"usageAliases":{}}"#, r#"{"usageAliases":null}"#] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        fs::write(root.join("settings.json"), settings).unwrap();
+        fs::write(
+            root.join("settings.json.bak"),
+            r#"{"usageAliases":{"alpha":"beta"}}"#,
+        )
+        .unwrap();
+        fs::write(root.join("usage.jsonl"), CALLS).unwrap();
+        let report = standard(&Control::default(), &env)
+            .import_legacy(false)
+            .unwrap();
+        assert!(!report.contains("Using settings.json.bak"), "{report}");
+        let gateway = json(root.join("v2/gateway.json"));
+        assert_eq!(
+            gateway["settings"]["preferences"]["usageAliases"],
+            json!({}),
+            "{settings}"
+        );
+        let out = migrated_usage(&root);
+        assert!(
+            out.contains("east/alpha") && out.contains("east/beta"),
+            "{settings}: {out}"
+        );
+    }
+}
+
+#[test]
+fn backup_supplies_both_usage_aliases_and_clear_marks() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    // Valid JSON with an incompatible gateway field must invalidate the entire generation.
+    fs::write(
+        root.join("settings.json"),
+        r#"{"allowIPs":42,"usageAliases":{"beta":"hidden"},
+        "usageCleared":[{"provider":"east","model":"beta","at":1767312000000}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("settings.json.bak"),
+        r#"{"port":5301,"usageAliases":{"alpha":"hidden","beta":"kept"},
+        "usageCleared":[{"provider":"east","model":"hidden","at":1767312000000}]}"#,
+    )
+    .unwrap();
+    fs::write(root.join("usage.jsonl"), CALLS).unwrap();
+    let report = standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    assert_eq!(
+        report.matches("Using settings.json.bak").count(),
+        1,
+        "{report}"
+    );
+    let gateway = json(root.join("v2/gateway.json"));
+    assert_eq!(gateway["settings"]["port"], 5301);
+    assert_eq!(
+        gateway["settings"]["preferences"]["usageAliases"],
+        json!({"alpha":"hidden","beta":"kept"})
+    );
+    let out = migrated_usage(&root);
+    assert!(out.starts_with("17 tokens all time · 1 call ·"), "{out}");
+    assert!(
+        out.contains("east/kept") && !out.contains("east/hidden"),
+        "{out}"
+    );
 }
 
 #[test]
