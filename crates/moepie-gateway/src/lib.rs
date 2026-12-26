@@ -8,10 +8,14 @@ mod chat;
 #[doc(hidden)]
 pub mod classify;
 #[doc(hidden)]
+pub mod code_assist;
+#[doc(hidden)]
 pub mod codex;
 mod completion;
 mod deliver;
 mod run;
+#[doc(hidden)]
+pub mod vertex;
 pub use state::{Gateway, Services};
 mod prepare;
 mod send;

@@ -2,7 +2,9 @@
 mod frames;
 pub mod limits;
 mod pool;
+pub mod seals;
 mod socket;
+pub mod upstream;
 
 use moepie_core::catalog::Outbound;
 use reqwest::{Request, Response, Url};
