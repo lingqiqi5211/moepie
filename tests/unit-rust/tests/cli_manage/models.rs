@@ -167,6 +167,36 @@ fn list_names_wires_disabled_and_saved_agent_restrictions() {
     }
 }
 #[test]
+fn reset_requires_an_override_and_handles_a_removed_provider() {
+    let s = fixture();
+    seed(&s);
+    for cmd in [
+        "model ctx relay/a --reset",
+        "model output relay/a --reset",
+        "model price * 1,2,3,4",
+    ] {
+        reject(&s, cmd);
+    }
+    assert!(invoke(&s, "model price relay/a").contains("no price"));
+    invoke(&s, "model price Alpha 1,2,3,4");
+    assert!(invoke(&s, "model price */ALPHA").contains("1,2,3,4"));
+    invoke(&s, "model price alpha --reset");
+    invoke(&s, "model output relay/a 5k");
+    invoke(&s, "model wire relay/a vendor/a");
+    invoke(&s, "model price relay/a 1,2,3,4");
+    invoke(&s, "provider rm relay");
+    for verb in ["wire", "price", "output"] {
+        invoke(&s, &format!("model {verb} relay/a --reset"));
+    }
+    let prefs = preferences(&s);
+    assert!(
+        prefs.model_wires.is_empty()
+            && prefs.model_prices.is_empty()
+            && prefs.model_outputs.is_empty()
+    );
+}
+
+#[test]
 fn prices_sort_tiers_and_usage_aliases_do_not_change_wire_names() {
     let s = fixture();
     seed(&s);
