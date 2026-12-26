@@ -99,7 +99,7 @@ fn conflicting_actions_and_malformed_values_never_dispatch() {
 fn early_diagnostics_never_reflect_arguments() {
     let parse =
         |args: &[&str]| moepie_cli::parse::parse(args.iter().copied().map(Into::into).collect());
-    for prefix in ["magpie://", "moepie://", "https://usemagpie.ai/import#"] {
+    for prefix in ["magpie://", "moepie://"] {
         let link = format!("{prefix}private-test-marker");
         let failure = parse(&[&link, "--unknown"]).unwrap_err();
         assert_eq!(failure.code, 1);

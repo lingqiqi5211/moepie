@@ -15,7 +15,7 @@ pub fn parse(mut args: Vec<OsString>) -> Result<Cli, Early> {
         .first()
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
-    let link = ["magpie://", "moepie://", "https://usemagpie.ai/import#"]
+    let link = ["magpie://", "moepie://"]
         .iter()
         .any(|prefix| first.starts_with(prefix));
     let managed = link || management::Commands::has_subcommand(&first);
