@@ -56,6 +56,30 @@ async fn sharing_never_widens_a_named_address() {
     assert_eq!(name, "127.0.0.1:4555");
 }
 
+#[tokio::test]
+async fn a_mapped_wildcard_offers_the_interfaces() {
+    let place = Place::new("[::ffff:0.0.0.0]:4555", None).unwrap();
+    let all = Place::new(":4555", None).unwrap();
+    assert_eq!(place.local_url(), "http://127.0.0.1:4555");
+    assert_eq!(place.addresses().await, all.addresses().await);
+    assert_eq!(
+        urls(&place, None, &lan(&["10.0.0.4"]), true),
+        ["https://10.0.0.4:4555"]
+    );
+    let pinned = Place::new("[::ffff:10.0.0.4]:4555", None).unwrap();
+    assert_eq!(
+        pinned.addresses().await.unwrap()[0].to_string(),
+        "10.0.0.4:4555"
+    );
+}
+
+#[test]
+fn localhost_is_case_insensitive() {
+    let place = Place::new("LoCalHost:4555", None).unwrap();
+    assert!(!place.serves_others());
+    assert!(urls(&place, None, &lan(&["10.0.0.4"]), false).is_empty());
+}
+
 #[test]
 fn a_malformed_address_is_refused() {
     for bad in [
@@ -325,13 +349,6 @@ fn containers_are_known_by_their_marks() {
 /// The real system, read only.
 #[test]
 fn this_computer_has_a_loopback_interface() {
-    // A stuck network lock of the WSL kernel holds this read for ever, and a
-    // process that waits for it cannot even be killed.
-    let kernel = std::fs::read_to_string("/proc/version").unwrap_or_default();
-    if kernel.contains("microsoft") {
-        eprintln!("not run on WSL");
-        return;
-    }
     let all = interfaces::read().unwrap();
     let ip = "127.0.0.1".parse().unwrap();
     let found = all

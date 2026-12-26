@@ -83,9 +83,9 @@ impl Place {
             });
         }
         let (host, port) = split(env).ok_or(Problem::Address)?;
-        let ip = host.parse::<IpAddr>().ok();
+        let ip = host.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
         Ok(Self {
-            host: host.into(),
+            host: ip.map_or_else(|| host.into(), |ip| ip.to_string()),
             port,
             shared,
             pinned: !host.is_empty() && !ip.is_some_and(|ip| ip.is_unspecified()),
@@ -101,7 +101,7 @@ impl Place {
         self.host.is_empty() || self.ip().is_some_and(|ip| ip.is_unspecified())
     }
     fn on_loopback(&self) -> bool {
-        self.host == "localhost" || self.ip().is_some_and(|ip| ip.to_canonical().is_loopback())
+        self.host.eq_ignore_ascii_case("localhost") || self.ip().is_some_and(|ip| ip.is_loopback())
     }
     /// The guard answers other machines, always with a gateway key, while the
     /// gateway is shared or MAGPIE_ADDR already puts it on the network.
