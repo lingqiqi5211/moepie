@@ -271,6 +271,20 @@ fn units_use_private_files_and_keep_tls_without_copying_secrets() {
 }
 
 #[test]
+fn missing_unit_never_suggests_reading_service_logs() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |user, ops| {
+            let text = daemon::run(user, action("status"), Default::default()).unwrap();
+            assert_eq!(
+                text,
+                "Service is not installed. Run moepie daemon install.\n"
+            );
+            assert!(!ops.history().contains("probe"));
+        });
+    }
+}
+
+#[test]
 fn status_stop_and_remove_also_see_old_names() {
     for os in [Os::Linux, Os::Mac] {
         fixture(os, |user, ops| {

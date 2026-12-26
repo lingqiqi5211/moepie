@@ -445,7 +445,7 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
         }
         Daemon::Status => {
             if result.is_empty() {
-                result.push_str("Service is not installed. Run moepie daemon install.\n");
+                return Ok("Service is not installed. Run moepie daemon install.\n".into());
             }
         }
         _ if result.is_empty() => {
