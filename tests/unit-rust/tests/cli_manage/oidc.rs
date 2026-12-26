@@ -100,6 +100,7 @@ fn bad_flags_and_scopes_leave_no_rule_file() {
     assert_eq!(help.code, 0);
     assert!(help.text.contains("gateway-key oidc add") && !help.text.contains("synthetic-issuer"));
     assert!(!oidc::path(s.home()).exists());
+    assert!(!s.path("v2/oidc-rules.json.lock").exists());
 }
 
 #[test]
