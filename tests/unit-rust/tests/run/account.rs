@@ -13,6 +13,8 @@ use moepie_gateway::{
 
 #[path = "backend.rs"]
 mod backend;
+#[path = "account_retry.rs"]
+mod retry;
 const CHATGPT: &str = "chatgpt";
 const API: &str = "api";
 const VERTEX: &str = "vertex";
@@ -97,6 +99,12 @@ impl Accounts for Host {
             Some(readings)
         })
     }
+    fn levels(&self, c: &Candidate, model: &str) -> Option<Vec<String>> {
+        if self.failure == "listed" && c.row.key == "a@first" && model == "m" {
+            return Some(vec!["low".into()]);
+        }
+        None
+    }
     fn login<'a>(
         &'a self,
         c: &'a Candidate,
@@ -110,13 +118,22 @@ impl Accounts for Host {
             self.refreshed.lock().unwrap().push(id.clone());
             if matches!(id.as_str(), "a" | "first") {
                 match self.failure {
+                    "renew_revoked" if self.refreshed.lock().unwrap().len() == 2 => {
+                        return Err(Refresh::Revoked);
+                    }
                     "revoked" => return Err(Refresh::Revoked),
                     "timeout" => return Err(Refresh::Timeout),
                     "unavailable" => return Err(Refresh::Unavailable),
                     _ => (),
                 }
             }
-            let token = format!("sk-fake-{id}");
+            let token = if matches!(self.failure, "rewrite" | "continue")
+                && self.refreshed.lock().unwrap().len() > 1
+            {
+                format!("sk-rotated-{id}")
+            } else {
+                format!("sk-fake-{id}")
+            };
             Ok(match self.kind {
                 CHATGPT => Login::ChatGpt {
                     token,
@@ -180,6 +197,9 @@ struct AccountRig {
     network: Arc<Loopback>,
 }
 fn upstream_reply(kind: &str, failure: &str, first: bool) -> Response {
+    if let Some(reply) = retry::fixture(failure, first) {
+        return reply;
+    }
     if let Some(reply) = backend::fixture(failure, first) {
         return reply;
     }
@@ -243,6 +263,9 @@ impl AccountRig {
                     p.id = "codex".into();
                 }
                 p.options.native_compaction = matches!(failure, "native" | "cut" | "drop");
+                if failure == "continue" {
+                    p.models.push("claude-test".into());
+                }
                 if kind == VERTEX {
                     p.keys.clear();
                     p.endpoints = Default::default();
@@ -296,17 +319,59 @@ impl AccountRig {
             network,
         }
     }
-    async fn restrict(&mut self, accounts: &[&str]) {
+    async fn restrict(&mut self, accounts: &[&str]) -> String {
+        use moepie_core::access::{self, AccountRef, Edit};
+        use moepie_gateway::{
+            body::{Reader, room::Room},
+            guard::{Guard, Policy},
+        };
         let keys = KeyStore::create(&self.rig.home.path(FILE_NAME)).unwrap();
         let k = keys.add("limited", NewKey::Generated).unwrap();
-        let mut who = keys.check(k.secret(), SystemClock.now()).unwrap();
-        who.accounts = accounts.iter().map(|s| s.to_string()).collect();
-        let (url, task) = listen(moepie_gateway::routes(
-            self.rig.gateway.authenticated(Arc::new(who)),
-        ))
-        .await;
+        let known: Vec<_> = accounts
+            .iter()
+            .map(|s| {
+                let (provider, id) = s.split_once('/').unwrap();
+                AccountRef {
+                    provider,
+                    id,
+                    label: id,
+                }
+            })
+            .collect();
+        let input: Vec<_> = accounts.iter().map(|s| s.to_string()).collect();
+        let scope = access::Accounts::resolve(&input, &known).unwrap();
+        keys.edit(
+            &k.key.id,
+            &keys.list().unwrap().revision,
+            Edit::Accounts(scope),
+            SystemClock.now(),
+        )
+        .unwrap();
+        let guard = Guard {
+            policy: Arc::new(Policy::new(None, "")),
+            keys,
+            clock: Arc::new(SystemClock),
+            throttle: Default::default(),
+        };
+        let app = moepie_gateway::guarded_routes(
+            self.rig.gateway.clone(),
+            Reader::new(Room::for_memory(0), 1024),
+            Router::new(),
+            tokio::sync::watch::channel(guard).1,
+        );
+        let (url, task) = listen(app).await;
+        let mut h = HeaderMap::new();
+        h.insert("x-api-key", k.secret().parse().unwrap());
+        self.rig.client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .default_headers(h)
+            .build()
+            .unwrap();
         self.rig.url = url;
         self.rig.tasks.push(task);
+        k.secret().into()
     }
     async fn settled(&self) {
         self.rig.idle();

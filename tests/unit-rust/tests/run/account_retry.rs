@@ -1,0 +1,344 @@
+//! Inspect what the upstream observed, including re-signing after admission.
+use super::*;
+
+pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
+    if case == "continue" {
+        return Some(reply(if first {
+            continuing::START
+        } else {
+            continuing::FINISH
+        }));
+    }
+    if !first && case != "effort_all" {
+        return None;
+    }
+    Some(reply(match case {
+        "rewrite" | "renew_revoked" => (400, "Unsupported parameter: store"),
+        "effort" | "effort_all" => (
+            400,
+            r#"{"error":{"message":"Unsupported value: 'high' is not supported. Supported values are: 'low', 'medium'.","param":"reasoning.effort"}}"#,
+        ),
+        "unforce" => (400, "tool_choice type tool and any are not supported"),
+        "region" => REGION,
+        "brief" => (503, "temporary failure"),
+        "signature" => (400, "Invalid thought signature"),
+        "wrong_api" => (
+            400,
+            "not supported in /v1/responses, use /v1/chat/completions",
+        ),
+        _ => return None,
+    }))
+}
+
+#[tokio::test]
+async fn translated_account_replays_unforced_tools() {
+    let a = AccountRig::new(API, "unforce").await;
+    let r = &a.rig;
+    let mut body = request("a/m");
+    body["tools"] = json!([{"name":"ping","input_schema":{"type":"object"}}]);
+    body["tool_choice"] = json!({"type":"any"});
+    for _ in 0..2 {
+        let res = r.post("/v1/messages", body.clone()).await;
+        let status = res.status();
+        let text = res.text().await.unwrap();
+        assert_eq!(status, 200, "{text}");
+    }
+    let sent = r.seen.lock().unwrap().clone();
+    assert_eq!(r.keys(), ["sk-fake-first"; 3]);
+    assert_eq!(sent[0].1["tool_choice"], "required");
+    for (_, v) in &sent[1..] {
+        assert_ne!(v["tool_choice"], "required");
+        assert_eq!(v["tools"][0]["name"], "ping");
+    }
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn rewritten_body_uses_new_login_and_releases_both_holds() {
+    for kind in [CHATGPT, API] {
+        let a = AccountRig::new(kind, "rewrite").await;
+        let r = &a.rig;
+        let res = r
+            .post(
+                "/v1/responses",
+                json!({"model":"a/m","input":"fruit","store":false}),
+            )
+            .await;
+        let status = res.status();
+        let text = res.text().await.unwrap();
+        assert_eq!(status, 200, "{kind} {text}");
+        let sent = r.seen.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2, "{kind} {sent:?}");
+        assert_eq!(sent[0].1["store"], false);
+        assert!(sent[1].1.get("store").is_none(), "{sent:?}");
+        assert_eq!(r.keys(), ["sk-fake-first", "sk-rotated-first"]);
+        assert_eq!(*a.host.refreshed.lock().unwrap(), ["first", "first"]);
+        a.settled().await;
+        let db = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
+        assert_eq!(ledger::holds(&db), 0);
+    }
+}
+
+#[tokio::test]
+async fn account_levels_preserve_the_only_authorized_lane() {
+    let mut a = AccountRig::new(API, "listed").await;
+    let ask = json!({"model":"a/m","input":"fruit","reasoning":{"effort":"high"}});
+    for single in [false, true] {
+        if single {
+            a.restrict(&["a/first"]).await;
+        }
+        let res = a.rig.post("/v1/responses", ask.clone()).await;
+        assert_eq!(res.status(), 200);
+        res.bytes().await.unwrap();
+    }
+    assert_eq!(a.rig.keys(), ["sk-fake-next", "sk-fake-first"]);
+    assert!(
+        a.rig
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, b)| b["reasoning"]["effort"] == "high")
+    );
+    a.rig.gateway.services().shutdown().await.unwrap();
+    a.rig.idle();
+}
+
+#[tokio::test]
+async fn direct_login_replays_without_borrowing_a_host_account() {
+    let a = AccountRig::new(CHATGPT, "rewrite").await;
+    let r = &a.rig;
+    let res = r
+        .client
+        .post(format!("{}/backend-api/codex/responses", r.url))
+        .bearer_auth("sk-client")
+        .json(&json!({"model":"m","stream":true,"input":"fruit","store":false}))
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(r.keys(), ["sk-client", "sk-client"]);
+    assert!(a.host.refreshed.lock().unwrap().is_empty());
+    let sent = r.seen.lock().unwrap().clone();
+    assert_eq!(sent[0].1["store"], false);
+    assert!(sent[1].1.get("store").is_none());
+    a.settled().await;
+}
+
+#[tokio::test]
+async fn effort_refusal_moves_only_this_level_to_the_mate() {
+    let a = AccountRig::new(CHATGPT, "effort").await;
+    let r = &a.rig;
+    for level in ["high", "high", "low"] {
+        let res = r
+            .post(
+                "/v1/responses",
+                json!({"model":"a/m","input":"fruit","reasoning":{"effort":level}}),
+            )
+            .await;
+        let status = res.status();
+        let text = res.text().await.unwrap();
+        assert_eq!(status, 200, "{level} {text} {:?}", r.keys());
+    }
+    assert_eq!(
+        r.keys(),
+        [
+            "sk-fake-first",
+            "sk-fake-next",
+            "sk-fake-next",
+            "sk-fake-first"
+        ]
+    );
+    assert_eq!(
+        r.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|v| v.1["reasoning"]["effort"].clone())
+            .collect::<Vec<_>>(),
+        ["high", "high", "high", "low"]
+    );
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn no_matching_plan_returns_the_asked_level_and_available_choices() {
+    let a = AccountRig::new(CHATGPT, "effort_all").await;
+    let r = &a.rig;
+    let res = r
+        .post(
+            "/v1/responses",
+            json!({"model":"a/m","input":"fruit","reasoning":{"effort":"high"}}),
+        )
+        .await;
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    assert_eq!(status, 400, "{text}");
+    assert!(
+        text.contains("high")
+            && text.contains("low, medium")
+            && text.contains("pick a lower effort"),
+        "{text}"
+    );
+    assert!(text.contains("Unsupported value"), "{text}");
+    assert_eq!(r.keys(), ["sk-fake-first", "sk-fake-next"]);
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn only_eligible_account_is_retained_after_an_effort_refusal() {
+    let mut a = AccountRig::new(CHATGPT, "effort").await;
+    a.restrict(&["a/first"]).await;
+    let r = &a.rig;
+    for expected in [400, 200] {
+        let res = r
+            .post(
+                "/v1/responses",
+                json!({"model":"a/m","input":"fruit","reasoning":{"effort":"high"}}),
+            )
+            .await;
+        let status = res.status();
+        let text = res.text().await.unwrap();
+        assert_eq!(status, expected, "{text}");
+        if expected == 400 {
+            assert!(
+                text.contains("pick a lower effort") && !text.contains("Unsupported value"),
+                "{text}"
+            );
+        }
+    }
+    assert_eq!(r.keys(), ["sk-fake-first"; 2]);
+    assert_eq!(r.seen.lock().unwrap()[1].1["reasoning"]["effort"], "high");
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn revoked_reissue_never_reuses_the_old_bearer() {
+    let a = AccountRig::new(CHATGPT, "renew_revoked").await;
+    let r = &a.rig;
+    let res = r
+        .post(
+            "/v1/responses",
+            json!({"model":"a/m","input":"fruit","store":false}),
+        )
+        .await;
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(
+        *a.host.refreshed.lock().unwrap(),
+        ["first", "first", "next"]
+    );
+    assert_eq!(r.keys(), ["sk-fake-first", "sk-fake-next"]);
+    assert_eq!(r.seen.lock().unwrap()[1].1["store"], false);
+    a.settled().await;
+}
+
+#[tokio::test]
+async fn fixed_api_never_probes_another_protocol() {
+    let mut a = AccountRig::new(API, "wrong_api").await;
+    a.restrict(&["a/first"]).await;
+    let r = &a.rig;
+    let res = r.post(CHAT, request("a/m")).await;
+    assert_eq!(res.status(), 400);
+    assert_eq!(
+        *a.network.urls.lock().unwrap(),
+        ["https://api.openai.com/v1/responses"]
+    );
+    assert_eq!(*a.host.refreshed.lock().unwrap(), ["first"]);
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn translated_vertex_claude_continues_with_new_login() {
+    let a = AccountRig::new(VERTEX, "continue").await;
+    let r = &a.rig;
+    let res = r
+        .post(
+            "/v1/responses",
+            json!({"model":"a/claude-test","input":"go","stream":true}),
+        )
+        .await;
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("response.completed"), "{text}");
+    assert_eq!(r.keys(), ["sk-fake-a", "sk-rotated-a"]);
+    let sent = r.seen.lock().unwrap().clone();
+    assert_eq!(sent[1].1["messages"][1]["content"][0]["text"], "hello");
+    assert_eq!(
+        sent[1].1["anthropic_version"],
+        sent[0].1["anthropic_version"]
+    );
+    assert!(sent[1].1.get("model").is_none());
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+    let db = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
+    assert_eq!(ledger::holds(&db), 0);
+}
+
+#[tokio::test]
+async fn vertex_rebuilds_after_invalid_call_signature() {
+    let a = AccountRig::new(VERTEX, "signature").await;
+    let r = &a.rig;
+    let body = json!({"contents":[{"role":"model","parts":[{"text":"hello","thoughtSignature":"text-signature"},{"functionCall":{"name":"weather","args":{}},"thoughtSignature":"bad-call"}]},{"role":"user","parts":[{"text":"fruit"}]}]});
+    let res = r.post("/v1beta/models/a/m:generateContent", body).await;
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    assert_eq!(status, 200, "{text} {:?}", r.keys());
+    let sent = r.seen.lock().unwrap().clone();
+    assert_eq!(r.keys(), ["sk-fake-a", "sk-fake-a"]);
+    assert!(sent[0].1.to_string().contains("bad-call"), "{sent:?}");
+    assert!(!sent[1].1.to_string().contains("bad-call"));
+    assert!(sent[1].1.to_string().contains("text-signature"));
+    assert_eq!(*a.host.refreshed.lock().unwrap(), ["a", "a"]);
+    a.settled().await;
+}
+
+#[tokio::test]
+async fn region_changes_account_and_short_wait_revisits_only_authorized_login() {
+    for case in ["region", "brief"] {
+        let mut a = AccountRig::new("gemini", case).await;
+        if case == "brief" {
+            a.restrict(&["a/first"]).await;
+        }
+        let r = &a.rig;
+        let res = r.post(CHAT, request("a/m")).await;
+        let status = res.status();
+        let text = res.text().await.unwrap();
+        assert_eq!(status, 200, "{case} {text}");
+        let other = if case == "region" { "next" } else { "first" };
+        assert_eq!(*a.host.refreshed.lock().unwrap(), ["first", other]);
+        assert_eq!(
+            r.keys(),
+            ["sk-fake-first".to_string(), format!("sk-fake-{other}")]
+        );
+        a.settled().await;
+    }
+}
+
+#[tokio::test]
+async fn shutdown_stops_the_listener_pool_before_forwarding() {
+    let a = AccountRig::new(CHATGPT, "shutdown").await;
+    let r = &a.rig;
+    r.gateway
+        .services()
+        .transport
+        .as_ref()
+        .unwrap()
+        .shutdown()
+        .await;
+    let response = r.post(CHAT, request("a/m")).await;
+    assert_eq!(response.status(), 502);
+    assert!(a.network.urls.lock().unwrap().is_empty());
+    assert!(r.keys().is_empty());
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}

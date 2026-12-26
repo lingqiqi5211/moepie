@@ -63,8 +63,10 @@ snapshot, including resolved tiers, per-key usage order and picks, as input.
 ### Runner and listener assertions
 
 The `run` test target uses loopback upstreams, injected sign-ins, a real listener
-and an isolated SQLite ledger. `account::backend` exercises the router before
-installation of the final caller guard. It also covers the body reader.
+and an isolated SQLite ledger. `account::backend` uses the listener guard, a
+file-backed key store in a sandbox and the shared body reader. The host injects
+only fake logins. HTTP fallbacks and upgrades use the request's pinned policy.
+The listener owns one socket pool, including across settings reloads.
 
 | Legacy behavior | Integrated assertion |
 | --- | --- |
@@ -72,11 +74,13 @@ installation of the final caller guard. It also covers the body reader.
 | Account holds and sealed items | `restricted_account_stays_invisible`, `readers_before_pin` and `message_replacement_cannot_open_task` enforce eligibility before pinning and inspect the actual outgoing history. |
 | Own model and pass-through | `backend::relay_and_scoped_denials` checks API routing, unknown paths, private headers, local denials and absence of network traffic after refusal. `backend::scoped_pool_keeps_model_and_resigns_compact` checks a restricted pool, signing and query preservation. |
 | Catalog and upgrade | `backend::merged_and_restricted_lists` checks scoped cache and upstream results. `backend::socket_routes_the_same_turn` checks the 426 boundary and the signed turn through the existing socket. `backend::upgrade_policy_cannot_fall_through_to_http` verifies that denial by the pinned outbound policy ends the turn without an HTTP request. |
+| Guard and shutdown | `guard_precedes_shared_reader_and_never_forwards_gateway_keys` checks access before decoding, the decoded size limit, unsupported media, zstd and credential removal. `socket_routes_the_same_turn` checks a rejected key and a scoped upgrade. `shutdown_stops_the_listener_pool_before_forwarding` shuts the host pool before an account request. |
+| Reissue and failover | `account::retry` checks fresh credentials for corrected requests, revocation before resend, an effort refusal scoped to one account and level, the only remaining account, regional failover and a short same-account wait. `account_levels_preserve_the_only_authorized_lane` reads the host's per-login model levels, and `no_matching_plan_returns_the_asked_level_and_available_choices` checks the final 400. `direct_login_replays_without_borrowing_a_host_account` keeps the client's own sign-in. `translated_account_replays_unforced_tools` verifies the learned correction on the next request. `fixed_api_never_probes_another_protocol` complements `passing::refused_channel_uses_the_other_api_without_switching_account` for configurable endpoints. |
+| Vertex | `vertex_rebuilds_after_invalid_call_signature` retains the text signature, drops the refused call signature and re-signs. `translated_vertex_claude_continues_with_new_login` checks the assistant prefill, new bearer and released reservations. Responses and Gemini cannot continue visible text. |
 | Compaction and delivery | `backend::sealed_only_after_whole_delivery` checks failover after an incomplete event and the final writer. `discarded_body_has_no_writer` drops a response after the first chunk. `summary_and_plain_retry` checks prompt replacement and plain retry. `own_checkpoint_and_relay` checks local history expansion and native compaction. |
 
 - W marks a legacy integration case. The table above identifies the assertions
-  covered by this batch. Same-lane recovery belongs to 5d-6, listener guard
-  installation to 7-5/7-6, search execution to T4-5, host persistence and
+  covered by this batch. Search execution belongs to T4-5, host persistence and
   sign-in state to T2. The loopback fixtures do not exercise real logins.
 - P means deferred to catalog/provider integration. Discovery, launches and
   per-provider flags are inputs here. The Google protocol cases are also

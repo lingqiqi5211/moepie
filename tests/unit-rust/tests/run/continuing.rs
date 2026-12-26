@@ -4,7 +4,7 @@ use super::passing::wait_for;
 mod continued;
 use super::*;
 
-const START: Step = (
+pub(super) const START: Step = (
     200,
     concat!(
         "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_a\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n",
@@ -18,7 +18,7 @@ const HALF: Step = (
         "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hel\"}}\n\n"
     ),
 );
-const FINISH: Step = (
+pub(super) const FINISH: Step = (
     200,
     concat!(
         "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_c\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n",

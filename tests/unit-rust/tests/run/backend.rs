@@ -301,13 +301,24 @@ async fn upgrade_policy_cannot_fall_through_to_http() {
 }
 #[tokio::test]
 async fn socket_routes_the_same_turn() {
-    let a = AccountRig::new(CHATGPT, "").await;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut a = AccountRig::new(CHATGPT, "").await;
+    let key = a.restrict(&["a/next"]).await;
     let r = &a.rig;
     let root = r.url.replace("http://", "ws://");
+    let authorized = |token: &str| {
+        let mut req = format!("{root}{POST}").into_client_request().unwrap();
+        req.headers_mut()
+            .insert("x-api-key", token.parse().unwrap());
+        req
+    };
+    assert!(
+        matches!(connect_async(authorized("sk-magpie-key-missing")).await,Err(tokio_tungstenite::tungstenite::Error::Http(e)) if e.status()==401)
+    );
     assert!(
         matches!(connect_async(format!("{root}{POST}/other")).await,Err(tokio_tungstenite::tungstenite::Error::Http(e)) if e.status()==426)
     );
-    let (mut socket, _) = connect_async(format!("{root}{POST}")).await.unwrap();
+    let (mut socket, _) = connect_async(authorized(&key)).await.unwrap();
     let turn =
         json!({"type":"response.create","model":"a/m","input":[{"role":"user","content":"hello"}]});
     socket.send(Message::text(turn.to_string())).await.unwrap();
@@ -326,6 +337,57 @@ async fn socket_routes_the_same_turn() {
     }
     assert!(completed);
     socket.close(None).await.unwrap();
-    assert_eq!(r.keys(), ["sk-fake-first"]);
+    assert_eq!(r.keys(), ["sk-fake-next"]);
     a.settled().await;
+}
+
+#[tokio::test]
+async fn guard_precedes_shared_reader_and_never_forwards_gateway_keys() {
+    let mut a = AccountRig::new(CHATGPT, "").await;
+    let key = a.restrict(&[]).await;
+    let r = &a.rig;
+    let post = |body: Vec<u8>| {
+        r.client
+            .post(format!("{}{POST}", r.url))
+            .header("content-type", "application/json")
+            .header("content-encoding", "zstd")
+            .body(body)
+    };
+    let blocked = post(vec![1])
+        .header("x-api-key", "sk-magpie-key-missing")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), 401);
+    let large = zstd::bulk::compress(&[b' '; 1025], 1).unwrap();
+    assert_eq!(post(large).send().await.unwrap().status(), 413);
+    let bad = r
+        .client
+        .post(format!("{}{POST}", r.url))
+        .header("content-type", "image/png")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 415);
+    assert!(r.keys().is_empty());
+    let small = zstd::bulk::compress(br#"{"model":"a/m","input":"guarded"}"#, 1).unwrap();
+    assert_eq!(post(small).send().await.unwrap().status(), 200);
+    let res = r
+        .client
+        .get(format!(
+            "{}/backend-api/codex/misc/item?key={key}&x=y",
+            r.url
+        ))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.text().await.unwrap(), ANSWER);
+    assert_eq!(r.keys(), ["sk-fake-first", ""]);
+    assert_eq!(
+        a.network.urls.lock().unwrap()[1],
+        "https://chatgpt.com/backend-api/codex/misc/item?x=y"
+    );
+    r.gateway.services().shutdown().await.unwrap();
 }
