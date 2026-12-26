@@ -60,6 +60,37 @@ async fn scoped_classifier_is_charged_to_the_caller() {
 }
 
 #[tokio::test]
+async fn scoped_classifier_respects_accounts_and_a_single_reservation() {
+    use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
+    for account in [false, true] {
+        let mut r = Rig::configured(&[OK], |p| p[0].name = "logins".into(), true).await;
+        let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
+        let k = keys.add("limited", NewKey::Generated).unwrap();
+        let mut who = keys.check(k.secret(), SystemClock.now()).unwrap();
+        who.models = vec!["group/class".into()];
+        if account {
+            who.accounts = vec!["a/forbidden".into()];
+        } else {
+            who.limits =
+                moepie_core::budget::Limits::read(Ok(br#"[{"period":"day","tokens":1}]"#)).unwrap();
+        }
+        let (url, task) = listen(moepie_gateway::routes(
+            r.gateway.authenticated(Arc::new(who)),
+        ))
+        .await;
+        r.url = url;
+        r.tasks.push(task);
+        let reply = r.post(CHAT, request("class")).await;
+        assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
+        assert_eq!(r.keys(), [if account { "b1" } else { "a1" }]);
+        assert_eq!(r.seen.lock().unwrap()[0].1["model"], "m");
+        r.gateway.services().shutdown().await.unwrap();
+        let db = SqliteLedger::open(r.home.home()).unwrap();
+        assert_eq!(db.totals(&Default::default()).unwrap().input, 8);
+        db.close().unwrap();
+    }
+}
+#[tokio::test]
 async fn caller_session_and_subagent_are_separate() {
     use moepie_gateway::trace::{Origin, Reader};
     let r = Rig::configured(&[OK], |_| {}, true).await;
@@ -156,7 +187,7 @@ async fn compact_rule_leaves_the_owner_alone() {
 
 #[tokio::test]
 async fn strict_owner_is_filtered_before_affinity() {
-    let r = Rig::configured(&[OK; 3], |p| p[0].name = "logins".into(), false).await;
+    let r = Rig::configured(&[OK; 3], |p| p[0].name = "cap-after-first".into(), false).await;
     for excluded in [false, true, false] {
         let mut body = request("strict");
         if excluded {
@@ -492,9 +523,11 @@ async fn native_handles_preserve_route_evidence() {
         .await;
         let mut body = extra;
         body["model"] = "room".into();
+        body["reasoning"] = json!({"effort":"low"});
         body["input"] = json!([{"role":"user","content":parts}]);
         let reply = r.post("/v1/responses", body.clone()).await;
         assert_eq!(r.keys(), ["b1"], "{}", reply.text().await.unwrap());
+        assert_eq!(super::cases::route(&r).effort, "low");
         let sent = &r.seen.lock().unwrap()[0].1;
         assert_eq!(sent["input"], body["input"]);
         assert_eq!(sent["previous_response_id"], body["previous_response_id"]);

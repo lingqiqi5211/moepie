@@ -62,7 +62,8 @@ async fn different_gateway_keys_cannot_resume_each_others_responses() {
     );
 }
 
-pub(super) struct Logins;
+#[derive(Default)]
+pub(super) struct Logins(std::sync::atomic::AtomicBool);
 impl Accounts for Logins {
     fn readings<'a>(
         &'a self,
@@ -71,7 +72,20 @@ impl Accounts for Logins {
     ) -> futures_util::future::BoxFuture<'a, Option<Readings>> {
         Box::pin(async move {
             let mut r = Readings::default();
-            let more = generation.providers.get("a").unwrap().keys.len() == 3;
+            let provider = generation.providers.get("a").unwrap();
+            if provider.name == "cap-after-first"
+                && self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                r.caps.insert(
+                    "a@listed".into(),
+                    moepie_gateway::plan::Cap {
+                        percent: 85,
+                        unread: "missing".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            let more = provider.keys.len() == 3;
             r.accounts.insert(
                 "a".into(),
                 ["listed", "second", "extra"]

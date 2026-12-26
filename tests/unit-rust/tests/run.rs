@@ -224,7 +224,10 @@ impl Rig {
         settings(Arc::make_mut(
             &mut Arc::get_mut(&mut generation.generation).unwrap().settings,
         ));
-        let logins = frame.generation.providers.providers[0].name == "logins";
+        let logins = matches!(
+            frame.generation.providers.providers[0].name.as_str(),
+            "logins" | "cap-after-first"
+        );
         let home = TestSandbox::new();
         let mut services = if disk {
             Services::open(home.home(), frame.clone(), Arc::new(SystemClock))
@@ -235,7 +238,7 @@ impl Rig {
         };
         services.clock = Arc::new(patience::Clock::new());
         if logins {
-            services.accounts = Some(Arc::new(cases::Logins));
+            services.accounts = Some(Arc::new(cases::Logins::default()));
         }
         let client = reqwest::Client::builder()
             .no_proxy()
