@@ -16,6 +16,7 @@ use tokio::time::{interval, timeout};
 mod home;
 use home::TestSandbox;
 
+mod cli;
 pub mod upstream;
 
 // Cargo doesn't provide CARGO_BIN_EXE_* across packages. Ask it for the exact
