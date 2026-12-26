@@ -45,6 +45,8 @@ pub struct HoldRules {
     /// Capture at send time so waiting for headers counts towards the deadline.
     pub started: Instant,
     pub first_wait: Option<Duration>,
+    /// A downstream protocol codec owns framing of errors after release.
+    pub(crate) codec: bool,
     pub whole_limit: usize,
 }
 
@@ -64,6 +66,7 @@ impl HoldRules {
             handover: false,
             splice: None,
             first_wait: None,
+            codec: false,
             whole_limit: moepie_protocol::reply::LIMIT,
         }
     }

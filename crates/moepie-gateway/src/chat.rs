@@ -112,7 +112,8 @@ pub(super) async fn turn(
     body: Bytes,
     socket_caller: Option<[u8; 32]>,
 ) -> Response {
-    let Some((body, pending)) = g.listener.history.begin(peer, body) else {
+    let history = g.listener.history.scoped(g.identity.as_deref());
+    let Some((body, pending)) = history.begin(peer, body) else {
         return crate::error(StatusCode::PAYLOAD_TOO_LARGE, "request exceeds 512 MiB");
     };
     infer(
@@ -181,12 +182,16 @@ pub(super) async fn infer(
     generate(g, ask, pending).await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Purpose {
     Generate,
+    Count,
+    Classify,
 }
 
 /// A logical request, borrowed for the lifetime of all its attempts. The
 /// parsed view is absent when the model was supplied by the URL.
+#[derive(Clone, Copy)]
 pub(super) struct Ask<'a> {
     pub socket_caller: Option<[u8; 32]>,
     pub protocol: Protocol,
@@ -204,33 +209,8 @@ pub(super) async fn generate(
     ask: Ask<'_>,
     pending: Option<crate::history::Pending>,
 ) -> Response {
-    let Purpose::Generate = ask.purpose;
-    // Single candidate until the routing plan replaces this lookup.
-    let Some(model) = g.catalog.resolve(ask.model).or_else(|| {
-        (ask.protocol == Protocol::Gemini)
-            .then(|| crate::gemini::auto(&g.catalog, ask.model))
-            .flatten()
-    }) else {
-        return crate::failure(
-            StatusCode::NOT_FOUND,
-            "unknown model, see /v1/models",
-            ask.protocol,
-        );
-    };
-    let prepared = match crate::prepare::prepare(&g, model, &ask, pending) {
-        Ok(p) => p,
-        Err(reply) => return *reply,
-    };
-    let upstream = prepared
-        .backend
-        .send(
-            &g,
-            prepared.delivery.provider,
-            prepared.body,
-            prepared.delta,
-        )
-        .await;
-    crate::deliver::finish(upstream, prepared.delivery, &ask).await
+    let frame = g.pin();
+    crate::run::serve(g, frame, ask, pending).await
 }
 
 // Inspect small objects before committing HTTP 200. Larger native Chat

@@ -1,5 +1,5 @@
 use super::*;
-use moepie_core::providers::Catalog;
+use moepie_core::providers::GatewayConfig;
 use serde_json::{Value, json};
 fn segment(s: &str) -> Items {
     Items::array(s).unwrap()
@@ -95,12 +95,9 @@ fn only_a_storing_route_with_the_same_key_and_item_count_gets_the_delta() {
     let h = History::default();
     let provider = |id: &str, token: &str, host: &str| {
         let v = json!({"providers":[{"id":id,"models":["m"],"responses":format!("https://{host}/v1"),"key":token}]});
-        Catalog::parse(v.to_string().as_bytes())
-            .unwrap()
-            .resolve("m")
-            .unwrap()
-            .provider
-            .clone()
+        let config = GatewayConfig::parse(v.to_string().as_bytes()).unwrap();
+        let p = &config.providers.providers[0];
+        std::sync::Arc::new(Provider::selected(p, p.keys.first(), None).unwrap())
     };
     let p = provider("p", "first", "api.openai.com");
     let (_, pending) = h

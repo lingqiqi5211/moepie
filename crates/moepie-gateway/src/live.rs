@@ -2,20 +2,120 @@
 
 use std::sync::Arc;
 
-use moepie_core::{catalog, pricing::PriceLookup, providers::ProviderSet, routes::groups};
+use crate::plan::{Directory, Readings};
+use futures_util::future::BoxFuture;
+use moepie_core::{
+    catalog::{self, tariff::PriceBook},
+    clock::{Clock, SystemClock, TimeZone, Timestamp},
+    providers::{GatewayConfig, Provider},
+    routes::groups,
+};
 
 pub use moepie_core::gateway_settings::GatewaySettings;
 
 pub struct Generation {
     pub settings: Arc<GatewaySettings>,
     pub serial: u64,
-    pub providers: Arc<ProviderSet>,
+    pub providers: Arc<moepie_core::providers::ProviderSet>,
     pub catalog: Arc<catalog::Snapshot>,
     pub groups: Arc<groups::Snapshot>,
-    pub prices: Arc<dyn PriceLookup>,
+    pub prices: Arc<dyn moepie_core::pricing::PriceLookup>,
 }
 
 pub trait Live: Send + Sync {
     /// Pin one generation for the request, or one per WebSocket turn.
     fn current(&self) -> Arc<Generation>;
+}
+
+pub enum NetworkError {
+    Timeout,
+    Unreachable,
+    Redirect(u16),
+}
+pub trait Network: Send + Sync {
+    fn send_until<'a>(
+        &'a self,
+        request: reqwest::Request,
+        proxy: Option<&'a str>,
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'a, Result<reqwest::Response, NetworkError>>;
+    fn retire(&self, url: &reqwest::Url, proxy: Option<&str>);
+}
+
+/// Pin network policy and directory together, once per HTTP or socket turn.
+pub struct Frame {
+    pub generation: Arc<Generation>,
+    pub directory: Directory,
+    pub network: Option<Arc<dyn Network>>,
+    pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
+}
+impl Frame {
+    pub fn new(generation: Arc<Generation>, network: Option<Arc<dyn Network>>) -> Self {
+        Self {
+            directory: Directory::new(&generation),
+            generation,
+            network,
+            signatures: None,
+        }
+    }
+    pub fn explicit(config: GatewayConfig) -> Self {
+        let settings = Arc::new(GatewaySettings::default());
+        let providers = Arc::new(config.providers);
+        let now = SystemClock.now();
+        let prefs = &settings.preferences;
+        let (catalog, metadata) = catalog::Snapshot::build_shared(
+            &providers,
+            prefs,
+            Default::default(),
+            &Default::default(),
+            now,
+        )
+        .expect("validated explicit providers");
+        let catalog = Arc::new(catalog);
+        let prices = Arc::new(PriceBook::new(
+            metadata.clone(),
+            &providers,
+            prefs,
+            &catalog,
+            TimeZone::system(),
+        ));
+        let groups = Arc::new(groups::Snapshot::build(
+            groups::Inputs {
+                providers: providers.clone(),
+                catalog: catalog.clone(),
+                metadata,
+                preferences: Arc::new(prefs.clone()),
+                now,
+                defaults: settings.group_defaults(),
+            },
+            Default::default(),
+        ));
+        let mut frame = Self::new(
+            Arc::new(Generation {
+                serial: 1,
+                providers,
+                catalog,
+                groups,
+                prices,
+                settings,
+            }),
+            None,
+        );
+        frame.signatures = config.signatures;
+        frame
+    }
+}
+
+/// The account host refreshes near-cap readings here before planning.
+pub trait Accounts: Send + Sync {
+    fn readings<'a>(
+        &'a self,
+        generation: &'a Generation,
+        now: Timestamp,
+    ) -> BoxFuture<'a, Option<Readings>>;
+    /// Apply backend evidence for sealed tasks and compaction checkpoints.
+    fn eligible(&self, _body: &[u8], _candidate: &crate::plan::Candidate) -> bool {
+        true
+    }
+    fn provider(&self, candidate: &crate::plan::Candidate) -> Option<Provider>;
 }

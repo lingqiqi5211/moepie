@@ -1,0 +1,164 @@
+//! The server pins the connection pool with the routing snapshot. A runtime
+//! directory is explicit. The CLI never discovers the user's data directory.
+use crate::{
+    live::Runtime,
+    outbound::{Clients, SendError},
+    refresh::ProbeHost,
+};
+use moepie_core::{
+    catalog::Fetcher,
+    clock::{SystemClock, Timestamp},
+    fs_store::Signatures,
+    providers::GatewayConfig,
+};
+use moepie_gateway::{
+    Gateway, Services, Sockets,
+    live::{Frame, Network, NetworkError},
+};
+use std::{
+    future::Future,
+    io,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::time::Instant;
+
+impl Network for Clients {
+    fn send_until<'a>(
+        &'a self,
+        request: reqwest::Request,
+        proxy: Option<&'a str>,
+        deadline: Instant,
+    ) -> Pin<Box<dyn Future<Output = Result<reqwest::Response, NetworkError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.send_until(request, proxy, deadline)
+                .await
+                .map_err(|e| match e {
+                    SendError::Timeout => NetworkError::Timeout,
+                    SendError::Redirect(code) => NetworkError::Redirect(code),
+                    _ => NetworkError::Unreachable,
+                })
+        })
+    }
+    fn retire(&self, url: &reqwest::Url, proxy: Option<&str>) {
+        let _ = self.retire(url, proxy);
+    }
+}
+fn builder() -> io::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .map_err(io::Error::other)
+}
+pub(super) fn explicit(config: GatewayConfig, sockets: Sockets) -> io::Result<Gateway> {
+    let mut frame = Frame::explicit(config);
+    frame.network = Some(Arc::new(Clients::fixed_endpoints()));
+    let frame = Arc::new(frame);
+    Ok(Gateway::listen(
+        move || frame.clone(),
+        sockets,
+        builder()?,
+        Services::memory(Arc::new(SystemClock)),
+    ))
+}
+
+pub struct Running {
+    pub gateway: Gateway,
+    workers: crate::refresh::Workers,
+}
+impl Running {
+    pub async fn open(runtime: Arc<Runtime>, sockets: Sockets) -> io::Result<Self> {
+        Self::with_host(runtime, sockets, None, crate::refresh::Workers::start).await
+    }
+    /// The host owns login refresh and the trusted metadata source. Load durable
+    /// state before starting any background worker.
+    pub async fn with_host(
+        runtime: Arc<Runtime>,
+        sockets: Sockets,
+        accounts: Option<Arc<dyn moepie_gateway::live::Accounts>>,
+        start: impl FnOnce(Arc<Runtime>) -> crate::refresh::Workers,
+    ) -> io::Result<Self> {
+        let dir = runtime.root.join("v2");
+        let signatures = Arc::new(Signatures::new(&dir));
+        let cache = Mutex::new(None::<Arc<Frame>>);
+        let source = runtime.clone();
+        let pin = move || {
+            let active = source.pin();
+            let mut cache = cache.lock().unwrap();
+            if let Some(f) = &*cache
+                && Arc::ptr_eq(&f.generation, &active.generation)
+            {
+                return f.clone();
+            }
+            let mut frame = Frame::new(
+                active.generation.clone(),
+                Some(active.connections.clients.clone()),
+            );
+            frame.signatures = Some(signatures.clone());
+            let frame = Arc::new(frame);
+            *cache = Some(frame.clone());
+            frame
+        };
+        let client = builder()?;
+        let mut services = Services::open(&dir, pin(), runtime.clock.clone()).await?;
+        services.accounts = accounts;
+        let gateway = Gateway::listen(pin, sockets, client, services);
+        let mut workers = start(runtime.clone());
+        workers.probes(
+            runtime.clock.clone(),
+            Arc::new(Probes {
+                runtime,
+                gateway: gateway.clone(),
+            }),
+        );
+        Ok(Self { gateway, workers })
+    }
+    /// Call after stopping admission and draining HTTP bodies and sockets.
+    pub async fn shutdown(self) -> io::Result<()> {
+        let joined = self.workers.shutdown().await;
+        self.gateway.services().shutdown().await?;
+        joined.map_err(io::Error::other)
+    }
+}
+struct Probes {
+    runtime: Arc<Runtime>,
+    gateway: Gateway,
+}
+impl ProbeHost for Probes {
+    fn due(&self, now: Timestamp, slots: usize) -> Vec<(String, Timestamp)> {
+        self.gateway
+            .services()
+            .with(|t, _| t.claim_probes(now, slots))
+    }
+    fn cancel(&self, key: String, until: Timestamp) {
+        self.gateway
+            .services()
+            .with(|t, _| t.cancel_probe(key, until));
+    }
+    async fn ask(&self, key: String) -> bool {
+        let frame = self.runtime.pin();
+        let (id, k) = key
+            .split_once('#')
+            .map_or((key.as_str(), None), |(id, key)| (id, Some(key)));
+        let Some(p) = frame.generation.providers.get(id).filter(|p| p.enabled) else {
+            return false;
+        };
+        let mut p = p.clone();
+        if let Some(k) = k {
+            p.keys.retain(|pk| pk.id == k);
+            if p.keys.is_empty() {
+                return false;
+            }
+        }
+        Fetcher::new(&*frame.connections.clients)
+            .fetch(&p, &frame.db, None, self.runtime.clock.now())
+            .await
+            .is_ok_and(|result| !result.live.asked.is_empty())
+    }
+    fn probed(&self, key: &str, until: Timestamp, success: bool, now: Timestamp) {
+        self.gateway.probed(key, until, success, now);
+    }
+}

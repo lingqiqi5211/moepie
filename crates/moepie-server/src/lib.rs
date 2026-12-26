@@ -17,7 +17,9 @@ use std::{
     time::Duration,
 };
 
-use moepie_core::providers::Catalog;
+mod gateway;
+pub use gateway::Running;
+use moepie_core::providers::GatewayConfig;
 use reqwest::{Client, redirect};
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 
@@ -76,14 +78,14 @@ pub async fn serve(
         ));
     }
     let catalog = match config {
-        Some(path) => tokio::task::spawn_blocking(move || Catalog::load(&path))
+        Some(path) => tokio::task::spawn_blocking(move || GatewayConfig::load(&path))
             .await?
             .map_err(io::Error::other)?,
-        None => Catalog::default(),
+        None => GatewayConfig::default(),
     };
     let sockets = moepie_gateway::Sockets::default();
-    let router = moepie_gateway::with_sockets(catalog, sockets.clone())
-        .map_err(|_| io::Error::other("cannot initialize HTTP client"))?;
+    let gateway = gateway::explicit(catalog, sockets.clone())?;
+    let router = moepie_gateway::routes(gateway);
     let listener = TcpListener::bind(addr).await?;
     eprintln!("gateway listening on http://{}", listener.local_addr()?);
     let (stop, stopped) = oneshot::channel();

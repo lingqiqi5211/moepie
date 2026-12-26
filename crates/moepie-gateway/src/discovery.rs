@@ -7,7 +7,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use moepie_core::providers::Model;
+use moepie_core::{catalog::Entry as Model, providers::ProviderSet};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -56,7 +56,7 @@ pub(super) async fn info(State(g): State<Gateway>) -> Json<GatewayInfo> {
             MESSAGES,
             "/v1beta/models/{model}:generateContent",
         ],
-        models: g.catalog.models().len(),
+        models: g.pin().generation.catalog.models().len(),
         window: false,
         pid: std::process::id(),
         serves: "serve",
@@ -94,21 +94,25 @@ struct ModelList<'a> {
     last_id: Option<&'a str>,
 }
 
-fn model_object(model: &Model) -> ModelInfo<'_> {
+fn model_object<'a>(model: &'a Model, providers: &ProviderSet) -> ModelInfo<'a> {
+    let urls = &providers
+        .get(&model.provider)
+        .expect("catalog owner")
+        .endpoints;
     // 0.1.17 uses these fixed creation dates for clients of the OpenAI and
     // Anthropic catalogs, even when the provider gives no date.
     ModelInfo {
         id: &model.id,
         object: "model",
         kind: "model",
-        owned_by: &model.provider.id,
+        owned_by: &model.provider,
         created: 0,
         created_at: "2025-01-01T00:00:00Z",
         display_name: &model.upstream,
         native_endpoints: [
-            (&model.provider.chat, CHAT),
-            (&model.provider.responses, RESPONSES),
-            (&model.provider.anthropic, MESSAGES),
+            (&urls.chat, CHAT),
+            (&urls.responses, RESPONSES),
+            (&urls.anthropic, MESSAGES),
         ]
         .into_iter()
         .filter_map(|(url, path)| url.is_some().then_some(path))
@@ -127,12 +131,13 @@ fn model_object(model: &Model) -> ModelInfo<'_> {
     (status = 403, description = "Local access required", body = GatewayError)
 ))]
 pub(super) async fn models(State(g): State<Gateway>) -> Response {
-    let models = g.catalog.models();
+    let frame = g.pin();
+    let models = frame.generation.catalog.models();
     let data = models
         .iter()
         .map(|model| {
-            let mut obj = model_object(model);
-            obj.magpie_label = Some(format!("{} · {}", model.upstream, model.provider.name));
+            let mut obj = model_object(model, &frame.generation.providers);
+            obj.magpie_label = Some(format!("{} · {}", model.upstream, model.provider_name));
             obj
         })
         .collect();
@@ -155,8 +160,9 @@ pub(super) async fn models(State(g): State<Gateway>) -> Response {
     )
 )]
 pub(super) async fn model(State(g): State<Gateway>, Path(id): Path<String>) -> Response {
-    match g.catalog.lookup(&id) {
-        Some(m) => Json(model_object(m)).into_response(),
+    let frame = g.pin();
+    match frame.generation.catalog.lookup(&id) {
+        Some(m) => Json(model_object(m, &frame.generation.providers)).into_response(),
         None => error(StatusCode::NOT_FOUND, "unknown model"),
     }
 }

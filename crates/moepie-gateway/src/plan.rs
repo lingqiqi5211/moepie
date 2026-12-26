@@ -10,6 +10,7 @@ use crate::{
     session::{Session, SessionKey},
 };
 use expand::Expansion;
+pub(crate) use expand::setting;
 use moepie_core::{
     access::Identity,
     allowance::Allowance,
@@ -269,6 +270,16 @@ pub fn plan(
     view: &View<'_>,
     ask: &Query<'_>,
 ) -> Result<Plan, PlanError> {
+    filtered(generation, scheduler, view, ask, |_| true)
+}
+
+pub(crate) fn filtered(
+    generation: &Generation,
+    scheduler: &mut Scheduler,
+    view: &View<'_>,
+    ask: &Query<'_>,
+    eligible: impl Fn(&Candidate) -> bool,
+) -> Result<Plan, PlanError> {
     let Target {
         name,
         target,
@@ -319,6 +330,11 @@ pub fn plan(
     }
     if let Some((group, members)) = root {
         rules::apply(&mut result, group, members, &work)?;
+    }
+    result.order.retain(&eligible);
+    result.unlisted.retain(&eligible);
+    if result.order.is_empty() {
+        return Err(explain::error(400, "no compatible route for this input").into());
     }
     let pin = ask.pin.trim();
     if !pin.is_empty() {

@@ -18,23 +18,70 @@ pub(super) enum SendError {
     Transport,
     Refusal(StatusCode, Box<ErrorDetail>, Option<HeaderValue>),
 }
-pub(super) async fn execute(
-    client: &reqwest::Client,
-    request: reqwest::Request,
-    envelope: Option<moepie_protocol::quirks::Envelope>,
-) -> Result<Response, SendError> {
-    match tokio::time::timeout(Duration::from_secs(600), client.execute(request)).await {
-        Ok(Ok(r)) => match envelope {
+pub(super) struct Dispatch<'a> {
+    pub network: Option<&'a dyn crate::live::Network>,
+    pub proxy: Option<&'a str>,
+    pub deadline: tokio::time::Instant,
+    pub permit: Option<(&'a moepie_core::routes::admission::Permit, &'a str, &'a str)>,
+}
+impl Dispatch<'_> {
+    pub async fn execute(
+        &self,
+        client: &reqwest::Client,
+        request: reqwest::Request,
+        envelope: Option<moepie_protocol::quirks::Envelope>,
+    ) -> Result<Response, SendError> {
+        use crate::live::NetworkError;
+        if let Some((permit, id, who)) = self.permit {
+            permit
+                .charge(id, who)
+                .await
+                .map_err(|_| SendError::Transport)?;
+        }
+        let r = if let Some(pool) = self.network {
+            match pool.send_until(request, self.proxy, self.deadline).await {
+                Ok(r) => r,
+                Err(NetworkError::Timeout) => return Err(SendError::Timeout),
+                Err(NetworkError::Redirect(code)) => axum::http::Response::builder()
+                    .status(code)
+                    .body(reqwest::Body::default())
+                    .unwrap()
+                    .into(),
+                Err(_) => return Err(SendError::Transport),
+            }
+        } else {
+            match tokio::time::timeout_at(self.deadline, client.execute(request)).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) if !e.is_timeout() => return Err(SendError::Transport),
+                _ => return Err(SendError::Timeout),
+            }
+        };
+        let r = silence_limit(r);
+        match envelope {
             Some(e) => normalize(r, e).await,
             None => Ok(r),
-        },
-        Ok(Err(e)) if !e.is_timeout() => Err(SendError::Transport),
-        _ => Err(SendError::Timeout),
+        }
     }
 }
+fn silence_limit(mut r: Response) -> Response {
+    use futures_util::StreamExt;
+    let mut reply = axum::http::Response::new(reqwest::Body::default());
+    *reply.status_mut() = r.status();
+    *reply.headers_mut() = std::mem::take(r.headers_mut());
+    let chunks = futures_util::stream::try_unfold(r.bytes_stream(), |mut source| async move {
+        let part = tokio::time::timeout(Duration::from_secs(30 * 60), source.next())
+            .await
+            .map_err(std::io::Error::other)?;
+        Ok::<_, std::io::Error>(
+            part.transpose()
+                .map_err(std::io::Error::other)?
+                .map(|b| (b, source)),
+        )
+    });
+    *reply.body_mut() = reqwest::Body::wrap_stream(chunks);
+    reply.into()
+}
 
-// Preserve the inspected prefix on overflow, including the rest of the
-// chunk crossing the limit. SSE and encoded bodies never enter this path.
 async fn normalize(
     mut response: Response,
     e: moepie_protocol::quirks::Envelope,
@@ -81,31 +128,42 @@ async fn normalize(
 mod tests;
 
 impl Backend {
+    pub fn url(&self) -> reqwest::Url {
+        let Self::Http(builder, _) = self;
+        builder
+            .try_clone()
+            .expect("buffered")
+            .build()
+            .expect("validated endpoint")
+            .url()
+            .clone()
+    }
     pub async fn send(
         self,
-        g: &Gateway,
+        context: (&Gateway, &Dispatch<'_>),
         provider: &Provider,
         body: Bytes,
         delta: Option<Bytes>,
     ) -> Result<Response, SendError> {
+        let (g, dispatch) = context;
         let Self::Http(request, transport) = self;
         if let Some(delta) = delta {
             let attempt = request.try_clone().expect("no body yet").body(delta);
             let upstream = g
                 .listener
                 .learned
-                .prepared(&provider.id, attempt, &transport)
+                .prepared(&provider.id, attempt, &transport, dispatch)
                 .await?;
             if !matches!(upstream.status().as_u16(), 400 | 404 | 422) {
                 return Ok(upstream);
             }
-            if let Some(refusal) = diagnostics::previous(upstream, provider.key()).await {
+            if let Some(refusal) = diagnostics::previous(upstream, provider).await {
                 return Err(refusal);
             }
         }
         g.listener
             .learned
-            .prepared(&provider.id, request.body(body), &transport)
+            .prepared(&provider.id, request.body(body), &transport, dispatch)
             .await
     }
 }

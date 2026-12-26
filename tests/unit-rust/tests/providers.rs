@@ -1,6 +1,6 @@
 use std::fs;
 
-use moepie_core::providers::{Catalog, ConfigError};
+use moepie_core::providers::{ConfigError, GatewayConfig, Provider};
 use moepie_server::local_addr;
 use moepie_unit_tests::TestSandbox;
 use serde_json::{Value, json};
@@ -9,9 +9,9 @@ fn provider() -> Value {
     json!({"id":"a", "chat":"https://example.invalid/tenant/v1/", "key":"secret-test", "models":["m", "owner/m"]})
 }
 
-fn parse(providers: Value) -> Result<Catalog, ConfigError> {
+fn parse(providers: Value) -> Result<GatewayConfig, ConfigError> {
     let bytes = serde_json::to_vec(&json!({"providers":providers})).unwrap();
-    Catalog::parse(&bytes)
+    GatewayConfig::parse(&bytes)
 }
 
 #[test]
@@ -20,7 +20,12 @@ fn selects_qualified_models_before_bare_names_and_keeps_configuration_order() {
     b["id"] = "owner".into();
     b["chat"] = "http://[::1]:4321/v1".into();
     b["key"] = "".into();
-    let cat = parse(json!([provider(), b])).unwrap();
+    let frame = moepie_gateway::live::Frame::explicit(parse(json!([provider(), b])).unwrap());
+    let cat = &frame.generation.catalog;
+    let selected = |id: &str| {
+        let p = frame.generation.providers.get(id).unwrap();
+        Provider::selected(p, p.keys.first(), None).unwrap()
+    };
     assert_eq!(
         cat.models().iter().map(|m| &*m.id).collect::<Vec<_>>(),
         ["a/m", "a/owner/m", "owner/m", "owner/owner/m"]
@@ -29,15 +34,15 @@ fn selects_qualified_models_before_bare_names_and_keeps_configuration_order() {
     let a = cat.resolve("m").unwrap();
     assert_eq!(a.id, "a/m");
     assert_eq!(
-        a.provider.chat.as_ref().unwrap().as_str(),
+        selected(&a.provider).chat.as_ref().unwrap().as_str(),
         "https://example.invalid/tenant/v1/chat/completions"
     );
-    assert_eq!(a.provider.key(), Some("secret-test"));
+    assert_eq!(selected(&a.provider).key(), Some("secret-test"));
     let owner = cat.resolve("owner/m").unwrap();
-    assert_eq!(owner.provider.id, "owner");
-    assert_eq!(owner.provider.key(), None);
+    assert_eq!(owner.provider, "owner");
+    assert_eq!(selected(&owner.provider).key(), None);
     assert_eq!(
-        owner.provider.chat.as_ref().unwrap().as_str(),
+        selected(&owner.provider).chat.as_ref().unwrap().as_str(),
         "http://[::1]:4321/v1/chat/completions"
     );
     assert_eq!(cat.resolve("a/owner/m").unwrap().upstream, "owner/m");
@@ -49,7 +54,8 @@ fn both_endpoints_are_validated_even_when_one_is_unused() {
     let mut p = provider();
     p["responses"] = json!("https://example.invalid/base/v1/");
     let both = parse(json!([p])).unwrap();
-    let provider = &both.resolve("a/m").unwrap().provider;
+    let settings = both.providers.get("a").unwrap();
+    let provider = Provider::selected(settings, settings.keys.first(), None).unwrap();
     assert!(provider.chat.is_some());
     assert_eq!(
         provider.responses.as_ref().unwrap().path(),
@@ -98,18 +104,30 @@ fn rejects_ambiguous_or_malformed_catalogs_and_keeps_secrets_out_of_diagnostics(
 fn explicit_config_is_read_only_and_never_defaults_on_failure() {
     let home = TestSandbox::new();
     let path = home.path("catalog.json");
-    assert!(matches!(Catalog::load(&path), Err(ConfigError::Read)));
+    assert!(matches!(GatewayConfig::load(&path), Err(ConfigError::Read)));
     assert!(!path.exists());
     fs::write(&path, "{broken").unwrap();
     assert!(matches!(
-        Catalog::load(&path),
+        GatewayConfig::load(&path),
         Err(ConfigError::Syntax { .. })
     ));
     assert_eq!(fs::read(&path).unwrap(), b"{broken");
     fs::write(&path, r#"{"providers":[]}"#).unwrap();
-    assert!(Catalog::load(&path).unwrap().models().is_empty());
+    assert!(
+        GatewayConfig::load(&path)
+            .unwrap()
+            .providers
+            .providers
+            .is_empty()
+    );
     fs::write(&path, "\u{feff}{\"providers\":[]}").unwrap();
-    assert!(Catalog::load(&path).unwrap().models().is_empty());
+    assert!(
+        GatewayConfig::load(&path)
+            .unwrap()
+            .providers
+            .providers
+            .is_empty()
+    );
 }
 
 #[test]

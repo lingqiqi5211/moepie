@@ -1,0 +1,167 @@
+use super::*;
+use crate::{hold::Failed, send::SendError};
+use axum::{body::Bytes, http::HeaderMap};
+use moepie_core::providers::Provider;
+
+pub(super) struct Failure {
+    pub status: u16,
+    pub reason: Reason,
+    pub body: Bytes,
+    headers: HeaderMap,
+    pub reply: Option<Response>,
+    pub usage: Option<Usage>,
+    pub delay: Option<Duration>,
+    pub retryable: bool,
+    pub repeat: bool,
+    pub rested: bool,
+}
+impl Failure {
+    fn new(reply: Response) -> Self {
+        Self {
+            status: reply.status().as_u16(),
+            reason: Reason::Other,
+            reply: Some(reply),
+            usage: None,
+            delay: None,
+            body: Bytes::new(),
+            headers: Default::default(),
+            retryable: true,
+            repeat: false,
+            rested: false,
+        }
+    }
+    pub fn quota(&self) -> bool {
+        matches!(self.reason, Reason::Credit | Reason::Quota | Reason::Rate)
+    }
+    pub fn transport(err: SendError, client: Protocol) -> Self {
+        Self::new(match err {
+            SendError::Timeout => {
+                crate::failure(StatusCode::GATEWAY_TIMEOUT, "provider timed out", client)
+            }
+            SendError::Transport => {
+                crate::failure(StatusCode::BAD_GATEWAY, "cannot reach provider", client)
+            }
+            SendError::Refusal(s, e, d) => crate::diagnostics::reject(s, *e, d, client),
+        })
+    }
+    pub fn redirect(client: Protocol) -> Self {
+        Self::new(crate::failure(
+            StatusCode::BAD_GATEWAY,
+            "unexpected provider status",
+            client,
+        ))
+    }
+}
+pub(super) fn target(c: &Candidate, vendor: Vendor) -> outage::Target<'_> {
+    let mut t = outage::Target {
+        key: &c.row.key,
+        model: &c.row.member.model,
+        vendor,
+        list_probe: !c.provider.is_remote()
+            && !c.provider.is_vertex()
+            && matches!(c.credential, Credential::Key(_)),
+        ..Default::default()
+    };
+    match &c.credential {
+        Credential::Key(k) => t.allowance_id = &k.id,
+        Credential::Account { agent, user, .. } => {
+            t.agent = agent;
+            t.user = user;
+        }
+        _ => (),
+    }
+    t
+}
+impl Request {
+    pub(super) fn failure(&self, f: hold::Failure, p: &Provider, client: Protocol) -> Failure {
+        let mut problem = Failure::new(crate::diagnostics::held(&f, p, client));
+        problem.status = f.effective_status;
+        problem.reason = match f.kind {
+            Failed::Slow => Reason::Slow,
+            Failed::Refused => Reason::Refused,
+            Failed::Cut | Failed::Looped | Failed::Empty | Failed::Limit => Reason::Cut,
+            _ => Reason::Other,
+        };
+        problem.body = f.body;
+        problem.headers = f.headers;
+        problem.usage = f.usage;
+        problem
+    }
+    pub(super) fn classify_failure(
+        &self,
+        c: &Candidate,
+        vendor: Vendor,
+        mut f: Failure,
+        order: &mut Order,
+    ) -> Failure {
+        let now = self.now();
+        let t = target(c, vendor);
+        let minutes = |n: i32| (n > 0).then(|| Duration::from_secs(n as u64 * 60));
+        let cap = plan::setting(&c.provider, "restCap");
+        let opts = outage::Options {
+            allowance: self.readings.allowances.get(&c.row.key),
+            ordered_or_drain: matches!(c.row.routing.as_str(), "order" | "drain"),
+            limit_rest_off: plan::setting(&c.provider, "limitRestOff"),
+            rest_cap: minutes(cap),
+            no_fail_rest: cap == -1,
+            quota_rest: minutes(plan::setting(&c.provider, "quotaRest")),
+            context: self.entry(c).map_or(0, |e| e.model.context.into()),
+            tokens: self.row.up_bytes as u64 / 4,
+            ..Default::default()
+        };
+        self.g.services().with(|table, _| {
+            if f.reason == Reason::Slow {
+                f.rested = table.slow_start(t, now, &opts).is_some();
+                return;
+            }
+            if matches!(f.reason, Reason::Refused | Reason::Cut) {
+                return;
+            }
+            // Offline attribution belongs here, before classifying the original delay.
+            let reply = outage::Reply {
+                status: f.status,
+                headers: &f.headers,
+                body: &f.body,
+                now,
+            };
+            let Some(d) = outage::classify(t, reply, &opts, table) else {
+                return;
+            };
+            f.reason = d.reason;
+            f.retryable = d.retryable || d.class != outage::FailureClass::Request;
+            if !matches!(d.reason, Reason::Protection | Reason::Prompt) {
+                f.delay = d.passing;
+            }
+            if order.alike(c, &d, now, table) {
+                f.reason = Reason::Prompt;
+                f.delay = None;
+                return;
+            }
+            if order.kept(self, c, &f) {
+                f.repeat = true;
+                return;
+            }
+            if let Some(rest) = d.rest
+                && !matches!(
+                    f.reason,
+                    Reason::Prompt
+                        | Reason::Protection
+                        | Reason::Refused
+                        | Reason::Region
+                        | Reason::Overflow
+                )
+                && f.status != 413
+            {
+                self.g.listener.scheduler.lock().unwrap().note_rest(
+                    &c.row,
+                    &rest,
+                    d.shared_pool,
+                    now,
+                );
+                table.record(rest, now);
+                f.rested = true;
+            }
+        });
+        f
+    }
+}

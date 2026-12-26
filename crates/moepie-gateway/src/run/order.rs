@@ -1,0 +1,215 @@
+//! One request's finite queue. Deferred batches are drained at most once.
+use super::*;
+use moepie_core::{outage::Rest, routes::admission::Alternative};
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+type Member = (String, String);
+fn member(c: &Candidate) -> Member {
+    (c.provider.id.clone(), c.row.member.model.clone())
+}
+type Fingerprint = (Member, String);
+#[derive(Default)]
+pub(super) struct Order {
+    queue: VecDeque<Candidate>,
+    small: Vec<Candidate>,
+    unlisted: Vec<Candidate>,
+    regional: HashSet<Member>,
+    unsupported: HashSet<Member>,
+    listed: HashSet<Member>,
+    signatures: HashMap<Fingerprint, (String, Option<Rest>)>,
+    earliest: Option<Rest>,
+    kept: bool,
+    refusals: u32,
+    limit: u32,
+}
+impl Order {
+    pub fn new(r: &Request) -> Self {
+        for c in &r.plan.order {
+            wire::configure(&r.g, c);
+        }
+        Self {
+            queue: r.plan.order.clone().into(),
+            small: r.plan.small.clone(),
+            unlisted: r.plan.unlisted.clone(),
+            limit: r
+                .frame
+                .generation
+                .settings
+                .refusal_retries
+                .unwrap_or(u32::MAX),
+            ..Default::default()
+        }
+    }
+    pub fn last(&self) -> bool {
+        self.queue.is_empty() && self.small.is_empty()
+    }
+    fn alternative(&self, r: &Request) -> usize {
+        let list: Vec<_> = self
+            .queue
+            .iter()
+            .map(|c| Alternative {
+                provider: &c.provider.id,
+                who: &c.row.key,
+                reserve: c.row.reserve != 0 || c.row.rest.is_some() || c.fallback,
+            })
+            .collect();
+        r.g.admission()
+            .alternative(&list, 0, r.plan.scope.starts_with("group/"), false)
+            .unwrap_or(0)
+    }
+    pub fn next(&mut self, r: &mut Request) -> Option<Candidate> {
+        loop {
+            if self.queue.is_empty() {
+                self.queue.extend(self.small.drain(..));
+            }
+            let c = self.queue.remove(self.alternative(r))?;
+            let now = r.now();
+            let active = r.g.services().with(|t, _| {
+                let target = outcome::target(&c, Vendor::Other);
+                let rest = t.active(target, now)?;
+                // A guessed reset allows one immediate probe. Ordinary backoff
+                // only changes rank, so the retained probe can still be asked.
+                let allowance = matches!(rest.reason, Reason::Quota | Reason::Credit)
+                    && matches!(rest.status, 402 | 429)
+                    && !rest.message.is_empty()
+                    && (target.agent.is_empty() || target.agent == "copilot" && rest.status == 402);
+                let delayed = !rest.remote
+                    && rest.asks_at(now) > now
+                    && (allowance || rest.vendor_timed() || rest.reason == Reason::Overloaded);
+                (delayed || t.held(target, now).is_some()).then(|| rest.clone())
+            });
+            let Some(rest) = active else { return Some(c) };
+            if self
+                .earliest
+                .as_ref()
+                .is_none_or(|old| rest.until < old.until)
+            {
+                self.earliest = Some(rest);
+            }
+            r.skip(&c, trace::Skip::Cooling);
+        }
+    }
+    pub fn alike(
+        &mut self,
+        c: &Candidate,
+        d: &outage::Decision,
+        now: Timestamp,
+        table: &mut outage::RestTable,
+    ) -> bool {
+        let Some(plain) = &d.plain else { return false };
+        if d.status != 403 && !table.answered_lately(&c.row.key, now) {
+            return false;
+        }
+        let item = self
+            .signatures
+            .entry((member(c), plain.clone()))
+            .or_insert_with(|| (c.row.key.clone(), d.rest.clone()));
+        if item.0 == c.row.key {
+            return false;
+        }
+        if let Some(previous) = item.1.take() {
+            table.undo(&previous);
+        }
+        true
+    }
+    pub fn kept(&mut self, r: &Request, c: &Candidate, f: &Failure) -> bool {
+        let kept = r
+            .plan
+            .affinity
+            .as_ref()
+            .is_some_and(|a| a.kept.is_some() && a.why != "strict")
+            && r.plan
+                .order
+                .first()
+                .is_some_and(|first| first.row.key == c.row.key);
+        if self.kept
+            || !kept
+            || self.last()
+            || f.status == 429
+            || f.delay.is_none()
+            || !matches!(f.reason, Reason::Other | Reason::Overloaded)
+        {
+            return false;
+        }
+        self.kept = true;
+        true
+    }
+    fn drop_where(&mut self, exclude: impl Fn(&Candidate) -> bool) {
+        self.queue.retain(|x| !exclude(x));
+        self.small.retain(|x| !exclude(x));
+        self.unlisted.retain(|x| !exclude(x));
+    }
+    pub fn failed(&mut self, r: &Request, c: &Candidate, f: &Failure) -> bool {
+        let key = member(c);
+        let mate = |x: &Candidate| {
+            x.provider.id == c.provider.id && x.row.member.model == c.row.member.model
+        };
+        if f.reason == Reason::Unserved {
+            self.unsupported.insert(key.clone());
+        } else {
+            self.listed.insert(key.clone());
+        }
+        if self.unsupported.contains(&key)
+            && !self.listed.contains(&key)
+            && !self.queue.iter().any(mate)
+        {
+            let (batch, other) = std::mem::take(&mut self.unlisted)
+                .into_iter()
+                .partition::<Vec<_>, _>(mate);
+            self.unlisted = other;
+            self.queue.extend(batch);
+        }
+        match f.reason {
+            Reason::Refused => {
+                if self.refusals >= self.limit {
+                    return false;
+                }
+                self.refusals += 1;
+                self.queue.make_contiguous().sort_by_key(|x| !mate(x));
+            }
+            Reason::Prompt => self.queue.make_contiguous().sort_by_key(mate),
+            Reason::Protection => self.drop_where(|x| x.provider.id == c.provider.id),
+            Reason::Region => {
+                if self.regional.insert(key) {
+                    self.queue.push_front(c.clone())
+                } else {
+                    self.drop_where(mate)
+                }
+            }
+            Reason::Overflow => {
+                let bytes = f.status == 413;
+                self.drop_where(|x| {
+                    mate(x)
+                        || !bytes
+                            && r.entry(x).is_some_and(|e| {
+                                e.model.context > 0
+                                    && r.row.up_bytes / 4 >= i64::from(e.model.context)
+                            })
+                });
+            }
+            _ if f.repeat => self.queue.push_front(c.clone()),
+            _ if f.status == 413 => self.drop_where(mate),
+            _ if !f.retryable => return false,
+            _ => (),
+        }
+        !self.last()
+    }
+    pub fn exhausted(&self, protocol: Protocol, now: Timestamp) -> Response {
+        let Some(rest) = &self.earliest else {
+            return crate::failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "no route available",
+                protocol,
+            );
+        };
+        let status = StatusCode::from_u16(rest.status)
+            .ok()
+            .filter(|s| s.is_client_error() || s.is_server_error())
+            .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+        let mut reply = crate::failure(status, "all routes temporarily unavailable", protocol);
+        let delay = (rest.asks_at(now).duration_since(now).as_secs_f64().ceil() as u64).max(1);
+        reply.headers_mut().insert(RETRY_AFTER, delay.into());
+        reply
+    }
+}

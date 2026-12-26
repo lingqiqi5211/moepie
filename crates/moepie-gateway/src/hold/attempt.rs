@@ -13,7 +13,7 @@ use futures_util::stream;
 use moepie_core::outage::{Fault, fault};
 use moepie_protocol::reply::{self, UsageAccumulator};
 use serde_json::json;
-use std::convert::Infallible;
+use std::io;
 
 struct Attempt {
     status: u16,
@@ -68,6 +68,10 @@ pub(super) async fn start(
                 }
                 let (e, problem) = a.observe(&b);
                 a.output.extend_from_slice(&b);
+                if a.rules.codec && a.rules.last && a.reader.declared_stream && !a.rules.whole {
+                    a.reader.stop_comments();
+                    return a.pass(true);
+                }
                 if let Some(k) = problem {
                     if k == Failed::Refused && e.content.stop && !e.content.terminal {
                         // Already a refusal: a stalled relay cannot delay the
@@ -186,7 +190,19 @@ impl Attempt {
         if e.truncated && self.reader.at_eof() && !self.terminal {
             return (e, Some(Failed::Cut));
         }
-        let mut problem = e.problem(&self.rules, self.visible, self.thinking);
+        // A successful delta may carry an empty error template. Keep the
+        // codec's interpretation, including all subsequent stop/usage events.
+        let mut problem = match e.problem(&self.rules, self.visible, self.thinking) {
+            Some(Failed::StreamError)
+                if self.rules.codec
+                    && e.value.get("error").is_some()
+                    && !matches!(e.kind.as_str(), "error" | "response.failed")
+                    && reply::check_failure(&e.value).is_ok() =>
+            {
+                None
+            }
+            problem => problem,
+        };
         let c = &e.content;
         if problem.is_none() && self.rules.loop_guard && self.guard.trips(c) {
             problem = Some(Failed::Looped);
@@ -367,10 +383,14 @@ impl Attempt {
                 let state = Delivery {
                     attempt: self,
                     done: Some(done),
+                    read_error: None,
                 };
                 Body::from_stream(stream::unfold(state, |mut d| async move {
-                    let b = d.next().await?;
-                    Some((Ok::<Bytes, Infallible>(b), d))
+                    let part = match d.next().await {
+                        Some(b) => Ok(b),
+                        None => Err(d.read_error.take()?),
+                    };
+                    Some((part, d))
                 }))
             }),
         })
@@ -380,6 +400,7 @@ impl Attempt {
 struct Delivery {
     attempt: Attempt,
     done: Option<Done>,
+    read_error: Option<io::Error>,
 }
 impl Delivery {
     fn finish(&mut self, ended: Ended, failure: Option<Failure>) {
@@ -424,7 +445,12 @@ impl Delivery {
             self.finish(Ended::HandOver, Some(failure));
             return (!stops.is_empty()).then_some(stops);
         }
-        let error = failure.stream_error.clone();
+        let error = if self.attempt.rules.codec && k == Failed::Cut {
+            // EOF lets the codec preserve IDs, sequence numbers and the client error dialect.
+            None
+        } else {
+            failure.stream_error.clone()
+        };
         self.finish(Ended::Failed, Some(failure));
         error
     }
@@ -478,6 +504,14 @@ impl Delivery {
             Piece::End if a.finished() => {
                 self.finish(Ended::Complete, None);
                 None
+            }
+            Piece::Error(Failed::Cut) if a.rules.codec => {
+                // Only the codec sees this error. Let it recover a complete delta
+                // from the unfinished record and distinguish a reset from EOF.
+                let pending = a.reader.partial();
+                self.read_error = Some(io::Error::from(io::ErrorKind::ConnectionReset));
+                self.fail(Failed::Cut, None, Bytes::new());
+                (!pending.is_empty()).then(|| pending.into())
             }
             Piece::Error(k) => {
                 let b = a.reader.partial();

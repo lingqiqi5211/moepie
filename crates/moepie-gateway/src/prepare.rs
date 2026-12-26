@@ -98,7 +98,26 @@ fn endpoint<'a>(model: &'a Model, ask: &Ask<'_>) -> Option<Endpoint<'a>> {
     })
 }
 
-fn rewrite(e: &Endpoint<'_>, ask: &Ask<'_>) -> Result<(Vec<u8>, Tools), Box<Response>> {
+pub(super) struct Options<'a> {
+    pub candidate: &'a crate::plan::Candidate,
+    pub session: &'a crate::session::Session,
+    pub effort: String,
+    pub cache: Option<String>,
+}
+impl Options<'_> {
+    fn conversation(&self) -> moepie_core::providers::Conversation<'_> {
+        moepie_core::providers::Conversation {
+            session: &self.session.turn_id,
+            thread: &self.session.thread_id,
+            subagent: self.session.agent.as_deref().unwrap_or_default(),
+        }
+    }
+}
+fn rewrite(
+    e: &Endpoint<'_>,
+    ask: &Ask<'_>,
+    opts: &Options<'_>,
+) -> Result<(Vec<u8>, Tools), Box<Response>> {
     let (client, stream, body, input) = (ask.protocol, ask.stream, ask.body, ask.input);
     let Endpoint {
         model, dest, rules, ..
@@ -117,6 +136,7 @@ fn rewrite(e: &Endpoint<'_>, ask: &Ask<'_>) -> Result<(Vec<u8>, Tools), Box<Resp
             Some(input) => input.native(&model.upstream, client),
             None => body.to_vec(),
         };
+        let payload = apply_effort(payload, client, &opts.effort);
         let names = Names::native(client, &payload);
         (payload, crate::translate::Tools::Native(names))
     } else {
@@ -152,6 +172,12 @@ fn rewrite(e: &Endpoint<'_>, ask: &Ask<'_>) -> Result<(Vec<u8>, Tools), Box<Resp
         };
         // Restore call IDs before encoding, including Google-compatible Chat.
         moepie_protocol::gemini::restore(&mut ir, load);
+        if !opts.effort.is_empty() {
+            ir.effort = Some(opts.effort.clone());
+        }
+        if matches!(dest, Protocol::Chat | Protocol::Responses) && ir.cache_key.is_none() {
+            ir.cache_key.clone_from(&opts.cache);
+        }
         rules.prepare(&mut ir, dest);
         (
             request::encode_for(&ir, dest, rules),
@@ -171,13 +197,55 @@ fn rewrite(e: &Endpoint<'_>, ask: &Ask<'_>) -> Result<(Vec<u8>, Tools), Box<Resp
         payload,
         moepie_protocol::quirks::Options {
             translated: !native_request,
+            pin_upstream: opts.candidate.provider.options.pin_upstream,
             ..Default::default()
         },
     );
     Ok((payload, tools))
 }
 
-fn backend(g: &Gateway, e: &Endpoint<'_>, ask: &Ask<'_>, payload: &[u8]) -> Backend {
+fn apply_effort(payload: Vec<u8>, wire: Protocol, effort: &str) -> Vec<u8> {
+    if effort.is_empty() {
+        return payload;
+    }
+    use serde_json::value::{RawValue, to_raw_value};
+    type Fields<'a> = std::collections::BTreeMap<String, &'a RawValue>;
+    let Ok(mut fields) = serde_json::from_slice::<Fields<'_>>(&payload) else {
+        return payload;
+    };
+    let level = to_raw_value(effort).expect("string");
+    let nested;
+    let (key, value) = match wire {
+        Protocol::Chat => ("reasoning_effort", level.as_ref()),
+        Protocol::Responses | Protocol::Messages => {
+            let parent = if wire == Protocol::Responses {
+                "reasoning"
+            } else {
+                "output_config"
+            };
+            let mut child = match fields.get(parent).map(|v| v.get()) {
+                None | Some("null") => Fields::new(),
+                Some(raw) => match serde_json::from_str(raw) {
+                    Ok(map) => map,
+                    Err(_) => return payload,
+                },
+            };
+            child.insert("effort".into(), &level);
+            nested = to_raw_value(&child).expect("raw object");
+            (parent, nested.as_ref())
+        }
+        _ => return payload,
+    };
+    fields.insert(key.into(), value);
+    serde_json::to_vec(&fields).unwrap_or(payload)
+}
+fn backend(
+    g: &Gateway,
+    e: &Endpoint<'_>,
+    ask: &Ask<'_>,
+    payload: &[u8],
+    opts: &Options<'_>,
+) -> Backend {
     let Endpoint {
         model,
         dest,
@@ -216,6 +284,12 @@ fn backend(g: &Gateway, e: &Endpoint<'_>, ask: &Ask<'_>, payload: &[u8]) -> Back
     )
     .headers(bili)
     .header(CONTENT_TYPE, "application/json");
+    let mut request = request;
+    for (name, value) in opts.candidate.provider.request_headers(opts.conversation()) {
+        if !name.to_ascii_lowercase().starts_with("x-magpie-") {
+            request = request.header(name, value);
+        }
+    }
     Backend::Http(request, transport)
 }
 
@@ -224,6 +298,7 @@ pub(super) fn prepare<'a>(
     model: &'a Model,
     ask: &Ask<'_>,
     pending: Option<Pending>,
+    opts: Options<'_>,
 ) -> Result<Prepared<'a>, Box<Response>> {
     let e = endpoint(model, ask).ok_or_else(|| {
         Box::new(crate::failure(
@@ -232,7 +307,22 @@ pub(super) fn prepare<'a>(
             ask.protocol,
         ))
     })?;
-    let (payload, tools) = rewrite(&e, ask)?;
+    let (payload, tools) = rewrite(&e, ask, &opts)?;
+    let payload = match opts
+        .candidate
+        .provider
+        .with_extra_body(&payload, opts.conversation())
+    {
+        Ok(std::borrow::Cow::Borrowed(_)) => payload,
+        Ok(std::borrow::Cow::Owned(b)) => b,
+        Err(_) => {
+            return Err(Box::new(crate::failure(
+                StatusCode::BAD_GATEWAY,
+                "invalid provider options",
+                ask.protocol,
+            )));
+        }
+    };
     let provider = &model.provider;
     let dest = e.dest;
     let native =
@@ -254,7 +344,7 @@ pub(super) fn prepare<'a>(
     };
     let repairs = e.rules.repairs(dest, &payload);
     Ok(Prepared {
-        backend: backend(g, &e, ask, &payload),
+        backend: backend(g, &e, ask, &payload, &opts),
         body: payload.into(),
         delta: delta.map(Into::into),
         delivery: Delivery {

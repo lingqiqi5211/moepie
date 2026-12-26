@@ -4,7 +4,7 @@ use std::{convert::Infallible, future::IntoFuture, net::SocketAddr, time::Durati
 
 use axum::{Router, body::Body, http::Response, routing::post};
 use futures_util::{StreamExt, stream};
-use moepie_core::providers::Catalog;
+use moepie_core::providers::GatewayConfig;
 use serde_json::json;
 use tokio::{
     net::TcpListener,
@@ -32,8 +32,8 @@ async fn check(header_wait: u64, body_wait: u64, expected: u16) {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = json!({"providers":[{"id":"p", "models":["m"],
         "chat":format!("http://{}/v1", upstream.local_addr().unwrap())}]});
-    let app =
-        moepie_gateway::router(Catalog::parse(config.to_string().as_bytes()).unwrap()).unwrap();
+    let app = moepie_gateway::router(GatewayConfig::parse(config.to_string().as_bytes()).unwrap())
+        .unwrap();
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
         "http://{}/v1/chat/completions",
@@ -115,7 +115,7 @@ async fn the_header_deadline_does_not_cut_off_an_open_stream() {
 
 #[tokio::test]
 async fn inference_rejects_encoded_bytes_before_json_parsing() {
-    let app = moepie_gateway::router(Catalog::default()).unwrap();
+    let app = moepie_gateway::router(GatewayConfig::default()).unwrap();
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1/responses", gateway.local_addr().unwrap());
     let client = async {
@@ -143,7 +143,7 @@ async fn inference_rejects_encoded_bytes_before_json_parsing() {
 #[tokio::test]
 async fn body_idle_deadline_renews_and_oversize_headers_fail_early() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let app = moepie_gateway::router(Catalog::default()).unwrap();
+    let app = moepie_gateway::router(GatewayConfig::default()).unwrap();
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = gateway.local_addr().unwrap();
     let client = async {
@@ -185,8 +185,8 @@ async fn large_inference_reaches_the_provider() {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = json!({"providers":[{"id":"p","models":["m"],
         "chat":format!("http://{}/v1", upstream.local_addr().unwrap())}]});
-    let app =
-        moepie_gateway::router(Catalog::parse(config.to_string().as_bytes()).unwrap()).unwrap();
+    let app = moepie_gateway::router(GatewayConfig::parse(config.to_string().as_bytes()).unwrap())
+        .unwrap();
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/chat/completions", gateway.local_addr().unwrap());
     let mock = Router::new().route(

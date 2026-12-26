@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use moepie_core::providers::{Catalog, Model};
+use moepie_core::catalog::Entry as Model;
 use moepie_protocol::{Protocol::Gemini, gemini, request};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -91,27 +91,17 @@ fn short(model: &Model) -> &str {
     model.upstream.rsplit('/').next().unwrap_or_default()
 }
 
-// Expose automatic names only when the same model has multiple providers.
-// Resolve them in config order until the routing scheduler lands.
-pub(super) fn auto<'a>(catalog: &'a Catalog, asked: &str) -> Option<&'a Model> {
-    let id = asked.strip_prefix("auto/")?;
-    let mut matches = catalog.models().iter().filter(|m| short(m) == id);
-    let first = matches.next()?;
-    matches
-        .any(|m| m.provider.id != first.provider.id)
-        .then_some(first)
-}
-
 #[utoipa::path(get,path="/v1beta/models",operation_id="geminiModels",responses(
     (status=200,description="Configured models and their generation methods",body=GeminiModels),
     (status=403,description="Local access required",body=GoogleError)
 ))]
 pub(super) async fn models(State(g): State<Gateway>) -> Response {
-    let all = g.catalog.models();
+    let frame = g.pin();
+    let all = frame.generation.catalog.models();
     let mut owners = HashMap::new();
     for m in all {
-        let (owner, group) = owners.entry(short(m)).or_insert((&m.provider.id, false));
-        *group |= *owner != &m.provider.id;
+        let (owner, group) = owners.entry(short(m)).or_insert((&m.provider, false));
+        *group |= *owner != &m.provider;
     }
     let mut models = Vec::new();
     for m in all {

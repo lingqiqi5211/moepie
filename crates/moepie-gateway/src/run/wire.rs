@@ -1,0 +1,220 @@
+use super::*;
+use crate::{
+    prepare::{self, Prepared},
+    send::Dispatch,
+};
+use moepie_core::{
+    providers::{Model, Provider},
+    routes::admission::Limits,
+};
+
+pub(super) fn proxy(c: &Candidate) -> Option<&str> {
+    match &c.credential {
+        Credential::Key(k) => k.proxy.as_deref(),
+        _ => None,
+    }
+    .or(c.provider.proxy.as_deref())
+}
+pub(super) fn configure(g: &Gateway, c: &Candidate) -> bool {
+    let p = &c.provider;
+    let account = match &c.credential {
+        Credential::Key(k) => k.max_concurrency.map(|v| v as i32),
+        _ => None,
+    };
+    let Ok(limits) = Limits::checked(
+        plan::setting(p, "maxConcurrency"),
+        0,
+        account,
+        plan::setting(p, "queueLimit"),
+        plan::setting(p, "queueWait"),
+        plan::setting(p, "maxRPM"),
+    ) else {
+        return false;
+    };
+    g.admission().configure(&c.row.key, limits);
+    true
+}
+impl Request {
+    pub(super) fn model(&self, c: &Candidate) -> Option<Model> {
+        let p = &c.provider;
+        let mut provider = if matches!(&c.credential, Credential::Account { .. })
+            || p.is_vertex()
+            || p.is_remote()
+        {
+            self.g.services().accounts.as_ref()?.provider(c)?
+        } else {
+            let key = match &c.credential {
+                Credential::Key(k) => Some(k),
+                _ => None,
+            };
+            Provider::selected(p, key, self.frame.signatures.clone())?
+        };
+        provider.hide_identity = self.g.identity.as_ref().is_some_and(|who| who.restricted());
+        let upstream = self
+            .entry(c)
+            .map(|e| &e.upstream)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&c.row.member.model)
+            .clone();
+        Some(Model {
+            id: format!("{}/{}", p.id, c.row.member.model),
+            provider: Arc::new(provider),
+            upstream,
+        })
+    }
+    pub(super) fn outward(&self, model: &Model, ask: &Ask<'_>) -> String {
+        if model.provider.hide_identity {
+            return ask.model.into();
+        }
+        let requested = ask
+            .headers
+            .get("x-magpie-response-model")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default()
+            .trim();
+        if requested.eq_ignore_ascii_case("vendor") {
+            return model.upstream.clone();
+        }
+        if requested.eq_ignore_ascii_case("member")
+            || self.frame.generation.settings.member_model
+                && !matches!(self.agent.as_str(), "claude" | "claude-desktop" | "codex")
+        {
+            return model.id.clone();
+        }
+        ask.model.into()
+    }
+    fn override_effort<'a>(&'a self, c: &'a Candidate) -> Option<&'a str> {
+        let m = &c.row.member;
+        let levels = self
+            .entry(c)
+            .map_or(m.levels.as_slice(), |e| e.model.efforts.as_slice());
+        let auto = self
+            .plan
+            .rules
+            .iter()
+            .find(|r| {
+                !r.decision.effort.is_empty()
+                    && r.path.len() <= m.via.len() + 1
+                    && r.path.iter().skip(1).zip(&m.via).all(|(a, b)| a == &b.id)
+            })
+            .map_or("", |r| r.decision.effort.as_str());
+        [
+            m.effort.as_str(),
+            self.plan.rule_effort(c, levels),
+            &self.plan.asked_effort,
+            auto,
+        ]
+        .into_iter()
+        .find(|s| !s.is_empty())
+    }
+    pub(super) fn effort(&self, c: &Candidate) -> String {
+        self.override_effort(c)
+            .or(self.ir.effort.as_deref())
+            .unwrap_or_default()
+            .to_owned()
+    }
+    pub(super) fn prepare<'a>(
+        &self,
+        model: &'a Model,
+        ask: &Ask<'_>,
+        c: &Candidate,
+        pending: Option<Pending>,
+    ) -> Result<Prepared<'a>, Box<Response>> {
+        let options = prepare::Options {
+            candidate: c,
+            session: &self.session,
+            // The protocol already handles the original request, including
+            // inferred effort from native thinking budgets.
+            effort: self.override_effort(c).unwrap_or_default().to_owned(),
+            cache: self.session.prompt_cache_key(c, &self.ir),
+        };
+        prepare::prepare(&self.g, model, ask, pending, options)
+    }
+    pub(super) fn dispatch<'a>(
+        &'a self,
+        c: &'a Candidate,
+        first: Option<Duration>,
+    ) -> Dispatch<'a> {
+        let limit = Duration::from_secs(600);
+        Dispatch {
+            network: self.frame.network.as_deref(),
+            proxy: proxy(c),
+            deadline: self.attempt + first.unwrap_or(limit).min(limit),
+            permit: self
+                .permit
+                .as_ref()
+                .map(|p| (p, c.provider.id.as_str(), c.row.key.as_str())),
+        }
+    }
+    pub(super) fn rules(
+        &self,
+        c: &Candidate,
+        dest: Protocol,
+        vendor: Vendor,
+        flags: (bool, bool),
+    ) -> hold::HoldRules {
+        let mut r = hold::HoldRules::new(dest, self.attempt);
+        r.model = c.row.member.model.clone();
+        r.codec = true;
+        r.vendor = vendor;
+        r.streaming = flags.0;
+        r.last = flags.1;
+        let own = c.provider.options.first_token_seconds;
+        let seconds = if own > 0 {
+            own as u64
+        } else {
+            c.policy.first_token.max(0) as u64
+        };
+        r.first_wait =
+            (r.streaming && !r.last && seconds > 0).then(|| Duration::from_secs(seconds));
+        r.loop_guard = !self.frame.generation.settings.no_loop_guard;
+        r
+    }
+    pub(super) async fn admit(&mut self, c: &Candidate, ask: &Ask<'_>) -> Result<(), Response> {
+        let denied = |delay: Option<u64>| {
+            let mut r = crate::failure(
+                if delay.is_some() {
+                    StatusCode::TOO_MANY_REQUESTS
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                },
+                "route unavailable",
+                ask.protocol,
+            );
+            if let Some(n) = delay {
+                r.headers_mut().insert(RETRY_AFTER, n.into());
+            }
+            r
+        };
+        if !configure(&self.g, c) {
+            return Err(denied(None));
+        }
+        let lease = if let Some(b) = &self.g.services().billing
+            && ask.purpose != Purpose::Count
+        {
+            let name = format!("{}/{}", c.provider.id, c.row.member.model);
+            Some(
+                b.take(
+                    self,
+                    Some(c.provider.id.clone()),
+                    name,
+                    ask.body.len() as i64,
+                )
+                .await
+                .map_err(denied)?,
+            )
+        } else {
+            None
+        };
+        let p = self
+            .g
+            .admission()
+            .acquire(&c.provider.id, &c.row.key)
+            .await
+            .map_err(|e| denied(Some(e.retry_after())))?;
+        self.provider = lease;
+        self.permit = Some(p);
+        self.attempt = Instant::now();
+        Ok(())
+    }
+}

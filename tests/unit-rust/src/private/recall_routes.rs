@@ -7,7 +7,8 @@ async fn tool_loop(id: &str, name: &str, translated: bool) -> Value {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let config = json!({"providers":[{"id":id,"models":[name],"chat":url,"key":"fixture"}]});
-    let catalog = moepie_core::providers::Catalog::parse(config.to_string().as_bytes()).unwrap();
+    let catalog =
+        moepie_core::providers::GatewayConfig::parse(config.to_string().as_bytes()).unwrap();
     let g = Gateway::new(
         catalog,
         Sockets::default(),

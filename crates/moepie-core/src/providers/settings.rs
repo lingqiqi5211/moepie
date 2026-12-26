@@ -138,6 +138,9 @@ pub struct ProviderSettings {
     pub history: JsonFields,
     #[serde(default)]
     pub(super) generation: String,
+    /// Only the explicit CLI input accepts unauthenticated remote bases.
+    #[serde(skip)]
+    pub(super) anonymous: bool,
 }
 
 /// An immutable generation for request handling. Keep its Arc across a request.

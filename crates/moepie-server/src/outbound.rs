@@ -135,6 +135,7 @@ const LIMIT: usize = 128;
 /// drops just the cache's handle.
 #[derive(Default)]
 pub struct Clients {
+    fixed_endpoints: bool,
     global: String,
     proxies: Proxies,
     pool: Mutex<VecDeque<(Route, Arc<DirectClient>)>>,
@@ -209,6 +210,13 @@ impl Route {
 }
 
 impl Clients {
+    /// The explicit CLI configuration permits only the supplied URLs, with no proxies.
+    pub(crate) fn fixed_endpoints() -> Self {
+        Self {
+            fixed_endpoints: true,
+            ..Self::default()
+        }
+    }
     pub fn new(global: &str) -> Self {
         Self::with_proxies(global, Proxies::from_environment())
     }
@@ -508,7 +516,7 @@ impl Clients {
             if !matches!(code, 301 | 302 | 303 | 307 | 308) {
                 return Ok(response);
             }
-            if !can_replay && matches!(code, 307 | 308) {
+            if self.fixed_endpoints || (!can_replay && matches!(code, 307 | 308)) {
                 return Err(SendError::Redirect(code));
             }
             request = follow(&response, next, hops)?;

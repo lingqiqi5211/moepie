@@ -189,6 +189,7 @@ impl ProviderSettings {
                 .as_deref()
                 .and_then(|id| presets().get(id))
                 .is_some_and(|p| p.no_key)
+            || self.anonymous
             || urls.all(own_network)
     }
 

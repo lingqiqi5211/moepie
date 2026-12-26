@@ -21,8 +21,9 @@ const FALLBACK: &str = "provider rejected the request";
 // to replay an incremental request with its full input.
 pub(super) async fn previous(
     mut upstream: reqwest::Response,
-    key: Option<&str>,
+    provider: &Provider,
 ) -> Option<crate::send::SendError> {
+    let key = provider.key();
     let status = upstream.status();
     let delay = retry_after(upstream.headers(), key);
     let data = error_data(&mut upstream).await;
@@ -32,18 +33,33 @@ pub(super) async fn previous(
     }
     Some(crate::send::SendError::Refusal(
         status,
-        Box::new(filtered(&data, key, status)),
+        Box::new(visible(provider, filtered(&data, key, status), status)),
         delay,
     ))
 }
 
-pub(super) async fn rejected(
-    upstream: reqwest::Response,
-    key: Option<&str>,
+pub(super) fn held(
+    f: &crate::hold::Failure,
+    provider: &Provider,
     client: moepie_protocol::Protocol,
 ) -> Response {
-    let (status, detail, delay) = read(upstream, key).await;
-    reject(status, detail, delay, client)
+    let key = provider.key();
+    let status = StatusCode::from_u16(f.effective_status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let data = if f.body.len() <= 64 * 1024 {
+        parse_error(&f.body, &f.headers)
+    } else {
+        None
+    };
+    reject(
+        status,
+        visible(
+            provider,
+            filtered(&data.unwrap_or_default(), key, status),
+            status,
+        ),
+        retry_after(&f.headers, key),
+        client,
+    )
 }
 
 pub(super) async fn read(
@@ -120,7 +136,7 @@ pub(super) fn failure(
                     detail.kind = error_kind(status).into();
                 }
             }
-            return (status, detail);
+            return (status, visible(provider, detail, status));
         }
         Error::Blocked => {
             let mut detail = named_error(provider, "request refused by the safety filter");
@@ -136,7 +152,23 @@ pub(super) fn failure(
     (fallback, named_error(provider, reason))
 }
 
+pub(super) fn visible(provider: &Provider, detail: ErrorDetail, status: StatusCode) -> ErrorDetail {
+    if provider.hide_identity {
+        ErrorDetail {
+            message: FALLBACK.into(),
+            kind: error_kind(status).into(),
+            code: None,
+            param: None,
+        }
+    } else {
+        detail
+    }
+}
+
 pub(super) fn provider_name(provider: &Provider) -> String {
+    if provider.hide_identity {
+        return "provider".into();
+    }
     safe_text(&provider.name, provider.key()).unwrap_or_else(|| "provider".into())
 }
 
@@ -208,11 +240,13 @@ async fn read_error(upstream: &mut reqwest::Response) -> Option<Value> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    if let Ok(json) = serde_json::from_slice(&bytes) {
+    parse_error(&bytes, upstream.headers())
+}
+fn parse_error(bytes: &[u8], headers: &axum::http::HeaderMap) -> Option<Value> {
+    if let Ok(json) = serde_json::from_slice(bytes) {
         return Some(json);
     }
-    let mime = upstream
-        .headers()
+    let mime = headers
         .get(CONTENT_TYPE)?
         .to_str()
         .ok()?
@@ -224,7 +258,7 @@ async fn read_error(upstream: &mut reqwest::Response) -> Option<Value> {
     {
         return None;
     }
-    Some(Value::String(String::from_utf8(bytes).ok()?))
+    Some(Value::String(std::str::from_utf8(bytes).ok()?.to_owned()))
 }
 
 fn field(value: &Value, key: Option<&str>) -> Option<String> {

@@ -50,6 +50,19 @@ impl Completion {
             if o.tap.is_none() && (o.done.is_none() || !bytes.windows(5).any(|s| s == b"usage")) {
                 return;
             }
+            if o.tap.is_none() && o.wire == Protocol::Chat && !chat_stream {
+                #[derive(serde::Deserialize)]
+                struct Counters {
+                    usage: Option<Value>,
+                }
+                if bytes.len() <= crate::recall::WHOLE
+                    && let Ok(Counters { usage: Some(u) }) = serde_json::from_slice(bytes)
+                    && u.is_object()
+                {
+                    o.counters.update(o.wire, &u);
+                }
+                return;
+            }
             let mut update = |v: Value| {
                 if let Some(tap) = &mut o.tap {
                     tap.observe(&v);

@@ -11,10 +11,12 @@ pub mod classify;
 pub mod codex;
 mod completion;
 mod deliver;
+mod run;
+pub use state::{Gateway, Services};
 mod prepare;
 mod send;
 mod state;
-use state::Gateway;
+
 mod diagnostics;
 mod discovery;
 mod gemini;
@@ -57,7 +59,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use moepie_core::providers::Catalog;
+use moepie_core::providers::GatewayConfig;
 use moepie_protocol::Protocol;
 use reqwest::{Client, redirect};
 use serde::Serialize;
@@ -76,11 +78,11 @@ const SHORT_CHAT: &str = "/chat/completions";
 
 /// Serve with `into_make_service_with_connect_info::<SocketAddr>()` so the
 /// access layer can verify the peer independently of any client-supplied header.
-pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
+pub fn router(catalog: GatewayConfig) -> Result<Router, reqwest::Error> {
     with_sockets(catalog, Sockets::default())
 }
 
-pub fn with_sockets(catalog: Catalog, sockets: Sockets) -> Result<Router, reqwest::Error> {
+pub fn with_sockets(catalog: GatewayConfig, sockets: Sockets) -> Result<Router, reqwest::Error> {
     let client = Client::builder()
         .redirect(redirect::Policy::none())
         .no_proxy()
@@ -88,7 +90,7 @@ pub fn with_sockets(catalog: Catalog, sockets: Sockets) -> Result<Router, reqwes
         .build()?;
     Ok(routes(Gateway::new(catalog, sockets, client)))
 }
-fn routes(state: Gateway) -> Router {
+pub fn routes(state: Gateway) -> Router {
     Router::new()
         .route("/", get(discovery::info))
         .route(INFO_ALIASES[0], get(discovery::info))
@@ -106,7 +108,7 @@ fn routes(state: Gateway) -> Router {
         .route(SHORT_RESPONSES, post(chat::responses).get(socket::upgrade))
         .route(MESSAGES, post(messages::forward))
         .route(SHORT_MESSAGES, post(messages::forward))
-        .route(COUNT, post(messages::count))
+        .route(COUNT, post(messages::token_count))
         .method_not_allowed_fallback(missing)
         .fallback(missing)
         .layer(DefaultBodyLimit::max(access::BODY_LIMIT))
@@ -196,7 +198,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         chat::responses,
         socket::upgrade,
         messages::forward,
-        messages::count,
+        messages::token_count,
         gemini::models,
         gemini::call,
         gemini::stream,

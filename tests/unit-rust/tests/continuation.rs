@@ -1,7 +1,7 @@
 //! Real loopback transport. The Azure host is only a capability hint for a
 //! native provider. Both selected endpoints point to the local mock.
 use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
-use moepie_core::providers::Catalog;
+use moepie_core::providers::GatewayConfig;
 use serde_json::{Value, json};
 use std::{future::IntoFuture, net::SocketAddr, time::Duration};
 use tokio::net::TcpListener;
@@ -26,7 +26,8 @@ async fn responses_restore_before_translation_and_retry_only_refused_handles() {
         {"id":"chat","models":["m"],"chat":endpoint}
     ]});
     let gateway =
-        moepie_gateway::router(Catalog::parse(config.to_string().as_bytes()).unwrap()).unwrap();
+        moepie_gateway::router(GatewayConfig::parse(config.to_string().as_bytes()).unwrap())
+            .unwrap();
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", server.local_addr().unwrap());
     let (tx, mut calls) = tokio::sync::mpsc::channel::<Value>(16);

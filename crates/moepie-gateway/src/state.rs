@@ -1,8 +1,22 @@
 use crate::{Sockets, history, vendor};
-use moepie_core::providers::Catalog;
+use crate::{
+    affinity::Affinity,
+    classify::Classifier,
+    live::{Accounts, Frame},
+    run::billing::Billing,
+    trace::Trace,
+};
+use moepie_core::{
+    access::Identity,
+    clock::{Clock, SystemClock, Timestamp},
+    outage::{OutageStore, RestTable, Served},
+    providers::GatewayConfig,
+    routes::{Scheduler, admission::Admission},
+};
 use reqwest::Client;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use std::{io, path::Path, sync::Mutex};
 
 // Also used by continuation handles. Never key durable listener state by
 // a catalog address, a mutable provider label or a plaintext credential.
@@ -28,16 +42,21 @@ impl Credential {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Listener {
+    pub services: Services,
+    pub scheduler: Mutex<Scheduler>,
+    pub admission: Admission,
+    pub trace: Trace,
+    pub classifier: Classifier,
     pub learned: vendor::Learned,
     pub history: history::History,
     pub recall: crate::recall::Recall,
 }
 
 #[derive(Clone)]
-pub(super) struct Gateway {
-    pub(super) catalog: Arc<Catalog>,
+pub struct Gateway {
+    pub(super) source: Arc<dyn Fn() -> Arc<Frame> + Send + Sync>,
+    pub(super) identity: Option<Arc<Identity>>,
     pub(super) client: Client,
     pub(super) post: fn(&Client, reqwest::Url) -> reqwest::RequestBuilder,
     pub(super) listener: Arc<Listener>,
@@ -45,13 +64,139 @@ pub(super) struct Gateway {
 }
 
 impl Gateway {
-    pub(super) fn new(catalog: Catalog, sockets: Sockets, client: Client) -> Self {
+    pub(super) fn new(config: GatewayConfig, sockets: Sockets, client: Client) -> Self {
+        let frame = Arc::new(Frame::explicit(config));
+        Self::listen(
+            move || frame.clone(),
+            sockets,
+            client,
+            Services::memory(Arc::new(SystemClock)),
+        )
+    }
+    pub fn listen(
+        source: impl Fn() -> Arc<Frame> + Send + Sync + 'static,
+        sockets: Sockets,
+        client: Client,
+        services: Services,
+    ) -> Self {
+        let clock = services.clock.clone();
         Self {
-            catalog: Arc::new(catalog),
+            source: Arc::new(source),
+            identity: None,
             client,
             post: Client::post,
-            listener: Default::default(),
             sockets,
+            listener: Arc::new(Listener {
+                services,
+                scheduler: Default::default(),
+                admission: Admission::new(tokio::time::Instant::now),
+                trace: Trace::new(clock.clone()),
+                classifier: Classifier::new(clock),
+                learned: Default::default(),
+                history: Default::default(),
+                recall: Default::default(),
+            }),
         }
+    }
+    pub(super) fn pin(&self) -> Arc<Frame> {
+        (self.source)()
+    }
+    pub fn authenticated(&self, who: Arc<Identity>) -> Self {
+        Self {
+            identity: Some(who),
+            ..self.clone()
+        }
+    }
+    pub fn services(&self) -> &Services {
+        &self.listener.services
+    }
+    pub fn trace(&self) -> &Trace {
+        &self.listener.trace
+    }
+    pub fn admission(&self) -> &Admission {
+        &self.listener.admission
+    }
+    pub fn probed(&self, key: &str, until: Timestamp, ok: bool, now: Timestamp) {
+        self.services().with(|rests, _| {
+            if rests.probed(key, until, ok, now) {
+                self.listener.scheduler.lock().unwrap().unsink(key, true);
+            }
+        });
+    }
+}
+
+enum Tables {
+    Memory(Box<Mutex<(RestTable, Served)>>),
+    Disk(OutageStore),
+}
+pub struct Services {
+    pub clock: Arc<dyn Clock>,
+    pub accounts: Option<Arc<dyn Accounts>>,
+    pub affinity: Affinity,
+    pub(super) billing: Option<Billing>,
+    tables: Tables,
+}
+impl Services {
+    pub fn memory(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            accounts: None,
+            affinity: Default::default(),
+            billing: None,
+            tables: Tables::Memory(Default::default()),
+        }
+    }
+    pub async fn open(root: &Path, frame: Arc<Frame>, clock: Arc<dyn Clock>) -> io::Result<Self> {
+        let now = clock.now();
+        let dir = root.to_owned();
+        let (rests, served, billing) = tokio::task::spawn_blocking(move || {
+            let mut rests = RestTable::default();
+            let mut served = Served::default();
+            rests.load(
+                &dir,
+                |key| {
+                    let (id, k) = key
+                        .split_once('#')
+                        .map_or((key, None), |(id, k)| (id, Some(k)));
+                    frame
+                        .generation
+                        .providers
+                        .get(id)
+                        .is_some_and(|p| k.is_none_or(|k| p.keys.iter().any(|pk| pk.id == k)))
+                },
+                now,
+            )?;
+            served.load(&dir, now)?;
+            Ok::<_, io::Error>((rests, served, Billing::open(&dir)?))
+        })
+        .await??;
+        let timer = clock.clone();
+        Ok(Self {
+            clock,
+            accounts: None,
+            affinity: Affinity::open(root.join("affinity.json"), now.as_millisecond()).await,
+            billing: Some(billing),
+            tables: Tables::Disk(OutageStore::new(root, rests, served, move || timer.now())),
+        })
+    }
+    pub fn with<R>(&self, f: impl FnOnce(&mut RestTable, &mut Served) -> R) -> R {
+        match &self.tables {
+            Tables::Memory(t) => {
+                let (r, s) = &mut *t.lock().unwrap();
+                f(r, s)
+            }
+            Tables::Disk(t) => t.with(f),
+        }
+    }
+    pub async fn shutdown(&self) -> io::Result<()> {
+        let a = self.affinity.flush().await;
+        let b = match &self.billing {
+            Some(b) => b.shutdown().await,
+            None => Ok(()),
+        };
+        if let Tables::Disk(t) = &self.tables {
+            t.shutdown().await?;
+        }
+        a.and(b)
     }
 }

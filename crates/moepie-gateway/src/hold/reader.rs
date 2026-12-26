@@ -28,6 +28,7 @@ pub(super) struct Reader {
     declared_json: bool,
     eof: bool,
     broken: bool,
+    codec: bool,
     deadline: Option<Instant>,
     tail: Option<Instant>,
     late_reads: usize,
@@ -68,6 +69,7 @@ impl Reader {
             declared_json,
             eof: false,
             broken: false,
+            codec: r.codec,
             tail: None,
             late_reads: 0,
             deadline: r
@@ -97,6 +99,9 @@ impl Reader {
         self.tail.get_or_insert_with(|| Instant::now() + HELD);
         self.comment = None;
         self.started();
+    }
+    pub fn stop_comments(&mut self) {
+        self.comment = None;
     }
     pub fn passing(&mut self) {
         self.started();
@@ -171,7 +176,7 @@ impl Reader {
                 if !self.pending.is_empty()
                     && !self.json
                     && self.sniff.is_none()
-                    && (!self.broken || self.pending.ends_with(b"\n"))
+                    && (!self.broken || !self.codec && self.pending.ends_with(b"\n"))
                 {
                     return Piece::Event(self.partial().into());
                 }

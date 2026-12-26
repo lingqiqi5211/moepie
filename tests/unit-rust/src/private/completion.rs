@@ -8,8 +8,11 @@ use moepie_protocol::textcalls::Names;
 
 async fn relay(input: String, width: usize) -> Usage {
     let config = br#"{"providers":[{"id":"p","chat":"https://relay.example/v1","models":["m"]}]}"#;
-    let catalog = moepie_core::providers::Catalog::parse(config).unwrap();
-    let provider = &catalog.resolve("m").unwrap().provider;
+    let catalog = moepie_core::providers::GatewayConfig::parse(config).unwrap();
+    let provider = &std::sync::Arc::new(
+        moepie_core::providers::Provider::selected(&catalog.providers.providers[0], None, None)
+            .unwrap(),
+    );
     let ask = Ask {
         protocol: Protocol::Chat,
         model: "p/m",

@@ -1,6 +1,29 @@
 use super::*;
 use std::future::IntoFuture;
 
+impl Transport {
+    pub(crate) fn compress(request: &mut reqwest::Request) {
+        let url = request.url();
+        let rules = Rules::new(url.host_str().unwrap_or_default(), "", "");
+        Self::new(rules, url.path()).encode(request);
+    }
+}
+
+impl Learned {
+    async fn send(&self, id: &str, builder: RequestBuilder) -> Result<Response, SendError> {
+        let url = builder.try_clone().unwrap().build().unwrap().url().clone();
+        let rules = Rules::new(url.host_str().unwrap_or_default(), "", "");
+        let transport = Transport::new(rules, url.path());
+        let dispatch = Dispatch {
+            network: None,
+            proxy: None,
+            deadline: tokio::time::Instant::now() + Duration::from_secs(600),
+            permit: None,
+        };
+        self.prepared(id, builder, &transport, &dispatch).await
+    }
+}
+
 async fn mock(
     replies: Vec<(u16, &'static str)>,
 ) -> (
@@ -183,7 +206,7 @@ async fn failed_coding_plan_keeps_the_payg_error() {
 #[tokio::test]
 async fn negotiation_survives_catalog_replacement_only_for_the_same_provider_and_key() {
     use crate::{Gateway, Sockets};
-    use moepie_core::providers::Catalog;
+    use moepie_core::providers::{GatewayConfig, Provider};
     for coding in [false, true] {
         let first = if coding {
             (429, r#"{"code":1113}"#)
@@ -198,14 +221,18 @@ async fn negotiation_survives_catalog_replacement_only_for_the_same_provider_and
             (200, "ok"),
         ])
         .await;
-        let mut gateway = Gateway::new(Catalog::default(), Sockets::default(), client);
+        let mut gateway = Gateway::new(GatewayConfig::default(), Sockets::default(), client);
         for (i, (id, token)) in [("p", "one"), ("p", "two"), ("q", "one"), ("p", "one")]
             .into_iter()
             .enumerate()
         {
             let config = serde_json::json!({"providers":[{"id":id,"models":["m"],"chat":"https://relay.example/v1","key":token}]});
-            gateway.catalog = Arc::new(Catalog::parse(config.to_string().as_bytes()).unwrap());
-            let provider = &gateway.catalog.resolve("m").unwrap().provider;
+            let config = GatewayConfig::parse(config.to_string().as_bytes()).unwrap();
+            let frame = Arc::new(crate::live::Frame::explicit(config));
+            gateway.source = Arc::new(move || frame.clone());
+            let frame = gateway.pin();
+            let p = frame.generation.providers.get(id).unwrap();
+            let provider = Provider::selected(p, p.keys.first(), None).unwrap();
             let key = provider.key().unwrap();
             let req = if coding {
                 gateway
@@ -250,8 +277,8 @@ async fn diagnostic(body: reqwest::Body) -> String {
         .unwrap();
     let (r, retry) = inspect(res.into(), quirks::both_refused).await;
     assert!(!retry);
-    let rejection =
-        crate::diagnostics::rejected(r, Some("fixture-secret-token"), Protocol::Messages).await;
+    let (status, detail, delay) = crate::diagnostics::read(r, Some("fixture-secret-token")).await;
+    let rejection = crate::diagnostics::reject(status, detail, delay, Protocol::Messages);
     assert_eq!(rejection.status(), 401);
     assert_eq!(rejection.headers()["Retry-After"], "7");
     let body = axum::body::to_bytes(rejection.into_body(), 8192)

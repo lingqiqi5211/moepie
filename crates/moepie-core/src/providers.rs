@@ -1,4 +1,4 @@
-//! Provider settings and the separate read-only catalog for `serve --config`.
+//! Provider settings and the read-only input format for `serve --config`.
 
 mod addresses;
 pub(crate) mod config;
@@ -20,11 +20,7 @@ pub use request::Conversation;
 pub use settings::*;
 pub use store::ProviderFile;
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-    sync::Arc,
-};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -72,6 +68,8 @@ struct ProviderConfig {
 pub struct Provider {
     pub id: String,
     pub name: String,
+    /// The caller may invoke a group without knowing its underlying member.
+    pub hide_identity: bool,
     pub chat: Option<Url>,
     pub responses: Option<Url>,
     pub anthropic: Option<Url>,
@@ -92,14 +90,23 @@ pub struct Model {
     pub provider: Arc<Provider>,
 }
 
-#[derive(Default)]
-pub struct Catalog {
-    models: Vec<Model>,
-    qualified: HashMap<String, usize>,
-    bare: HashMap<String, usize>,
+/// Explicit --config input. No lookup or routing state lives here.
+pub struct GatewayConfig {
+    pub providers: ProviderSet,
+    pub signatures: Option<Arc<fs_store::Signatures>>,
 }
-
-impl Catalog {
+impl Default for GatewayConfig {
+    fn default() -> Self {
+        Self {
+            providers: ProviderSet {
+                version: 1,
+                providers: Vec::new(),
+            },
+            signatures: None,
+        }
+    }
+}
+impl GatewayConfig {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let bytes = fs_store::read(path)
             .map_err(|_| ConfigError::Read)?
@@ -123,86 +130,93 @@ impl Catalog {
             line: e.line(),
             column: e.column(),
         })?;
-        let mut catalog = Self::default();
+        let mut providers = Vec::new();
         let mut ids = HashSet::new();
         for (i, p) in config.providers.into_iter().enumerate() {
-            let number = i + 1;
+            let n = i + 1;
             if !valid_name(&p.id) || p.id.contains('/') || !ids.insert(p.id.clone()) {
-                return Err(ConfigError::Id(number));
+                return Err(ConfigError::Id(n));
             }
-            let resolve = |base: Option<String>, path: &[&str]| {
-                base.map(|s| endpoint(&s, path).ok_or(ConfigError::Endpoint(number)))
-                    .transpose()
+            let mut settings = ProviderSettings::new(p.id);
+            if let Some(name) = p.name.filter(|s| !s.trim().is_empty()) {
+                settings.name = name;
+            }
+            settings.endpoints = Endpoints {
+                chat: p.chat,
+                responses: p.responses,
+                anthropic: p.anthropic,
+                gemini: p.gemini,
             };
-            let chat = resolve(p.chat, &["chat", "completions"])?;
-            let responses = resolve(p.responses, &["responses"])?;
-            let anthropic = resolve(
-                p.anthropic.map(|s| {
-                    let base = s.trim().trim_end_matches('/');
-                    base.strip_suffix("/v1/messages")
-                        .or_else(|| base.strip_suffix("/v1"))
-                        .unwrap_or(base)
-                        .to_owned()
-                }),
-                &["v1", "messages"],
-            )?;
-            let gemini = resolve(p.gemini.map(gemini_base), &["models"])?;
-            if chat.is_none() && responses.is_none() && anthropic.is_none() && gemini.is_none() {
-                return Err(ConfigError::Endpoint(number));
-            }
-            if p.key
-                .as_ref()
-                .is_some_and(|key| key.bytes().any(|b| !b.is_ascii_graphic()))
-            {
-                return Err(ConfigError::Key(number));
-            }
-            let provider = Arc::new(Provider {
-                name: p
-                    .name
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| p.id.clone()),
-                id: p.id,
-                key: p.key.filter(|s| !s.is_empty()),
-                chat,
-                responses,
-                anthropic,
-                gemini,
-                signatures: signatures.clone(),
-            });
-            for upstream in p.models {
-                let id = format!("{}/{upstream}", provider.id);
-                let index = catalog.models.len();
-                if !valid_name(&upstream) || catalog.qualified.insert(id.clone(), index).is_some() {
-                    return Err(ConfigError::Models(number));
+            Provider::selected(&settings, None, None).ok_or(ConfigError::Endpoint(n))?;
+            if let Some(key) = p.key.filter(|s| !s.is_empty()) {
+                if !key.bytes().all(|b| b.is_ascii_graphic()) {
+                    return Err(ConfigError::Key(n));
                 }
-                // A bare id goes to the first provider in configuration order.
-                catalog.bare.entry(upstream.clone()).or_insert(index);
-                catalog.models.push(Model {
-                    id,
-                    upstream,
-                    provider: provider.clone(),
-                });
+                settings
+                    .add_keys(&[&key], None)
+                    .map_err(|_| ConfigError::Key(n))?;
+                settings.keys[0].id = "default".into();
+            } else {
+                settings.anonymous = true;
             }
+            let mut seen = HashSet::new();
+            if p.models.iter().any(|m| !valid_name(m) || !seen.insert(m)) {
+                return Err(ConfigError::Models(n));
+            }
+            settings.models = p.models;
+            providers.push(settings);
         }
-        Ok(catalog)
-    }
-
-    pub fn models(&self) -> &[Model] {
-        &self.models
-    }
-
-    pub fn lookup(&self, id: &str) -> Option<&Model> {
-        self.qualified.get(id).map(|&i| &self.models[i])
-    }
-
-    pub fn resolve(&self, id: &str) -> Option<&Model> {
-        self.lookup(id)
-            .or_else(|| self.bare.get(id).map(|&i| &self.models[i]))
+        Ok(Self {
+            providers: ProviderSet {
+                version: 1,
+                providers,
+            },
+            signatures,
+        })
     }
 }
 
-// A pasted model endpoint, a list endpoint and a versioned base all
-// identify the same provider. Validate the resulting URL like every other API.
+impl Provider {
+    pub fn selected(
+        p: &ProviderSettings,
+        key: Option<&ProviderKey>,
+        signatures: Option<Arc<fs_store::Signatures>>,
+    ) -> Option<Self> {
+        let e = key.map_or_else(|| p.endpoints.clone(), |k| p.endpoints_for(k));
+        let resolve = |base: Option<String>, path: &[&str]| match base {
+            Some(s) => endpoint(&s, path).map(Some),
+            None => Some(None),
+        };
+        let chat = resolve(e.chat, &["chat", "completions"])?;
+        let responses = resolve(e.responses, &["responses"])?;
+        let anthropic = resolve(
+            e.anthropic.map(|s| {
+                let base = s.trim().trim_end_matches('/');
+                base.strip_suffix("/v1/messages")
+                    .or_else(|| base.strip_suffix("/v1"))
+                    .unwrap_or(base)
+                    .to_owned()
+            }),
+            &["v1", "messages"],
+        )?;
+        let gemini = resolve(e.gemini.map(gemini_base), &["models"])?;
+        if chat.is_none() && responses.is_none() && anthropic.is_none() && gemini.is_none() {
+            return None;
+        }
+        Some(Self {
+            name: p.name.clone(),
+            hide_identity: false,
+            id: p.id.clone(),
+            key: key.map(|k| k.secret().to_owned()),
+            chat,
+            responses,
+            anthropic,
+            gemini,
+            signatures,
+        })
+    }
+}
+
 fn gemini_base(input: String) -> String {
     let mut base = input.trim().trim_end_matches('/').to_owned();
     if !base.contains("://") && !base.is_empty() {

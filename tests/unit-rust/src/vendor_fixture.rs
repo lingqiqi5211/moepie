@@ -135,8 +135,8 @@ fn compresses_only_opencode_https_once() {
             .header("content-length", data.len())
             .build()
             .unwrap();
-        vendor::compress(&mut req);
-        vendor::compress(&mut req);
+        vendor::Transport::compress(&mut req);
+        vendor::Transport::compress(&mut req);
         let bytes = req.body().unwrap().as_bytes().unwrap();
         if gzip {
             assert_eq!(req.headers()["content-encoding"], "gzip");
@@ -159,7 +159,7 @@ async fn vendor_fixture() {
     let listen: SocketAddr = env::var("MAGPIE_ADDR").unwrap().parse().unwrap();
     let proxy: SocketAddr = env::var("MOEPIE_FIXTURE_PROXY").unwrap().parse().unwrap();
     assert!(listen.ip().is_loopback() && proxy.ip().is_loopback());
-    let catalog = Catalog::load(std::path::Path::new("gateway.json")).unwrap();
+    let catalog = GatewayConfig::load(std::path::Path::new("gateway.json")).unwrap();
     let client = Client::builder()
         .redirect(redirect::Policy::none())
         .no_proxy()

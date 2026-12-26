@@ -140,7 +140,7 @@ fn error(status: StatusCode, message: &'static str) -> Response {
         (status="default",description="Upstream error",body=MessagesError)
     )
 )]
-pub(super) async fn count(
+pub(super) async fn token_count(
     State(g): State<Gateway>,
     incoming: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -152,15 +152,38 @@ pub(super) async fn count(
     let Some(input) = Request::parse(&body) else {
         return error(StatusCode::BAD_REQUEST, "invalid request or missing model");
     };
-    let model = g.catalog.resolve(&input.model);
-    let payload = input.count_body(model.as_ref().map_or(&input.model, |m| &m.upstream));
-    let estimate = || match request::estimate(&payload) {
+    let ask = chat::Ask {
+        protocol: Protocol::Messages,
+        model: &input.model,
+        headers: &incoming,
+        body: &body,
+        stream: false,
+        beta: false,
+        socket_caller: None,
+        input: Some(&input),
+        purpose: chat::Purpose::Count,
+    };
+    chat::generate(g, ask, None).await
+}
+pub(super) fn estimate(input: &Request<'_>) -> Response {
+    estimate_bytes(&input.count_body(&input.model))
+}
+fn estimate_bytes(payload: &[u8]) -> Response {
+    match request::estimate(payload) {
         Some(input_tokens) => Json(TokenCount { input_tokens }).into_response(),
         None => error(StatusCode::BAD_REQUEST, "invalid message content"),
-    };
-    let Some(model) = model else {
-        return estimate();
-    };
+    }
+}
+pub(super) async fn count_on(
+    g: &Gateway,
+    ask: &chat::Ask<'_>,
+    model: &moepie_core::providers::Model,
+    dispatch: &crate::send::Dispatch<'_>,
+) -> Response {
+    let incoming = ask.headers;
+    let input = ask.input.expect("messages count");
+    let payload = input.count_body(&model.upstream);
+    let estimate = || estimate_bytes(&payload);
     let Some(mut url) = model.provider.anthropic.clone() else {
         return estimate();
     };
@@ -181,14 +204,24 @@ pub(super) async fn count(
     let req = headers(
         (g.post)(&g.client, url.clone()),
         rules,
-        &incoming,
+        incoming,
         key,
         &count,
     )
-    .headers(crate::vendor::bili(url.path(), &incoming))
+    .headers(crate::vendor::bili(url.path(), incoming))
     .header(CONTENT_TYPE, "application/json")
     .body(count);
-    let mut upstream = match g.listener.learned.send(&model.provider.id, req).await {
+    let mut upstream = match g
+        .listener
+        .learned
+        .prepared(
+            &model.provider.id,
+            req,
+            &crate::vendor::Transport::new(rules, url.path()),
+            dispatch,
+        )
+        .await
+    {
         Ok(up) => up,
         _ => {
             return crate::rejection(
@@ -221,7 +254,12 @@ pub(super) async fn count(
             detail.message
         );
         detail.kind = crate::error_kind(status).into();
-        return diagnostics::reject(status, detail, delay, Protocol::Messages);
+        return diagnostics::reject(
+            status,
+            diagnostics::visible(&model.provider, detail, status),
+            delay,
+            Protocol::Messages,
+        );
     }
     let mut bytes = Vec::new();
     loop {

@@ -41,9 +41,9 @@ impl Route {
     }
 }
 
-type Key = (Option<IpAddr>, Arc<str>);
+type Key = (Option<IpAddr>, Arc<str>, Option<Arc<str>>);
 fn key(peer: IpAddr, id: &str) -> Key {
-    ((!peer.is_loopback()).then_some(peer), id.into())
+    ((!peer.is_loopback()).then_some(peer), id.into(), None)
 }
 
 struct Entry {
@@ -83,6 +83,7 @@ impl Store {
         // Charge the handles and references as well. Even empty turns and
         // long chains with tiny inputs must consume a finite budget.
         384 + k.1.len()
+            + k.2.as_deref().map_or(0, str::len)
             + t.input.capacity() * size_of::<Items>()
             + t.route.as_ref().map_or(0, |r| r.provider.len())
     }
@@ -129,7 +130,8 @@ impl Store {
 }
 
 #[derive(Default, Clone)]
-pub(super) struct History(Arc<Mutex<Store>>);
+pub(super) struct History(Arc<Mutex<Store>>, Option<Arc<str>>);
+#[derive(Clone)]
 pub(super) struct Pending {
     history: History,
     peer: IpAddr,
@@ -138,6 +140,15 @@ pub(super) struct Pending {
     previous: Option<(String, Route, usize)>,
 }
 impl History {
+    pub fn scoped(&self, caller: Option<&moepie_core::access::Identity>) -> Self {
+        Self(self.0.clone(), caller.map(|c| Arc::from(c.key_id.as_str())))
+    }
+    fn index(&self, peer: IpAddr, id: &str) -> Key {
+        match &self.1 {
+            Some(owner) => (None, id.into(), Some(owner.clone())),
+            None => key(peer, id),
+        }
+    }
     // Restore before Request::parse, model selection, repairs or translation.
     pub fn begin(&self, peer: IpAddr, body: Bytes) -> Option<(Bytes, Option<Pending>)> {
         let Some(q) = Input::parse(&body) else {
@@ -156,7 +167,7 @@ impl History {
             self.0
                 .lock()
                 .expect("history")
-                .get(&key(peer, &id), Instant::now())
+                .get(&self.index(peer, &id), Instant::now())
         };
         let known = found.is_some();
         let (mut items, route) = found.unwrap_or_default();
@@ -214,11 +225,12 @@ impl Pending {
             created: Instant::now(),
             order: 0,
         };
-        self.history
-            .0
-            .lock()
-            .expect("history")
-            .put(key(self.peer, &reply.id), entry, own, CAP);
+        self.history.0.lock().expect("history").put(
+            self.history.index(self.peer, &reply.id),
+            entry,
+            own,
+            CAP,
+        );
     }
     pub fn capture(self, response: Response, native: Option<&Provider>) -> Response {
         if response.status() != StatusCode::OK || self.own > CAP / 2 {

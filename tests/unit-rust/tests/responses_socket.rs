@@ -7,7 +7,7 @@ use axum::{
     routing::post,
 };
 use futures_util::{SinkExt, StreamExt, stream};
-use moepie_core::providers::Catalog;
+use moepie_core::providers::GatewayConfig;
 use moepie_gateway::Sockets;
 use serde_json::{Value, json};
 use std::{convert::Infallible, future::IntoFuture, net::SocketAddr, time::Duration};
@@ -53,7 +53,7 @@ impl Fixture {
         let url = format!("ws://{}/responses", server.local_addr().unwrap());
         let sockets = Sockets::default();
         let app = moepie_gateway::with_sockets(
-            Catalog::parse(cfg.to_string().as_bytes()).unwrap(),
+            GatewayConfig::parse(cfg.to_string().as_bytes()).unwrap(),
             sockets.clone(),
         )
         .unwrap();

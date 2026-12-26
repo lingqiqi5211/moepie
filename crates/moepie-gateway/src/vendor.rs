@@ -1,5 +1,5 @@
 //! Same-endpoint negotiation is shared across catalogs of one listener.
-use crate::send::{SendError, execute};
+use crate::send::{Dispatch, SendError};
 use crate::state::Credential;
 use axum::http::{
     HeaderMap, StatusCode,
@@ -146,14 +146,6 @@ pub(super) fn bili(path: &str, incoming: &HeaderMap) -> HeaderMap {
 }
 
 // Apply once before a possible auth replay. All retries share the bytes.
-pub(super) fn compress(request: &mut reqwest::Request) -> Transport {
-    let url = request.url();
-    let rules = Rules::new(url.host_str().unwrap_or_default(), "", "");
-    let transport = Transport::new(rules, url.path());
-    transport.encode(request);
-    transport
-}
-
 pub(super) struct Transport {
     envelope: Option<quirks::Envelope>,
     gzip: bool,
@@ -267,36 +259,28 @@ async fn inspect(mut response: Response, test: fn(u16, &[u8]) -> bool) -> (Respo
 mod tests;
 
 impl Learned {
-    pub(super) async fn send(
-        &self,
-        id: &str,
-        builder: RequestBuilder,
-    ) -> Result<Response, SendError> {
-        let (client, request) = builder.build_split();
-        let mut request = request.map_err(|_| SendError::Transport)?;
-        let transport = compress(&mut request);
-        self.negotiate(id, client, request, &transport).await
-    }
     pub(super) async fn prepared(
         &self,
         id: &str,
         builder: RequestBuilder,
         transport: &Transport,
+        dispatch: &Dispatch<'_>,
     ) -> Result<Response, SendError> {
         let (client, request) = builder.build_split();
         let mut request = request.map_err(|_| SendError::Transport)?;
         transport.encode(&mut request);
-        self.negotiate(id, client, request, transport).await
+        self.negotiate(id, (client, dispatch), request, transport)
+            .await
     }
     async fn negotiate(
         &self,
         id: &str,
-        client: reqwest::Client,
+        (client, dispatch): (reqwest::Client, &Dispatch<'_>),
         mut request: reqwest::Request,
         transport: &Transport,
     ) -> Result<Response, SendError> {
         let coding = &transport.coding;
-        let execute = |client, request| execute(client, request, transport.envelope);
+        let execute = |client, request| dispatch.execute(client, request, transport.envelope);
         let both = request.headers().contains_key(AUTHORIZATION)
             && request.headers().contains_key("x-api-key");
         if !both && coding.is_none() {
