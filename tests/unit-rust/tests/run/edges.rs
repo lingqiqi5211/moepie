@@ -226,6 +226,12 @@ async fn settlement_of_live_provider_lease_blocks_a_second_call_and_releases_on_
     let next = r.post(CHAT, request("a/m")).await;
     assert_eq!(next.status(), 429, "{:?}", r.keys());
     assert!(next.headers().contains_key("retry-after"));
+    let rejected = route(&r);
+    assert_eq!(
+        rejected.result.fail,
+        Some(moepie_gateway::trace::Failure::NoRoute)
+    );
+    assert!(rejected.tries.is_empty());
     assert_eq!(r.keys(), ["a1"]);
     drop(stream);
     tokio::time::timeout(Duration::from_secs(5), async {
