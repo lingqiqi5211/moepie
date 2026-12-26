@@ -93,10 +93,12 @@ fn runtime_rechecks_migration_state_and_refuses_damaged_stores() {
 
 #[test]
 fn environment_and_loopback_discovery() {
-    let get = |key: &str| {
-        Ok(match key {
+    let cert = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/tls/first.pem");
+    let key = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/tls/first.key");
+    let get = |name: &str| {
+        Ok(match name {
             "MAGPIE_TLS_CERT" => "env.pem",
-            "MAGPIE_TLS_KEY" => "env.key",
+            "MAGPIE_TLS_KEY" => key,
             "MAGPIE_ADDR" => "[::1]:0",
             "MAGPIE_PUBLIC_URL" => "https://test.invalid",
             "MAGPIE_ALLOW_IPS" => "192.0.2.1",
@@ -106,7 +108,7 @@ fn environment_and_loopback_discovery() {
         .to_owned())
     };
     let opts = Tls {
-        tls_cert: Some("cli.pem".into()),
+        tls_cert: Some(cert.into()),
         tls_key: None,
     };
     let env = serve::environment(
@@ -118,10 +120,22 @@ fn environment_and_loopback_discovery() {
         get,
     )
     .unwrap();
-    assert_eq!(
-        (env.cert.as_str(), env.key.as_str()),
-        ("cli.pem", "env.key")
-    );
+    assert_eq!((env.cert.as_str(), env.key.as_str()), (cert, key));
+    let invalid = Tls {
+        tls_cert: Some(cert.into()),
+        tls_key: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/tls/renewed.key").into()),
+    };
+    assert!(serve::environment(invalid, Facts::default(), get).is_err());
+    let unicode = serve::environment(
+        Tls::default(),
+        Facts {
+            hostname: "机器.local".into(),
+            memory: 0,
+        },
+        |_| Ok(String::new()),
+    )
+    .unwrap();
+    assert_eq!(unicode.hostname, "机器");
     assert_eq!(env.hostname, "test");
     assert_eq!(env.addr, "[::1]:0");
     assert_eq!(env.memory, 123);
@@ -166,6 +180,10 @@ fn environment_and_loopback_discovery() {
             matches!(value, "1" | "TRUE" | "t" | "T" | "true")
         );
     }
+}
+
+#[test]
+fn environment_and_loopback_discovery_ports() {
     let home = TestSandbox::new();
     fs::write(home.path("settings.json"), br#"{"port":12401}"#).unwrap();
     assert_eq!(

@@ -54,6 +54,9 @@ impl Actions for Fake {
             .insert(path.into(), (text.into(), mode));
         Ok(())
     }
+    fn validate_tls(&self, _: moepie_server::tls::Files) -> io::Result<()> {
+        self.step("validate TLS")
+    }
     fn directory(&self, path: &Path) -> io::Result<()> {
         self.step(&format!("mkdir {}", path.display()))
     }
@@ -170,6 +173,10 @@ fn units_use_private_files_and_keep_tls_without_copying_secrets() {
                 assert!(run(cmd).is_err());
             }
             assert!(ops.entries.borrow().is_empty());
+            ops.skip.set("validate TLS");
+            assert!(run("install --tls-cert invalid.pem --tls-key private.key").is_err());
+            assert!(ops.entries.borrow().is_empty());
+            ops.skip.set("");
             let output = run("install --tls-cert cert.pem --tls-key private.key").unwrap();
             assert!(output.contains("installed") && output.contains("not answered"));
             let body = ops.entry(&path);

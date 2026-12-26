@@ -28,9 +28,16 @@ pub fn environment(
     Place::new(&addr, None)?;
     let cert = tls.tls_cert.map_or_else(|| get("MAGPIE_TLS_CERT"), Ok)?;
     let key = tls.tls_key.map_or_else(|| get("MAGPIE_TLS_KEY"), Ok)?;
-    Files::given(&cert, &key).map_err(io::Error::other)?;
+    // A bad certificate must fail before recovery or a first installation.
+    if let Some(files) = Files::given(&cert, &key).map_err(io::Error::other)? {
+        moepie_server::tls::Tls::load(files).map_err(io::Error::other)?;
+    }
     let hostname = facts.hostname.split('.').next().unwrap_or_default().trim();
-    let hostname = if hostname.len() <= 64 && hostname.bytes().all(|b| b.is_ascii_graphic()) {
+    let hostname = if hostname.len() <= 64
+        && hostname
+            .chars()
+            .all(|c| c.is_ascii_graphic() || (!c.is_whitespace() && c.escape_debug().count() == 1))
+    {
         hostname.to_owned()
     } else {
         String::new()

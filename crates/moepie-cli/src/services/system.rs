@@ -73,6 +73,11 @@ impl Actions for System<'_> {
             Ok(path.is_file())
         }
     }
+    fn validate_tls(&self, files: moepie_server::tls::Files) -> io::Result<()> {
+        moepie_server::tls::Tls::load(files)
+            .map(drop)
+            .map_err(io::Error::other)
+    }
     fn directory(&self, path: &Path) -> io::Result<()> {
         check(path)?;
         let mut builder = fs::DirBuilder::new();

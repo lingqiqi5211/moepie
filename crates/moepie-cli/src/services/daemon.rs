@@ -107,7 +107,7 @@ fn previous(text: &str, name: &str) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-fn options(opts: Install, mut env: Vars, before: &str) -> io::Result<Vars> {
+fn options(user: &User<'_>, opts: Install, mut env: Vars, before: &str) -> io::Result<Vars> {
     let cert = "MAGPIE_TLS_CERT";
     let key = "MAGPIE_TLS_KEY";
     env.retain(|k, _| CARRY.split_whitespace().any(|s| s == k));
@@ -135,10 +135,8 @@ fn options(opts: Install, mut env: Vars, before: &str) -> io::Result<Vars> {
             }
         }
         let value = |k: &str| env.get(k).map_or("", String::as_str);
-        if Files::given(value(cert), value(key))
-            .map_err(io::Error::other)?
-            .is_some()
-        {
+        if let Some(files) = Files::given(value(cert), value(key)).map_err(io::Error::other)? {
+            user.ops.validate_tls(files)?;
             for name in [cert, key] {
                 let path = std::path::absolute(env[name].trim())?;
                 env.insert(
@@ -269,7 +267,7 @@ fn install(user: &User<'_>, opts: Install, env: Vars) -> io::Result<()> {
     let exe = user.executable()?;
     let path = file(user, CURRENT);
     let before = user.ops.read(&path)?.unwrap_or_default();
-    let env = options(opts, env, &before)?;
+    let env = options(user, opts, env, &before)?;
     if autostart::enabled(user)? {
         return Err(io::Error::other(
             "Run moepie autostart off before installing a service.",
