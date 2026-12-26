@@ -65,7 +65,6 @@ impl Dispatch<'_> {
                 _ => return Err(SendError::Timeout),
             }
         };
-        self.health.heard();
         let r = silence_limit(r);
         match envelope {
             Some(e) => normalize(r, e).await,
@@ -186,6 +185,19 @@ impl Backend {
             .collect()
     }
     pub async fn send(
+        &self,
+        context: (&Gateway, &Dispatch<'_>),
+        provider: &Provider,
+        payload: (Bytes, Option<Bytes>),
+        betas: Option<&[String]>,
+    ) -> Result<Response, SendError> {
+        // Only a routed attempt is evidence of connectivity. The raw HTTP
+        // transport also carries direct Codex relays and model listings.
+        self.forward(context, provider, payload, betas)
+            .await
+            .inspect(|_| context.1.health.heard())
+    }
+    async fn forward(
         &self,
         context: (&Gateway, &Dispatch<'_>),
         provider: &Provider,
