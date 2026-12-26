@@ -130,7 +130,72 @@ impl Fields {
     }
 }
 
+fn authority(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    Some(url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
+}
+fn host_id(raw: &str) -> Option<String> {
+    let url = Url::parse(raw)
+        .or_else(|_| Url::parse(&format!("https://{raw}")))
+        .ok()?;
+    let name = url.domain()?;
+    let mut labels = name.rsplit_once('.').map_or(name, |(head, _)| head);
+    while let Some(("api" | "www", rest)) = labels.split_once('.') {
+        labels = rest;
+    }
+    let id = provider_slug(labels);
+    (!id.is_empty()).then_some(id)
+}
+
 impl ProviderSet {
+    /// Validate the draft without opening a writable file. Use the normalized
+    /// host and key, so adding a second label cannot split usage by accident.
+    pub fn prepare_add(&self, p: &mut ProviderSettings) -> Result<(), Error> {
+        if p.id.is_empty() {
+            p.id = provider_slug(&p.name);
+        }
+        if p.id.is_empty() {
+            p.id = p.endpoints.urls().find_map(host_id).ok_or(Error::Id)?;
+        }
+        p.id = self.free_provider_id(&p.id);
+        p.validate()?;
+        p.check_project_save()?;
+        let key = p.keys.first().map(|k| k.secret());
+        for prior in &self.providers {
+            if prior.account_only || prior.headers != p.headers {
+                continue;
+            }
+            let matches = key.map_or(prior.keys.is_empty(), |s| {
+                prior.keys.iter().any(|k| k.secret() == s)
+            });
+            if matches
+                && p.endpoints.urls().filter_map(authority).any(|host| {
+                    prior
+                        .endpoints
+                        .urls()
+                        .chain(prior.decide.as_deref())
+                        .filter_map(authority)
+                        .any(|h| h == host)
+                })
+            {
+                return Err(Error::Exists);
+            }
+        }
+        let base = p.name.trim().to_owned();
+        p.name.clone_from(&base);
+        for n in 2.. {
+            if !self
+                .providers
+                .iter()
+                .any(|old| old.name.eq_ignore_ascii_case(&p.name))
+            {
+                break;
+            }
+            p.name = format!("{base} {n}");
+        }
+        Ok(())
+    }
+
     fn subscription(&self, id: &str) -> bool {
         reserved(id) || self.get(id).is_some_and(|p| p.account_only)
     }
