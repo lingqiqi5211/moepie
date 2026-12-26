@@ -7,6 +7,7 @@ const MODELS: &str = "/backend-api/codex/models?client_version=1";
 const SEALED: &str = r#"{"id":"resp_c","status":"completed","output":[{"type":"compaction","encrypted_content":"sealed-result"}],"usage":{"input_tokens":8,"output_tokens":2}}"#;
 pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
     Some(match case {
+        "invalid" => reply((400, "fixture invalid parameter")),
         "pool" if !first => reply((200, SEALED)),
         "models" => axum::Json(json!({"models":[{"slug":"from-client"}]})).into_response(),
         "cut" if first => reply((
@@ -17,6 +18,19 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
         "retry" if first => reply((400, "unsupported_input_item")),
         _ => return None,
     })
+}
+#[tokio::test]
+async fn google_denial_retains_json_detail() {
+    let a = AccountRig::new("gemini", "invalid").await;
+    let r = &a.rig;
+    let response = r.post(CHAT, request("a/m")).await;
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, 400, "{text}");
+    assert!(text.contains("fixture invalid parameter"), "{text}");
+    assert_eq!(r.keys(), ["sk-fake-first"]);
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
 }
 fn trigger() -> Value {
     json!({"model":"a/m","stream":true,"input":[{"role":"user","content":"fruit"},{"type":"compaction_trigger"}]})
