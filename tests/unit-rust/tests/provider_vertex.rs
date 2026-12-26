@@ -169,6 +169,10 @@ fn gemini_and_partner_paths_and_minimal_probes() {
             .path()
             .ends_with("/endpoints/openapi/chat/completions")
     );
+    assert_eq!(
+        partner.timeout().copied(),
+        Some(std::time::Duration::from_secs(30))
+    );
     assert_eq!(body(&partner)["model"], "anthropic/claude-x");
     for (model, think) in [
         ("gemini-4-x", json!({"thinkingLevel":"low"})),

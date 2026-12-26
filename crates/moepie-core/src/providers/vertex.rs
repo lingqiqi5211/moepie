@@ -207,7 +207,9 @@ impl Vertex {
             }
             _ => json!({"model":model,"messages":[{"role":"user","content":"hi"}],"max_tokens":16}),
         };
-        self.request(model, "", false, body.to_string().into_bytes())
+        let mut req = self.request(model, "", false, body.to_string().into_bytes())?;
+        *req.timeout_mut() = Some(std::time::Duration::from_secs(30));
+        Ok(req)
     }
 }
 
