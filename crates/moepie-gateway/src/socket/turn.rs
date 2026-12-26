@@ -125,6 +125,9 @@ impl Session {
         let mut headers = post_headers(&client.headers, q.field("client_metadata"));
         if let Some(crate::codex::backend::ClientLogin(token)) = login {
             headers.insert(axum::http::header::AUTHORIZATION, token);
+            if let Some(seat) = client.headers.get("chatgpt-account-id") {
+                headers.insert("chatgpt-account-id", seat.clone());
+            }
         }
         drop(q);
         drop(frame);
