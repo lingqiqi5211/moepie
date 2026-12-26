@@ -107,10 +107,11 @@ struct Waiter<'a> {
 impl<'a> Waiter<'a> {
     fn join(room: &'a Room, bytes: usize) -> Result<Self, Error> {
         let mut state = room.lock();
-        // Queued wire copies alone must not consume the last small-body slot.
+        // Leave room for one small wire body, a streaming zstd decoder
+        // (2 MiB context + 2 MiB history), and overlapping output buffers.
+        let headroom = (room.hard / 2).clamp(THRESHOLD, 7 * THRESHOLD);
         let waiting = !state.queue.is_empty() || !state.fits(room.soft, bytes);
-        if state.queue.len() >= MAX_WAITERS || (waiting && room.hard - state.allocated < THRESHOLD)
-        {
+        if state.queue.len() >= MAX_WAITERS || (waiting && room.hard - state.allocated < headroom) {
             return Err(Error::Full);
         }
         let signal = Arc::new(Notify::new());

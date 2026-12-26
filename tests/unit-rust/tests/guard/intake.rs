@@ -122,13 +122,87 @@ async fn queued_wires_leave_space() {
             std::task::Poll::Ready(result) => assert_eq!(result, Err(Error::Full)),
         }
     }
-    assert_eq!(room.usage(), (MIB, 3 * MIB, 3));
+    assert_eq!(room.usage(), (MIB, 2 * MIB, 2));
     let tiny = reader
         .read(&mut HeaderMap::new(), Body::from(vec![3; MIB - 1]))
         .await
         .unwrap();
     assert_eq!(tiny.len(), MIB - 1);
     drop((first, waiters, tiny));
+    assert_eq!(room.usage(), (0, 0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn repair_waits_with_wire_only() {
+    let room = Room::new(4 * MIB, 16 * MIB);
+    let reader = Reader::new(room.clone(), 3 * MIB);
+    let mut raw = vec![0xff; 600 * 1024];
+    raw[0] = b'[';
+    let size = raw.len() * 3 - 2;
+    for (enc, wire) in [
+        ("gzip", gzip(&raw)),
+        ("zstd", zstd::stream::encode_all(&raw[..], 3).unwrap()),
+        ("identity", raw.clone()),
+    ] {
+        let held = room.take(4 * MIB).await.unwrap();
+        let mut h = header("content-encoding", enc);
+        let mut waiting = Box::pin(reader.read(&mut h, Body::from(wire.clone())));
+        for _ in 0..64 {
+            assert!(poll!(&mut waiting).is_pending());
+            if room.usage().2 == 1 {
+                break;
+            }
+        }
+        assert_eq!(room.usage(), (4 * MIB, wire.len(), 1), "{enc}");
+        drop(held);
+        let repaired = waiting.await.unwrap();
+        assert_eq!(repaired.len(), size);
+        assert_eq!(&repaired[..4], "[�".as_bytes());
+        assert_eq!(room.usage(), (size, size, 0));
+        drop(repaired);
+        assert_eq!(room.usage(), (0, 0, 0));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_uploads_leave_decode_space() {
+    let room = Room::new(4 * MIB, 16 * MIB);
+    let reader = Reader::new(room.clone(), LIMIT);
+    let held = room.take(4 * MIB).await.unwrap();
+    let mut waiters = Vec::new();
+    for _ in 0..16 {
+        let reader = reader.clone();
+        let mut future = Box::pin(async move {
+            reader
+                .read(&mut HeaderMap::new(), Body::from(vec![0; MIB]))
+                .await
+        });
+        match poll!(&mut future) {
+            std::task::Poll::Pending => waiters.push(future),
+            std::task::Poll::Ready(result) => assert_eq!(result, Err(Error::Full)),
+        }
+    }
+    assert_eq!(room.usage(), (4 * MIB, 9 * MIB, 9));
+    let small = reader
+        .read(
+            &mut HeaderMap::new(),
+            chunks(vec![
+                Bytes::from(vec![1; MIB / 2]),
+                Bytes::from(vec![2; 88 * 1024]),
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(small.len(), 600 * 1024);
+    assert_eq!(small[MIB / 2], 2);
+    drop(small);
+    let wire = zstd::stream::encode_all(&b"{}"[..], 3).unwrap();
+    let tiny = reader
+        .read(&mut header("content-encoding", "zstd"), Body::from(wire))
+        .await
+        .unwrap();
+    assert_eq!(tiny, "{}");
+    drop((tiny, waiters, held));
     assert_eq!(room.usage(), (0, 0, 0));
 }
 

@@ -62,6 +62,7 @@ impl Encoding {
         reader: &Reader,
         wire: Buffer,
         lease: &mut Lease,
+        headers: &axum::http::HeaderMap,
     ) -> Result<Buffer, Error> {
         let window = match self {
             Self::Identity => return Ok(wire),
@@ -73,29 +74,37 @@ impl Encoding {
         if window >= reader.room.limits().0 {
             lease.account(window).await?;
         }
-        let mut output = Buffer::new(reader);
-        if let Some(required) = self.pass(&wire.data, window, &mut output, lease).await? {
-            // A small wire body crossed the threshold while the FIFO was
-            // busy. Both decoder and scratch are gone. Drop the partial output
-            // too, then replay once with an admitted lease.
+        let mut replayed = false;
+        loop {
+            let mut output = Buffer::new(reader);
+            let required =
+                if let Some(n) = self.pass(&wire.data, window, &mut output, lease).await? {
+                    n
+                } else {
+                    if output.data.starts_with(&[0x1f, 0x8b])
+                        || output.data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    let size = output.repair_size(headers)?;
+                    let required = size.unwrap_or(output.data.len());
+                    if lease.grow(required)? {
+                        drop(wire);
+                        output.repair(size)?;
+                        lease.release_workspace(required);
+                        return Ok(output);
+                    }
+                    required
+                };
+            // Both expansion and text repair may cross the threshold. Keep
+            // only the charged upload while waiting, then replay it once.
             drop(output);
-            lease.account(required).await?;
-            output = Buffer::new(reader);
-            if self
-                .pass(&wire.data, window, &mut output, lease)
-                .await?
-                .is_some()
-            {
+            if replayed {
                 return Err(Error::Full);
             }
+            lease.account(required).await?;
+            replayed = true;
         }
-        if output.data.starts_with(&[0x1f, 0x8b])
-            || output.data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
-        {
-            return Err(Error::Invalid);
-        }
-        lease.release_workspace(output.data.len());
-        Ok(output)
     }
     async fn pass(
         &self,

@@ -78,9 +78,12 @@ impl Buffer {
         }
         let needed = self.data.len() + part.len();
         if needed > self.data.capacity() {
-            let capacity = needed
-                .max(self.data.capacity().saturating_mul(2))
-                .min(self.limit);
+            let cap = if needed < room::THRESHOLD {
+                self.limit.min(room::THRESHOLD)
+            } else {
+                self.limit
+            };
+            let capacity = needed.max(self.data.capacity().saturating_mul(2)).min(cap);
             self.allocate(capacity)?;
         }
         self.data.extend_from_slice(part);
@@ -95,7 +98,7 @@ impl Buffer {
         self._allocation = Some(charge);
         Ok(())
     }
-    async fn repair(&mut self, headers: &HeaderMap, lease: &mut Lease) -> Result<(), Error> {
+    fn repair_size(&self, headers: &HeaderMap) -> Result<Option<usize>, Error> {
         let mime = header(headers, "content-type")?
             .map(media_type)
             .unwrap_or_default();
@@ -112,7 +115,7 @@ impl Buffer {
                 "application/octet-stream" | "application/x-www-form-urlencoded"
             )
         {
-            return Ok(());
+            return Ok(None);
         }
         if std::str::from_utf8(&self.data).is_err() {
             let invalid: usize = self
@@ -125,7 +128,14 @@ impl Buffer {
             if size > self.limit {
                 return Err(Error::TooLarge);
             }
-            lease.account(size).await?;
+            return Ok(Some(size));
+        }
+        Ok(Some(self.data.len()))
+    }
+    // The complete repaired size is admitted before allocating a second buffer.
+    fn repair(&mut self, size: Option<usize>) -> Result<(), Error> {
+        let Some(size) = size else { return Ok(()) };
+        if size > self.data.len() {
             let mut fixed = Self {
                 data: Vec::new(),
                 _allocation: None,
@@ -246,10 +256,17 @@ impl Reader {
             return Err(Error::TooLarge);
         }
         let encoding = decode::Encoding::parse(header(headers, "content-encoding")?)?;
-        let wire = self.receive(body, declared).await?;
-        let mut lease = self.room.take(wire.data.len()).await?;
-        let mut buffer = encoding.decode(self, wire, &mut lease).await?;
-        buffer.repair(headers, &mut lease).await?;
+        let mut wire = self.receive(body, declared).await?;
+        let (buffer, lease) = if matches!(encoding, decode::Encoding::Identity) {
+            let size = wire.repair_size(headers)?;
+            let lease = self.room.take(size.unwrap_or(wire.data.len())).await?;
+            wire.repair(size)?;
+            (wire, lease)
+        } else {
+            let mut lease = self.room.take(wire.data.len()).await?;
+            let buffer = encoding.decode(self, wire, &mut lease, headers).await?;
+            (buffer, lease)
+        };
         headers.remove("content-encoding");
         headers.remove("transfer-encoding");
         headers.insert("content-length", buffer.data.len().into());
