@@ -80,8 +80,10 @@ pub(super) async fn start(
                     && !a.rules.whole
                     && (problem.is_none()
                         || problem == Some(Failed::Refused)
-                            && e.content.stop
+                            && (e.content.stop
+                                || e.value["promptFeedback"]["blockReason"].is_string())
                             && !matches!(e.kind.as_str(), "error" | "response.failed")
+                            && e.value["response"]["error"].is_null()
                             && e.value.get("error").is_none())
                 {
                     a.reader.stop_comments();
