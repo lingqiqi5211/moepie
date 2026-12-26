@@ -133,6 +133,16 @@ impl GatewayFile {
         Ok(file)
     }
 
+    /// Read-only discovery for service management. Never take store locks or
+    /// preserve invalid bytes during an uninstall preview.
+    pub fn service_settings(root: &Path) -> Result<GatewaySettings, Error> {
+        let public = GatewaySettings::discovery(root).map_err(|_| Error::Discovery)?;
+        if let Some(bytes) = files::read(&Self::path(root))? {
+            return Ok(Document::parse(&bytes)?.settings);
+        }
+        Ok(public)
+    }
+
     pub fn open(root: &Path) -> Result<Self, Error> {
         let path = files::target(&Self::path(root))?;
         let _lock = files::lock(&path)?;

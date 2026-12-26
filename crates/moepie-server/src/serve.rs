@@ -314,11 +314,38 @@ pub async fn healthcheck(addr: SocketAddr) -> io::Result<()> {
 /// A local discovery reply can identify the process for read-only diagnostics.
 /// A reported PID is never authority to stop a process.
 pub async fn gateway_pid(addr: SocketAddr) -> io::Result<Option<u32>> {
-    let failed = || io::Error::other("no healthy gateway at MAGPIE_ADDR");
     if !addr.ip().is_loopback() {
-        return Err(failed());
+        return Err(io::Error::other("no healthy gateway at MAGPIE_ADDR"));
     }
+    query_pid(addr).await
+}
+
+/// Unlike healthcheck, a pinned service may only listen on a LAN interface.
+/// Require that exact address on this machine, never just its subnet.
+pub fn service_address(
+    addr: SocketAddr,
+    interfaces: &[crate::listen::interfaces::Interface],
+) -> bool {
+    addr.ip().is_loopback()
+        || interfaces.iter().any(|i| {
+            i.up && i
+                .addresses
+                .iter()
+                .any(|n| n.address.to_canonical() == addr.ip())
+        })
+}
+
+pub async fn service_pid(addr: SocketAddr) -> io::Result<Option<u32>> {
+    if !addr.ip().is_loopback() && !service_address(addr, &crate::listen::interfaces::read()?) {
+        return Err(io::Error::other("Not an address of this computer"));
+    }
+    query_pid(addr).await
+}
+
+async fn query_pid(addr: SocketAddr) -> io::Result<Option<u32>> {
+    let failed = || io::Error::other("no healthy gateway at MAGPIE_ADDR");
     let mut reply = Client::builder()
+        .local_address(addr.ip())
         .no_proxy()
         .redirect(redirect::Policy::none())
         .timeout(Duration::from_secs(3))

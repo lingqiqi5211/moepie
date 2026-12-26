@@ -215,6 +215,9 @@ fn environment_and_loopback_discovery_ports() {
     assert!(serve::probe_addr("192.0.2.1:1", None).is_err());
 }
 
+#[path = "cli/discovery.rs"]
+mod discovery;
+
 #[test]
 fn empty_portable_folder_wins_even_with_installed_data() {
     use moepie_core::migrate::{Locate, Upgrade};

@@ -223,14 +223,14 @@ impl Actions for System<'_> {
     }
     fn gateway(&self, root: &Path, wait: Duration) -> io::Result<Option<u32>> {
         let addr = serve::variables("MAGPIE_ADDR")?;
-        let at = serve::probe_addr(&addr, addr.is_empty().then_some(root))?;
+        let at = serve::service_addr(&addr, root)?;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         rt.block_on(async {
             let end = tokio::time::Instant::now() + wait;
             loop {
-                if let Ok(pid) = moepie_server::serve::gateway_pid(at).await {
+                if let Ok(pid) = moepie_server::serve::service_pid(at).await {
                     return Ok(Some(pid.unwrap_or(0)));
                 }
                 if tokio::time::Instant::now() >= end {
@@ -264,10 +264,6 @@ impl Actions for System<'_> {
             progress: &Console,
             steps: &[],
         };
-        let selected = env.data().map_err(io::Error::other)?.0;
-        if selected != root {
-            return Err(io::Error::other("Data directory changed."));
-        }
         let os = super::Os::current();
         let user = super::User {
             paths: self.paths,

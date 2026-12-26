@@ -90,7 +90,9 @@ pub fn run(
     confirm: impl FnOnce(&[PathBuf]) -> io::Result<bool>,
 ) -> io::Result<String> {
     let folders = folders(user, data)?;
-    let pid = user.ops.gateway(user.root, Duration::ZERO)?;
+    // Probe availability is advisory. The directory lease and offline lock
+    // are mandatory even when discovery or local interface lookup fails.
+    let pid = user.ops.gateway(user.root, Duration::ZERO).ok().flatten();
     let active = daemon::running(user)?;
     if pid.is_some_and(|pid| !active.iter().any(|(_, owner)| pid == *owner))
         || (user.ops.leased(user.root)? && active.is_empty())

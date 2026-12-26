@@ -64,6 +64,21 @@ fn nonadjacent_paths_are_listed_once_and_component_prefixes_are_distinct() {
 }
 
 #[test]
+fn unavailable_probe_still_checks_the_lease_and_lock() {
+    fixture(Os::Linux, |u, ops| {
+        ops.skip.set("probe");
+        ops.busy.set(true);
+        let run = || uninstall::run(u, &u.paths.home, |_| Ok(true));
+        assert!(run().unwrap_err().to_string().contains("Quit"));
+        assert!(ops.erased.borrow().is_empty());
+        ops.busy.set(false);
+        run().unwrap();
+        assert!(ops.history().contains("exclusive 0"));
+        assert_eq!(ops.erased.borrow()[0], u.root);
+    });
+}
+
+#[test]
 fn cache_alias_preserves_windows_logs_in_preview_and_deletion() {
     fixture(Os::Windows, |user, ops| {
         let mut paths = user.paths.clone();

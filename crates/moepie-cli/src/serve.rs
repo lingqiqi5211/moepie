@@ -60,9 +60,22 @@ pub fn environment(
     })
 }
 
+/// Resolve the service probe separately from the strict CLI healthcheck.
+pub fn service_addr(addr: &str, root: &Path) -> io::Result<SocketAddr> {
+    let settings = addr.is_empty().then(|| {
+        moepie_core::gateway_settings::GatewayFile::service_settings(root).unwrap_or_default()
+    });
+    probe_target(addr, settings.as_ref())
+}
+
 pub fn probe_addr(addr: &str, root: Option<&Path>) -> io::Result<SocketAddr> {
     let settings = root.map(GatewaySettings::discovery).transpose()?;
-    let place = Place::new(addr, settings.as_ref())?;
+    let at = probe_target(addr, settings.as_ref())?;
+    moepie_server::local_addr(&at.to_string())
+}
+
+fn probe_target(addr: &str, settings: Option<&GatewaySettings>) -> io::Result<SocketAddr> {
+    let place = Place::new(addr, settings)?;
     let url = place.local_url();
     let raw = url.trim_start_matches("http://");
     if raw
@@ -71,7 +84,8 @@ pub fn probe_addr(addr: &str, root: Option<&Path>) -> io::Result<SocketAddr> {
     {
         return Ok(([127, 0, 0, 1], place.port()).into());
     }
-    moepie_server::local_addr(raw)
+    raw.parse()
+        .map_err(|_| io::Error::other("Cannot probe this service address"))
 }
 
 pub fn key_note(place: &Place) -> &'static str {
