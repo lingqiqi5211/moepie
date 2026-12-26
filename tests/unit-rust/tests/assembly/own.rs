@@ -43,6 +43,43 @@ async fn reply(req: RequestBuilder, status: u16) -> Value {
 }
 const ROOT: &str = "/v1/magpie/";
 #[tokio::test]
+async fn fix3_catalog_count_respects_only_key_scope() {
+    let h = shared();
+    let peer = socket().await;
+    providers(&h, address(&peer));
+    let file = GatewayFile::open(h.home()).unwrap();
+    let old = file.snapshot();
+    let mut settings = old.settings.clone();
+    settings.preferences.hidden_models.insert(
+        "cli".into(),
+        vec![
+            "visible/m".into(),
+            "secretprovider/m".into(),
+            "auto/m".into(),
+        ],
+    );
+    file.replace(&old.revision(), settings).unwrap();
+    let s = TestServer::start(&h, environment()).await;
+    restricted(&s);
+    for held in [false, true] {
+        let get = |path| {
+            let req = if held {
+                s.remote(path).bearer_auth(KEY)
+            } else {
+                s.request(Method::GET, path)
+            };
+            req.header("user-agent", "cli/1")
+        };
+        assert_eq!(reply(get("/v1/models"), 200).await["data"], json!([]));
+        assert_eq!(
+            reply(get("/"), 200).await["models"],
+            if held { 1 } else { 3 }
+        );
+    }
+    s.end().await;
+}
+
+#[tokio::test]
 async fn permissions_on_all_management_paths() {
     use reqwest::Method as M;
     let h = shared();

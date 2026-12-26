@@ -247,6 +247,7 @@ impl Preferences {
             preferred_api,
             zen_free: false,
             cline_maker: None,
+            group: None,
             renamed: renamed.is_some(),
             default_name,
             keys: m.keys.clone(),
@@ -323,7 +324,7 @@ impl Preferences {
             })
             .collect()
     }
-    pub fn labels(&self, agent: &str, entries: &[&Entry]) -> Vec<String> {
+    fn suffix_mode(&self, agent: &str) -> &str {
         let key = agent.trim().to_lowercase();
         let key = key
             .split("@wsl:")
@@ -332,38 +333,68 @@ impl Preferences {
             .split('#')
             .next()
             .unwrap_or_default();
-        let mode = match self.agent_suffix.get(key).map(String::as_str) {
-            Some(m @ ("on" | "off" | "id" | "own" | "first")) => m,
+        match self.agent_suffix.get(key).map(String::as_str) {
+            Some(m @ ("on" | "off" | "id" | "own" | "first")) if !agent.is_empty() => m,
             _ if self.id_names => "id",
             _ if self.provider_first => "first",
             _ if self.plain_names => "off",
             _ if self.plain_own_names => "own",
             _ => "on",
-        };
-        let mut count = HashMap::new();
+        }
+    }
+    pub fn display_labels(&self, agent: &str) -> bool {
+        matches!(self.suffix_mode(agent), "id" | "first")
+    }
+    pub fn labels(&self, agent: &str, entries: &[&Entry]) -> Vec<String> {
+        let mode = self.suffix_mode(agent);
+        let mut models = HashMap::new();
+        let mut groups = HashMap::new();
         for e in entries {
-            let v = if mode == "id" { &e.id } else { plain(e) };
-            *count.entry(v.to_lowercase()).or_insert(0) += 1;
-            if mode == "id" && e.renamed {
-                *count.entry(e.model.name.to_lowercase()).or_insert(0) += 1;
+            if mode == "id" {
+                *models.entry(e.id.to_lowercase()).or_insert(0) += 1;
+                if e.renamed {
+                    *models.entry(e.model.name.to_lowercase()).or_insert(0) += 1;
+                }
+            } else if matches!(mode, "own" | "off") {
+                let counts = if e.group.is_some() {
+                    &mut groups
+                } else {
+                    &mut models
+                };
+                *counts.entry(plain(e).to_lowercase()).or_insert(0) += 1;
             }
         }
         entries
             .iter()
             .map(|e| {
-                let (name, by) = (&e.model.name, &e.provider_name);
+                let name = &e.model.name;
                 if mode == "id" {
-                    return if e.renamed && count.get(&name.to_lowercase()) == Some(&1) {
+                    return if e.renamed
+                        && !name.is_empty()
+                        && models.get(&name.to_lowercase()) == Some(&1)
+                    {
                         name.clone()
                     } else {
                         e.id.clone()
                     };
                 }
-                if (mode == "off" || mode == "own" && e.renamed)
-                    && count.get(&plain(e).to_lowercase()) == Some(&1)
-                {
-                    return plain(e).into();
+                let mine = e.renamed || e.group == Some(super::GroupKind::Named);
+                if (mode == "off" || mode == "own" && mine) && !plain(e).is_empty() {
+                    let key = plain(e).to_lowercase();
+                    let unique = if e.group.is_some() {
+                        !models.contains_key(&key) && groups.get(&key) == Some(&1)
+                    } else {
+                        models.get(&key) == Some(&1)
+                    };
+                    if unique {
+                        return plain(e).into();
+                    }
                 }
+                let by = match (e.group, mode) {
+                    (None, _) => e.provider_name.as_str(),
+                    (Some(_), "first") => "Routing group",
+                    (Some(_), _) => "routing group",
+                };
                 if e.renamed && name.to_lowercase().contains(&by.to_lowercase()) {
                     name.clone()
                 } else if mode == "first" {

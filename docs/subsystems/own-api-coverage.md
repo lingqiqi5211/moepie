@@ -4,8 +4,8 @@ Route inventory against 0.1.17 (`53919f2f82`). `guarded_routes` installs discove
 
 | Request | Local access | Remote and restricted access | Gateway source |
 | --- | --- | --- | --- |
-| GET `/`, `/v1`, `/v1/`, `/api/hello` | Identity, catalog size and API inventory, process fields on info only | Same, omit process fields remotely | `own/info.rs` |
-| GET `/models`, `/v1/models`, `/v1/models/{id...}` | JSON or text list, individual model | Filter before aliases, labels, first/last and lookup. Require model or group permission and a permitted serving account. Hidden lookup returns 404 | `own/models.rs` |
+| GET `/`, `/v1`, `/v1/`, `/api/hello` | Identity, catalog size and API inventory, process fields on info only | Omit process fields remotely. Count the entire catalog before client preferences. Unlike 0.1.17, count only entries the key can access to avoid disclosing other models | `own/info.rs` |
+| GET `/models`, `/v1/models`, `/v1/models/{id...}` | JSON or text list, individual model | Check model or group permission and a permitted serving account before labels and aliases. A direct lookup ignores client visibility, picks and hiding. Unauthorized names return 404 | `own/models.rs` |
 | GET `/v1beta/models` | Gemini formatter on the pinned catalog | Same visible entries as the Chat list before aliases. Hidden names cannot cause duplicate-name suppression | `own/wire/catalog.rs` |
 | GET `route` | Latest route for the session | Held keys see their own calls only | `own/wire/diagnostics.rs` |
 | GET `trace` | Local and unrestricted | 403 | `own/wire/diagnostics.rs` |
@@ -26,6 +26,8 @@ Route inventory against 0.1.17 (`53919f2f82`). `guarded_routes` installs discove
 | POST `/api/chat`, `/api/generate` | Convert to Chat and adapt reply | Same guard, account checks and model scope, including load-only calls | `ollama.rs`, `ollama/` |
 
 ## Listener integration
+
+The four shared catalog scenarios in `tests/conformance/tests/catalog/mod.rs` check group labels and collisions, omission of group `native_endpoints`, direct lookup of a hidden model, and catalog size and display names. `id` and `first` use `magpie_label` for `display_name` unless `x-magpie-drawers` is set. The `fix3_` tests in `own/listed.rs` and `assembly/own.rs` also check key scope, bare names, automatic groups and client overrides.
 
 `permissions_on_all_management_paths` runs each method on a real listener as local, shared with a restricted key, shared without a key, and cross-site. A page-port marker demotes a loopback connection to the shared policy. Cross-site requests get 403. An exchange with no bearer gets 401 before CORS. Shared requests without a credential get 401 except for `/me`. `storage_uses_listener_identity` checks issue, import, replay, scope and revocation. `usage_alias_in_summary_only` checks that a saved usage alias joins models in the summary after a reload and leaves request rows unchanged. `scoped_discovery_and_immediate_revocation` covers alias and process visibility. `socket_checks_each_turn` and `disabled_before_every_protocol_and_count` change the live settings without rebuilding the listener. `management_contract` runs the same assertions against both CLI programs.
 
@@ -64,7 +66,7 @@ Names in the left column are Go test functions without `Test`. Rust names withou
 | GatewayKeyAccountsDrawOnAllowedAccounts, GatewayKeyAccountsVideoOnAnAllowedKey, GatewayKeyAccountsDrawOnAnAllowedKey | Media execution waits for T4-5. Inventory checks precede formatting here. |
 | GatewayKeyAccountsCountTokens, GatewayKeyModelsHoldCountTokensAndSystemOne, GatewayKeyAccountsSystemOne, GatewayKeyAccountsSystemOneOnAKey, GatewayKeyAccountsHoldASideCall, GatewayKeyAccountsOfANamedProvider | 5d-5 selects accounts for side calls and the count and decision routes. The inventory cannot settle a call. |
 | KeyListShowsWhatItDid, KeyListSeesChangesNextRequest | `access::issuer_changes_immediately`. CLI key listing and reload use the key store outside this adapter. |
-| ModelsList, ModelsListContext, ModelsListReasoning, ModelsListUsersNameAndLevels, ModelsListTiersForEveryClient, ModelsListSuffixModes, ModelsListPricing, OnlyPickedModelsList | Inventory and basic Chat format in `serving_accounts_and_groups`. Client-specific suffix, price, alias and tier presentation belongs with discovery binding. |
+| ModelsList, ModelsListContext, ModelsListReasoning, ModelsListUsersNameAndLevels, ModelsListTiersForEveryClient, ModelsListSuffixModes, ModelsListPricing, OnlyPickedModelsList | `serving_accounts_and_groups` and `own/listed.rs` cover inventory, suffix modes, aliases and client filtering. Price and tier presentation belong with discovery binding. |
 | DisabledModelRefusedOnEveryRoute, DisabledEmbeddingsModelRefused, DisabledCodexModels, DisabledCodexModelsListed | `disabled_preflight` handles requested, resolved, count and Codex checks. Wire before inference and while formatting Codex lists in 3c and 7-5. |
 | KeyLimitRefusesBeforeUpstream, KeyLimitHoldsParallelRequests, KeyLimitSeveralLimits, KeyLimitReservesDecodedBody, KeyModelLimitHoldsGeminiCallsAtOnce, GeminiPathModel | `limit_envelopes_and_issuer` checks read-only balances. 5d-5 owns reservation, rejection and pricing. Guard and routing own decoded size and Gemini model extraction. |
 | KeyLimitWindowResets, KeyLimitReservationsStayInTheirWindow | `budget::late_settlement_and_release_leave_the_next_windows_hold_intact` |

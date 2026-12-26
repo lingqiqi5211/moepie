@@ -1,6 +1,159 @@
 //! The one list behind every discovery route, as 0.1.17 orders and narrows it.
 use super::*;
 use moepie_core::catalog::Preferences;
+use moepie_gateway::own::models;
+
+#[tokio::test]
+async fn fix3_group_rows() {
+    for (mode, group, model, mine) in [
+        ("on", "x · routing group", "x · a", "Mine · routing group"),
+        ("own", "x · routing group", "x · a", "Mine"),
+        ("off", "x · routing group", "x", "Mine"),
+        (
+            "first",
+            "Routing group · x",
+            "a · x",
+            "Routing group · Mine",
+        ),
+        ("id", "group/g", "a/x", "group/mine"),
+    ] {
+        let prefs = json!({"agentSuffix":{"cli":mode}});
+        let src = groups::inputs(
+            vec![groups::provider("a", &["x"])],
+            serde_json::from_value(prefs).unwrap(),
+        );
+        let config = json!({"groups":[{"id":"g","name":"x","members":["a/x"]},
+            {"id":"mine","name":"Mine","members":["a/x"]}]});
+        let snap = Snapshot::build(src.clone(), serde_json::from_value(config).unwrap());
+        let inv = inventory(&src, &snap, &[]);
+        for drawers in [false, true] {
+            let mut req = request("/v1/models");
+            if drawers {
+                req.headers_mut()
+                    .insert("x-magpie-drawers", "1".parse().unwrap());
+            }
+            let c = Call {
+                agent: "cli",
+                ..call(&req, None)
+            };
+            let v = body(models::list(c, &inv), 200).await;
+            for (i, label, name) in [(0, group, "x"), (1, mine, "Mine"), (2, model, "x")] {
+                let row = &v["data"][i];
+                assert_eq!(row["magpie_label"], label, "{mode} {row}");
+                let display = if !drawers && matches!(mode, "id" | "first") {
+                    label
+                } else {
+                    name
+                };
+                assert_eq!(row["display_name"], display, "{mode} {row}");
+                assert_eq!(row.get("native_endpoints").is_some(), i == 2);
+            }
+            let one = body(models::one(c, &inv, "group/g"), 200).await;
+            assert!(one.get("native_endpoints").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn fix3_own_labels_disambiguate_groups() {
+    let prefs = Preferences {
+        plain_own_names: true,
+        ..Default::default()
+    };
+    let src = groups::inputs(
+        vec![groups::provider("a", &["x"]), groups::provider("b", &["x"])],
+        prefs,
+    );
+    let config = json!({"groups":[
+        {"id":"one","name":"Work","members":["a/x"]},
+        {"id":"two","name":"work","members":["b/x"]}
+    ]});
+    let snap = Snapshot::build(src.clone(), serde_json::from_value(config).unwrap());
+    let inv = inventory(&src, &snap, &[]);
+    let req = request("/v1/models");
+    let rows = body(models::list(call(&req, None), &inv), 200).await;
+    assert_eq!(rows["data"][0]["magpie_label"], "Work · routing group");
+    assert_eq!(rows["data"][1]["magpie_label"], "work · routing group");
+    let auto = inv.find(call(&req, None), "auto/x").unwrap();
+    assert_eq!(inv.preferences.labels("", &[auto]), ["x · routing group"]);
+}
+
+#[tokio::test]
+async fn fix3_lookup_before_client_filters() {
+    for prefs in [
+        json!({"visible":{"cli":["b"]}}),
+        json!({"pickedModels":{"cli":["b/y"]}}),
+        json!({"hiddenModels":{"cli":["a/x"]}}),
+    ] {
+        let mut prefs: Preferences = serde_json::from_value(prefs).unwrap();
+        prefs.bare_model_ids = true;
+        let src = groups::inputs(
+            vec![groups::provider("a", &["x"]), groups::provider("b", &["y"])],
+            prefs,
+        );
+        let snap = Snapshot::build(src.clone(), Default::default());
+        let inv = inventory(&src, &snap, &[]);
+        let req = request("/v1/models");
+        let mut key = id();
+        key.models = vec!["b/*".into()];
+        for held in [false, true] {
+            let c = Call {
+                agent: "cli",
+                ..call(&req, held.then_some(&key))
+            };
+            assert_eq!(inv.shown(c).len(), 1);
+            for id in ["x", "a/x"] {
+                assert_eq!(
+                    models::one(c, &inv, id).status(),
+                    if held { 404 } else { 200 }
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn fix3_auto_endpoints_and_bare_label() {
+    let prefs = Preferences {
+        bare_model_ids: true,
+        provider_first: true,
+        ..Default::default()
+    };
+    let src = groups::inputs(
+        vec![groups::provider("a", &["x"]), groups::provider("b", &["x"])],
+        prefs,
+    );
+    let snap = Snapshot::build(src.clone(), Default::default());
+    let inv = inventory(&src, &snap, &[]);
+    let req = request("/v1/models");
+    let c = call(&req, None);
+    for id in ["auto/x", "x"] {
+        let row = body(models::one(c, &inv, id), 200).await;
+        assert!(row.get("native_endpoints").is_none(), "{row}");
+    }
+    let v = body(models::list(c, &inv), 200).await;
+    let rows = v["data"].as_array().unwrap();
+    for row in [&rows[0], rows.last().unwrap()] {
+        assert_eq!(row["display_name"], "Routing group · x");
+        assert_eq!(row["magpie_label"], row["display_name"]);
+        assert!(row.get("native_endpoints").is_none());
+    }
+}
+
+#[tokio::test]
+async fn fix3_display_and_said() {
+    let prefs = json!({"providerFirst":true,"modelNames":{"relay/x":"RELAY custom"}});
+    let src = groups::inputs(
+        vec![groups::provider("relay", &["x", "y"])],
+        serde_json::from_value(prefs).unwrap(),
+    );
+    let snap = Snapshot::build(src.clone(), Default::default());
+    let inv = inventory(&src, &snap, &[]);
+    let req = request("/v1/models");
+    let v = body(models::list(call(&req, None), &inv), 200).await;
+    assert_eq!(v["data"][0]["magpie_label"], "RELAY custom");
+    assert_eq!(v["data"][1]["display_name"], "relay · y");
+}
 
 fn shown(prefs: Value, config: Value, agent: &str) -> Vec<String> {
     let src = groups::inputs(

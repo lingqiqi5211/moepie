@@ -136,6 +136,11 @@ impl Snapshot {
         }
         let mut e = Entry {
             id: self.public_ref(&format!("group/{}", g.id)),
+            group: Some(if g.auto {
+                catalog::GroupKind::Automatic
+            } else {
+                catalog::GroupKind::Named
+            }),
             family: g.family.clone(),
             provider: first.provider.clone(),
             original: first.model.clone(),

@@ -1,5 +1,6 @@
 //! Shared checks plus suites for the reference and development CLIs.
 mod baseline;
+mod catalog;
 mod own;
 mod relay;
 mod support;
@@ -453,8 +454,9 @@ async fn gateway_contract() {
     cases.record("healthcheck after shutdown".into());
     baseline::shared(&target, &mut upstream, &mut cases).await;
     translation::shared(&target, &mut upstream, &mut cases).await;
+    catalog::shared(&target, &upstream.url, &mut cases).await;
     let shared = cases.0.len();
-    assert_eq!(shared, 405);
+    assert_eq!(shared, 409);
     if target.legacy {
         baseline::run(&target, &mut upstream, &mut cases).await;
         let total = cases.0.len();

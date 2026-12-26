@@ -91,6 +91,13 @@ pub enum Kind {
     Embedding,
 }
 
+/// A group borrows its first member's provider, but has its own display rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupKind {
+    Automatic,
+    Named,
+}
+
 /// `id` is qualified, `model.id` local, `original` the vendor's own name,
 /// `upstream` the final wire name. `canonical` is for equivalence only.
 #[derive(Clone, Debug, Default)]
@@ -111,6 +118,7 @@ pub struct Entry {
     pub preferred_api: Option<Protocol>,
     pub zen_free: bool,
     pub cline_maker: Option<&'static str>,
+    pub group: Option<GroupKind>,
     pub renamed: bool,
     /// Provider display name before a per-model user override, for automatic groups.
     pub default_name: Option<String>,

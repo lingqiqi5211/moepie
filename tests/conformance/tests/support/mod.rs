@@ -16,6 +16,7 @@ use tokio::time::{interval, timeout};
 mod home;
 use home::TestSandbox;
 
+mod catalog;
 mod cli;
 pub mod upstream;
 
@@ -57,6 +58,7 @@ fn build(command: &str, target: &str, args: &[&str]) -> PathBuf {
 
 enum Fixture<'a> {
     Proxy(&'a str),
+    Catalog,
     Routing(Value),
 }
 
@@ -200,37 +202,33 @@ impl Target {
         let mut cmd = self.command(&home);
         let page = web.then(|| TcpListener::bind("127.0.0.1:0").unwrap());
         let web_addr = page.as_ref().map(|s| s.local_addr().unwrap());
-        if let Some(mode) = &fixture {
-            cmd.args(["--ignored", "--exact", "tests::vendor_fixture"]);
-            match mode {
-                Fixture::Proxy(proxy) => {
-                    cmd.env(
-                        "MOEPIE_FIXTURE_PROXY",
-                        proxy.strip_prefix("http://").unwrap(),
-                    );
-                }
-                Fixture::Routing(options) => {
-                    cmd.env("MOEPIE_FIXTURE_ROUTING", options.to_string())
-                        .stdin(Stdio::piped());
+        let vendor = ["--ignored", "--exact", "tests::vendor_fixture"];
+        match &fixture {
+            Some(Fixture::Proxy(proxy)) => {
+                cmd.args(vendor).env(
+                    "MOEPIE_FIXTURE_PROXY",
+                    proxy.strip_prefix("http://").unwrap(),
+                );
+            }
+            Some(Fixture::Routing(options)) => {
+                cmd.args(vendor)
+                    .env("MOEPIE_FIXTURE_ROUTING", options.to_string())
+                    .stdin(Stdio::piped());
+            }
+            _ => {
+                if let Some(web_addr) = web_addr {
+                    cmd.args(["web", "--no-open", "--addr", &web_addr.to_string()])
+                        .env("MAGPIE_WEB_KEY", "web-contract-fixture");
+                } else {
+                    cmd.arg("serve");
                 }
             }
-        } else if let Some(web_addr) = web_addr {
-            cmd.args(["web", "--no-open", "--addr", &web_addr.to_string()])
-                .env("MAGPIE_WEB_KEY", "web-contract-fixture");
-        } else {
-            cmd.arg("serve");
         }
-        let config = if self.legacy {
-            home.path(".config/moepie/providers.json")
+        if matches!(fixture, Some(Fixture::Catalog)) {
+            catalog::write(&home, self.legacy, &providers);
         } else {
-            let file = home.path("gateway.json");
-            if fixture.is_none() {
-                cmd.arg("--config").arg(&file);
-            }
-            file
-        };
-        fs::create_dir_all(config.parent().unwrap()).unwrap();
-        fs::write(config, json!({"providers":providers}).to_string()).unwrap();
+            self.write_config(&home, &mut cmd, providers, fixture.is_none());
+        }
         if let Some(keys) = keys {
             let path = home.path(".config/moepie/caller-keys.json");
             fs::create_dir_all(path.parent().unwrap()).unwrap();

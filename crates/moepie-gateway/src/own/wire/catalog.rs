@@ -94,7 +94,11 @@ fn discover(g: Gateway, parts: axum::http::request::Parts, id: Option<&str>) -> 
                         "/v1/magpie/route",
                         "/v1/magpie/trace",
                     ],
-                    models: inv.shown(call).len(),
+                    models: inv
+                        .groups
+                        .catalog_of("")
+                        .filter(|row| inv.visible(call.who, row.entry))
+                        .count(),
                 },
             ),
         }

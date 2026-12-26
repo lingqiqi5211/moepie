@@ -66,14 +66,27 @@ impl Inventory<'_> {
         if !call.allowed() {
             return None;
         }
+        self.lookup(id, &self.shown(call))
+    }
+    /// Direct lookup precedes the client's display filters. Key permissions
+    /// still apply before either a qualified name or a bare alias can match.
+    fn by_id(&self, call: Call<'_>, id: &str) -> Option<&Entry> {
+        let permitted: Vec<_> = self
+            .groups
+            .catalog_of(call.agent)
+            .map(|row| row.entry)
+            .filter(|e| self.visible(call.who, e))
+            .collect();
+        self.lookup(id, &permitted)
+    }
+    fn lookup<'a>(&self, id: &str, shown: &[&'a Entry]) -> Option<&'a Entry> {
         let id = self.groups.canonical_ref(id);
-        let shown = self.shown(call);
         shown
             .iter()
             .copied()
             .find(|e| self.groups.canonical_ref(&e.id) == id)
             .or_else(|| {
-                self.aliases(&shown)
+                self.aliases(shown)
                     .into_iter()
                     .find(|(alias, _)| *alias == id)
                     .map(|(_, e)| e)
@@ -141,6 +154,7 @@ fn object(e: &Entry, catalog: &catalog::Snapshot) -> Value {
     }
     let endpoints: Vec<_> = catalog
         .listing(&e.provider)
+        .filter(|_| e.group.is_none())
         .into_iter()
         .flat_map(|list| &list.protocols)
         .filter(|p| m.apis.is_empty() || m.apis.contains(p))
@@ -193,24 +207,28 @@ pub fn list(call: Call<'_>, source: &Inventory<'_>) -> Response {
         return forbidden();
     }
     let shown = source.shown(call);
+    let relay = !call.header("x-magpie-drawers").is_empty();
+    let labelled = !relay && source.preferences.display_labels(call.agent);
     let labels = source.preferences.labels(call.agent, &shown);
     let mut data: Vec<_> = shown
         .iter()
         .zip(&labels)
         .map(|(e, label)| {
             let mut row = object(e, source.catalog);
+            if labelled {
+                row["display_name"] = json!(label);
+            }
             row["magpie_label"] = json!(label);
             row
         })
         .collect();
-    if source.preferences.bare_model_ids && call.header("x-magpie-drawers").is_empty() {
+    if source.preferences.bare_model_ids && !relay {
         for (id, e) in source.aliases(&shown) {
-            let mut row = object(e, source.catalog);
-            row["id"] = json!(id);
             if let Some(i) = shown.iter().position(|entry| entry.id == e.id) {
-                row["magpie_label"] = json!(labels[i])
+                let mut row = data[i].clone();
+                row["id"] = json!(id);
+                data.push(row);
             }
-            data.push(row);
         }
     }
     let (entries, extras): (Vec<_>, Vec<_>) = source
@@ -244,7 +262,7 @@ pub fn one(call: Call<'_>, source: &Inventory<'_>, id: &str) -> Response {
     if !call.allowed() {
         return forbidden();
     }
-    match source.find(call, id) {
+    match source.by_id(call, id) {
         Some(e) => {
             let mut v = object(e, source.catalog);
             if source.groups.canonical_ref(id) != source.groups.canonical_ref(&e.id) {

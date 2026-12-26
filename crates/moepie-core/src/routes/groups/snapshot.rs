@@ -251,7 +251,10 @@ impl Snapshot {
     /// What `agent` is offered: the groups, then the models that no group
     /// lists in their place. A named client keeps its signed-in subscription's
     /// models beside such a group.
-    pub fn listed(&self, agent: &str) -> Vec<&Entry> {
+    pub fn catalog_of<'a>(
+        &'a self,
+        agent: &str,
+    ) -> impl Iterator<Item = catalog::Listed<'a>> + use<'a> {
         let named = !agent.trim().is_empty();
         let groups = self.entries.iter().map(|g| catalog::Listed {
             entry: &g.entry,
@@ -263,15 +266,18 @@ impl Snapshot {
             .models
             .iter()
             .map(AsRef::as_ref)
-            .filter(|e| {
+            .filter(move |e| {
                 let subscription = self.subscriptions.contains(&e.provider);
                 (subscription || self.inputs.catalog.lookup(&e.id).is_some())
                     && (self.unlisted(&e.id).is_empty() || named && subscription)
             })
             .map(|entry| catalog::Listed { entry, group: None });
+        groups.chain(models)
+    }
+    pub fn listed(&self, agent: &str) -> Vec<&Entry> {
         self.inputs
             .preferences
-            .for_agent(groups.chain(models), agent, |id| self.public_ref(id))
+            .for_agent(self.catalog_of(agent), agent, |id| self.public_ref(id))
     }
 }
 impl Group {

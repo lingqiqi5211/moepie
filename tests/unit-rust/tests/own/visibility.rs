@@ -256,7 +256,8 @@ async fn agent_and_key_before_aliases() {
         agent: "codex",
         ..call(&req, None)
     };
-    assert_eq!(models::one(c, &inv, "a/x").status(), 404);
+    assert!(inv.find(c, "a/x").is_none()); // Ollama show follows the client list.
+    assert_eq!(body(models::one(c, &inv, "a/x"), 200).await["id"], "a/x");
     assert_eq!(body(models::one(c, &inv, "x"), 200).await["id"], "x");
     assert_eq!(inv.find(c, "x").unwrap().id, "auto/x");
 }
