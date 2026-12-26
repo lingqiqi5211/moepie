@@ -121,6 +121,21 @@ fn vertex_paths() {
             b"{}".to_vec(),
         )
     };
+    let (_, mut raw) = send(&c, "gemini").unwrap();
+    raw.url_mut().set_path("/v1/projects/demo-42/locations/global/publishers/google/models/gemini%2fother:generateContent");
+    assert!(
+        raw.url()
+            .path()
+            .ends_with("/gemini%2fother:generateContent")
+    );
+    assert!(matches!(
+        moepie_core::providers::vertex::VertexClient::prepare(
+            &c.provider,
+            &mut raw,
+            Default::default()
+        ),
+        Err(moepie_core::providers::vertex::VertexError::Address)
+    ));
     assert!(matches!(send(&c, "gemini%2fother"), Err(Error::Address)));
     let mut bad = candidate("");
     bad.provider = c.provider.clone();
@@ -135,9 +150,9 @@ fn vertex_paths() {
             "/publishers/google/models/gemini-3-flash:streamGenerateContent?alt=sse",
         ),
         (
-            "claude-a",
+            "claude-sonnet-4-5@20250929",
             Protocol::Messages,
-            "/publishers/anthropic/models/claude-a:streamRawPredict",
+            "/publishers/anthropic/models/claude-sonnet-4-5@20250929:streamRawPredict",
         ),
         (
             "team/m",

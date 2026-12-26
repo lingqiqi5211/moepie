@@ -162,19 +162,27 @@ fn denial_keeps_only_content_type() {
             headers.insert(k, v.parse().unwrap());
         }
         let body = br#"{ "error":{"code":"access_denied","message":"no permission"} }"#;
-        let denied = Options::default().reply(
-            Some(Buffered {
-                status: axum::http::StatusCode::from_u16(code).unwrap(),
-                headers,
-                body: body.to_vec(),
-            }),
-            own(),
-            &[],
-        );
+        let deny = |headers| {
+            Options::default().reply(
+                Some(Buffered {
+                    status: axum::http::StatusCode::from_u16(code).unwrap(),
+                    headers,
+                    body: body.to_vec(),
+                }),
+                own(),
+                &[],
+            )
+        };
+        let denied = deny(headers.clone());
         assert_eq!(denied.status.as_u16(), code);
         assert_eq!(denied.body, body);
         assert_eq!(denied.headers["content-type"], "application/problem+json");
         assert_eq!(denied.headers.len(), 1);
+        headers.remove("content-type");
+        let missing = deny(headers);
+        assert_eq!(missing.status.as_u16(), code);
+        assert_eq!(missing.body, body);
+        assert!(missing.headers.is_empty());
     }
 }
 #[test]
@@ -196,11 +204,20 @@ fn vendor_compaction_threshold() {
             row.get("auto_compact_token_limit"),
             raw.get("auto_compact_token_limit")
         );
+        for cap in [1000, 1001] {
+            let row = listed(&e, "", "", &[], Window::Configured(cap));
+            assert_eq!(
+                row.get("auto_compact_token_limit"),
+                raw.get("auto_compact_token_limit")
+            );
+        }
         e.compact = 120;
-        assert_eq!(
-            listed(&e, "", "", &[], Window::Configured(272))["auto_compact_token_limit"],
-            120
-        );
+        for window in [Window::Configured(272), Window::Default(272)] {
+            assert_eq!(
+                listed(&e, "", "", &[], window)["auto_compact_token_limit"],
+                120
+            );
+        }
     }
 }
 #[test]

@@ -126,6 +126,21 @@ fn last_checkpoint_across_both_sources() {
         let stream = done(item) + &end(json!([old,new,{"type":"message"}]));
         assert_eq!(buffer(200, &stream).native(), Ok(key));
     }
+    for (kind, response, expected) in [
+        (
+            "response.incomplete",
+            json!({"incomplete_details":{"reason":"limit"}}),
+            Error::Incomplete("limit".into()),
+        ),
+        (
+            "response.completed",
+            json!({"status":"failed"}),
+            Error::Empty,
+        ),
+    ] {
+        let stream = done(new.clone()) + &event(kind, json!({"response":response}));
+        assert_eq!(buffer(200, &stream).native(), Err(expected));
+    }
     let stream = done(new) + &end(json!([{"type":"reasoning"}]));
     assert_eq!(buffer(200, &stream).native(), Ok(key));
     let stream = done(json!({"type":"message","content":[{"text":"first"}]}))
@@ -186,11 +201,17 @@ fn empty_error_shapes() {
 #[test]
 fn whole_unfinished_is_not_a_cut_stream() {
     for status in ["in_progress", "cancelled"] {
-        let body = json!({"status":status,"output":[]}).to_string();
-        assert!(matches!(
-            ask().summary(buffer(200, &body), Attempt::Original, "id"),
-            Ok(Next::Failed(Error::Empty))
-        ));
+        for output in [
+            json!([]),
+            json!([{"type":"message","content":[{"text":"partial"}]},{"type":"compaction","encrypted_content":"partial"}]),
+        ] {
+            let body = json!({"status":status,"output":output}).to_string();
+            assert_eq!(buffer(200, &body).native(), Err(Error::Empty));
+            assert!(matches!(
+                ask().summary(buffer(200, &body), Attempt::Original, "id"),
+                Ok(Next::Failed(Error::Empty))
+            ));
+        }
     }
 }
 #[tokio::test]
