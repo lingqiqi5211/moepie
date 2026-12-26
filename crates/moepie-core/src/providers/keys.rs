@@ -201,6 +201,47 @@ impl ProviderSettings {
             .collect()
     }
 
+    /// Legacy account commands also address API credentials. Stable IDs
+    /// take precedence over display labels, including after a label change.
+    pub fn key_ref(&self, name: &str) -> Result<&ProviderKey, ProviderError> {
+        let name = name.trim();
+        self.keys
+            .iter()
+            .find(|k| k.id.eq_ignore_ascii_case(name))
+            .or_else(|| {
+                self.keys.iter().find(|k| {
+                    k.label
+                        .as_deref()
+                        .is_some_and(|v| !v.is_empty() && v.eq_ignore_ascii_case(name))
+                })
+            })
+            .ok_or(ProviderError::NotFound)
+    }
+
+    pub fn set_key_models(&mut self, id: &str, models: &[String]) -> Result<(), ProviderError> {
+        let mut kept = Vec::new();
+        for name in models.iter().map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            if !kept.iter().any(|s| s == name) {
+                kept.push(name.to_owned());
+            }
+        }
+        check_models(&kept)?;
+        self.key_mut(id)?.models = (!kept.is_empty()).then_some(kept);
+        Ok(())
+    }
+
+    pub fn set_key_concurrency(
+        &mut self,
+        id: &str,
+        limit: Option<u32>,
+    ) -> Result<(), ProviderError> {
+        if limit.is_some_and(|n| n > 1000) {
+            return Err(ProviderError::Options);
+        }
+        self.key_mut(id)?.max_concurrency = limit;
+        Ok(())
+    }
+
     pub fn key_mut(&mut self, id: &str) -> Result<&mut ProviderKey, ProviderError> {
         self.keys
             .iter_mut()
