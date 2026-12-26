@@ -82,6 +82,33 @@ impl Rules<'_> {
             req.effort = Some("high".into());
         }
     }
+    pub fn prepare_zen_free(
+        self,
+        req: &mut Request,
+        dest: Protocol,
+        ctx: &super::zen_free::RequestContext<'_>,
+    ) -> Option<super::zen_free::Plan> {
+        if !self.is_zen_free(ctx.path, ctx.zero_cost) {
+            return None;
+        }
+        self.prepare(req, dest);
+        let plan = super::zen_free::rewrite_tools(req);
+        super::zen_free::apply_prompt(req, self.model, ctx);
+        Some(plan)
+    }
+    pub fn encode_zen_free(
+        self,
+        req: &Request,
+        dest: Protocol,
+        ctx: &super::zen_free::RequestContext<'_>,
+    ) -> Vec<u8> {
+        let encoded = crate::request::encode_for(req, dest, self);
+        if dest == Protocol::Chat && self.is_zen_free(ctx.path, ctx.zero_cost) {
+            super::zen_free::chat_body(&encoded, super::zen_free::output_limit(ctx.output_limit))
+        } else {
+            encoded
+        }
+    }
     pub(crate) fn chat_settings(self, req: &Request, v: &mut Value) {
         if !self.gemini_chat() {
             return;

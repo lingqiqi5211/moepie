@@ -42,6 +42,27 @@ impl Rules<'_> {
     pub fn is_openai_api(self) -> bool {
         openai_api_domain(self.host)
     }
+
+    /// True only for OpenCode Zen's free models at a Zen endpoint path (never
+    /// paid Zen, Go, custom paths, or other hosts).
+    pub fn is_zen_free(self, path: &str, zero_cost: bool) -> bool {
+        self.vendor == Vendor::OpenCode
+            && zen_free::is_zen_path(path)
+            && zen_free::is_free_model(self.model, zero_cost)
+    }
+
+    /// OpenCode 2's inference path for a Zen free request, or `None` when
+    /// unchanged or outside Zen's free tier.
+    pub fn zen_free_path(
+        self,
+        path: &str,
+        dest: crate::Protocol,
+        zero_cost: bool,
+    ) -> Option<String> {
+        self.is_zen_free(path, zero_cost)
+            .then(|| zen_free::free_path(path, dest))
+            .flatten()
+    }
 }
 
 pub fn stores_responses(host: &str, path: &str, chat: Option<&str>) -> bool {

@@ -1,6 +1,19 @@
-//! Decode a single Chat choice using its recorded, request-local tool bindings.
-//! No provider selection, request rewriting or inference from the model name.
+//! Request and reply compatibility for OpenCode Zen's free models.
+mod prompt;
+mod session;
 mod shell;
+mod tools;
+mod wire;
+
+pub use prompt::{
+    DEFAULT_TEMP_DIR, DEFAULT_WORKING_DIR, Date, Environment, RequestContext, apply_prompt,
+    has_environment, has_prompt, prompt, safe_path,
+};
+pub use session::{SESSION_KEEP, SessionTable, format_trace, is_real_session, new_id};
+pub use tools::{
+    CORE_TOOLS, Plan, STUB_DESCRIPTION, rewrite_tools, spaced, tool_schema, wire_name,
+};
+pub use wire::{chat_body, free_path, free_url, is_free_model, is_zen_path, output_limit};
 
 use crate::{
     chat::tidy::Slots,

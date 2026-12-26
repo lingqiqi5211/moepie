@@ -104,6 +104,23 @@ impl<'a> Schema<'a> {
     }
 }
 
+/// Remove Bash-only parameters from a historical call before sending to Zen.
+pub(super) fn upstream(raw: &str) -> String {
+    let Ok(input) = serde_json::from_str::<BTreeMap<String, &RawValue>>(raw) else {
+        return raw.to_owned();
+    };
+    let mut out = BTreeMap::new();
+    for key in ["command", "workdir", "timeout", "background"] {
+        if let Some(&value) = input.get(key) {
+            out.insert(key, value);
+        }
+    }
+    if let Some(&value) = input.get("run_in_background") {
+        out.insert("background", value);
+    }
+    serde_json::to_string(&out).expect("raw JSON values")
+}
+
 fn simple(value: &Value, keys: &[&str]) -> bool {
     value
         .as_object()
