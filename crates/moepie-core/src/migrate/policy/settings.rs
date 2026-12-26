@@ -7,7 +7,7 @@ const INVALID: Error = Error::Config("settings.json");
 #[derive(Default, serde::Deserialize)]
 #[serde(try_from = "provider::Object")]
 pub(in crate::migrate) struct Settings {
-    pub(in crate::migrate) usage_cleared: Option<Vec<provider::Clear>>,
+    pub(in crate::migrate) usage_cleared: Vec<Box<RawValue>>,
     pub(super) gateway: GatewaySettings,
     pub(super) lan_key: String,
     pub(super) lan_key_id: String,
@@ -22,7 +22,10 @@ impl TryFrom<provider::Object> for Settings {
         let mut notes = vec![];
         let gateway = project(&old, &mut notes)?;
         Ok(Self {
-            usage_cleared: old.get("usageCleared").map_err(|_| INVALID)?,
+            usage_cleared: old
+                .get("usageCleared")
+                .map_err(|_| INVALID)?
+                .unwrap_or_default(),
             lan_key: old.get("lanKey").map_err(|_| INVALID)?.unwrap_or_default(),
             lan_key_id: old
                 .get("lanKeyId")

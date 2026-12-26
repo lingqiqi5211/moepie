@@ -299,10 +299,8 @@ pub(super) fn scan(
         progress.checkpoint("ledger.create")?;
         let ledger = SqliteLedger::open(dir).map_err(|_| Error::Usage)?;
         for mark in &config.clears {
-            let at = jiff::Timestamp::from_millisecond(mark.at)
-                .map_err(|_| Error::Config("settings.json"))?;
             ledger
-                .clear_usage(&mark.provider, &mark.model, at)
+                .clear_usage(&mark.provider, &mark.model, mark.at)
                 .map_err(|_| Error::Usage)?;
         }
         let path = ledger.database_path().to_owned();

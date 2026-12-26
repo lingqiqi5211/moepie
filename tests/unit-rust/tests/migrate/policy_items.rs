@@ -170,3 +170,72 @@ fn valid_global_proxy_stays_active() {
         },
     );
 }
+
+pub(super) fn usage_rows(root: &Path) {
+    fs::write(
+        root.join("usage.jsonl"),
+        ["a", "b", "c"]
+            .map(|model| {
+                json!({"t":"2026-01-01T00:00:00Z","provider":"east","model":model,"in":1})
+                    .to_string()
+            })
+            .join("\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn invalid_clears_leave_other_models_and_settings_alone() {
+    for bad in [
+        json!({"provider":"east","model":" ","at":1767312000000_i64}),
+        json!({"at":i64::MAX}),
+        json!({"at":0}),
+        json!({"at":-1}),
+        json!({"at":"synthetic"}),
+        json!({"at":1767312000000_i64,"provider":false}),
+        json!({"at":1767312000000_i64,"provider":"east","model":false}),
+        json!(null),
+        json!(23),
+    ] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        let marks = json!([{"provider":" east ","model":" a ","at":1767312000000_i64},bad,{"provider":"east","model":"b","at":1767312000000_i64}]);
+        fs::write(
+            root.join("settings.json"),
+            json!({"port":6200,"usageCleared":marks}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("settings.json.bak"),
+            r#"{"port":6100,"usageCleared":[{"at":1767312000000}]}"#,
+        )
+        .unwrap();
+        usage_rows(&root);
+        let c = Control::default();
+        let job = standard(&c, &env);
+        for text in [
+            job.import_legacy(true).unwrap(),
+            job.import_legacy(false).unwrap(),
+        ] {
+            assert_eq!(text.matches("usageCleared #1 skipped").count(), 1);
+            assert_eq!(text.matches("usageCleared").count(), 1);
+            assert!(!text.contains(".bak") && !text.contains("synthetic"));
+        }
+        assert_eq!(
+            GatewayFile::open(&root).unwrap().snapshot().settings.port,
+            6200
+        );
+        let db = SqliteLedger::open(&root.join("v2")).unwrap();
+        assert_eq!(db.totals(&Filter::default()).unwrap().requests, 1);
+        assert_eq!(
+            db.totals(&Filter {
+                model: Some("c".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .requests,
+            1
+        );
+        db.close().unwrap();
+    }
+}

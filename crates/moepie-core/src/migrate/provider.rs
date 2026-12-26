@@ -81,12 +81,29 @@ impl TryFrom<Object> for File {
         })
     }
 }
-#[derive(Default, Deserialize)]
-#[serde(default)]
 pub(super) struct Clear {
     pub provider: String,
     pub model: String,
-    pub at: i64,
+    pub at: jiff::Timestamp,
+}
+
+impl Clear {
+    // A provider-only mark never hides a call in 0.1.17. Decode each row
+    // independently so a bad mark cannot replace the user's current settings.
+    fn parse(raw: &RawValue) -> Option<Self> {
+        let row: Object = serde_json::from_str(raw.get()).ok()?;
+        let provider: String = row.get("provider").ok()?.unwrap_or_default();
+        let model: String = row.get("model").ok()?.unwrap_or_default();
+        let ms = row.get("at").ok()??;
+        if ms <= 0 || (!provider.trim().is_empty() && model.trim().is_empty()) {
+            return None;
+        }
+        Some(Self {
+            provider,
+            model,
+            at: jiff::Timestamp::from_millisecond(ms).ok()?,
+        })
+    }
 }
 
 pub(super) struct Converted {
@@ -143,13 +160,15 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
     let mut notes = Vec::new();
     let file: File = read(root, "providers.json", &mut notes)?;
     let settings: super::policy::Settings = read(root, "settings.json", &mut notes)?;
-    let mut clears = settings.usage_cleared.unwrap_or_default();
-    clears.retain(|mark| mark.at > 0);
-    if clears.iter().any(|mark| {
-        (!mark.provider.trim().is_empty() && mark.model.trim().is_empty())
-            || jiff::Timestamp::from_millisecond(mark.at).is_err()
-    }) {
-        return Err(Error::Config("settings.json"));
+    let mut clears = Vec::new();
+    for (index, raw) in settings.usage_cleared.iter().enumerate() {
+        if let Some(mark) = Clear::parse(raw) {
+            clears.push(mark);
+        } else {
+            notes.push(format!(
+                "usageCleared #{index} skipped (invalid model or timestamp)."
+            ));
+        }
     }
     let _: Option<Vec<Raw>> = read(root, "caller-keys.json", &mut notes)?;
     let mut set = ProviderSet {
