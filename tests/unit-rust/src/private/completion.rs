@@ -72,6 +72,25 @@ async fn large_chat_replies_report_usage_after_the_preview() {
 }
 
 #[test]
+fn wrapped_google_counts_nested_usage_and_model() {
+    for sse in [false, true] {
+        let done: Done = Box::new(|usage, ended, served| {
+            assert!(matches!(ended, Ended::Complete));
+            assert_eq!((usage.input, usage.output), (Some(8), Some(2)));
+            assert_eq!(served, "inner");
+        });
+        let mut observed = Completion::new(Some(done), Protocol::Gemini, sse, None);
+        let data = r#"{"response":{"modelVersion":"inner","usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":2,"totalTokenCount":10}}}"#;
+        if sse {
+            observed.observe(Some(format!("data: {data}\n\n").as_bytes()));
+        } else {
+            observed.observe(Some(data.as_bytes()));
+        }
+        observed.finish(Ended::Complete);
+    }
+}
+
+#[test]
 fn non_streaming_chat_does_not_charge_an_isolated_line_in_broken_json() {
     let done: Done = Box::new(|usage, ended, served| {
         assert!(served.is_empty());

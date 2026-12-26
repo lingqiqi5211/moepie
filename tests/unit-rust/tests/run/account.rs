@@ -28,12 +28,17 @@ const ANSWER: &str = concat!(
     "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"ok\"}\n\n",
     "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_x\",\"status\":\"completed\",\"model\":\"m\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":8,\"output_tokens\":2}}}\n\n"
 );
-fn success(kind: &str) -> String {
+fn success(kind: &str, scenario: &str) -> String {
     let mut v = json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":2,"totalTokenCount":10}});
     match kind {
         CHATGPT | API => return ANSWER.into(),
         VERTEX => (),
-        _ => v = json!({"response":v}),
+        _ => {
+            if scenario == "google-named-reply" {
+                v["modelVersion"] = "gemini-actual-001".into();
+            }
+            v = json!({"response":v});
+        }
     }
     format!("data: {v}\n\n")
 }
@@ -259,7 +264,7 @@ fn upstream_reply(kind: &str, failure: &str, first: bool) -> Response {
             ("x-codex-primary-used-percent", "36"),
             ("x-codex-primary-window-minutes", "300"),
         ],
-        success(kind),
+        success(kind, failure),
     )
         .into_response()
 }
@@ -473,6 +478,47 @@ impl AccountRig {
         db.close().unwrap();
     }
 }
+
+#[tokio::test]
+async fn wrapped_google_reports_the_vendor_and_bills_once() {
+    for kind in ["gemini", "antigravity"] {
+        for (stream, restricted) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut a = AccountRig::new(kind, "google-named-reply").await;
+            if restricted {
+                a.rig
+                    .restricted([moepie_core::access::Edit::Models(vec!["a/m".into()])])
+                    .await;
+            }
+            let r = &a.rig;
+            let mut body = request("a/m");
+            body["stream"] = stream.into();
+            let reply = r
+                .client
+                .post(format!("{}{CHAT}", r.url))
+                .header("x-magpie-response-model", "vendor")
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(reply.status(), 200);
+            let text = reply.text().await.unwrap();
+            a.settled().await;
+            let db = SqliteLedger::open(r.home.home()).unwrap();
+            let row = db.request(1).unwrap().unwrap().record;
+            db.close().unwrap();
+            assert_eq!((row.input, row.output), (8, 2));
+            assert_eq!(row.served, "gemini-actual-001", "{kind} {stream} {text}");
+            assert_eq!(cases::route(r).result.served, row.served);
+            if restricted {
+                assert!(!text.contains("gemini-actual-001"), "{text}");
+                assert!(text.contains(r#""model":"a/m""#), "{text}");
+            } else {
+                assert!(text.contains(r#""model":"gemini-actual-001""#), "{text}");
+            }
+        }
+    }
+}
+
 async fn turn(kind: &'static str, failure: &'static str) {
     let a = AccountRig::new(kind, failure).await;
     let r = &a.rig;

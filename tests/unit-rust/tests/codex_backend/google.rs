@@ -69,6 +69,13 @@ fn reply_adapter() {
     let mut r = google::Reply::new(Protocol::Chat, "alias", false, "id", 42);
     let b: Value = serde_json::from_slice(&r.whole(data.to_string().as_bytes()).unwrap()).unwrap();
     assert_eq!(b["choices"][0]["message"]["content"], "answer");
+    assert_eq!(b["model"], "alias");
+    let mut relay = google::Reply::new(Protocol::Gemini, "", false, "id", 42);
+    let raw = relay.whole(data.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw).unwrap()["modelVersion"],
+        "served"
+    );
     assert_eq!(r.decoder.model(), Some("served"));
     let mut r = google::Reply::new(Protocol::Chat, "alias", true, "id", 42);
     let mut out = Vec::new();

@@ -120,24 +120,37 @@ pub fn prepare(
 pub struct Reply {
     pub decoder: code_assist::Reply,
     pub client: reply::Translation,
+    inherit_model: bool,
 }
 impl Reply {
     pub fn new(client: Protocol, model: &str, stream: bool, id: &str, created: u64) -> Self {
         Self {
             decoder: code_assist::Reply::new(client, id),
             client: reply::Translation::new(client, Protocol::Gemini, model, stream, id, created),
+            inherit_model: model.is_empty(),
         }
+    }
+    // The internal Gemini relay has no public alias. Carry the first vendor
+    // version to accounting before the final client naming policy runs.
+    fn write(&mut self, events: Vec<ir::Event>, out: &mut Vec<u8>) -> Result<(), reply::Error> {
+        if self.inherit_model
+            && let Some(name) = self.decoder.model().filter(|s| s.len() <= 1024)
+        {
+            self.client.set_model(name);
+            self.inherit_model = false;
+        }
+        self.client.write_events(events, out)
     }
     pub fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), reply::Error> {
         let mut events = Vec::new();
         let result = self.decoder.read(chunk, &mut events);
-        self.client.write_events(events, out)?;
+        self.write(events, out)?;
         result
     }
     pub fn whole(&mut self, data: &[u8]) -> Result<Vec<u8>, reply::Error> {
         let events = self.decoder.whole(data)?;
         let mut out = Vec::new();
-        self.client.write_events(events, &mut out)?;
+        self.write(events, &mut out)?;
         Ok(out)
     }
 }

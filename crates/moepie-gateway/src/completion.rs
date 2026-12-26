@@ -102,7 +102,9 @@ impl Completion {
                 }
                 let root = match o.wire {
                     Protocol::Messages if v["message"].is_object() => &v["message"],
-                    Protocol::Responses if v["response"].is_object() => &v["response"],
+                    Protocol::Responses | Protocol::Gemini if v["response"].is_object() => {
+                        &v["response"]
+                    }
                     _ => &v,
                 };
                 let (model, counters) = if o.wire == Protocol::Gemini {
