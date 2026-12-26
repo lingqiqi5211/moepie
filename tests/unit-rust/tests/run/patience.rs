@@ -173,9 +173,14 @@ async fn comment_commits_stream_and_error_stays_in_band() {
 }
 #[tokio::test]
 async fn responses_declines_a_pause_that_would_cross_four_minutes() {
+    // The first attempt takes 5s before patience starts. A 9s + 230s pause
+    // fits the member budget but would leave the Responses client quiet for 244s.
     let r = Rig::configured(
-        &[NINE, (503, "back later"), OK],
-        |p| p[1].options.patience_seconds = 240,
+        &[(5, ""), (503, "back later"), OK],
+        |p| {
+            p[1].options.patience_seconds = 240;
+            p[1].endpoints.responses = p[1].endpoints.chat.take();
+        },
         false,
     )
     .await;

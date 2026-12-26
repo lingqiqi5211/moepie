@@ -135,7 +135,7 @@ fn reply((code, text): Step) -> Response {
         r.headers_mut().insert("x-magpie-shape-told", 1.into());
     }
     if code == 503 && text == "back later" {
-        r.headers_mut().insert("retry-after", 231.into());
+        r.headers_mut().insert("retry-after", 230.into());
     }
     if code == 503 && text == "busy for nine" {
         r.headers_mut().insert("retry-after", 9.into());
@@ -201,6 +201,10 @@ impl Rig {
             sink.lock().unwrap().push((key, input));
             let step = steps.lock().unwrap().pop_front().unwrap_or(OK);
             async move {
+                if step.0 == 5 {
+                    tokio::time::advance(Duration::from_secs(5)).await;
+                    return reply((503, "busy for nine"));
+                }
                 if step.0 == 2 {
                     return memory::large_reply();
                 }
