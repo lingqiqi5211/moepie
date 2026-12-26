@@ -82,6 +82,72 @@ fn manually_excluding_an_automatic_pick_records_the_current_list() {
         assert!(!invoke(&s, "provider relay").contains("✓ c"));
     }
 }
+fn catalog_with(s: &TestSandbox, available: &[&str]) -> moepie_core::catalog::Snapshot {
+    moepie_core::catalog::Snapshot::build(
+        &providers(s).snapshot(),
+        &Default::default(),
+        Default::default(),
+        &std::collections::HashMap::from([("relay".into(), live(available))]),
+        now(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn saving_the_same_ids_after_discovery_deselects_the_new_exposed_model() {
+    let s = selection(&["a", "b"], &[], &["a", "b"]);
+    let catalog = catalog_with(&s, &["a", "b", "new"]);
+    let set = providers(&s).snapshot();
+    let original = &set.providers[0];
+    let mut edit = original.clone();
+    assert!(
+        catalog
+            .listing("relay")
+            .unwrap()
+            .exposed
+            .iter()
+            .any(|e| e.model.id == "new")
+    );
+    catalog.save_picks(original, &mut edit).unwrap();
+    assert_eq!(edit.models, original.models);
+    assert_eq!(
+        Discovery::read(&edit).unwrap().picked_from.unwrap(),
+        ["a", "b", "new"]
+    );
+    providers(&s)
+        .update("relay", &original.revision(), |p| {
+            *p = edit;
+            Ok(())
+        })
+        .unwrap();
+    let after = catalog_with(&s, &["a", "b", "new"]);
+    assert_eq!(
+        after
+            .listing("relay")
+            .unwrap()
+            .exposed
+            .iter()
+            .map(|e| e.model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+}
+
+#[test]
+fn changing_other_picks_keeps_prior_exclusions_while_one_is_delisted() {
+    let s = selection(&["a"], &["gone"], &["a", "previously-hidden"]);
+    let set = providers(&s).snapshot();
+    let original = &set.providers[0];
+    let mut edit = original.clone();
+    edit.models = vec!["b".into()];
+    catalog_with(&s, &["a", "b"])
+        .save_picks(original, &mut edit)
+        .unwrap();
+    let d = Discovery::read(&edit).unwrap();
+    assert_eq!(d.delisted, ["gone"]);
+    assert_eq!(d.picked_from.unwrap(), ["a", "b", "previously-hidden"]);
+}
+
 #[test]
 fn repeated_selection_preserves_history_and_partial_lists_keep_old_exclusions() {
     let s = selection(&["a"], &["b", "gone"], &["a", "b", "past"]);
