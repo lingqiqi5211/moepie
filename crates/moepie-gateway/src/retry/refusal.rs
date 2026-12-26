@@ -115,7 +115,11 @@ impl Parsed {
             let mut values = serde_json::Deserializer::from_str(&s[at..]).into_iter::<Value>();
             let Some(Ok(v)) = values.next() else { continue };
             cursor = at + values.byte_offset();
-            if !v.is_object() && !array(&v).iter().any(Value::is_object) {
+            if !v.is_object()
+                && !array(&v)
+                    .iter()
+                    .any(|item| item.is_object() || item.is_array())
+            {
                 continue;
             }
             if start < at {

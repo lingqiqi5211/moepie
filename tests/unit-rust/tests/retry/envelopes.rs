@@ -1,6 +1,6 @@
 use super::*;
 
-const ASK: &str = r#"{"max_tokens":16384}"#;
+pub(super) const ASK: &str = r#"{"max_tokens":16384}"#;
 #[test]
 fn inline_and_unknown() {
     for m in [
@@ -84,7 +84,7 @@ fn limit_targets() {
     assert_eq!(body(&d), json!({}));
     assert!(ask(Chat, ASK, m).body.is_none());
 }
-fn nested(param: &str, message: &str) -> [String; 2] {
+pub(super) fn nested(param: &str, message: &str) -> [String; 2] {
     let error = json!({"error":{"message":message,"param":param}});
     [
         json!({"type":"response.failed","response":error}).to_string(),
@@ -243,6 +243,27 @@ fn shallow_edits() {
     assert_eq!(v["input"][2]["role"], "user");
     assert_eq!(v["reasoning"]["effort"], "high");
 }
+#[test]
+fn nested_array_echo() {
+    let raw = r#"[[{"type":"dict_type","loc":["body","metadata"],"msg":"Input should be a valid dictionary","input":"Unknown name 'metadata': Cannot find field."}]]"#;
+    let refusal = Refusal {
+        status: 422,
+        message: raw,
+    };
+    let d = Budget::default().decide(route(Responses), sent(br#"{"metadata":true}"#), refusal);
+    assert!(d.body.is_none() && d.on_success.is_empty());
+    assert_eq!(
+        refusal.parse().message(),
+        "Input should be a valid dictionary"
+    );
+    let raw = r#"[[{"message":"max_tokens limit 8192"}]]"#;
+    assert_eq!(ask(Chat, ASK, raw).now, [Fact::Output(8192)]);
+    assert_eq!(
+        err("tools[0] missing").parse().message(),
+        "tools[0] missing"
+    );
+}
+
 #[test]
 fn nested_locations() {
     let raw =

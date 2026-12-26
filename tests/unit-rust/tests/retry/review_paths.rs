@@ -1,3 +1,4 @@
+use super::envelopes::{ASK, nested};
 use super::*;
 
 #[test]
@@ -276,6 +277,114 @@ fn speculative_none_keeps_unrelated_retries() {
         .next
         .decide(route(Chat), sent(second.body.as_ref().unwrap()), err(NONE));
     assert!(last.restore_tools_error && last.body.is_none());
+}
+
+#[test]
+fn held_status_and_tools() {
+    let b = Budget::default();
+    let s = sent(br#"{"input":[{"type":"reasoning"}]}"#);
+    let seal = "invalid encrypted content";
+    for (status, named) in [(502, Some(502)), (429, None), (200, None)] {
+        let d = b.stream(
+            route(Responses),
+            s,
+            Refusal {
+                status,
+                message: seal,
+            },
+            named,
+        );
+        assert!(d.body.is_none() && d.seal.is_none());
+    }
+    assert!(
+        b.decide(
+            route(Responses),
+            s,
+            Refusal {
+                status: 200,
+                message: seal
+            }
+        )
+        .body
+        .is_none()
+    );
+    let msg = err("thinking.type must be enabled");
+    let d = b.stream(
+        route(Chat),
+        Sent {
+            translated_turn: true,
+            ..sent(b"{}")
+        },
+        msg,
+        None,
+    );
+    assert_eq!(body(&d)["reasoning_effort"], "low");
+    assert_eq!(d.now, [Fact::Enabled]);
+    assert!(b.stream(route(Chat), sent(b"{}"), msg, None).body.is_none());
+    let trial = b.decide(
+        route(Chat),
+        Sent {
+            chat_only: true,
+            ..sent(br#"{"tools":[{}],"reasoning_effort":"high"}"#)
+        },
+        err("tools with reasoning_effort are not supported, set reasoning_effort to 'none'"),
+    );
+    let d = trial.next.stream(
+        route(Chat),
+        sent(trial.body.as_ref().unwrap()),
+        Refusal {
+            status: 502,
+            message: "Reasoning cannot be disabled",
+        },
+        None,
+    );
+    assert!(d.restore_tools_error && d.body.is_none());
+}
+
+#[test]
+fn explicit_targets() {
+    for raw in nested("reasoning.effort", "Invalid value. Use low or medium.") {
+        assert!(
+            matches!(effort::account(route(Responses),err(&raw),"high",&[]),Some(Fact::Account{refused,..}) if refused==["high"])
+        );
+    }
+    for raw in nested("reasoning", "Unsupported value: 'high' is not supported.") {
+        assert!(effort::account(route(Responses), err(&raw), "high", &[]).is_none());
+    }
+    let echoed = r#"{"role":"user","content":"hi","message":"max_tokens limit 8192"}"#;
+    assert!(ask(Chat, ASK, echoed).body.is_none());
+    let nested_loc = r#"{"detail":[{"loc":["body","text","verbosity"],"msg":"Unsupported value: 'minimal' is not supported. Use low, medium, high."}]}"#;
+    assert!(ask(Responses, LEVEL, nested_loc).now.is_empty());
+    let p = r#"{"error":{"code":"unsupported_value","param":"store","message":"Unknown field 'store'"}}"#;
+    assert!(ask(Responses, r#"{"store":true}"#, p).body.is_none());
+}
+
+#[test]
+fn thread_level_after_downgrade() {
+    let mut t = Threads::default();
+    let ctx = || Update {
+        route: route(Responses),
+        conversation: "c",
+        vendor: Vendor::Codex,
+        enabled: true,
+    };
+    let turn = |e: &str, n: usize| {
+        serde_json::to_vec(
+            &json!({"reasoning":{"effort":e},"input":vec![json!({"role":"user"});n]}),
+        )
+        .unwrap()
+    };
+    assert!(t.prepare(ctx(), &turn("ultra", 1), 0).is_none());
+    let lower = t.prepare(ctx(), &turn("low", 2), 1).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&lower).unwrap()["input"][1]["reasoning"]["effort"],
+        "low"
+    );
+    let raised = t.prepare(ctx(), &turn("ultra", 3), 2).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raised).unwrap()["input"][3]["reasoning"]["effort"],
+        "max"
+    );
 }
 
 #[test]
