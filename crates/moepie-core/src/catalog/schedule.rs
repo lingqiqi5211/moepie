@@ -287,6 +287,20 @@ impl Refresh {
         prefs: &Preferences,
         db: &Metadata,
     ) -> Result<ProviderSettings, ProviderError> {
+        self.preview_with_additions(source, old, prefs, db)
+            .map(|(p, _)| p)
+    }
+
+    /// Report only matches added by rules, excluding inherited picks and
+    /// models restored after a temporary disappearance.
+    pub fn preview_with_additions(
+        &self,
+        source: &ProviderSettings,
+        old: Option<&Live>,
+        prefs: &Preferences,
+        db: &Metadata,
+    ) -> Result<(ProviderSettings, Vec<String>), ProviderError> {
+        let mut added = Vec::new();
         let mut p = source.clone();
         if let Some(v) = &self.learned_auth
             && p.auth_header.as_deref().is_none_or(str::is_empty)
@@ -347,7 +361,7 @@ impl Refresh {
                 let listing = Listing::build(&p, &updated, prefs, db, Some(&self.live), at);
                 let mut served: Vec<_> =
                     listing.exposed.iter().map(|e| e.model.id.clone()).collect();
-                let mut add: Vec<_> = listing
+                added = listing
                     .available
                     .iter()
                     .map(|e| &e.model.id)
@@ -358,9 +372,9 @@ impl Refresh {
                     })
                     .cloned()
                     .collect();
-                if !add.is_empty() {
-                    add.append(&mut served);
-                    p.models = add;
+                if !added.is_empty() {
+                    p.models = added.clone();
+                    p.models.append(&mut served);
                     write(&mut p, "noModels", false)?;
                     write(&mut p, "bestInFamily", false)?;
                     write(
@@ -375,6 +389,6 @@ impl Refresh {
                 }
             }
         }
-        Ok(p)
+        Ok((p, added))
     }
 }

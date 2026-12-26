@@ -354,6 +354,43 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
 }
 
 #[test]
+fn auto_include_reports_only_new_matches_beyond_the_default_limit() {
+    use moepie_core::{
+        catalog::{Live, LiveCache, Model},
+        gateway_settings::GatewayFile,
+    };
+    let s = fixture();
+    seed(&s);
+    let file = GatewayFile::open(s.home()).unwrap();
+    let doc = file.snapshot();
+    let mut settings = doc.settings.clone();
+    settings.preferences.default_model_limit = Some(1);
+    file.replace(&doc.revision(), settings).unwrap();
+    let live = Live {
+        models: ["alpha", "beta"]
+            .map(|id| Model {
+                id: id.into(),
+                ..Default::default()
+            })
+            .to_vec(),
+        fetched_at: Some(now().to_string()),
+        ..Default::default()
+    };
+    LiveCache::new(&s.path("v2"), "relay").store(live).unwrap();
+    invoke(&s, "provider models relay all");
+    let result = invoke(&s, "provider auto-include relay beta");
+    assert!(
+        result.ends_with("exposed now, as its rules match them: beta\n"),
+        "{result}"
+    );
+    assert_eq!(
+        providers(&s).snapshot().get("relay").unwrap().models,
+        ["beta", "alpha"]
+    );
+    assert!(!invoke(&s, "provider auto-include relay beta").contains("exposed now"));
+}
+
+#[test]
 fn auto_include_uses_cached_rows_and_does_not_undo_them_on_clear() {
     use moepie_core::catalog::{Discovery, Live, LiveCache, Model};
     let s = fixture();

@@ -248,23 +248,18 @@ fn include(ctx: &Context<'_>, p: &mut Provider, args: &[String]) -> io::Result<S
         if !rules.is_empty() {
             let mut input = Inputs::read(ctx.root, ctx.now).map_err(|_| invalid())?;
             if let Some(live) = input.listings.remove(&p.id) {
-                let next = Refresh {
+                let (next, matches) = Refresh {
                     live,
                     ..Default::default()
                 }
-                .preview(
+                .preview_with_additions(
                     p,
                     None,
                     &input.settings.preferences,
                     &input.sources.metadata,
                 )
                 .map_err(error)?;
-                added = next
-                    .models
-                    .iter()
-                    .filter(|id| !p.models.contains(id))
-                    .cloned()
-                    .collect();
+                added = matches;
                 *p = next;
             }
         }
