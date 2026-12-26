@@ -367,7 +367,7 @@ async fn read_deadline() {
         }
         assert_eq!(room.usage(), (0, 0, 0));
     }
-    let delayed = stream::iter([b'a', b'b']).then(|b| async move {
+    let delayed = stream::iter(*b"ab").then(|b| async move {
         tokio::time::sleep(Duration::from_secs(55)).await;
         Ok::<_, std::io::Error>(Bytes::from(vec![b]))
     });
