@@ -29,7 +29,11 @@ fn parse(args: &[String]) -> io::Result<Value> {
                 .split([',', ' ', '/'])
                 .filter(|v| !v.is_empty())
             {
-                values.push(n.parse::<f64>().map_err(|_| invalid())?);
+                let rate = n.parse::<f64>().map_err(|_| invalid())?;
+                if !rate.is_finite() || rate < 0.0 {
+                    return Err(invalid());
+                }
+                values.push(rate);
             }
         }
         let mut price = rates(&values)?;

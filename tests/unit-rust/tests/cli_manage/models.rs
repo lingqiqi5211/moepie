@@ -27,6 +27,20 @@ fn reject(s: &TestSandbox, words: &str) -> String {
     e.to_string()
 }
 #[test]
+fn invalid_rates_never_change_a_saved_price() {
+    let s = fixture();
+    seed(&s);
+    invoke(&s, "model price relay/a 1,2,3,4");
+    for value in ["NaN", "inf", "-inf", "-1"] {
+        let error = reject(&s, &format!("model price relay/a 1,2,3,4,{value}"));
+        assert!(error.contains("Invalid management arguments"), "{error}");
+        reject(
+            &s,
+            &format!("model price relay/a 1,2,3,4 --tier 1k {value},2,3,4"),
+        );
+    }
+}
+#[test]
 fn spec_stages_every_field_before_either_store_is_opened_for_writing() {
     let s = fixture();
     seed(&s);

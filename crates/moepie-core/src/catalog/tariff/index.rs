@@ -13,13 +13,11 @@ pub(super) fn decode(raw: &str, id: &str, user: bool) -> Option<Price> {
     if !v.is_object() {
         return None;
     }
-    let rates = |v: &Value, base: Rates, strict: bool| {
-        let number = |k: &str, default: f64| {
-            if v[k].is_null() && (!strict || k == "cache_write_1h") {
-                Some(default)
-            } else {
-                v[k].as_f64().filter(|&x| x >= 0. && x.is_finite())
-            }
+    let rates = |v: &Value, base: Rates| {
+        let number = |k: &str, default: f64| match v.get(k) {
+            None if !user || k == "cache_write_1h" => Some(default),
+            Some(Value::Null) if !user => Some(default),
+            value => value?.as_f64().filter(|&x| x >= 0. && x.is_finite()),
         };
         Some(Rates {
             input: number("input", base.input)?,
@@ -29,7 +27,7 @@ pub(super) fn decode(raw: &str, id: &str, user: bool) -> Option<Price> {
             cache_write_1h: number("cache_write_1h", 0.)?,
         })
     };
-    let base = rates(&v, Rates::default(), user)?;
+    let base = rates(&v, Rates::default())?;
     let mut tiers = Vec::new();
     if !v["tiers"].is_null() {
         for t in v["tiers"].as_array()? {
@@ -47,7 +45,7 @@ pub(super) fn decode(raw: &str, id: &str, user: bool) -> Option<Price> {
             if above > 0 {
                 tiers.push(Tier {
                     above,
-                    rates: rates(t, if user { Rates::default() } else { base }, false)?,
+                    rates: rates(t, base)?,
                 });
             }
         }

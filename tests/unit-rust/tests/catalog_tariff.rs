@@ -35,6 +35,33 @@ fn book(ps: Vec<ProviderSettings>, prefs: &Preferences) -> PriceBook {
     PriceBook::new(db, &set, prefs, &s, TimeZone::UTC)
 }
 #[test]
+fn damaged_user_tiers_never_override_a_valid_price_with_zero() {
+    let mut prefs = Preferences::default();
+    let base = json!({"input":2,"output":3,"cache_read":1,"cache_write":4});
+    let mut good = base.clone();
+    good["tiers"] = json!([{"above":200,"input":9,"output":4,"cache_read":1,"cache_write":4}]);
+    prefs.set_price("*/demo", Some(base)).unwrap();
+    prefs.set_price("relay/demo", Some(good.clone())).unwrap();
+    for part in [
+        "input",
+        "output",
+        "cache_read",
+        "cache_write",
+        "cache_write_1h",
+    ] {
+        let mut broken = good.clone();
+        broken["tiers"][0][part] = json!(null);
+        prefs
+            .model_prices
+            .insert("relay/demo".into(), to_raw_value(&broken).unwrap());
+        let price = book(vec![], &prefs)
+            .price("relay", "demo", Timestamp::UNIX_EPOCH)
+            .unwrap();
+        assert!(price.tiers.is_empty(), "{part}");
+        assert!(prefs.set_price("relay/demo", Some(broken)).is_err());
+    }
+}
+#[test]
 fn peer_prices_precede_maker_prices_but_yield_to_local_overrides() {
     let mut p = ProviderSettings::from_preset("remote-magpie", None).unwrap();
     p.id = "peer".into();
