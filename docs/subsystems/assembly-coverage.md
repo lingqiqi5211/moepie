@@ -1,0 +1,14 @@
+# Gateway assembly (T1 7-6)
+
+## Order and ownership
+
+1. `moepie-server/src/assembly.rs` takes the host's environment values and either a live `Runtime` or the explicit CLI catalog. Resolve `listen::Place` and load `tls::Files` before starting any workers. The explicit path has no data directory. `moepie-core/src/access{,/store}.rs` needs an empty read-only key source for it. The CLI address parser and healthcheck stay local.
+2. `gateway.rs` opens `Running` once per directory. Keep the same sockets, Codex transport, `KeyStore`, throttle and `Room` until shutdown. Open the ledger and both outage tables before starting the probes. `live.rs` notifies the listener after publishing a changed frame.
+3. `moepie-gateway/src/lib.rs` owns the complete model route list. Replace temporary `access.rs` with the adapter for `guard.rs` and `body.rs`. Build JSON methods with `Reader`, then add discovery, upgrades, restart and both fallbacks. The outer guard precedes path matching, including Agent prefixes. Use real socket facts in `serve/connection.rs` unchanged, adding `Destination` from `Connection.local` in the adapter. Extract `Caller.who` into the request's `Gateway` for the HTTP handlers and `socket.rs`. Do not touch `run` or infer identity again.
+4. `moepie-server/src/assembly/` publishes the access policy before opening a shared listener. Use `Place::serves_others`, trusted names, current interfaces, WSL networks and the existing WSL key. Reload through one serialized listener owner. Close an outgoing shared socket before relaxing its policy, keep guard state on old connections, and roll back a failed change only if the saved listener fields still match. Reject moves while the updater holds a copy. No updater or management API here.
+5. `serve.rs` drains the listener and all accepted connections. Shut down the transport, then `refresh.rs` workers, then `moepie-gateway/src/state.rs` stores. Bound individual waits and attempt every save even after errors. On bind failure unwind the already opened services. The reference opens the socket before loading rests (`gateway.go:681–694`), but does not serve requests until the load completes. Here `Server::open` serves immediately, so the load must precede it.
+
+## Verification plan
+
+- `tests/unit-rust/tests/` covers real loopback connections, every registered path and both fallbacks, anonymous exceptions, caller attribution, JSON decoding, shared state across reloads, failed moves, listener copies, TLS, WSL and a draining stream with durable usage and rests. Inject non-loopback socket facts only in tests. Use isolated directories, an offline metadata endpoint and ephemeral IPv4 loopback listeners.
+- Replace staged path imports in `guard` and `guard_body`. Exercise the model router before removing the restriction in `serve`. Check both platforms, the isolated reference scenarios, lint, formatting and individual mutations of the wiring.
