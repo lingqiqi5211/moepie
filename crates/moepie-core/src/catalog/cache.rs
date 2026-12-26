@@ -142,6 +142,19 @@ impl LiveCache {
     pub fn path(&self) -> &Path {
         self.file.path()
     }
+    /// Remove only this provider's disposable listing and its backup. Never
+    /// resolve a link to a deletion target or walk the cache directory.
+    pub fn discard(&self) -> std::io::Result<()> {
+        let path = self.path();
+        let _lock = FileLock::take(&path.with_added_extension("lock"), Duration::from_secs(10))?;
+        for file in [path.with_added_extension("bak"), path.to_owned()] {
+            match std::fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => (),
+            }
+        }
+        Ok(())
+    }
     pub fn load(&self) -> Result<Option<Loaded<Live>>, FetchError> {
         Ok(self
             .file

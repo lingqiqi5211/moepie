@@ -361,6 +361,14 @@ pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
     let msg = match (verb, args) {
         ("rm" | "remove" | "delete", []) => {
             file(ctx)?.delete(&p.id, &p.revision()).map_err(error)?;
+            moepie_core::catalog::LiveCache::new(&ctx.root.join("v2"), &p.id)
+                .discard()
+                .map_err(|_| {
+                    failure(
+                        1,
+                        "Provider removed, but its model cache could not be cleared",
+                    )
+                })?;
             return Ok(redact(&p, format!("✓ removed {}\n", safe(&p.name))));
         }
         ("models" | "refresh" | "fetch", []) => return network::refresh(ctx, old),

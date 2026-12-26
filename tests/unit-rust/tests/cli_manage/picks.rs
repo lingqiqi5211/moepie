@@ -34,6 +34,23 @@ fn discovery(s: &TestSandbox) -> Discovery {
     Discovery::read(providers(s).snapshot().get("relay").unwrap()).unwrap()
 }
 #[test]
+fn removing_a_provider_discards_only_its_live_cache_and_backup() {
+    let s = selection(&["a"], &[], &[]);
+    let cache = LiveCache::new(&s.path("v2"), "relay");
+    let other = LiveCache::new(&s.path("v2"), "other");
+    let backup = cache.path().with_added_extension("bak");
+    fs::copy(cache.path(), &backup).unwrap();
+    other.store(live(&["other"])).unwrap();
+    let keep = cache.path().with_added_extension("keep");
+    fs::write(&keep, b"keep").unwrap();
+    invoke(&s, "provider rm relay");
+    assert!(!cache.path().exists() && !backup.exists());
+    assert_eq!(fs::read(keep).unwrap(), b"keep");
+    assert_eq!(other.load().unwrap().unwrap().value.models[0].id, "other");
+    seed(&s);
+    assert!(cache.load().unwrap().is_none());
+}
+#[test]
 fn none_stays_empty_after_delisted_models_return() {
     let s = selection(&[], &["gone"], &["gone"]);
     invoke(&s, "provider models relay none");
