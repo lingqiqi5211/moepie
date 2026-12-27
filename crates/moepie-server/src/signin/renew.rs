@@ -1,4 +1,8 @@
-use super::{Network, Operation, blocking, lock};
+use super::{
+    Network, Operation, blocking,
+    codex::{ChatGpt, Reason},
+    lock,
+};
 use crate::live::{Frame, Runtime};
 use moepie_core::{
     accounts::{AccountKey, Discovery, Error as StoreError, SavedLogin, SavedLogins, Store},
@@ -25,6 +29,9 @@ pub struct Rotation {
 /// Pure local inspection must reject revoked, held, access-only or otherwise
 /// ineligible records. Bind one adapter per provider to the shared host.
 pub trait Refresh: Send + Sync {
+    fn chatgpt(&self) -> Option<&ChatGpt> {
+        None
+    }
     fn inspect(&self, row: &SavedLogin) -> Result<Credential, Error>;
     fn refresh<'a>(&'a self, network: &'a Network, row: &'a SavedLogin) -> Operation<'a, Rotation>;
 }
@@ -61,7 +68,15 @@ impl Renewals {
         })
     }
     pub async fn renew(self: &Arc<Self>, key: AccountKey, observed: Observed) -> ResultToken {
-        let mut receiver = self.subscribe((key, observed))?;
+        self.renew_for(key, observed, Reason::Expiry).await
+    }
+    pub async fn renew_for(
+        self: &Arc<Self>,
+        key: AccountKey,
+        observed: Observed,
+        reason: Reason,
+    ) -> ResultToken {
+        let mut receiver = self.subscribe((key, observed), reason)?;
         receiver
             .wait_for(Option::is_some)
             .await
@@ -72,6 +87,7 @@ impl Renewals {
     fn subscribe(
         self: &Arc<Self>,
         key: Key,
+        reason: Reason,
     ) -> Result<watch::Receiver<Option<ResultToken>>, Error> {
         let mut flights = lock(&self.flights);
         if flights.closed {
@@ -95,7 +111,7 @@ impl Renewals {
             let rt = host.runtime.clone();
             let wait = host.wait;
             let request = key.clone();
-            let result = tokio::spawn(rotate(rt, adapter, request, wait))
+            let result = tokio::spawn(rotate(rt, adapter, request, wait, reason))
                 .await
                 .unwrap_or(Err(Error::Unavailable));
             let mut flights = lock(&host.flights);
@@ -156,7 +172,13 @@ async fn rotate(
     adapter: Arc<dyn Refresh>,
     (key, observed): Key,
     wait: Duration,
+    reason: Reason,
 ) -> ResultToken {
+    if let Some(chatgpt) = adapter.chatgpt() {
+        let root = rt.root.clone();
+        let guard = blocking(move || rotation_lock(&root, wait)).await?;
+        return chatgpt.rotate(rt, guard, key, observed, reason).await;
+    }
     let runtime = rt.clone();
     let (guard, previous) = blocking(move || {
         let guard = rotation_lock(&runtime.root, wait)?;

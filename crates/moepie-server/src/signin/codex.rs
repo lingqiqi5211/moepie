@@ -1,6 +1,7 @@
 //! The built-in ChatGPT sign-in adapter. Only tests may replace the issuer,
 //! and then only with a literal IPv4 loopback socket.
 mod oauth;
+mod refresh;
 use super::*;
 use crate::live::Runtime;
 use moepie_core::{
@@ -12,6 +13,7 @@ use moepie_core::{
     logins::{Connection, Naming, Secret, Ticket, nonce, proxy::Choice},
 };
 use moepie_protocol::vendor::CODEX_ISSUER;
+pub use refresh::{Hosts, Reason};
 use serde_json::{Value, json};
 use std::net::{Ipv4Addr, SocketAddr};
 

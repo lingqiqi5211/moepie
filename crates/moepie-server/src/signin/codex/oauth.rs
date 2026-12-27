@@ -165,12 +165,12 @@ impl ChatGpt {
         let (status, body) = self.post(net, "/oauth/token", &body).await?;
         let reply = response(&body).map_err(|_| Error::Network)?;
         if status != 200 {
-            let code = reply["error"]
-                .as_str()
-                .or_else(|| reply["error"]["code"].as_str())
-                .or_else(|| reply["code"].as_str())
+            let code = [&reply["error"], &reply["error"]["code"], &reply["code"]]
+                .into_iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .find(|s| !s.is_empty())
                 .unwrap_or("")
-                .trim()
                 .to_ascii_lowercase();
             let gone = matches!(
                 code.as_str(),
@@ -179,6 +179,12 @@ impl ChatGpt {
                 || status == 401 && !code.is_empty();
             return Err(if gone { Error::Refused } else { Error::Network });
         }
-        auth.rotated(&reply, self.clock.now())
+        auth.rotated(&reply, self.clock.now()).map_err(|e| {
+            if e == Error::Refused {
+                Error::Network
+            } else {
+                e
+            }
+        })
     }
 }
