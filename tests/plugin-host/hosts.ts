@@ -42,6 +42,7 @@ class Host {
       plugins, directory: cwd, config: {}, providerOptions: {}, prefer: {}, serial: false, heavyMb: 0,
     } });
   }
+  get pid() { return this.process.pid; }
   send(msg: ToHost) {
     this.process.stdin.write(JSON.stringify(msg) + "\n");
     void this.process.stdin.flush();

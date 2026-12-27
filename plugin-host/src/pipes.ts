@@ -112,7 +112,8 @@ export function valid(x: unknown): x is ToHost {
       const p = x.params;
       const shape = x.method === "validate" ? only("params", "field", "value") && typeof x.field === "string" && typeof x.value === "string"
         : x.method === "apiKey" ? only("params", "key") && typeof x.key === "string" : only("params");
-      return shape && object(p) && fields(p, ["provider", "account", "binding", "proxy", "index", "inputs"])
+      return shape && object(p) && fields(p, ["provider", "account", "binding", "proxy", "index", "inputs", "attempt"])
+        && (p.attempt === undefined || typeof p.attempt === "string")
         && [p.provider, p.account, p.binding, p.proxy].every(v => typeof v === "string") && uint(p.index)
         && object(p.inputs) && Object.values(p.inputs).every(v => typeof v === "string");
     }

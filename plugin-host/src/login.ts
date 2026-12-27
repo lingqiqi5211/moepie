@@ -1,5 +1,7 @@
 import { Refusal, signingIn } from "./accounts.ts";
 import type { Context, Hooks } from "./context.ts";
+import { Issued, PiLogin } from "./pi-login.ts";
+import { piLogin, type OAuth } from "./pi-provider.ts";
 import { object, text } from "./projection.ts";
 import { through } from "./route.ts";
 import { credential, observe, prepareLogin, saveLogin, signOut } from "./settle.ts";
@@ -10,7 +12,7 @@ type Method = NonNullable<Auth["methods"]>[number];
 type Reply = Extract<LoginRequest, { method: "callback" }>["reply"];
 type Attempt = {
   start: ReturnType<typeof observe>; auth: Auth; expires: number; timer: ReturnType<typeof setTimeout>;
-  proxy: string; finish?: (reply: Reply) => unknown; plan?: ReturnType<typeof prepareLogin>;
+  pi?: PiLogin; proxy: string; finish?: (reply: Reply) => unknown; plan?: ReturnType<typeof prepareLogin>;
 };
 
 async function prompt(m: Method, inputs: Form["inputs"]): Promise<Question | null> {
@@ -69,6 +71,7 @@ function challenge(value: unknown) {
 
 export class Logins {
   private readonly attempts = new Map<string, Attempt>();
+  private readonly issued = new Issued();
   private retired = false;
   constructor(private readonly context: Context) {}
 
@@ -76,6 +79,8 @@ export class Logins {
     const attempt = this.attempts.get(handle);
     if (attempt) {
       clearTimeout(attempt.timer);
+      attempt.pi?.cancel();
+      delete attempt.pi;
       delete attempt.finish;
       delete attempt.plan;
       this.attempts.delete(handle);
@@ -132,6 +137,11 @@ export class Logins {
     const auth = this.context.owners.get(provider)?.hooks.auth;
     const m = auth?.methods?.[index];
     if (!auth || !m) throw new Refusal("unsupported");
+    const pi = m.type === "oauth" && auth[piLogin]?.();
+    if (pi && (request.method === "prompt" || request.method === "authorize")) {
+      return this.dynamic(params, { auth, oauth: pi }, signal, request.method === "authorize");
+    }
+    if (params.attempt && this.attempts.has(params.attempt)) throw new Refusal("invalid_state");
     const run = <T>(fn: () => T) => through(proxy, () => signingIn(start.key, fn));
     const start = observe(accounts, auth, params);
     if (request.method === "prompt") return { type: "prompt", question: await run(() => prompt(m, inputs)) };
@@ -157,6 +167,34 @@ export class Logins {
       const result = await run(() => m.authorize!(m.prompts?.length ? inputs : undefined));
       this.current(handle, signal);
       const { finish, facts } = challenge(result);
+      a.finish = finish;
+      return { type: "challenge", handle, expires: a.expires, ...facts };
+    } catch (error) { this.drop(handle); throw error; }
+    finally { signal.removeEventListener("abort", cancel); }
+  }
+
+  private async dynamic(form: Form, source: { auth: Auth; oauth: OAuth }, signal: AbortSignal, authorize: boolean): Promise<LoginReply> {
+    const handle = form.attempt;
+    if (!handle) throw new Refusal("invalid_state");
+    let a = this.attempts.get(handle);
+    if (!a) {
+      if (this.attempts.size >= 192 || Object.keys(form.inputs).length) throw new Refusal("invalid_state");
+      const expires = this.issued.begin(handle);
+      const start = observe(this.context.accounts!, source.auth, form);
+      const pi = through(form.proxy, () => signingIn(start.key, () => new PiLogin(form, source.oauth)));
+      a = { pi, start, expires, auth: source.auth, proxy: form.proxy,
+        timer: setTimeout(() => this.drop(handle), Math.max(0, expires - Date.now())) };
+      this.attempts.set(handle, a);
+    }
+    if (!a.pi?.matches(form) || a.auth !== source.auth) throw new Refusal("invalid_state");
+    this.current(handle, signal);
+    const cancel = () => this.drop(handle);
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const next = await a.pi.step(form, authorize);
+      this.current(handle, signal);
+      if (next.question !== undefined) return { type: "prompt", question: next.question };
+      const { finish, facts } = challenge(next.challenge);
       a.finish = finish;
       return { type: "challenge", handle, expires: a.expires, ...facts };
     } catch (error) { this.drop(handle); throw error; }

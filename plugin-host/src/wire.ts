@@ -34,7 +34,7 @@ export type Provider = {
   models: ReturnType<typeof import("./models.ts").project>;
 };
 
-export type Form = Target & { index: number; inputs: Record<string, string> };
+export type Form = Target & { attempt?: string; index: number; inputs: Record<string, string> };
 export type LoginRequest =
   | { method: "prompt" | "authorize"; params: Form }
   | { method: "validate"; params: Form; field: string; value: string }

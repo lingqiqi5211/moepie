@@ -80,6 +80,8 @@ impl Environment {
             "main.ts",
             "loader.ts",
             "pi-loader.ts",
+            "pi-login.ts",
+            "pi-ui.ts",
             "pi-provider.ts",
             "pi-input.ts",
             "pi-answer.ts",

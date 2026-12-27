@@ -160,6 +160,53 @@ async fn real_bun_survives_a_stalled_consumer_and_drains_the_original_generation
 }
 
 #[tokio::test]
+async fn pi_attempt_belongs_to_one_host_and_cannot_restart_after_cancel() {
+    use rpc::login::Form;
+    let sandbox = TestSandbox::new();
+    let host = host(&sandbox);
+    let mut init = init(&sandbox);
+    let target = sandbox.path("extension.ts");
+    fs::write(&target, "import '@earendil-works/pi-coding-agent'").unwrap();
+    init.plugins[0].target = target.to_string_lossy().into_owned();
+    let runtime = r#"
+        const oauth = {login: async ({prompt}) => { await prompt({type:'text',message:'Team'}); }};
+        export const ModelRuntime = {create:async()=>({registerProvider(){},getProvider:()=>({auth:{oauth}})})};
+        export const createEventBus = ()=>({});
+        export const discoverAndLoadExtensions = async()=>({runtime:{pendingProviderRegistrations:[{name:'pi'}]}});
+    "#;
+    for (name, source) in [("pi-coding-agent", runtime), ("pi-ai", "export {};")] {
+        let dir = sandbox.path(&format!("node_modules/@earendil-works/{name}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("package.json"), r#"{"main":"index.js"}"#).unwrap();
+        fs::write(dir.join("index.js"), source).unwrap();
+    }
+    let snap = host.reload(init.clone()).await.unwrap();
+    let handle = snap.pi_attempt().unwrap();
+    let form = Form {
+        provider: "pi".into(),
+        attempt: Some(handle.clone()),
+        ..Default::default()
+    };
+    let field = snap
+        .prompt(form.clone(), deadline())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(field.message, "Team");
+    snap.cancel_login(handle, deadline()).await.unwrap();
+    assert!(matches!(
+        snap.prompt(form.clone(), deadline()).await,
+        Err(rpc::Error::Operation(ErrorCode::InvalidState))
+    ));
+    let next = host.reload(init).await.unwrap();
+    assert!(matches!(
+        next.prompt(form, deadline()).await,
+        Err(rpc::Error::Operation(ErrorCode::InvalidState))
+    ));
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn login_stages_one_use_results_and_cannot_cross_host_generations() {
     use rpc::login::{Callback, Form};
     let sandbox = TestSandbox::new();

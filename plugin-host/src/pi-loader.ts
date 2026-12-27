@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ui } from "./pi-ui.ts";
 import type { Thinking } from "./pi-input.ts";
 import { credentials, hooks, type Runtime } from "./pi-provider.ts";
 import { object, strings, type ObjectMap } from "./projection.ts";
@@ -78,6 +79,7 @@ function bind(pi: Pi, found: Discovered, runtime: Runtime, cwd: string) {
     unregisterProvider: runtime.unregisterProvider.bind(runtime), registerVirtualModel: runtime.registerVirtualModel?.bind(runtime),
     unregisterVirtualModel: runtime.unregisterVirtualModel?.bind(runtime) });
   runner.onError(noop);
+  runner.setUIContext?.(ui(runner.getUIContext?.() ?? {}), "rpc");
   return runner;
 }
 

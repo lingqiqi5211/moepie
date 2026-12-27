@@ -12,6 +12,10 @@ pub struct Form {
     pub proxy: String,
     pub index: u32,
     pub inputs: BTreeMap<String, String>,
+    /// The backend retains this alongside its session and target. Never accept
+    /// an attempt handle from a public form or a browser callback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,6 +84,21 @@ fn ack(frame: FromHost) -> Option<()> {
 }
 
 impl Snapshot {
+    /// Issue once for a Pi conversation, including all of its questions.
+    pub fn pi_attempt(&self) -> Result<String> {
+        let pid = self.pid.ok_or(Failure::Stopped)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| Failure::Stopped)?
+            .as_millis();
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|_| Failure::Stopped)?;
+        Ok(format!(
+            "pi-{pid}-{now}-{:032x}",
+            u128::from_be_bytes(nonce)
+        ))
+    }
+
     async fn login<T>(
         &self,
         end: Instant,
