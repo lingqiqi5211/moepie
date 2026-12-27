@@ -95,19 +95,26 @@ on three systems, the site worker tests and CLI builds). Linux runs the full
 business suite and race detector on separate runners; gateway tests are split
 into isolated processes, one per core. Windows keeps its native checks.
 
-macOS uses one runner for a bounded native smoke check: whole-repository vet
-and test compilation, tests declared in Darwin test files, process-tree and
-file/update/session/cache checks, and building and starting the app with
-`--version`. This catches native integration failures without repeating the
-full gateway suite and race detector on every push. The smoke job has a
-30-minute execution limit; runner queue time is outside that limit. It does
-not prove full macOS business-suite or race coverage. For that, run Test
-manually with `full_macos` enabled; the full suite and race detector share one
-Mac runner in a separate workflow queue.
+macOS has a bounded native smoke check that needs no Mac: iDroid stands in for
+the system on an ARM Linux runner. It covers whole-repository vet, the tests
+declared in Darwin test files, process-tree and file/update/session/cache
+checks, building and signing the app for both architectures and starting the
+Apple Silicon one with `--version`. Skipped there are `internal/gui`, which
+needs a window server, and three tests that look at or end other processes.
+iDroid, Xcode and the action are third-party downloads fixed to one version.
+If one disappears, the job fails until its pin in `test.yml` is moved. They are
+not used for release builds.
+
+`.github/workflows/mac.yml` runs the smoke checks, those included, on an Intel
+Mac. GitHub often has none to give, so neither Test nor a release waits for it.
+Look at its last result before a release that changes windows, the tray or
+process handling. Neither job proves full macOS business-suite or race
+coverage. For that, run Test manually with `full_macos` enabled; the full suite
+and race detector share one Mac runner in a separate workflow queue.
 
 Browser tests run separately with Playwright. A release still requires the
 whole main-push Test workflow to pass for its exact commit, including the
-macOS smoke check. Both Intel and Apple Silicon release builds remain native
+macOS check on ARM Linux. Both Intel and Apple Silicon release builds remain native
 and must complete before publication.
 
 `.github/workflows/release.yml` runs only through **Actions → Release → Run workflow**.

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       full_macos:
-        description: 'Run the full macOS suite and race detector instead of native smoke checks'
+        description: 'Also run the full macOS suite and race detector on a Mac'
         type: boolean
         default: false
 
@@ -26,21 +26,15 @@ jobs:
     name: ${{ matrix.check }} (${{ matrix.os }})
     strategy:
       fail-fast: false
+      # Linux carries the complete business suite and race detector. A Mac is
+      # asked for only by hand: GitHub often has none to give for hours, and a
+      # release waits for this workflow. The macos job below needs none.
       matrix:
-        include:
-          # Linux carries the complete business suite and race detector.
-          - os: ubuntu-latest
-            check: test
-          - os: ubuntu-latest
-            check: race
-          - os: windows-latest
-            check: test
-          # Request one Mac: a second runner waited eight hours on main.
-          # Full native coverage remains available through workflow_dispatch.
-          - os: macos-15-intel
-            check: ${{ inputs.full_macos && 'full' || 'smoke' }}
+        include: >-
+          ${{ fromJSON(inputs.full_macos
+          && '[{"os":"ubuntu-latest","check":"test"},{"os":"ubuntu-latest","check":"race"},{"os":"windows-latest","check":"test"},{"os":"macos-15-intel","check":"full"}]'
+          || '[{"os":"ubuntu-latest","check":"test"},{"os":"ubuntu-latest","check":"race"},{"os":"windows-latest","check":"test"}]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.check == 'smoke' && 30 || 360 }}
 
     steps:
       - uses: actions/checkout@v4
@@ -103,33 +97,6 @@ jobs:
         run: |
           go test -c -o "$RUNNER_TEMP/gateway.test" -tags "$TEST_TAGS" ./internal/gateway/
           build/race-shards.sh internal/gateway "$RUNNER_TEMP/gateway.test" "$(getconf _NPROCESSORS_ONLN)" -test.timeout=30m
-
-      - name: macOS native smoke
-        if: matrix.check == 'smoke'
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          # Pick native tests from tracked Darwin files, including new ones.
-          # An empty list must fail rather than accidentally run the full suite.
-          native=$(git grep -h -E '^func Test[[:alnum:]_]+\(' -- '*_darwin_test.go' |
-            sed -E 's/^func (Test[[:alnum:]_]+)\(.*/\1/' | sort -u | paste -sd'|' -)
-          test -n "$native"
-          # ./... compiles every package's tests, but executes only Darwin cases.
-          go test -count=1 -timeout 5m ./... -run "^($native)$"
-          go test -count=1 -timeout 5m ./internal/proc/ ./internal/update/ ./internal/sessions/ ./internal/usage/ \
-            -run '^Test(Tree|EnvOfChild$|CommandContextTimeoutWithChild$|EndTrees|Relaunch|Install|MoveAside|CopyAll|UsageSameSizeAndMtimeRewrite$|LogGrowingRewriteThenAppend$|LogFileInfoPreservesIdentity$)'
-
-      - name: macOS app smoke
-        if: matrix.check == 'smoke'
-        timeout-minutes: 15
-        run: |
-          make app VERSION=ci
-          plutil -lint moepie.app/Contents/Info.plist
-          moepie.app/Contents/MacOS/moepie --version
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 make app VERSION=ci
-          test "$(lipo -archs moepie.app/Contents/MacOS/moepie)" = "arm64"
-          codesign --force --sign - moepie.app
-          codesign --verify --strict moepie.app
 
       # Windows skips the Test step above, so the two plugin stderr tests run
       # here. The end-to-end one needs bun on PATH; without it it skips.
@@ -215,6 +182,98 @@ jobs:
       - name: Windows Installed apps entry
         if: runner.os == 'Windows'
         run: go test -v -count=1 ./internal/shortcut -run '^Test(Write|InstalledAppsEntry|OwnUninstall)'
+
+  # The macOS smoke checks without a Mac: iDroid stands in for the system on
+  # an ARM Linux machine. Everything fetched is pinned, and it gets no secret.
+  # When a pin is gone from where it was, move it here to a newer one.
+  macos:
+    name: smoke (macos arm64 on linux)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      WORK: /tmp/idroid-work
+      IDROID: 1a7bdada05131e92e64c99215f5cbeb6381c6528
+      XCODE_URL: https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases/download/toolchain-xcode-27.3/xcode-27.3-trimmed.tar.zst
+      XCODE_SHA256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The action takes iDroid's newest commit unless a checkout is there, and
+      # does not check the Xcode archive it downloads.
+      - name: Fetch the pinned iDroid and Xcode
+        run: |
+          git init -q "$WORK/iDroid"
+          git -C "$WORK/iDroid" fetch -q --depth 1 https://github.com/tiann/iDroid.git "$IDROID"
+          git -C "$WORK/iDroid" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$WORK/iDroid" rev-parse HEAD)" = "$IDROID"
+          curl -fsSL --retry 5 "$XCODE_URL" -o "$RUNNER_TEMP/xcode.tar.zst"
+          echo "$XCODE_SHA256  $RUNNER_TEMP/xcode.tar.zst" | sha256sum --check -
+
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64@77bd7c74a290c1eebfb6f4f64ed63a7158b561f1
+        id: mac
+        with:
+          work-dir: ${{ env.WORK }}
+          toolchain-mode: url
+          toolchain-url: file://${{ runner.temp }}/xcode.tar.zst
+
+      - name: Install Go for macOS
+        env:
+          ROOT: ${{ steps.mac.outputs.root }}
+        run: |
+          rm -f "$RUNNER_TEMP/xcode.tar.zst"
+          file=go$(sed -n 's/^go //p' go.mod).darwin-arm64.tar.gz
+          sum=$(curl -fsSL --retry 5 'https://go.dev/dl/?mode=json&include=all' |
+            jq -re --arg f "$file" '.[].files[] | select(.filename == $f) | .sha256')
+          curl -fsSL --retry 5 "https://go.dev/dl/$file" -o "$RUNNER_TEMP/go.tar.gz"
+          echo "$sum  $RUNNER_TEMP/go.tar.gz" | sha256sum --check -
+          mkdir -p "$ROOT/opt"
+          tar -xzf "$RUNNER_TEMP/go.tar.gz" -C "$ROOT/opt"
+          rm "$RUNNER_TEMP/go.tar.gz"
+
+      # The commands of mac.yml, less what cannot run here.
+      - name: Smoke
+        env:
+          MAC: ${{ steps.mac.outputs.runner }}
+          ROOT: ${{ steps.mac.outputs.root }}
+          IKERNEL: ${{ steps.mac.outputs.ikernel }}
+        run: |
+          native=$(git grep -h -E '^func Test[[:alnum:]_]+\(' -- '*_darwin_test.go' |
+            sed -E 's/^func (Test[[:alnum:]_]+)\(.*/\1/' | sort -u | paste -sd'|' -)
+          test -n "$native"
+          printf '%s' "$native" > "$ROOT/work/native.txt"
+          cat > "$ROOT/work/smoke.sh" <<'EOF'
+          set -uo pipefail
+          export PATH="/opt/go/bin:$PATH" TMPDIR=/tmp GOTOOLCHAIN=local GOPATH=/work/go GOCACHE=/work/gocache GOFLAGS=-buildvcs=false
+          SDKROOT=$(xcrun --sdk macosx --show-sdk-path) || exit 1
+          export SDKROOT
+          cd /work/workspace || exit 1
+          sw_vers
+          go version || exit 1
+          # Each part runs whatever came before it, so one try tells the most.
+          app() {
+            make app VERSION=ci && plutil -lint moepie.app/Contents/Info.plist &&
+              test "$(lipo -archs moepie.app/Contents/MacOS/moepie)" = "$1" &&
+              codesign --force --sign - moepie.app && codesign --verify --strict moepie.app
+          }
+          bad=0
+          part() { echo "=== $1"; shift; "$@" || { bad=1; echo "=== failed"; }; }
+          part vet go vet ./...
+          # No window server here, so internal/gui is only vetted and built. The
+          # skipped tests look at or end other processes. mac.yml runs them all.
+          part native go test -count=1 -timeout 5m $(go list ./... | grep -v '/internal/gui$') \
+            -run "^($(cat /work/native.txt))$" -skip '^TestRunningNeedsNoPs$'
+          part files go test -count=1 -timeout 5m ./internal/proc/ ./internal/update/ ./internal/sessions/ ./internal/usage/ \
+            -skip '^Test(EnvOfChild|EndTreesEndsWhatItStarted)$' \
+            -run '^Test(Tree|EnvOfChild$|CommandContextTimeoutWithChild$|EndTrees|Relaunch|Install|MoveAside|CopyAll|UsageSameSizeAndMtimeRewrite$|LogGrowingRewriteThenAppend$|LogFileInfoPreservesIdentity$)'
+          part 'app arm64' app arm64
+          part version moepie.app/Contents/MacOS/moepie --version
+          export GOARCH=amd64 CGO_ENABLED=1
+          part 'app x86_64' app x86_64
+          exit $bad
+          EOF
+          "$MAC" --root "$ROOT" --ikernel "$IKERNEL" --timeout 1800 -- /bin/bash /work/smoke.sh
 
   cli:
     name: cli (${{ matrix.goos }}/${{ matrix.goarch }}, nogui)
