@@ -113,6 +113,9 @@ pub struct Host {
     capacity: Arc<rpc::Capacity>,
 }
 impl Host {
+    pub fn quiet_in(&self) -> Duration {
+        self.capacity.quiet_in()
+    }
     pub fn active_calls(&self) -> (usize, usize) {
         self.capacity.active()
     }
@@ -218,6 +221,7 @@ struct Owner {
 impl Owner {
     fn detach(&mut self) -> Option<Running> {
         let host = self.running.take()?;
+        self.capacity.running.store(false, Ordering::Release);
         if host.started.elapsed() >= self.limits.stable
             || host.successful_call.load(Ordering::Relaxed)
         {
@@ -299,7 +303,10 @@ impl Owner {
                 result = self.source.prepare() => result?,
             };
             match prepared.start(&self.init, &mut self.skipped, closing).await {
-                Ok(host) => self.running = Some(host),
+                Ok(host) => {
+                    self.capacity.running.store(true, Ordering::Release);
+                    self.running = Some(host);
+                }
                 Err(error) => {
                     self.failed = error == Failure::Sweep;
                     self.crashes += 1;

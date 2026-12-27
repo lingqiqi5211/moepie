@@ -89,12 +89,41 @@ async fn read(mut body: rpc::Body) -> Vec<u8> {
     .unwrap()
 }
 
+#[tokio::test(start_paused = true)]
+async fn updates_share_host_activity_but_keep_independent_first_deadlines() {
+    let hour = Duration::from_secs(3600);
+    let mut wait = store::UpdateWait::default();
+    assert!(!wait.defer("a", Duration::ZERO));
+    assert!(wait.defer("a", hour));
+    tokio::time::advance(11 * hour).await;
+    assert!(wait.defer("a", hour)); // newest version changed, same spec
+    assert!(wait.defer("b", hour));
+    tokio::time::advance(Duration::from_secs(3300)).await;
+    assert_eq!(wait.next_look(hour, hour), Duration::from_secs(300));
+    tokio::time::advance(Duration::from_secs(300)).await;
+    assert!(!wait.defer("a", hour));
+    assert!(wait.defer("b", hour));
+    assert!(wait.defer("a", hour));
+    assert_eq!(
+        wait.next_look(hour, Duration::from_secs(900)),
+        Duration::from_secs(900)
+    );
+    assert_eq!(
+        wait.next_look(hour, Duration::from_secs(2)),
+        Duration::from_secs(300)
+    );
+    assert!(!wait.defer("a", Duration::ZERO));
+    wait.forget("b");
+    assert_eq!(wait.next_look(hour, Duration::from_secs(2)), hour);
+}
+
 #[tokio::test]
 async fn real_bun_survives_a_stalled_consumer_and_drains_the_original_generation() {
     let sandbox = TestSandbox::new();
     let host = host(&sandbox);
     let room = Room::for_memory(0);
     let old = Arc::new(host.get().await.unwrap());
+    assert_eq!(host.quiet_in(), Duration::ZERO);
     let mut response = old
         .fetch(request("/large"), &[], charge(&room), deadline())
         .await
@@ -114,6 +143,7 @@ async fn real_bun_survives_a_stalled_consumer_and_drains_the_original_generation
     );
     let new = host.reload(init(&sandbox)).await.unwrap();
     assert_ne!(new.pid, old.pid);
+    assert_eq!(host.quiet_in(), Duration::from_secs(3600));
     assert!(matches!(
         old.providers(deadline()).await,
         Err(rpc::Error::Host(Failure::Stopped))
@@ -121,7 +151,9 @@ async fn real_bun_survives_a_stalled_consumer_and_drains_the_original_generation
     assert_eq!(new.providers(deadline()).await.unwrap()[0].spec, "fixture");
     assert_eq!(read(response.body).await, vec![97; 600000]);
     assert_eq!(host.active_calls(), (0, 0));
+    assert!(host.quiet_in() > Duration::from_secs(3500));
     host.shutdown().await.unwrap();
+    assert_eq!(host.quiet_in(), Duration::ZERO);
     assert_eq!(room.usage(), (0, 0, 0));
 }
 

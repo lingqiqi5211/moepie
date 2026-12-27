@@ -142,8 +142,10 @@ mod install;
 mod npm_version;
 mod registry;
 mod updates;
+mod wait;
 pub use registry::{Listing, Registry, resolve};
 pub use updates::{Updated, Updates, Waiting};
+pub use wait::UpdateWait;
 
 pub struct Store {
     pub registry: Option<String>,

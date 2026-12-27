@@ -6,7 +6,10 @@ pub use facts::{Method, Model, Provider, Switch};
 mod upload;
 
 use super::*;
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc},
     time::{Instant, timeout_at},
@@ -49,16 +52,36 @@ pub type Charge = Arc<dyn Send + Sync>;
 pub(super) struct Capacity {
     calls: Arc<Semaphore>,
     streams: Arc<Semaphore>,
+    pub(super) running: AtomicBool,
+    last_fetch: Mutex<Option<Instant>>,
 }
 impl Default for Capacity {
     fn default() -> Self {
         Self {
             calls: Arc::new(Semaphore::new(MAX_CALLS)),
             streams: Arc::new(Semaphore::new(MAX_STREAMS)),
+            running: AtomicBool::default(),
+            last_fetch: Mutex::default(),
         }
     }
 }
 impl Capacity {
+    fn fetched(&self) {
+        *self.last_fetch.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+    pub(super) fn quiet_in(&self) -> Duration {
+        let hour = Duration::from_secs(3600);
+        if self.streams.available_permits() < MAX_STREAMS {
+            return hour;
+        }
+        if !self.running.load(Ordering::Acquire) {
+            return Duration::ZERO;
+        }
+        self.last_fetch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map_or(Duration::ZERO, |at| hour.saturating_sub(at.elapsed()))
+    }
     pub(super) fn active(&self) -> (usize, usize) {
         (
             MAX_CALLS - self.calls.available_permits(),
@@ -79,10 +102,13 @@ struct Ticket {
     channel: Arc<Channel>,
     rx: mpsc::Receiver<Result<Message>>,
     _call: OwnedSemaphorePermit,
-    _stream: Option<OwnedSemaphorePermit>,
+    stream: Option<(OwnedSemaphorePermit, Arc<Capacity>)>,
 }
 impl Drop for Ticket {
     fn drop(&mut self) {
+        if let Some((_, capacity)) = &self.stream {
+            capacity.fetched();
+        }
         self.channel.release(self.id);
     }
 }
@@ -179,7 +205,10 @@ impl Snapshot {
             channel: channel.clone(),
             rx,
             _call: permit,
-            _stream: window,
+            stream: window.map(|permit| {
+                capacity.fetched();
+                (permit, capacity.clone())
+            }),
         })
     }
 
