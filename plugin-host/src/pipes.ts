@@ -1,0 +1,125 @@
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { format } from "node:util";
+import type { FromHost, ToHost } from "./wire.ts";
+
+const stdout = process.stdout.write.bind(process.stdout);
+const limit = 32 << 20;
+
+// Keep one writer. Awaiting the callback before entering a factory also makes
+// its progress visible if the very next instruction exits or never returns.
+export function send(frame: FromHost): Promise<void> {
+  const line = JSON.stringify(frame);
+  if (Buffer.byteLength(line) > limit) process.exit(1);
+  return new Promise((done) => stdout(line + "\n", (error) => error ? process.exit(1) : done()));
+}
+
+function childOptions(value: Record<string, unknown> = {}) {
+  const options = { ...value };
+  if (!options.cwd) {
+    const cwd = resolve("plugin-work");
+    mkdirSync(cwd, { recursive: true });
+    options.cwd = cwd;
+    options.env = { ...((options.env as object) ?? process.env), PWD: cwd };
+  }
+  const owns = (v: unknown, fd: number) => v === "inherit" || v === fd || v === (fd ? process.stdout : process.stdin);
+  if (Array.isArray(options.stdio)) {
+    const streams = [...options.stdio];
+    if (owns(streams[0], 0)) streams[0] = "ignore";
+    if (owns(streams[1], 1)) streams[1] = 2;
+    options.stdio = streams;
+  }
+  if (owns(options.stdin, 0)) options.stdin = "ignore";
+  if (owns(options.stdout, 1)) options.stdout = 2;
+  return options;
+}
+
+// Bun on Windows writes synchronously to stderr pipes. A full pipe would
+// prevent even the shutdown frame and its timer from running. Serialize
+// asynchronous writes there to preserve the order of console calls.
+let queued = Promise.resolve();
+function writeLog(line: string) {
+  if (process.platform === "win32") {
+    queued = queued.then(async () => { await Bun.write(Bun.stderr, line); }).catch(() => {});
+  } else {
+    process.stderr.write(line);
+  }
+}
+
+// Bun can acknowledge an empty write before earlier writes reach the pipe.
+// An empty line queues behind them and the Rust reader discards it. Never
+// depend on a reader being present during shutdown (including stdin EOF).
+export function drainLogs(): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1000);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    if (process.platform === "win32") void queued.then(done);
+    else process.stderr.write("\n", done);
+  });
+}
+
+export function protectPipes() {
+  const log = (...args: unknown[]) => {
+    // A structured value may be a request, an account or the plugin's entire environment.
+    const safe = args.map((x) => x instanceof Error ? x.message : x && typeof x === "object" ? "[redacted]" : x);
+    writeLog(format(...safe) + "\n");
+  };
+  console.log = console.info = console.warn = console.debug = console.error = console.dir = log;
+  process.stdout.write = process.stderr.write.bind(process.stderr);
+  for (const name of ["spawn", "spawnSync"] as const) {
+    const run = Bun[name];
+    Object.assign(Bun, { [name]: (a: Record<string, unknown> | string[], b?: Record<string, unknown>) =>
+      Reflect.apply(run, Bun, Array.isArray(a) ? [a, childOptions(b)] : [childOptions(a)]) });
+  }
+}
+
+const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+const uint = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 0xffffffff;
+const fields = (x: object, names: string[]) => Object.keys(x).every((k) => names.includes(k));
+const switches = (x: unknown) => object(x) && Object.values(x).every((v) => object(v) && Object.values(v).every((b) => typeof b === "boolean"));
+
+export function valid(x: unknown): x is ToHost {
+  if (!object(x) || x.v !== "1" || !uint(x.id) || !x.id) return false;
+  const only = (...keys: string[]) => fields(x, ["method", "v", "id", ...keys]);
+  switch (x.method) {
+    case "init": {
+      const p = x.params;
+      return only("params") && object(p) && fields(p, ["plugins", "directory", "config", "prefer", "providerOptions", "serial", "heavyMb"])
+        && typeof p.directory === "string" && object(p.config) && object(p.prefer) && Object.values(p.prefer).every((v) => typeof v === "string")
+        && typeof p.serial === "boolean" && uint(p.heavyMb) && switches(p.providerOptions)
+        && Array.isArray(p.plugins) && p.plugins.every((v) => object(v) && fields(v, ["spec", "target", "options"])
+          && typeof v.spec === "string" && typeof v.target === "string" && (v.options == null || object(v.options)));
+    }
+    case "expire": return only("index", "phase") && uint(x.index) && (x.phase === "import" || x.phase === "config");
+    case "setProviderOptions": return only("options") && switches(x.options);
+    case "ping": case "abort": case "shutdown": return only();
+    default: return false;
+  }
+}
+
+export async function readFrames(dispatch: (request: ToHost) => void) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    const bytes = Buffer.from(chunk);
+    for (let start = 0; start < bytes.length;) {
+      const end = bytes.indexOf(10, start);
+      const part = bytes.subarray(start, end < 0 ? bytes.length : end);
+      size += part.length;
+      if (size > limit) process.exit(1);
+      parts.push(part);
+      if (end < 0) break;
+      const frame: unknown = JSON.parse(decoder.decode(Buffer.concat(parts, size)));
+      if (!valid(frame)) process.exit(1);
+      dispatch(frame);
+      start = end + 1;
+      parts = [];
+      size = 0;
+    }
+  }
+  if (size) process.exit(1);
+}

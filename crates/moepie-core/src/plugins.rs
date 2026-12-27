@@ -1,0 +1,174 @@
+//! Private stdio contract with one Bun plugin host. See docs/subsystems/plugin-host-coverage.md.
+#![doc(hidden)]
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+pub mod bun;
+pub mod environment;
+mod host;
+pub mod loads;
+mod pipes;
+mod startup;
+pub mod store;
+pub use host::{Failure, Host, Launch, Limits, Snapshot};
+pub use pipes::{Logger, diagnostic, receive_frame};
+
+pub const MAX_LINE_BYTES: usize = 32 << 20;
+pub const INIT_TIMEOUT: Duration = Duration::from_secs(120);
+pub const PLUGIN_TIMEOUT: Duration = Duration::from_secs(20);
+pub const OPTIONS_TIMEOUT: Duration = Duration::from_secs(2);
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+pub const RENEWAL_TIMEOUT: Duration = Duration::from_secs(15);
+pub const RETIRE_TIMEOUT: Duration = Duration::from_secs(600);
+pub const MAX_CRASHES: usize = 3;
+pub const MAX_LOG_LINE: usize = 4 << 20;
+pub const MAX_REASON: usize = 2048;
+
+pub type Id = NonZeroU32;
+pub type Config = Map<String, Value>;
+pub type ProviderOptions = BTreeMap<String, BTreeMap<String, bool>>;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Version {
+    #[serde(rename = "1")]
+    V1,
+}
+
+// Options and configuration can contain credentials. Do not derive Debug on payloads.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plugin {
+    pub spec: String,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Config>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Init {
+    pub plugins: Vec<Plugin>,
+    pub directory: String,
+    pub config: Config,
+    pub prefer: BTreeMap<String, String>,
+    pub provider_options: ProviderOptions,
+    pub serial: bool,
+    pub heavy_mb: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    Import,
+    Config,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outcome {
+    pub spec: String,
+    pub provides: Vec<String>,
+    pub ok: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ToHost {
+    Init {
+        v: Version,
+        id: Id,
+        params: Init,
+    },
+    Expire {
+        v: Version,
+        id: Id,
+        index: usize,
+        phase: Phase,
+    },
+    Ping {
+        v: Version,
+        id: Id,
+    },
+    SetProviderOptions {
+        v: Version,
+        id: Id,
+        options: ProviderOptions,
+    },
+    /// One-way. The ID belongs to the call being cancelled.
+    Abort {
+        v: Version,
+        id: Id,
+    },
+    Shutdown {
+        v: Version,
+        id: Id,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    InvalidState,
+    LoadFailed,
+    ConfigFailed,
+    Cancelled,
+    Internal,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum FromHost {
+    Initialized {
+        v: Version,
+        id: Id,
+        plugins: Vec<Outcome>,
+    },
+    Progress {
+        v: Version,
+        id: Id,
+        index: usize,
+        phase: Phase,
+        done: bool,
+    },
+    Pong {
+        v: Version,
+        id: Id,
+    },
+    Renewing {
+        v: Version,
+        count: u32,
+    },
+    Heavy {
+        v: Version,
+        count: u32,
+    },
+    OptionsSet {
+        v: Version,
+        id: Id,
+    },
+    Stopped {
+        v: Version,
+        id: Id,
+    },
+    Error {
+        v: Version,
+        id: Id,
+        code: ErrorCode,
+        reason: Option<String>,
+    },
+    /// Unsolicited model load readings, unrelated to the lifecycle of an RPC.
+    Load {
+        v: Version,
+        provider: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        loads: BTreeMap<String, f64>,
+    },
+}

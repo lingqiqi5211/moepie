@@ -27,6 +27,12 @@ mod wire;
 mod words;
 pub use body::{empty_reply, retry_headers, text_status};
 
+/// Apply the same credential and path rules to diagnostics from a child process.
+#[doc(hidden)]
+pub fn clean_diagnostic(text: &str, max_chars: usize) -> String {
+    redact::clean(text, max_chars)
+}
+
 #[doc(hidden)]
 pub fn exceeds_context(message: &str) -> bool {
     body::too_long(message)

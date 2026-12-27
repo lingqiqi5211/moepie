@@ -13,6 +13,7 @@ pub mod fs_store;
 pub mod gateway_settings;
 pub mod migrate;
 pub mod outage;
+pub mod plugins;
 pub mod pricing;
 pub mod proc;
 pub mod providers;
