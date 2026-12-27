@@ -16,6 +16,8 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 mod legacy;
 #[path = "accounts/planning.rs"]
 mod planning;
+#[path = "accounts/recovery.rs"]
+mod recovery;
 #[path = "accounts/storage.rs"]
 mod storage;
 
@@ -67,6 +69,9 @@ fn helper_program() {
     let Some(role) = role() else {
         return;
     };
+    if role == "log-transitions" {
+        return recovery::transitions();
+    }
     let store = library(Path::new("."));
     store.reload(NOW).unwrap();
     match role.as_str() {

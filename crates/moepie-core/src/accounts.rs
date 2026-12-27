@@ -101,12 +101,20 @@ pub enum Discovery {
     Disabled,
     /// A damaged primary was read from a known good generation.
     Recovered,
+    /// No usable primary, backup or earlier account generation.
+    Unavailable,
+    /// Reusing previously published public facts while the file is unreadable.
+    Stale,
+    /// The public discovery switch cannot be determined. Do not access logins.
+    SettingsUnavailable,
 }
 
 pub struct Snapshot {
     pub discovery: Discovery,
     /// Ordered rows including disabled accounts. Empty pools still use subscriptions.
     pub accounts: HashMap<String, Vec<Account>>,
+    /// Registered providers with no trustworthy projection. Excludes signed-out pools.
+    pub unavailable: Arc<std::collections::HashSet<String>>,
     pub next_change: Option<Timestamp>,
 }
 

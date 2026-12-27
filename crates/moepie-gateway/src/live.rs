@@ -143,7 +143,16 @@ impl Subscriptions {
     }
 
     pub fn read(&self, generation: &Generation, now: Timestamp) -> Option<Readings> {
-        let snapshot = self.store.snapshot(&generation.providers, now).ok()?;
+        let Ok(snapshot) = self.store.snapshot(&generation.providers, now) else {
+            let mut readings = Readings::default();
+            for p in &generation.providers.providers {
+                if p.account_only {
+                    Arc::make_mut(&mut readings.unavailable_accounts).insert(p.id.clone());
+                    readings.accounts.insert(p.id.clone(), Vec::new());
+                }
+            }
+            return Some(readings);
+        };
         let mut cached = self
             .cached
             .lock()
@@ -155,9 +164,10 @@ impl Subscriptions {
             let rows = Self::project(&snapshot);
             *cached = Some((snapshot, rows));
         }
-        let (_, rows) = cached.as_ref()?;
+        let (snapshot, rows) = cached.as_ref()?;
         Some(Readings {
             accounts: rows.accounts.clone(),
+            unavailable_accounts: snapshot.unavailable.clone(),
             caps: rows.caps.clone(),
             ..Default::default()
         })

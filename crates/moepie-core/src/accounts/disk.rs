@@ -6,7 +6,6 @@ use crate::{
     clock::Clock,
     fs_store::{self, Access, FileLock, StateFile},
 };
-use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -41,18 +40,10 @@ impl Disk {
         }) {
             return Ok(true);
         }
-        #[derive(Deserialize)]
-        struct Settings {
-            #[serde(default, rename = "noAccountDiscovery", alias = "NoAccountDiscovery")]
-            off: bool,
-        }
-        let Some(bytes) = read(&self.root.join("settings.json"))? else {
-            return Ok(false);
-        };
-        let settings: Settings =
-            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-                .map_err(|_| Error::InvalidData)?;
-        Ok(settings.off)
+        crate::migrate::account_discovery_off(&self.root).map_err(|e| match e {
+            crate::migrate::Error::Config(_) => Error::InvalidData,
+            _ => Error::Read,
+        })
     }
 
     pub fn lock(&self) -> Result<FileLock, Error> {
@@ -64,7 +55,25 @@ impl Disk {
         read(self.file.path())
     }
 
+    pub fn current(&self) -> Result<Loaded, Error> {
+        self.read_logins(false)
+    }
+
+    pub fn backup(&self) -> Result<Loaded, Error> {
+        let bytes = read(&self.root.join("logins.json.bak"))?.ok_or(Error::InvalidData)?;
+        let rows = Records::parse(&bytes)?;
+        Ok(Loaded {
+            rows,
+            bytes: Some(bytes),
+            damaged: None,
+        })
+    }
+
     pub fn load(&self) -> Result<Loaded, Error> {
+        self.read_logins(true)
+    }
+
+    fn read_logins(&self, recover: bool) -> Result<Loaded, Error> {
         let Some(bytes) = self.primary()? else {
             return Ok(Loaded {
                 rows: Records::default(),
@@ -78,14 +87,11 @@ impl Disk {
                 bytes: Some(bytes),
                 damaged: None,
             }),
+            Err(e) if !recover => Err(e),
             Err(_) => {
-                let good = read(&self.root.join("logins.json.bak"))?.ok_or(Error::InvalidData)?;
-                let rows = Records::parse(&good)?;
-                Ok(Loaded {
-                    rows,
-                    bytes: Some(good),
-                    damaged: Some(bytes),
-                })
+                let mut good = self.backup()?;
+                good.damaged = Some(bytes);
+                Ok(good)
             }
         }
     }

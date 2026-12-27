@@ -236,7 +236,16 @@ fn active_pause_and_known_room_are_evaluated_without_holding_the_store_lock() {
     );
 }
 
-fn route(g: &Generation, readings: &Readings, pin: &str) -> Result<Plan, NoRoute> {
+pub(super) fn route(g: &Generation, readings: &Readings, pin: &str) -> Result<Plan, NoRoute> {
+    route_model(g, readings, pin, "pool/model")
+}
+
+pub(super) fn route_model(
+    g: &Generation,
+    readings: &Readings,
+    pin: &str,
+    model: &str,
+) -> Result<Plan, NoRoute> {
     let view = View {
         planning: Planning {
             now: NOW,
@@ -254,7 +263,7 @@ fn route(g: &Generation, readings: &Readings, pin: &str) -> Result<Plan, NoRoute
         turns: Default::default(),
     };
     let query = Query {
-        model: "pool/model",
+        model,
         protocol: Protocol::Chat,
         pin,
         request: None,

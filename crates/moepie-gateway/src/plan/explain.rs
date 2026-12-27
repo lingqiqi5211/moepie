@@ -252,6 +252,10 @@ fn missing(generation: &Generation, name: &str) -> NoRoute {
     }
     error(404, msg)
 }
+pub(super) fn unavailable_accounts() -> NoRoute {
+    error(503, "subscription account data unavailable")
+}
+
 pub(super) fn unknown(work: &Expansion<'_>, target: &str, name: &str) -> NoRoute {
     if restricted(work.view) {
         return error(404, "unknown model, see /v1/models");
@@ -329,6 +333,17 @@ pub(super) fn unknown(work: &Expansion<'_>, target: &str, name: &str) -> NoRoute
                 provider.name
             ),
         );
+    }
+    let unavailable = &work.view.readings.unavailable_accounts;
+    if unavailable.contains(p)
+        || (p.is_empty()
+            && providers.iter().any(|provider| {
+                provider.enabled
+                    && unavailable.contains(&provider.id)
+                    && exposed(provider).any(|e| e.model.id == target)
+            }))
+    {
+        return unavailable_accounts();
     }
     missing(work.generation, name)
 }

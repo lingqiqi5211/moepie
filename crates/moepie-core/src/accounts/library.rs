@@ -32,12 +32,14 @@ pub struct Library {
     disk: Disk,
     clock: Arc<dyn Clock>,
     sources: Vec<Arc<dyn Source>>,
+    /// Runtime readers must never repair a damaged primary as a side effect of an edit.
+    gateway: bool,
     writers: Mutex<()>,
     published: Mutex<Option<Published>>,
     changes: watch::Sender<()>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Facts {
     discovery: Discovery,
     digest: Option<[u8; 32]>,
@@ -73,20 +75,90 @@ impl Library {
                 return Err(Error::InvalidData);
             }
         }
-        Ok(Self {
+        Ok(Self::empty(root, clock, sources, false))
+    }
+
+    fn empty(
+        root: &Path,
+        clock: Arc<dyn Clock>,
+        sources: Vec<Arc<dyn Source>>,
+        gateway: bool,
+    ) -> Self {
+        Self {
             disk: Disk::new(root, clock.clone()),
             clock,
             sources,
+            gateway,
             writers: Mutex::new(()),
             published: Mutex::new(None),
             changes: watch::channel(()).0,
-        })
+        }
+    }
+
+    /// Build a fresh frame without mutating pinned readers. Only public login facts
+    /// can cross generations. Never reuse the old provider settings or credentials.
+    pub fn for_gateway(
+        root: &Path,
+        clock: Arc<dyn Clock>,
+        providers: &ProviderSet,
+        now: Timestamp,
+        previous: Option<&Self>,
+    ) -> Option<Self> {
+        let sources: Vec<Arc<dyn Source>> = providers
+            .providers
+            .iter()
+            .filter(|p| p.account_only && p.id != "dimagent")
+            .map(|p| Arc::new(StoredSource(p.id.clone())) as Arc<dyn Source>)
+            .collect();
+        if sources.is_empty() {
+            return None;
+        }
+        let library = Self::empty(root, clock, sources, true);
+        library.publish(library.gateway_facts(now, previous));
+        Some(library)
+    }
+
+    fn gateway_facts(&self, now: Timestamp, previous: Option<&Self>) -> Facts {
+        let empty = |discovery| Facts {
+            discovery,
+            digest: None,
+            pools: HashMap::new(),
+        };
+        match self.disk.disabled() {
+            Ok(true) => return empty(Discovery::Disabled),
+            Err(_) => return empty(Discovery::SettingsUnavailable),
+            Ok(false) => (),
+        }
+        let (file, discovery) = match self.disk.current() {
+            Ok(file) => (file, Discovery::Enabled),
+            Err(_) => {
+                if let Some(old) =
+                    previous.filter(|old| old.disk.root == self.disk.root && old.gateway)
+                    && let Some(state) = locked(&old.published).as_ref()
+                    && matches!(
+                        state.facts.discovery,
+                        Discovery::Enabled | Discovery::Stale | Discovery::Recovered
+                    )
+                {
+                    let mut facts = state.facts.clone();
+                    if facts.discovery == Discovery::Enabled {
+                        facts.discovery = Discovery::Stale;
+                    }
+                    return facts;
+                }
+                let Ok(backup) = self.disk.backup() else {
+                    return empty(Discovery::Unavailable);
+                };
+                (backup, Discovery::Recovered)
+            }
+        };
+        self.facts(&file.rows, file.bytes.as_deref(), now, discovery)
+            .unwrap_or_else(|_| empty(Discovery::Unavailable))
     }
 
     /// Compare a watcher's disk inputs without changing a pinned request's data.
     /// Custom adapters with external observations should call reload directly.
     pub fn disk_changed(&self) -> Result<bool, Error> {
-        let disabled = self.disk.disabled()?;
         let (status, digest) = {
             let slot = locked(&self.published);
             let Some(s) = slot.as_ref() else {
@@ -94,14 +166,21 @@ impl Library {
             };
             (s.facts.discovery, s.facts.digest)
         };
-        if disabled || status == Discovery::Disabled {
-            return Ok(disabled != (status == Discovery::Disabled));
+        match self.disk.disabled() {
+            Err(_) => return Ok(status != Discovery::SettingsUnavailable),
+            Ok(true) => return Ok(status != Discovery::Disabled),
+            Ok(false) => (),
         }
-        if status == Discovery::Enabled {
-            return Ok(digest != fingerprint(self.disk.primary()?.as_deref()));
-        }
-        let loaded = self.disk.load()?;
-        Ok(loaded.damaged.is_none() || digest != fingerprint(loaded.bytes.as_deref()))
+        Ok(match status {
+            Discovery::Disabled | Discovery::SettingsUnavailable => true,
+            Discovery::Enabled => digest != fingerprint(self.disk.primary()?.as_deref()),
+            Discovery::Unavailable => self.disk.current().is_ok() || self.disk.backup().is_ok(),
+            Discovery::Recovered if !self.gateway => {
+                let loaded = self.disk.load()?;
+                loaded.damaged.is_none() || digest != fingerprint(loaded.bytes.as_deref())
+            }
+            Discovery::Stale | Discovery::Recovered => self.disk.current().is_ok(),
+        })
     }
 
     pub fn saved(self: &Arc<Self>, provider: &str) -> Result<Arc<dyn SavedLogins>, Error> {
@@ -152,14 +231,27 @@ impl Library {
     ) -> Result<Facts, Error> {
         let mut pools = HashMap::new();
         for source in &self.sources {
-            let logins = project(rows, source.as_ref(), now)?;
-            pools.insert(source.provider().to_owned(), logins);
+            match project(rows, source.as_ref(), now) {
+                Ok(logins) => {
+                    pools.insert(source.provider().to_owned(), logins);
+                }
+                Err(_) if self.gateway => continue,
+                Err(error) => return Err(error),
+            }
         }
         Ok(Facts {
             discovery,
             digest: fingerprint(bytes),
             pools,
         })
+    }
+
+    fn writable(&self) -> Result<super::disk::Loaded, Error> {
+        if self.gateway {
+            self.disk.current()
+        } else {
+            self.disk.load()
+        }
     }
 
     fn write<T>(
@@ -171,10 +263,13 @@ impl Library {
         self.check()?;
         let _lock = self.disk.lock()?;
         self.check()?;
-        let mut loaded = self.disk.load()?;
+        let mut loaded = self.writable()?;
         let result = edit(&mut loaded.rows)?;
         let bytes = loaded.rows.encode(&self.sources, now)?;
         let facts = self.facts(&loaded.rows, Some(&bytes), now, Discovery::Enabled)?;
+        if facts.pools.len() != self.sources.len() {
+            return Err(Error::InvalidData);
+        }
         self.check()?;
         self.disk.commit(&loaded, &bytes)?;
         self.publish(facts);
@@ -186,7 +281,7 @@ impl Library {
         self.check()?;
         let _lock = self.disk.lock()?;
         self.check()?;
-        let loaded = self.disk.load()?;
+        let loaded = self.writable()?;
         let source = self.source(&key.provider)?;
         let logins = project(&loaded.rows, source.as_ref(), now)?;
         let login = logins
@@ -212,6 +307,9 @@ fn valid(value: &str) -> bool {
 }
 
 fn project(rows: &Records, source: &dyn Source, now: Timestamp) -> Result<Vec<Login>, Error> {
+    if !valid(source.provider()) {
+        return Err(Error::InvalidData);
+    }
     let saved = rows
         .0
         .iter()
@@ -259,10 +357,26 @@ impl Store for Library {
             return Ok(snapshot.clone());
         }
         let mut accounts = HashMap::new();
+        let mut unavailable = HashSet::new();
         let mut next_change = None;
-        for (id, logins) in &state.facts.pools {
+        for source in &self.sources {
+            let id = source.provider();
             let Some(p) = providers.get(id) else {
                 continue;
+            };
+            let Some(logins) = state.facts.pools.get(id) else {
+                if state.facts.discovery != Discovery::Disabled {
+                    unavailable.insert(id.to_owned());
+                }
+                continue;
+            };
+            let rows = match preferences::apply(p, logins, now) {
+                Ok(rows) => rows,
+                Err(_) if self.gateway => {
+                    unavailable.insert(id.to_owned());
+                    continue;
+                }
+                Err(e) => return Err(e),
             };
             for at in logins
                 .iter()
@@ -272,10 +386,11 @@ impl Store for Library {
             {
                 next_change = Some(next_change.map_or(at, |old: Timestamp| old.min(at)));
             }
-            accounts.insert(id.clone(), preferences::apply(p, logins, now)?);
+            accounts.insert(id.to_owned(), rows);
         }
         let snapshot = Arc::new(Snapshot {
             discovery: state.facts.discovery,
+            unavailable: Arc::new(unavailable),
             accounts,
             next_change,
         });
@@ -285,6 +400,10 @@ impl Store for Library {
 
     fn reload(&self, now: Timestamp) -> Result<(), Error> {
         let _writer = locked(&self.writers);
+        if self.gateway {
+            self.publish(self.gateway_facts(now, Some(self)));
+            return Ok(());
+        }
         match self.check() {
             Err(Error::DiscoveryOff) => return Ok(()),
             result => result?,

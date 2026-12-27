@@ -201,6 +201,8 @@ impl std::ops::DerefMut for Pools {
 pub struct Readings {
     /// Provider ID to logins. A present empty list means no usable login.
     pub accounts: Pools,
+    /// Subscription providers that could not be read. Never block API key routes.
+    pub unavailable_accounts: Arc<std::collections::HashSet<String>>,
     /// Stable outage key to the latest usage and lane observations.
     pub allowances: HashMap<String, Allowance>,
     pub credits_last: std::collections::HashSet<String>,
@@ -347,6 +349,13 @@ pub(crate) fn filtered(
         (group.affinity.clone(), group.routing.clone())
     } else {
         let member = work.direct(&target, &name)?;
+        if view
+            .readings
+            .unavailable_accounts
+            .contains(&member.provider)
+        {
+            return Err(explain::unavailable_accounts().into());
+        }
         result.scope = member.id.clone();
         let p = &view.directory.providers[&member.provider];
         let mode: String = expand::setting(p, "affinity");
