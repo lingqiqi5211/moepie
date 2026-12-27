@@ -68,6 +68,7 @@ import (
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/steady"
 )
 
 const (
@@ -230,7 +231,7 @@ func astrbotAt(at place) *Agent {
 		}
 		if !wired() {
 			b, _ := os.ReadFile(path)
-			if err := os.WriteFile(backup, b, 0o600); err != nil {
+			if err := steady.WriteFile(backup, b, 0o600); err != nil {
 				return err
 			}
 		}

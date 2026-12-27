@@ -2,6 +2,9 @@
 
 package update
 
+// installPath is "" off Windows.
+func installPath() string { return "" }
+
 // Only a Windows magpie is opened from a folder the user watches, so a
 // download is never staged beside one here (StageBinary puts it in the
 // cache).

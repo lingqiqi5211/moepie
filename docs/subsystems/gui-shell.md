@@ -889,6 +889,18 @@ and the old one quitting only after its stream) and
 socket passing in [`handoff_test.go`](../../internal/handoff/handoff_test.go),
 and `update-wait.test.cjs`.
 
+A magpie opened from Downloads runs beside whatever else was downloaded
+there. Windows looks for a DLL asked for by its bare name in the program's
+own folder first, and the window toolkit asks for `uxtheme.dll`,
+`dwmapi.dll` and `winbrand.dll` that way, the first one before `main`: a
+page that dropped a file of that name in Downloads had its code run in
+magpie. [`internal/dllguard`](../../internal/dllguard/dllguard_windows.go),
+the first import of `main.go`, has Windows look in its own folder only. It
+imports nothing but `syscall`, so that Go runs it before the toolkit
+(`TestImportsOnlySyscall`); `TestPlantedDLLs` in
+[`dllguard_windows_test.go`](../../dllguard_windows_test.go) plants the
+DLLs beside a program that links the toolkit.
+
 ## Verification
 
 The session readers include Cursor CLI chat stores, Cursor editor project

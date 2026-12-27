@@ -534,7 +534,7 @@ func (s *shim) writeImage(source, mediaType, data string) (string, error) {
 		return "", fmt.Errorf("a %s image", mediaType)
 	}
 	if s.images == "" {
-		if s.images, err = os.MkdirTemp("", imagesPrefix+strconv.Itoa(os.Getpid())+"-"); err != nil {
+		if s.images, err = appdir.MkdirTemp("", imagesPrefix+strconv.Itoa(os.Getpid())+"-"); err != nil {
 			return "", err
 		}
 	}

@@ -2496,7 +2496,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if err := lastgood.Keep(Path(), validSettings, 0o600); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(Dir(), 0o755); err != nil {
+	if err := os.MkdirAll(Dir(), 0o700); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(s, "", "  ")

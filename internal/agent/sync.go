@@ -51,7 +51,8 @@ func SyncCatalog() {
 		// round); a write is made from what is on the disk (edit.Read)
 		unhold := filememo.Hold()
 		renaming := setToFoundGroups()
-		for _, a := range All() {
+		agents := All()
+		for _, a := range agents {
 			// a provider named magpie written by hand is the user's, its
 			// model list too (handWired)
 			if a.Sync != nil && !a.handWired() && (!a.ListOnly || a.Wired()) {
@@ -62,6 +63,7 @@ func SyncCatalog() {
 				a.renameFoundGroups()
 			}
 		}
+		keepKeysPrivate(agents)
 		unhold()
 		release()
 		syncing.Lock()

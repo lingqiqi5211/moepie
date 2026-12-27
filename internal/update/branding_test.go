@@ -75,7 +75,7 @@ func TestMoepieKeepsConsoleCompanion(t *testing.T) {
 		t.Fatal("console companion compatibility changed")
 	}
 	exe := filepath.Join(t.TempDir(), "moepie-windows-amd64.exe")
-	p, err := writeCom([]byte("launcher"), exe)
+	p, err := writeCom([]byte("launcher"), filepath.Dir(exe), exe)
 	if err != nil || filepath.Base(p) != "magpie.com" || !comRuns(p, exe) {
 		t.Fatalf("companion %q, %v, must run renamed app", p, err)
 	}

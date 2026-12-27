@@ -532,6 +532,7 @@ func move(ctx context.Context, exe string, tx *Transaction) error {
 	if err := appdir.WriteMode(exe, tx.To); err != nil {
 		return err
 	}
+	appdir.KeepPrivate()
 	err = finish(exe, tx)
 	release()
 	dropSources(exe, tx)
@@ -610,6 +611,9 @@ func stageAll(ctx context.Context, exe string, tx *Transaction) error {
 			return err
 		}
 		s := stage(tx, p)
+		if err := appdir.MakePrivate(s); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Join(s, runtimeName), 0o700); err != nil {
 			return err
 		}
