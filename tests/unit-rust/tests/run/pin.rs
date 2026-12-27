@@ -59,6 +59,48 @@ async fn accounts_review_group_only_grant_reads_the_custom_source_once_after_aut
 }
 
 #[tokio::test]
+async fn pin_review_messages_count_and_gemini_strip_the_selector() {
+    for (path, body, reply) in [
+        ("/v1/messages", request("team"), OK),
+        (
+            "/v1/messages/count_tokens",
+            request("team"),
+            (200, r#"{"input_tokens":15}"#),
+        ),
+        (
+            "/v1beta/models/team:generateContent",
+            json!({"contents":[{"role":"user","parts":[{"text":"say hi"}]}]}),
+            OK,
+        ),
+    ] {
+        let r = Rig::configured(
+            &[reply],
+            |p| {
+                if path.ends_with("count_tokens") {
+                    p[0].endpoints.anthropic = p[0].endpoints.chat.clone();
+                }
+            },
+            false,
+        )
+        .await;
+        let pin = format!("a/{}", keys(&r)[1].legacy_fingerprint());
+        let resp = r
+            .client
+            .post(format!("{}{path}", r.url))
+            .header("x-magpie-account", pin)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "{path}");
+        assert!(!resp.headers().contains_key("x-magpie-account"));
+        // The upstream fixture rejects every X-Magpie-* header before recording.
+        assert_eq!(r.keys(), ["a2"], "{path}");
+        r.idle();
+    }
+}
+
+#[tokio::test]
 async fn pin_review_stopped_obeys_the_remaining_image_route() {
     let r = Rig::configured(
         &[BUSY],
