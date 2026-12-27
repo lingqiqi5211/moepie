@@ -36,6 +36,9 @@ pub struct Sources {
     pub npm_mirror: String,
     pub dist: String,
     pub repositories: BTreeMap<String, String>,
+    pub market: String,
+    pub market_mirror: String,
+    pub npm_downloads: String,
     pub github_api: String,
     pub checksums: BTreeMap<String, String>,
 }

@@ -139,6 +139,7 @@ mod dist;
 mod git_cache;
 mod git_user;
 mod install;
+pub mod market;
 mod npm_version;
 mod registry;
 mod updates;
