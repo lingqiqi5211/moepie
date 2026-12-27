@@ -15,6 +15,7 @@ def load(key, n=1):
 paths = {}
 credits = 0
 aborts = 0
+asks = 0
 for line in sys.stdin:
     frame = json.loads(line)
     method, call = frame["method"], frame["id"]
@@ -56,7 +57,17 @@ for line in sys.stdin:
         credits += frame["n"]
         load("credits", credits)
     elif method == "providers":
-        emit("providers", id=call, providers=[])
+        asks += 1
+        mode = frame.get("proxies", {}).get("local", {}).get("")
+        if mode == "stall":
+            load("listing", asks)
+            continue
+        if mode == "reject" or (mode == "twice" and asks <= 2):
+            emit("error", id=call, code="interrupted", reason=None)
+        else:
+            emit("providers", id=call, providers=[])
+        if mode:
+            load("listing", asks)
     elif method == "setProviderOptions":
         emit("optionsSet", id=call)
     elif method == "shutdown":

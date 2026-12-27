@@ -400,6 +400,9 @@ impl Channel {
             self.ready.notify_one();
         }
     }
+    pub(in crate::plugins) fn retired(&self) -> bool {
+        *self.closing.borrow()
+    }
     pub(super) async fn closed(&self) {
         let _ = self.closing.subscribe().wait_for(|closed| *closed).await;
     }

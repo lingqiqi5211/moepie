@@ -164,6 +164,58 @@ async fn a_late_ack_after_upload_timeout_cannot_restart_the_body_or_poison_the_n
     host.shutdown().await.unwrap();
 }
 
+fn mode(value: &str) -> rpc::Proxies {
+    [("local".into(), [(String::new(), value.into())].into())].into()
+}
+
+#[tokio::test]
+async fn list_retries_twice_and_never_retries_a_deadline_or_invalidated_call() {
+    let s = TestSandbox::new();
+    let host = peer(&s);
+    let snapshot = host.get().await.unwrap();
+    let mut book = listed::Listed::new(s.home(), &init(&s));
+    let start = Instant::now();
+    assert!(book.start(&host, mode("twice"), Some(deadline())));
+    assert!(book.finish().await.unwrap().answered());
+    assert!(start.elapsed() >= Duration::from_millis(750));
+    reading(&snapshot, "listing", 3.).await;
+    let old = book.current();
+    assert!(book.start(&host, mode("reject"), Some(deadline())));
+    assert!(matches!(
+        book.finish().await,
+        Err(listed::Error::Ask(rpc::Error::Operation(
+            ErrorCode::Interrupted
+        )))
+    ));
+    reading(&snapshot, "listing", 6.).await;
+    assert!(Arc::ptr_eq(&old, &book.current()));
+    for attempt in [7., 8.] {
+        assert!(book.start(&host, mode("stall"), None));
+        tokio::select! {
+            _ = book.finish() => panic!("expected a pending list"),
+            _ = reading(&snapshot, "listing", attempt) => (),
+        }
+        if attempt == 7. {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(31)).await;
+            assert!(matches!(
+                book.finish().await,
+                Err(listed::Error::Ask(rpc::Error::Host(Failure::Timeout)))
+            ));
+            tokio::time::resume();
+        } else {
+            book.invalidate(&init(&s));
+            assert!(!book.current().answered());
+        }
+        reading(&snapshot, "aborts", attempt - 6.).await;
+        assert_eq!(host.active_calls(), (0, 0));
+    }
+    assert!(book.start(&host, mode("ok"), Some(deadline())));
+    assert!(book.finish().await.unwrap().answered());
+    reading(&snapshot, "listing", 9.).await;
+    host.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn return_payload_per_read_and_overhead_only_on_the_final_byte() {
     let sandbox = TestSandbox::new();

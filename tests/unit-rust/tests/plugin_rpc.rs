@@ -1,5 +1,7 @@
 #[path = "../../plugin-host/rpc_flow.rs"]
 mod flow;
+#[path = "../../plugin-host/listed.rs"]
+mod listing;
 #[path = "../../plugin-host/transport.rs"]
 mod transport;
 
