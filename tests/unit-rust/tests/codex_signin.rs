@@ -1,4 +1,5 @@
 //! Synthetic seats only. All paths belong to a TestSandbox.
+use moepie_core::accounts::{Store, codex::Codex};
 use moepie_core::{
     accounts::{AccountKey, SavedLogin},
     clock::{SystemClock, Timestamp},
@@ -35,6 +36,72 @@ fn seat(s: &SavedLogin) -> Result<String, Error> {
             .unwrap()
             .to_owned(),
     )
+}
+fn local(h: &TestSandbox) -> Codex {
+    Codex::isolated(h.home(), h.path(".codex"), None)
+}
+fn auth(workspace: &str, token: &str) -> Value {
+    // Synthetic JWT payload {"email":"a@example.invalid"}.
+    json!({"auth_mode":"chatgpt","tokens":{"id_token":"x.eyJlbWFpbCI6ImFAZXhhbXBsZS5pbnZhbGlkIn0.x","account_id":workspace,"access_token":token,"refresh_token":format!("rotate-{token}")}})
+}
+fn put(h: &TestSandbox, dir: &str, data: Value) {
+    fs::create_dir_all(h.path(dir)).unwrap();
+    fs::write(h.path(dir).join("auth.json"), data.to_string()).unwrap();
+}
+#[test]
+fn discovery_is_opt_in_and_never_creates_a_provider_on_disk() {
+    let h = home();
+    put(&h, ".codex", auth("ws-one", "one"));
+    put(&h, ".codex-other", auth("ws-one", "one"));
+    put(&h, "codex-pool/two", auth("ws-two", "two"));
+    let path = h.path("v2/providers.json");
+    let before = fs::read(&path).unwrap();
+    let isolated = Runtime::open(h.home(), Arc::new(SystemClock)).unwrap();
+    assert!(isolated.pin().generation.providers.get("codex").is_none());
+    let rt = Runtime::with_codex(h.home(), Arc::new(SystemClock), local(&h)).unwrap();
+    let f = rt.pin();
+    let snapshot = f
+        .accounts
+        .as_ref()
+        .unwrap()
+        .snapshot(&f.generation.providers, Timestamp::UNIX_EPOCH)
+        .unwrap();
+    let rows = &snapshot.accounts["codex"];
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().filter(|r| r.login.active).count(), 1);
+    assert_ne!(rows[0].login.key, rows[1].login.key);
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert!(!h.path("logins.json").exists());
+    let mut p = ProviderSettings::new("codex");
+    p.account_only = true;
+    p.enabled = false;
+    providers(&h).insert(p).unwrap();
+    rt.reload().unwrap();
+    let next = rt.pin();
+    assert!(!next.generation.providers.get("codex").unwrap().enabled);
+    assert!(next.accounts.is_none());
+}
+#[test]
+fn conflicting_provider_and_api_key_do_not_become_chatgpt() {
+    let h = home();
+    put(&h, ".codex", json!({"OPENAI_API_KEY":"fixture"}));
+    let rt = Runtime::with_codex(h.home(), Arc::new(SystemClock), local(&h)).unwrap();
+    assert!(rt.pin().generation.providers.get("codex").is_none());
+    let mut p = ProviderSettings::new("codex");
+    p.endpoints.chat = Some("https://relay.invalid/v1".into());
+    providers(&h).insert(p).unwrap();
+    put(&h, ".codex", auth("ws-one", "one"));
+    rt.reload().unwrap();
+    assert!(
+        !rt.pin()
+            .generation
+            .providers
+            .get("codex")
+            .unwrap()
+            .account_only
+    );
+    assert!(rt.pin().accounts.is_none());
+    assert_eq!(read(&h, ".codex/auth.json"), auth("ws-one", "one"));
 }
 #[test]
 fn signing_in_does_not_normalize_an_unrelated_legacy_workspace() {
