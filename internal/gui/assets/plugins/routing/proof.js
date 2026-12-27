@@ -50,9 +50,10 @@
   function fill(box, p) {
     box.drawnIn = inSum(1).join(" ");
     const dear = p.memberName || p.member;
+    const dearOf = dear + (p.memberProvider ? " (" + p.memberProvider + ")" : "");
     const at = t("At {model}", { model: dear });
     const lead = el("p", "sv-plead", t("Each call's tokens at its own model's list price, against the same tokens at {model}'s: {in} input, {out} output, {cr} cache read, {cw} cache write per 1M tokens.", {
-      model: dear + (p.memberProvider ? " (" + p.memberProvider + ")" : ""),
+      model: dearOf,
       in: perM(p.price?.input), out: perM(p.price?.output), cr: perM(p.price?.cache_read), cw: perM(p.price?.cache_write),
     }));
     const tbl = el("table", "sv-ptbl sv-pmembers");
@@ -78,6 +79,12 @@
     scroll.append(tbl);
     const parts = [lead, scroll];
     if (p.unpriced > 0) parts.push(el("p", "sv-pnote", t(p.unpriced === 1 ? "{n} call had no known price and is not counted" : "{n} calls had no known price and are not counted", { n: p.unpriced }) + "."));
+    // a call on a model listed above the priciest member is weighed at its
+    // own price (dear.weigh), and one that cost more all the same says why:
+    // the sums over it say neither (iTialx on X, 12-24)
+    if (p.own > 0) parts.push(el("p", "sv-pnote", t(p.own === 1 ? "{n} call ran at a higher list price than {model}'s, for example on a model no longer in the group or past a long prompt's price step. It is weighed at its own price, so it saved nothing." : "{n} calls ran at a higher list price than {model}'s, for example on a model no longer in the group or past a long prompt's price step. Each is weighed at its own price, so it saved nothing.", { n: p.own, model: dearOf })));
+    const lost = window.savedLost?.(p);
+    if (lost) parts.push(el("p", "sv-pnote", lost));
     if ((p.recent || []).length) {
       const more = el("button", "text sv-pmore", t("Latest calls"));
       more.type = "button";
