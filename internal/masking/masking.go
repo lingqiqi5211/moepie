@@ -52,6 +52,7 @@ func optionsCtx(ctx context.Context) redact.Options {
 	o.Route, _ = ctx.Value(routeKey{}).(string)
 	o.Unread = new(atomic.Bool)
 	o.Canceled = new(atomic.Bool)
+	o.Ctx = ctx
 	if errors.Is(ctx.Err(), context.Canceled) {
 		o.Canceled.Store(true)
 	}

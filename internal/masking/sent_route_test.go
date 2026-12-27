@@ -304,4 +304,24 @@ func TestCanceledRequestDoesNotPoisonSentMemo(t *testing.T) {
 			t.Fatalf("retry after pre-canceled Text missing PERSON hit: hits=%+v", thits)
 		}
 	})
+
+	t.Run("pre-canceled-rules-only", func(t *testing.T) {
+		if err := settings.Save(settings.Settings{Redact: true, RedactPersonal: true, RedactModelOff: true}); err != nil {
+			t.Fatal(err)
+		}
+		const secret = "RulesOnlyCancelSec99"
+		rbody := []byte(`{"model":"m","messages":[{"role":"user","content":"remember ` + secret + ` from notes"}]}`)
+
+		ctx, cancel := context.WithCancel(WithRoute(context.Background(), "cancel-rules-only"))
+		cancel()
+		Masker{}.JSONHitsContext(ctx, rbody)
+
+		// Secret is discovered on another route afterward.
+		Masker{}.TextHitsContext(WithRoute(context.Background(), "cancel-rules-elsewhere"), "DB_PASSWORD="+secret)
+
+		out, _ := Masker{}.JSONHitsContext(WithRoute(context.Background(), "cancel-rules-only"), rbody)
+		if strings.Contains(string(out), secret) {
+			t.Fatalf("retry after pre-canceled rules-only request leaked secret: out=%s", out)
+		}
+	})
 }

@@ -179,7 +179,7 @@ func TestCleanUnderItsOptions(t *testing.T) {
 	// every option there is, but for what is no part of what is found
 	for i := range reflect.TypeFor[Options]().NumField() {
 		f := reflect.TypeFor[Options]().Field(i)
-		if !f.IsExported() || slices.Contains([]string{"Model", "Unread", "Canceled", "Seen"}, f.Name) {
+		if !f.IsExported() || slices.Contains([]string{"Model", "Unread", "Canceled", "Ctx", "Seen"}, f.Name) {
 			continue
 		}
 		if changes[f.Name] == nil {

@@ -2,6 +2,7 @@ package redact
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -414,6 +416,30 @@ func TestLegacySentKnownUpgradeCompatibility(t *testing.T) {
 	if out, n := Mask(scoreText, Options{Secrets: true, Route: "legacy-score", MinScore: 0}); n != 0 || !strings.Contains(out, scoreTok) {
 		t.Fatalf("MinScore=0 should still hit legacy empty entry: n=%d out=%q", n, out)
 	}
+
+	// 5. With a local model enabled (non-zero MinScore such as AstrLink Guard's
+	// 0.8), a legacy non-empty sentKnown record persisted by origin/main must
+	// still mask the password after restart when memory is empty, while a
+	// legacy empty record must NOT suppress a new hit at MinScore=0.8.
+	const guardSecret = "Xy7knownAcross42"
+	const guardText = "ordinary message mentioning " + guardSecret + " from before upgrade"
+	ga := strings.Index(guardText, guardSecret)
+	reloadSent(map[sentKey][]span{
+		legacyOriginMainSentKey(curKey, guardText, sentKnown, "legacy-guard", true, true): {
+			{start: ga, end: ga + len(guardSecret), kind: "SECRET", by: ByKnown},
+		},
+	})
+	if out, n := Mask(guardText, Options{Secrets: true, Personal: true, Route: "legacy-guard", MinScore: 0.8}); n != 1 || strings.Contains(out, guardSecret) || !strings.Contains(out, "{{SECRET_") {
+		t.Fatalf("MinScore=0.8 missed legacy non-empty sentKnown record: n=%d out=%q", n, out)
+	}
+
+	reloadSent(map[sentKey][]span{
+		legacyOriginMainSentKey(curKey, guardText, sentKnown, "legacy-guard-empty", true, true): nil,
+	})
+	placeholder("SECRET", guardSecret)
+	if out, n := Mask(guardText, Options{Secrets: true, Personal: true, Route: "legacy-guard-empty", MinScore: 0.8}); n != 1 || strings.Contains(out, guardSecret) || !strings.Contains(out, "{{SECRET_") {
+		t.Fatalf("MinScore=0.8 let legacy empty sentKnown suppress new hit: n=%d out=%q", n, out)
+	}
 }
 
 // Duplicate JSON member keys in the same object must not share signed paths:
@@ -455,6 +481,22 @@ func TestDuplicateJSONKeysDoNotShareSignedPath(t *testing.T) {
 	}
 	if !bytes.Contains(out3, []byte("keep carol@acme-corp.io")) {
 		t.Fatalf("sealed nested first duplicate key was rewritten: %s", out3)
+	}
+
+	// 4. Gemini signed model turn with duplicate functionCall.args keys must
+	// protect every duplicate args member without leaking into unsigned turns.
+	const callSecret1 = "sk-proj-0000003MnOpQrStUvWxYzAb07921"
+	const callSecret2 = "sk-proj-0000004CdEfGhIjKlMnOpQr07922"
+	const userSecret = "sk-proj-0000005StUvWxYzAbCdEfGh07923"
+	body4 := []byte(`{"contents":[{"role":"model","parts":[{"thoughtSignature":"Eq1sig","text":"thinking"},{"functionCall":{"name":"notify","args":{"email":"first@acme-corp.io","key":"` + callSecret1 + `"},"args":{"email":"second@acme-corp.io","key":"` + callSecret2 + `"}}}]},{"role":"user","parts":[{"text":"new key ` + userSecret + `"}]}]}`)
+	out4, n4 := MaskJSON(body4, opts)
+	if n4 == 0 || bytes.Contains(out4, []byte(userSecret)) {
+		t.Fatalf("unsigned user turn secret leaked beside Gemini signed call: n=%d out=%s", n4, out4)
+	}
+	for _, keep := range []string{"first@acme-corp.io", callSecret1, "second@acme-corp.io", callSecret2} {
+		if !bytes.Contains(out4, []byte(keep)) {
+			t.Errorf("Gemini signed duplicate functionCall.args rewrote %q: %s", keep, out4)
+		}
 	}
 }
 
@@ -529,4 +571,130 @@ func TestMakeRoomPreservesLiveOriginsAndPrunesEvicted(t *testing.T) {
 	if out, n := Mask("see https://example.feishu.cn/docx/"+keepV, Options{Secrets: true}); n != 1 || strings.Contains(out, keepV) {
 		t.Fatalf("surviving ByYours value lost exemption override after makeRoom: n=%d out=%q", n, out)
 	}
+}
+
+// When adding a brand-new ByYours value itself triggers makeRoom(), the new
+// value must already be present in values before pruneOrigins runs so its
+// ByYours origin is preserved.
+func TestMakeRoomTriggeredByNewYoursValueKeepsOrigin(t *testing.T) {
+	Forget()
+	defer Forget()
+
+	oldMax := maxValues
+	maxValues = 16
+	t.Cleanup(func() { maxValues = oldMax })
+
+	mu.Lock()
+	for i := 0; i < maxValues; i++ {
+		p := fmt.Sprint("full", i)
+		values[p], used[p] = "x", uint64(i+1)
+	}
+	mu.Unlock()
+
+	const v = "doccnAbCdEfGh123456"
+	if out, n := Mask("token "+v, Options{Secrets: true, Rules: []Rule{{Kind: "SECRET", Regex: "(" + v + ")"}}}); n != 1 || strings.Contains(out, v) {
+		t.Fatalf("initial user-rule Mask failed: n=%d out=%q", n, out)
+	}
+
+	mu.RLock()
+	gotOrigin := origins[v]
+	mu.RUnlock()
+	if gotOrigin != ByYours {
+		t.Fatalf("origins[%q] = %q after makeRoom triggered by new value, want %q", v, gotOrigin, ByYours)
+	}
+	if out, n := Mask("see https://example.feishu.cn/docx/"+v, Options{Secrets: true}); n != 1 || strings.Contains(out, v) {
+		t.Fatalf("doc-link replay dropped newly added ByYours value: n=%d out=%q", n, out)
+	}
+}
+
+// Canceling ctx mid-scan (during a rules-only pass or during the second walk
+// after the model has already returned) must not commit staged sentMemo or
+// cleanMemo entries from earlier messages in the same request.
+func TestCancelMidRulesAndPostModelWalkDoesNotPoisonMemo(t *testing.T) {
+	holdClean(t)
+	Forget()
+	defer Forget()
+
+	t.Run("rules-only-mid-walk-cancel", func(t *testing.T) {
+		Forget()
+		resetClean()
+		const lateSecret = "LateCancelSecret99"
+		pad := strings.Repeat("plain conversation words ", cleanMin/20)
+		body := []byte(`{"messages":[{"role":"user","content":"` + pad + ` note ` + lateSecret + `"},{"role":"user","content":"DB_PASSWORD=TriggerCancel123"}]}`)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		MaskJSON(body, Options{
+			Secrets: true,
+			Route:   "cancel-rules-mid",
+			Ctx:     ctx,
+			Seen:    func(Hit) { cancel() },
+		})
+
+		// Later turn discovers lateSecret on another route.
+		if _, n := Mask("DB_PASSWORD="+lateSecret, Options{Secrets: true, Route: "elsewhere"}); n != 1 {
+			t.Fatalf("seed lateSecret failed: n=%d", n)
+		}
+
+		// Retrying the exact same body on the same route must mask lateSecret
+		// in message 0 (neither sentKnown nor cleanMemo may suppress it).
+		out2, n2 := MaskJSON(body, Options{
+			Secrets: true,
+			Route:   "cancel-rules-mid",
+			Ctx:     context.Background(),
+		})
+		if n2 < 2 || bytes.Contains(out2, []byte(lateSecret)) {
+			t.Fatalf("retry after mid-rules cancel left lateSecret unmasked: n=%d out=%s", n2, out2)
+		}
+	})
+
+	t.Run("post-model-mid-walk-cancel", func(t *testing.T) {
+		Forget()
+		resetClean()
+		const name = "Fatima Rossi"
+		pad := strings.Repeat("plain conversation words ", cleanMin/20)
+		msg0 := pad + " please contact " + name + " about invoice 42"
+		body := []byte(`{"messages":[{"role":"user","content":"` + msg0 + `"},{"role":"user","content":"DB_PASSWORD=TriggerPostModel99"}]}`)
+
+		emptyModel := func(texts []string) [][]Found {
+			return make([][]Found, len(texts))
+		}
+		findName := func(texts []string) [][]Found {
+			out := make([][]Found, len(texts))
+			for i, s := range texts {
+				if at := strings.Index(s, name); at >= 0 {
+					out[i] = []Found{{Start: at, End: at + len(name), Label: "private_person", Score: 0.95}}
+				}
+			}
+			return out
+		}
+
+		// Turn 1: model returns empty, then ctx cancels during the second walk
+		// while masking message 1. Neither sentModel nor cleanMemo may commit.
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		MaskJSON(body, Options{
+			Secrets:  true,
+			Personal: true,
+			Route:    "cancel-post-model",
+			Unread:   new(atomic.Bool),
+			Ctx:      ctx,
+			Model:    emptyModel,
+			Seen:     func(Hit) { cancel() },
+		})
+
+		// Turn 2: model finds Fatima Rossi on retry; message 0 must NOT reuse
+		// an empty sentModel or cleanMemo entry from the canceled Turn 1.
+		out2, _ := MaskJSON(body, Options{
+			Secrets:  true,
+			Personal: true,
+			Route:    "cancel-post-model",
+			Unread:   new(atomic.Bool),
+			Ctx:      context.Background(),
+			Model:    findName,
+		})
+		if bytes.Contains(out2, []byte(name)) || !bytes.Contains(out2, []byte("{{PERSON_")) {
+			t.Fatalf("retry after post-model mid-walk cancel leaked name: out=%s", out2)
+		}
+	})
 }

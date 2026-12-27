@@ -1,6 +1,8 @@
 package redact
 
 import (
+	"context"
+	"errors"
 	"hash/maphash"
 	"maps"
 	"slices"
@@ -161,7 +163,7 @@ type cleanPass struct {
 // apart by name, a caller that doesn't say whether the model read all of
 // it (Options.Unread).
 func cleanOf(body []byte, o *Options) *cleanPass {
-	if len(body) < cleanMin || o.Model != nil && o.Unread == nil {
+	if len(body) < cleanMin || o.Model != nil && o.Unread == nil || o.canceled() {
 		return nil
 	}
 	p := &cleanPass{}
@@ -415,7 +417,9 @@ func (o *Options) unread() bool { return o.Unread != nil && o.Unread.Load() }
 
 // canceled says the caller canceled this request, so it will not be sent
 // upstream and must not populate sentMemo or cleanMemo.
-func (o *Options) canceled() bool { return o.Canceled != nil && o.Canceled.Load() }
+func (o *Options) canceled() bool {
+	return o.Canceled != nil && o.Canceled.Load() || o.Ctx != nil && errors.Is(o.Ctx.Err(), context.Canceled)
+}
 
 // touch says something was found in the text o masks.
 func (o *Options) touch() {

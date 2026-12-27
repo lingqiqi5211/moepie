@@ -980,6 +980,7 @@ type turnBlock struct {
 	inputOcc       int    // occurrence of input key
 	call           string // the key of a Gemini part's function call
 	callOcc        int    // occurrence of call key
+	callArgsOcc    int    // count of "args" members inside the Gemini function call
 	sealed         bool   // signed itself
 	onlyText       bool   // a Gemini part with nothing but its text and a thought flag
 	onlyCall       bool   // a Gemini part with nothing but its function call and a thought flag
@@ -1033,6 +1034,13 @@ func (s *byteScanner) signTurn(arrStart int, gemini bool) {
 					if s.in[v0] == '{' && b.call == "" {
 						b.call = k
 						b.callOcc = occ
+						var argSeen keyOccur
+						s.eachMember(v0, func(ak string, _, _ int) bool {
+							if ak == "args" {
+								b.callArgsOcc = argSeen.next(ak)
+							}
+							return true
+						})
 					} else {
 						b.onlyCall = false
 					}
@@ -1057,14 +1065,14 @@ func (s *byteScanner) signTurn(arrStart int, gemini bool) {
 	}
 	for n, b := range blocks {
 		var key, sub string
-		keyOcc := 1
+		keyOcc, subOcc := 1, 0
 		switch {
 		case b.sealed:
 			continue // signed whole already
 		case gemini && b.onlyText && b.text:
 			key, keyOcc = "text", b.textOcc
 		case gemini && b.onlyCall && b.call != "":
-			key, keyOcc, sub = b.call, b.callOcc, "args"
+			key, keyOcc, sub, subOcc = b.call, b.callOcc, "args", b.callArgsOcc
 		case !gemini && b.typ == "text" && b.text:
 			key, keyOcc = "text", b.textOcc
 		case !gemini && b.typ == "thinking" && b.thinking:
@@ -1077,9 +1085,14 @@ func (s *byteScanner) signTurn(arrStart int, gemini bool) {
 		at := s.pushIndex(n)
 		s.pushKeyOcc(key, keyOcc)
 		if sub != "" {
-			s.pushKey(sub)
+			for occ := 1; occ <= subOcc; occ++ {
+				subAt := s.pushKeyOcc(sub, occ)
+				s.signed = append(s.signed, string(s.path))
+				s.path = s.path[:subAt]
+			}
+		} else {
+			s.signed = append(s.signed, string(s.path))
 		}
-		s.signed = append(s.signed, string(s.path))
 		s.path = s.path[:at]
 	}
 }
@@ -1900,12 +1913,23 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	o.sent = true
 	o.keys = takeKeys()
 	defer giveKeys(o.keys)
+	var stage *sentStage
+	if o.stage == nil && (o.Ctx != nil || o.Canceled != nil) {
+		stage = &sentStage{}
+		o.stage = stage
+	}
 	if pass := cleanOf(body, &o); pass != nil {
 		if out, n, ok := maskJSON(body, o, pass); ok {
+			if stage != nil && !o.canceled() {
+				stage.commit()
+			}
 			return out, n
 		}
 	}
 	out, n, _ := maskJSON(body, o, nil)
+	if stage != nil && !o.canceled() {
+		stage.commit()
+	}
 	return out, n
 }
 
@@ -2031,28 +2055,27 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
 		t, n := Mask(string(body), o)
 		return []byte(t), n, true
 	}
+	edits = append(edits, defEdits...)
+	if len(signed) > 0 {
+		var remask *remasker
+		if len(seen) > 0 {
+			remask = remaskerOf(seen)
+		}
+		curKey := key()
+		signedEdits := edits[len(edits):]
+		if walkFlags(body, &ri, flagSigned, 0, walkLog{edits: &signedEdits, past: plain}, func(flags uint8, key, s string) string {
+			if keepFlags(flags, key, s) || flags&flagSigned == 0 {
+				return s
+			}
+			t, n := maskSigned(s, remask, curKey, o)
+			total += n
+			return t
+		}) {
+			edits = append(edits, signedEdits...)
+		}
+	}
 	if pass != nil && !o.unread() && !o.canceled() {
 		pass.keep(signed)
-	}
-	edits = append(edits, defEdits...)
-	if len(signed) == 0 {
-		return withEdits(body, edits), total, true
-	}
-	var remask *remasker
-	if len(seen) > 0 {
-		remask = remaskerOf(seen)
-	}
-	curKey := key()
-	signedEdits := edits[len(edits):]
-	if walkFlags(body, &ri, flagSigned, 0, walkLog{edits: &signedEdits, past: plain}, func(flags uint8, key, s string) string {
-		if keepFlags(flags, key, s) || flags&flagSigned == 0 {
-			return s
-		}
-		t, n := maskSigned(s, remask, curKey, o)
-		total += n
-		return t
-	}) {
-		edits = append(edits, signedEdits...)
 	}
 	return withEdits(body, edits), total, true
 }
@@ -2070,7 +2093,7 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
 // vendor wrote of its own can be one masked in another conversation
 // (13800138000 is in many).
 func maskSigned(s string, remask *remasker, curKey []byte, o Options) (string, int) {
-	ko := Options{Secrets: o.Secrets, Route: o.Route, keys: o.keys}
+	ko := Options{Secrets: o.Secrets, Route: o.Route, keys: o.keys, Canceled: o.Canceled, Ctx: o.Ctx, stage: o.stage}
 	if o.canceled() {
 		at := func(a, b int) bool { return !couldBeTheVendors(s[a:b]) || putBackAt(curKey, s, a, b) }
 		var swaps []swap

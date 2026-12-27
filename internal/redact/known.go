@@ -628,13 +628,61 @@ func appendSentHeader(b []byte, what byte, o Options) []byte {
 	return append(b, 0)
 }
 
-// sentLegacyHeaderSafe says a miss on the current sentKey may safely fall
-// back to an earlier release's header (appendSentHeaderLegacy): only for
-// sentKnown when MinScore is 0 (which includes rules-only runs and signed
-// turn history recovery), so distinct non-zero MinScore thresholds never
-// share cached entries.
-func sentLegacyHeaderSafe(what byte, o Options) bool {
-	return what == sentKnown && o.MinScore == 0
+// sentLegacyAccept says a legacy sentKnown record pl (written by origin/main,
+// which did not hash o.MinScore) may be reused for o:
+//   - when MinScore == 0, both empty and non-empty legacy records match (covers
+//     rules-only runs and signed-turn history recovery);
+//   - when MinScore > 0, only non-empty legacy records (secrets masked before
+//     an upgrade) are reused, never empty ones that could suppress detection
+//     across thresholds.
+func sentLegacyAccept(o Options, pl []sentPlace) bool {
+	return o.MinScore == 0 || len(pl) > 0
+}
+
+// sentStage buffers new sentMemo writes for a cancelable request until
+// masking finishes without cancellation, preventing mid-request cancels
+// from leaving partial entries in global sentMemo.
+type sentStage struct {
+	pending map[sentKey][]span
+	order   []sentKey
+}
+
+func (st *sentStage) get(k sentKey) ([]span, bool) {
+	if st == nil || st.pending == nil {
+		return nil, false
+	}
+	sp, ok := st.pending[k]
+	if !ok {
+		return nil, false
+	}
+	return slices.Clone(sp), true
+}
+
+func (st *sentStage) put(k sentKey, sp []span) {
+	if st.pending == nil {
+		st.pending = make(map[sentKey][]span)
+	}
+	if _, exists := st.pending[k]; !exists {
+		st.order = append(st.order, k)
+		st.pending[k] = slices.Clone(sp)
+	}
+}
+
+func (st *sentStage) commit() {
+	if st == nil || len(st.order) == 0 {
+		return
+	}
+	sentMemo.Lock()
+	defer sentMemo.Unlock()
+	loadSent()
+	for _, k := range st.order {
+		if _, exists := sentMemo.cur.get(k); exists {
+			continue
+		}
+		if pl, ok := sentPlaces(st.pending[k]); ok && sentAdd(k, pl) {
+			sentChanged(k)
+		}
+	}
 }
 
 // sentKeyFor is s's key in sentMemo, by what is remembered of it and what
@@ -656,6 +704,12 @@ func sentPeek(what byte, s string, o Options) ([]span, bool) {
 	}
 	curKey := key()
 	sk := sentKeyFor(curKey, s, what, o, false)
+	if sp, ok := o.stage.get(sk); ok {
+		if slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end }) {
+			return nil, false
+		}
+		return sp, true
+	}
 	sentMemo.Lock()
 	loadSent()
 	pl, ok := sentMemo.cur.get(sk)
@@ -664,12 +718,19 @@ func sentPeek(what byte, s string, o Options) ([]span, bool) {
 			sentAdd(sk, pl) // still in use: kept past the next turnover
 		}
 	}
-	if !ok && sentLegacyHeaderSafe(what, o) {
+	if !ok && what == sentKnown {
 		lk := sentKeyFor(curKey, s, what, o, true)
-		if pl, ok = sentMemo.cur.get(lk); !ok {
-			if pl, ok = sentMemo.old.get(lk); ok {
-				sentAdd(lk, pl) // still in use
+		lpl, lok := sentMemo.cur.get(lk)
+		fromOld := false
+		if !lok {
+			lpl, lok = sentMemo.old.get(lk)
+			fromOld = lok
+		}
+		if lok && sentLegacyAccept(o, lpl) {
+			if fromOld {
+				sentAdd(lk, lpl) // still in use
 			}
+			pl, ok = lpl, true
 		}
 	}
 	var sp []span
@@ -690,18 +751,25 @@ func sentHad(what byte, s string, o Options) bool {
 		return false
 	}
 	curKey := key()
-	keys := []sentKey{sentKeyFor(curKey, s, what, o, false)}
-	if sentLegacyHeaderSafe(what, o) {
-		keys = append(keys, sentKeyFor(curKey, s, what, o, true))
+	sk := sentKeyFor(curKey, s, what, o, false)
+	if _, ok := o.stage.get(sk); ok {
+		return true
 	}
 	sentMemo.Lock()
 	defer sentMemo.Unlock()
 	loadSent()
-	for _, k := range keys {
-		if _, ok := sentMemo.cur.get(k); ok {
+	if _, ok := sentMemo.cur.get(sk); ok {
+		return true
+	}
+	if _, ok := sentMemo.old.get(sk); ok {
+		return true
+	}
+	if what == sentKnown {
+		lk := sentKeyFor(curKey, s, what, o, true)
+		if lpl, ok := sentMemo.cur.get(lk); ok && sentLegacyAccept(o, lpl) {
 			return true
 		}
-		if _, ok := sentMemo.old.get(k); ok {
+		if lpl, ok := sentMemo.old.get(lk); ok && sentLegacyAccept(o, lpl) {
 			return true
 		}
 	}
@@ -710,7 +778,14 @@ func sentHad(what byte, s string, o Options) bool {
 
 // sentMark keeps s under what, with no places.
 func sentMark(what byte, s string, o Options) {
+	if o.canceled() {
+		return
+	}
 	sk := sentKeyFor(key(), s, what, o, false)
+	if o.stage != nil {
+		o.stage.put(sk, nil)
+		return
+	}
 	sentMemo.Lock()
 	defer sentMemo.Unlock()
 	loadSent()
@@ -738,6 +813,11 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
 	}
 	curKey := key()
 	sk := sentKeyFor(curKey, s, what, o, false)
+	if sp, ok := o.stage.get(sk); ok {
+		if !slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end }) {
+			return sp
+		}
+	}
 	sentMemo.Lock()
 	loadSent()
 	pl, ok := sentMemo.cur.get(sk)
@@ -747,30 +827,46 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
 			sentAdd(sk, pl) // still in use: kept past the next turnover
 		}
 	}
-	if !ok && sentLegacyHeaderSafe(what, o) {
+	if !ok && what == sentKnown {
 		lk := sentKeyFor(curKey, s, what, o, true)
-		if pl, ok = sentMemo.cur.get(lk); !ok {
-			if pl, ok = sentMemo.old.get(lk); ok {
-				sentAdd(lk, pl) // still in use
-			}
+		lpl, lok := sentMemo.cur.get(lk)
+		fromOld := false
+		if !lok {
+			lpl, lok = sentMemo.old.get(lk)
+			fromOld = lok
 		}
-		legacy = ok
+		if lok && sentLegacyAccept(o, lpl) {
+			if fromOld {
+				sentAdd(lk, lpl) // still in use
+			}
+			pl, ok, legacy = lpl, true, true
+		}
 	}
 	var sp []span
 	if ok {
 		sp = sentSpansOf(pl)
 	}
 	valid := ok && !slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end })
-	if valid && legacy {
+	if valid && legacy && o.stage == nil {
 		if _, exists := sentMemo.cur.get(sk); !exists && sentAdd(sk, pl) {
 			sentChanged(sk)
 		}
 	}
 	sentMemo.Unlock()
 	if valid {
+		if legacy && o.stage != nil && !o.canceled() {
+			o.stage.put(sk, sp)
+		}
 		return sp
 	}
 	sp = find()
+	if o.canceled() {
+		return sp
+	}
+	if o.stage != nil {
+		o.stage.put(sk, sp)
+		return sp
+	}
 	sentMemo.Lock()
 	if pl, ok := sentPlaces(sp); ok && sentAdd(sk, pl) {
 		sentChanged(sk) // a text new to the file, written for the next start

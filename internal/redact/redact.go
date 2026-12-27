@@ -17,6 +17,7 @@
 package redact
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/json"
@@ -65,6 +66,11 @@ type Options struct {
 	// so the request will not be sent to a vendor and neither sentMemo nor
 	// cleanMemo may record its results.
 	Canceled *atomic.Bool
+	// Ctx, where set, lets masking detect client cancellation
+	// (context.Canceled, not context.DeadlineExceeded) throughout the
+	// request so a canceled request neither commits sentMemo/cleanMemo
+	// entries nor updates score/origin caches.
+	Ctx context.Context
 	// Route names where a request masked for a vendor may go (the gateway
 	// sets it: the providers a model, its fallbacks or a routing group's
 	// members are served by). A text sent on it before goes on it again
@@ -113,6 +119,9 @@ type Options struct {
 	// touched, where set, is set where something is found in a text,
 	// whatever becomes of it (cleanmemo.go)
 	touched *bool
+	// stage buffers new sentMemo writes for a cancelable request until
+	// masking completes without cancellation (known.go)
+	stage *sentStage
 }
 
 // covers says o masks what a rule of category cat finds: "" are the
@@ -958,8 +967,8 @@ var (
 )
 
 // maxValues bounds what is held; past it the half used longest ago is let
-// go, and a request that still has them brings them back.
-const maxValues = 200_000
+// go, and a request that still has them brings them back. A var for tests.
+var maxValues = 200_000
 
 func key() []byte {
 	mu.RLock()
@@ -1248,7 +1257,16 @@ func Mask(s string, o Options) (string, int) {
 	o.sent = true
 	o.keys = takeKeys()
 	defer giveKeys(o.keys)
-	return mask(s, withModel(o, []string{s}), o.put(), false)
+	var stage *sentStage
+	if o.stage == nil && (o.Ctx != nil || o.Canceled != nil) {
+		stage = &sentStage{}
+		o.stage = stage
+	}
+	out, n := mask(s, withModel(o, []string{s}), o.put(), false)
+	if stage != nil && !o.canceled() {
+		stage.commit()
+	}
+	return out, n
 }
 
 // Preview is Mask with nothing remembered: each value goes as the
@@ -1379,13 +1397,16 @@ func maskWith(raw string, o Options, put func(kind, v string) string, escaped bo
 	// secret (doclink.go), after the other finders so that a value known
 	// from elsewhere is no placeholder in a link of it either
 	found = noAnchors(s, noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found)))))
+	applyFound := found
+	if len(extra) > 0 {
+		applyFound = append(extra, found...)
+	}
+	out, n := apply(raw, applyFound, put, o)
 	if o.sent && !o.canceled() {
+		// after apply so any new value is already in values before makeRoom/pruneOrigins runs
 		noteScores(raw, found) // what is masked for a vendor, not a preview
 	}
-	if len(extra) > 0 {
-		found = append(extra, found...)
-	}
-	return apply(raw, found, put, o)
+	return out, n
 }
 
 // ruleSpans are what the rules, magpie's and the user's own, find in s,
