@@ -86,6 +86,26 @@ pub struct Frame {
     pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
 }
 impl Frame {
+    /// Use one credential-free account snapshot. Billing belongs only to planning.
+    pub(crate) async fn account_readings(
+        &self,
+        source: Option<&dyn Accounts>,
+        now: Timestamp,
+    ) -> Option<Readings> {
+        if let Some(source) = source {
+            return tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                source.readings(&self.generation, now),
+            )
+            .await
+            .ok()
+            .flatten();
+        }
+        match &self.subscriptions {
+            Some(s) => s.read(&self.generation, now),
+            None => Some(Readings::default()),
+        }
+    }
     pub fn new(generation: Arc<Generation>, network: Option<Arc<dyn Network>>) -> Self {
         Self {
             directory: Directory::new(&generation),
@@ -230,6 +250,10 @@ impl Subscriptions {
             for row in rows {
                 let l = &row.login;
                 pool.push(Account {
+                    label: row.label.clone(),
+                    test_off: (!l.on || l.paused)
+                        && l.lapsed.is_none()
+                        && channel.is_some_and(|p| Self::effective_mode(p, row) != Mode::Switch),
                     id: l.key.id.clone(),
                     agent: l.agent.clone(),
                     user: l.user.clone(),

@@ -130,7 +130,7 @@ impl Scope<'_> {
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }
-fn scope<'a>(call: Call<'a>, inventory: &'a Inventory<'a>) -> Result<Scope<'a>, Box<Response>> {
+pub(super) fn authorize(call: Call<'_>) -> Result<Option<&Identity>, Box<Response>> {
     if !call.allowed() {
         return Err(Box::new(forbidden()));
     }
@@ -138,7 +138,13 @@ fn scope<'a>(call: Call<'a>, inventory: &'a Inventory<'a>) -> Result<Scope<'a>, 
     if who.is_some_and(|w| !w.quotas) {
         return Err(Box::new(held_error(HELD)));
     }
-    Ok(Scope { who, inventory })
+    Ok(who)
+}
+fn scope<'a>(call: Call<'a>, inventory: &'a Inventory<'a>) -> Result<Scope<'a>, Box<Response>> {
+    Ok(Scope {
+        who: authorize(call)?,
+        inventory,
+    })
 }
 pub fn get(call: Call<'_>, inv: &Inventory<'_>, source: &dyn Source, now: Timestamp) -> Response {
     let scope = match scope(call, inv) {

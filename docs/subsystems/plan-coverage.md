@@ -28,6 +28,88 @@ In 0.1.17 `provider/provider.go` (`Ready`, `On`) accepts a signed-in account and
 
 `paths::resolve_uses_the_planners_aliases_and_stand_ins` checks discovery. `direct_target_never_asks_or_records_the_inner_rule`, `only_the_reached_path_commits_and_returns_its_effort` and `an_unresolved_leader_never_consumes_rotation` cover the handshake and paths through unruled ancestors. `a_kept_ruled_member_spends_its_own_weight_once` checks scheduler accounting. `combined::strict_budget_covers_a_later_authorized_key` checks a strict owner beyond the first key. The budget is reported once per provider and only eligible, authorized keys can represent the owner.
 
+## Pin
+
+`X-Magpie-Account` accepts a listed `provider/id`, a bare ID, the existing
+internal routing key, a login's `user` or a named API key. A login's `label`
+is display text and can be shared by multiple users. Use `pin` to disambiguate.
+`pinnedName` decodes percent escapes once. A plus sign stays literal. A
+malformed escape (`%ZZ`) or a decoded value with invalid UTF-8 (`%FF`)
+keeps the whole original string. Only that one interpretation participates in
+selection, including for internal keys. A duplicate header or invalid UTF-8
+on the wire fails with 400 after authentication and read-only checks, before
+body intake or WebSocket upgrade. After these checks, a single blank header
+is removed so Codex uses the same route as a request without the header.
+Management reads ignore this selector.
+
+Unlike `accounts_list.go`, discovery escapes a literal percent sign and bytes
+outside printable ASCII in `pin`. This keeps `a/%256Eext` distinct from
+`a/next` and avoids dropping a UTF-8 selector. `pin_wire_*` checks the 63
+Go login cases, list round trips, authentication order, duplicate headers,
+UTF-8, cooldown and Codex and Responses sockets. The handshake selector stays
+local to planning. The test peer rejects it if it reaches the upstream.
+
+`pinTargets` in Go uses `strings.EqualFold`. Here stable login IDs use the
+account library's Unicode lowercase comparison. `Σigma` and `ςigma` can
+coexist, and the host receives the original ID. Internal routing keys match
+exactly. Provider prefixes ignore ASCII case only, so distinct non-ASCII
+provider IDs stay separate. `pin_unicode_login_id_keeps_the_stored_identity`
+checks these login and routing key cases, including a literal percent escape.
+`pin_unicode_login_id_never_switches_after_quota_failure` checks a restricted
+caller and a single upstream attempt on 429.
+
+`pin_provider_case_*` tests use a shared fingerprint, a cooling member and
+names that look like pins. The whole provider directory determines the prefix
+before scope checks. An exact provider wins. Without one, only a unique
+ASCII case-insensitive match is accepted. An ambiguous prefix fails closed.
+Before splitting on `/`, the planner checks for an exact internal routing
+key among all keys and login IDs in the pinned directory and readings.
+This includes hidden, stopped, expired and cooling credentials. An internal
+key cannot fall back to a matching username or label. When there is no
+such key, an email like `a@example.test` remains a valid username even if
+`a` names a provider. `pin_names_*` exercises these cases and blank Codex
+headers on loopback. The test host supplies `foo/bar` directly to exercise
+slash-containing internal keys. The A1 file store excludes `/` in login IDs.
+
+For other selectors, a known prefix followed by `/` and a nonempty ID
+always selects by ID, even when the ID is absent or hidden. For a user or
+key named that way, send its own listed `pin`. A name with an unknown
+prefix, such as `org/user`, still works as a name.
+
+The following cases follow upstream `bd86391015fb`. Names omit `Test`.
+
+| Go case | Rust regression |
+| --- | --- |
+| AccountPinned, AccountPinnedByListedID, AccountPinnedPercentEncoded | `pin_fingerprint_scopes_same_key_and_label_to_a_provider` checks a group, two providers with the same key and name, a single enabled key and malformed escapes. |
+| AccountPinnedByLoginID, AccountPinnedOffLogin | `pin_stopped_login_by_user_or_stable_id` covers the Responses and Codex paths, encoded user, display name, ID, internal key and the following unpinned request. |
+| AccountPinnedOffKey, PinnedAccountLocalModelList | `pin_off_key_alone_never_retries_or_rests` checks one attempt, trace scope, 401, 429, 503 and subsequent routing. `pin_off_denied_or_barred_never_reaches_a_peer` checks the caller restriction and the account's model list. `pin_cannot_restore_a_provider_with_no_regular_lane` keeps the ordinary refusal before `pinTo` when all keys are off. |
+| AccountPinnedUnknown, PinnedAccountTellsAHeldKeyOnlyItsOwn | `pin_scope_never_enumerates_hidden_peers`, `account_scope_is_applied_before_any_explanation` and `restricted_pins_are_indistinguishable` distinguish a permitted account's plan and cap from a missing pin. Hidden and unknown accounts both return 404. |
+| AccountPinnedResting | `unknown_and_pinned_cooldown`, `pin_cooldown_discloses_only_the_permitted_label` and `pin_caps_keep_other_accounts_private` check recovery time, visibility and zero attempts after refusal. |
+| PluginAccountPinnedOff, PluginSendsWithAKeyOff | The same login and key selection paths are covered above. E2 owns the plugin host and the actual plugin call. |
+
+`pin_scope.go` limits hints to the list the caller may see. A restricted caller
+without quota permission receives no suggestions or echoed selector. With
+permission, a missing pin may repeat the supplied selector once. Internal
+selectors containing `#` or `@` remain hidden. The plan drops other candidates
+before tracing. A stopped credential is tried only on an explicit unrestricted
+request. It does not advance the scheduler or feed failures back into cooldowns.
+The gateway deliberately omits the raw selector from traces, including the
+upstream `Route.Pinned` field. A selector can contain a login or an internal
+routing key. `pin_review_unnamed_hint_is_a_reusable_scoped_pin` checks that a
+visible unnamed key is suggested by its listed pin. The masked label remains
+for display only. Go lists visible hints in `order` then `left` order. The
+Rust gateway sorts and deduplicates the final visible strings on a 404 so
+that moving a key to `left` under a budget cannot change the reply.
+`a_budget_holds_only_the_keys_that_would_have_served` checks the entire
+message and both distinct pins. Routing order and eligibility stay unchanged.
+
+| Upstream behavior | Regression |
+| --- | --- |
+| `accounts_list.go` `pinOff` follows plan order. The first matching member must pass its own model and eligibility checks. | `pin_review_stopped_uses_the_first_member_after_rules` covers model exclusion, rule effort and member order. `pin_review_stopped_obeys_the_remaining_image_route` checks image filtering and one attempt. `pin_review_stopped_login_remains_within_the_key_scope` checks hidden and absent logins against a visible stopped login. `pin_review_left_rejects_the_first_incompatible_match_without_switching` checks that the first match left in the plan cannot fail image eligibility and then send to a different account. |
+| The final attempt still honors hard holds in `gateway.go`. | `pin_review_stopped_key_keeps_a_previous_hard_hold` checks 429 and 403 with no upstream call. `pin_review_stopped_key_can_probe_an_ordinary_backoff_once` checks one attempt. |
+| `KeysFor` drops a non-covering plan when another plan lists the model. When none lists it, all remain eligible. | `pin_review_mixed_plan_omits_the_key_not_returned_by_keys_for` checks 404 without a hint about that key. `pin_review_all_plans_miss_and_only_the_named_key_returns` checks the fallback for a new model. |
+| The selector is local to the gateway. | `pin_review_messages_count_and_gemini_strip_the_selector` checks Messages, remote token counting and Gemini against a peer that rejects every `X-Magpie-*` header. |
+
 ## Test map
 
 Go names omit `Test`. Rust names without a prefix are in `tests/unit-rust/tests/plan.rs`. A mapping identifies the assertions that can run without transport. Wire assertions are deferred until the named integration batch. See also `session-coverage.md` and `routing-coverage.md` for the individual core cases.

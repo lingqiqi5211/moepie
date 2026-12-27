@@ -450,7 +450,7 @@ impl Expansion<'_> {
         }
         s
     }
-    fn capped(&self, name: &str, left: &[LeftOut]) -> NoRoute {
+    pub(super) fn capped(&self, name: &str, left: &[LeftOut]) -> NoRoute {
         let mut reasons = vec![];
         let mut budgets = vec![];
         let mut reported = std::collections::HashSet::new();
@@ -568,99 +568,5 @@ impl Expansion<'_> {
         };
         reply.left = left;
         reply
-    }
-    pub fn pin(&self, result: &mut Plan, want: &str) -> Result<(), NoRoute> {
-        const HEADER: &str = "X-Magpie-Account";
-        const STOP: &str = "; no other account is tried in its place";
-        let matches = |key: &str| {
-            key == want
-                || key
-                    .strip_prefix(want)
-                    .is_some_and(|tail| tail.starts_with('#'))
-                    && self.view.directory.providers.get(want).is_some_and(|p| {
-                        p.enabled_keys(self.view.planning.now).take(2).count() == 1
-                    })
-                || self
-                    .credential(key)
-                    .is_some_and(|c| label(c).eq_ignore_ascii_case(want))
-        };
-        let mut rests = vec![];
-        let mut have = vec![];
-        let mut back = None;
-        for c in &result.order {
-            let who = label(&c.credential);
-            if matches!(c.credential, Credential::Account { .. }) && !have.contains(&who) {
-                have.push(who);
-            }
-            if !matches(&c.row.key) {
-                continue;
-            }
-            if let Some(r) = &c.row.rest {
-                let at = r.until.to_zoned_datetime(self.view.zone.clone());
-                let name = if who.is_empty() {
-                    c.provider.id.clone()
-                } else {
-                    format!("{} ({who})", c.provider.id)
-                };
-                let t = r.until.as_millisecond();
-                back = Some(back.map_or(t, |b: i64| b.min(t)));
-                let stamp = if at.offset().seconds() == 0 {
-                    at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
-                } else {
-                    at.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
-                };
-                let why = format!("{:?}", r.reason).to_ascii_lowercase();
-                rests.push(format!("{name} rests until {stamp} ({why})"));
-            } else {
-                result
-                    .order
-                    .retain(|c| matches(&c.row.key) && c.row.rest.is_none());
-                result.unlisted.clear();
-                result.left.clear();
-                result.pinned = Some(want.into());
-                return Ok(());
-            }
-        }
-        if restricted(self.view) {
-            return Err(denied(true));
-        }
-        if !rests.is_empty() {
-            let mut reply = error(429, format!("{HEADER}: {}{STOP}", rests.join("; ")));
-            reply.recover_at_ms = back;
-            return Err(reply);
-        }
-        for l in &result.left {
-            // KeysOn and AlsoOn omit inactive credentials before pinning.
-            if matches!(
-                l.reason,
-                Skip::Disabled | Skip::Unavailable | Skip::Planless
-            ) {
-                continue;
-            }
-            let Some(c) = self.credential(&l.key) else {
-                continue;
-            };
-            let who = label(c);
-            if matches(&l.key) {
-                if l.reason == Skip::Capped {
-                    let mut reply = self.capped(&l.model, std::slice::from_ref(l));
-                    reply.message = format!("{HEADER}: {}{STOP}", reply.message);
-                    reply.retry_after = None;
-                    return Err(reply);
-                }
-                return Err(error(
-                    400,
-                    format!("{HEADER}: {who}'s plan doesn't list {}", l.model),
-                ));
-            }
-            if matches!(c, Credential::Account { .. }) && !have.contains(&who) {
-                have.push(who);
-            }
-        }
-        let mut msg = format!("{HEADER}: no account {want:?} serves this model");
-        if !have.is_empty() {
-            msg += &format!("; its accounts are {}", have.join(", "));
-        }
-        Err(error(404, msg))
     }
 }

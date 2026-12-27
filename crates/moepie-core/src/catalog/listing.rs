@@ -97,6 +97,12 @@ pub(crate) struct Source<'a> {
 }
 
 impl Listing {
+    pub fn supports(&self, e: &super::Entry) -> bool {
+        self.protocols.is_empty()
+            || e.model.apis.is_empty()
+            || self.protocols.iter().any(|a| e.model.apis.contains(a))
+    }
+
     pub(crate) fn build(source: Source<'_>, live: Option<&Live>, now: Timestamp) -> Self {
         let Source { p, d, prefs, db } = source;
         let mixed = p.plans_mixed(now);
@@ -108,7 +114,7 @@ impl Listing {
         let apis = protocols(p);
         let vendor = super::vendor::Vendor::new(p, db);
         let mut listing = Self {
-            protocols: apis.clone(),
+            protocols: apis,
             decision_variants: super::decision::router(p),
             decisions: feed
                 .into_iter()
@@ -123,15 +129,10 @@ impl Listing {
         listing.index_keys(p, now, live);
         let mut by_id = HashMap::new();
         let mut servable = HashSet::new();
-        let compatible = |e: &super::Entry| {
-            apis.is_empty()
-                || e.model.apis.is_empty()
-                || apis.iter().any(|a| e.model.apis.contains(a))
-        };
         for m in &models {
             let mut e = prefs.entry(p, d, db, m.clone());
             vendor.apply(&mut e);
-            if compatible(&e) {
+            if listing.supports(&e) {
                 servable.insert(m.id.as_str());
             }
             let e = Arc::new(e);
@@ -174,7 +175,9 @@ impl Listing {
                 .filter_map(|m| {
                     let mut e = prefs.entry(p, d, db, m);
                     vendor.apply(&mut e);
-                    compatible(&e).then(|| (e.model.id.clone(), Arc::new(e)))
+                    listing
+                        .supports(&e)
+                        .then(|| (e.model.id.clone(), Arc::new(e)))
                 })
                 .collect();
             for id in &picks {

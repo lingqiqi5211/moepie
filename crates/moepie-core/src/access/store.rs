@@ -81,6 +81,7 @@ fn validate(records: &[Record]) -> Result<(), Error> {
             || secret.is_empty()
             || !secret.bytes().all(|b| b.is_ascii_graphic())
             || !secrets.insert(Sha256::digest(secret.as_bytes()))
+            || (k.read_only && (k.lan || k.issues))
             || (k.lan && (sharing || k.browser || !k.issuer.is_empty()))
             || (k.issues && (k.browser || !k.issuer.is_empty()))
             || (!k.issuer.is_empty() && (k.expires.is_none() || k.issuer == k.id))

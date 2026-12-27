@@ -1,6 +1,220 @@
 use super::*;
 use serde_json::value::to_raw_value;
 
+#[test]
+fn pin_review_stopped_uses_the_first_member_after_rules() {
+    let mut a = provider("a", &["x", "y"]);
+    let mut b = provider("b", &["z"]);
+    for p in [&mut a, &mut b] {
+        p.add_key("fixture-stop", Some("spare".into())).unwrap();
+        p.keys[1].enabled = false;
+    }
+    a.keys[1].models = Some(vec!["y".into()]);
+    let id = a.keys[1].legacy_fingerprint();
+    let f = Fixture::build(
+        vec![a, b],
+        json!({"groups":[
+            {"id":"team","routing":"order","members":["a/x","a/y","b/z"],"rules":[{"use":"b/z","tokens":1,"useEffort":"high"}]},
+            {"id":"same","routing":"order","members":["a/x","a/y"],"rules":[{"use":"a/y","tokens":1}]}
+        ]}),
+        Preferences::default(),
+    );
+    let pick = |model: &str, pin: &str, tokens| {
+        let mut view = f.view();
+        view.facts.tokens = tokens;
+        plan(
+            &f.generation,
+            &mut Scheduler::default(),
+            &view,
+            &Query {
+                pin,
+                ..query(model)
+            },
+        )
+    };
+    // pinOff takes the first matching member. A local exclusion cannot fall through to the next model.
+    for pin in ["spare", &id] {
+        assert_eq!(pick("team", pin, 0).err().unwrap().status, 400);
+        let got = pick("team", pin, 1).unwrap();
+        assert!(got.test_off && got.left.is_empty() && got.unlisted.is_empty());
+        assert_eq!(ids(&got), ["b"]);
+        assert_eq!(
+            got.rule_effort(&got.order[0], &["low".into(), "high".into()]),
+            "high"
+        );
+    }
+    let scoped = format!("a/{id}");
+    assert_eq!(pick("team", &scoped, 1).err().unwrap().status, 400);
+    let got = pick("same", &scoped, 1).unwrap();
+    assert_eq!(got.order.len(), 1);
+    assert_eq!(got.order[0].row.member.model, "y");
+}
+
+#[test]
+fn pin_review_mixed_plan_omits_the_key_not_returned_by_keys_for() {
+    let mut p = ProviderSettings::from_preset("volcengine", None).unwrap();
+    p.models = vec!["api-only".into()];
+    p.add_key("coding", Some("plan-only".into())).unwrap();
+    let id = p.add_key("metered", Some("payg".into())).unwrap();
+    p.set_key_plan(&id, Some("api")).unwrap();
+    let fp = p.keys[0].legacy_fingerprint();
+    let f = Fixture::build(vec![p], json!({}), Preferences::default());
+    for pin in [&fp, &format!("volcengine/{fp}")] {
+        let q = Query {
+            pin,
+            ..query("volcengine/api-only")
+        };
+        let e = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q)
+            .err()
+            .unwrap();
+        assert_eq!(e.status, 404);
+        assert!(e.message.contains("payg") && !e.message.contains("plan-only"));
+    }
+}
+
+#[test]
+fn pin_review_all_plans_miss_and_only_the_named_key_returns() {
+    let mut p = ProviderSettings::from_preset("volcengine", None).unwrap();
+    p.models = vec!["fixture-new-model".into()];
+    p.add_key("coding", None).unwrap();
+    let id = p.add_key("agent", None).unwrap();
+    p.set_key_plan(&id, Some("agent")).unwrap();
+    let pin = format!("volcengine/{}", p.keys[1].legacy_fingerprint());
+    let f = Fixture::build(vec![p], json!({}), Preferences::default());
+    let plans = &f
+        .generation
+        .catalog
+        .listing("volcengine")
+        .unwrap()
+        .plan_models;
+    assert_eq!(plans.len(), 2);
+    assert!(
+        plans
+            .values()
+            .all(|ms| !ms.iter().any(|m| m == "fixture-new-model"))
+    );
+    let model = "volcengine/fixture-new-model";
+    assert_eq!(f.run(model).unwrap().order.len(), 2);
+    let q = Query {
+        pin: &pin,
+        ..query(model)
+    };
+    let got = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q).unwrap();
+    assert_eq!(got.order.len(), 1);
+    assert_eq!(got.order[0].row.key, format!("volcengine#{id}"));
+}
+
+#[test]
+fn pin_wire_matches_the_63_go_login_cases() {
+    // bd86391015fb pinnedName + pinTargets + pinnedBy. Each host has one
+    // login. A slash in a bare ID is interpreted as a provider separator.
+    let mut f = Fixture::build(
+        vec![provider("a", &["m"])],
+        json!({}),
+        Preferences::default(),
+    );
+    for (id, raw, upper, lower) in [
+        ("owner", "owner", "OWNER", "owner"),
+        ("a.bc-47", "a.bc-47", "A.BC-47", "a.bc-47"),
+        ("Étage", "%C3%89tage", "%C3%89TAGE", "%C3%A9tage"),
+        ("Ä", "%C3%84", "%C3%84", "%C3%A4"),
+        (
+            "北冥",
+            "%E5%8C%97%E5%86%A5",
+            "%E5%8C%97%E5%86%A5",
+            "%E5%8C%97%E5%86%A5",
+        ),
+        ("Σigma", "%CE%A3igma", "%CE%A3IGMA", "%CF%83igma"),
+        ("a+b", "a+b", "A+B", "a+b"),
+        ("foo/bar", "foo%2Fbar", "FOO%2FBAR", "foo%2Fbar"),
+        ("a%2Fb", "a%252Fb", "A%252FB", "a%252fb"),
+    ] {
+        f.readings.accounts.insert("a".into(), vec![login(id)]);
+        let bare = id != "foo/bar";
+        for (pin, hit) in [
+            (raw, bare),
+            (upper, bare),
+            (lower, bare),
+            (&format!("a%2F{raw}"), true),
+            (&format!("A%2F{lower}"), true),
+            (&format!("b%2F{raw}"), false),
+            ("missing", false),
+        ] {
+            let q = Query {
+                pin,
+                ..query("a/m")
+            };
+            let result = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q);
+            if hit {
+                let p = result.unwrap();
+                assert_eq!(p.order.len(), 1, "{id}: {pin}");
+                assert_eq!(p.order[0].row.key, format!("a@{}", id.to_lowercase()));
+            } else {
+                assert_eq!(result.err().unwrap().status, 404, "{id}: {pin}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pin_provider_case_never_falls_through_to_a_login_or_label() {
+    let mut other = provider("other", &["m"]);
+    other.keys[0].label = Some("Aa/target".into());
+    let mut f = Fixture::build(
+        vec![provider("Aa", &["m"]), provider("aA", &["m"]), other],
+        json!({}),
+        Preferences::default(),
+    );
+    let mut named = login("first");
+    named.user = "Aa/target".into();
+    let mut alias = login("third");
+    alias.user = "Aa@target".into();
+    let mut mail = login("mail");
+    mail.user = "someone@example.test".into();
+    let mut slash = login("second");
+    slash.user = "org/user".into();
+    f.readings.accounts.insert(
+        "Aa".into(),
+        vec![named, alias, mail, slash, login("target")],
+    );
+    let select = |model: &str, pin: &str, who: Option<&Identity>| {
+        let mut v = f.view();
+        v.identity = who;
+        let q = Query {
+            pin,
+            ..query(model)
+        };
+        plan(&f.generation, &mut Scheduler::default(), &v, &q)
+            .map(|p| p.order.into_iter().map(|c| c.row.key).collect::<Vec<_>>())
+    };
+    assert_eq!(select("Aa/m", "Aa/target", None).unwrap(), ["Aa@target"]);
+    assert_eq!(select("Aa/m", "Aa%40target", None).unwrap(), ["Aa@target"]);
+    assert_eq!(select("Aa/m", "org/user", None).unwrap(), ["Aa@second"]);
+    assert_eq!(
+        select("Aa/m", "someone@example.test", None).unwrap(),
+        ["Aa@mail"]
+    );
+    for (model, pin) in [
+        ("Aa/m", "AA/target"),
+        ("Aa/m", "aA/target"),
+        ("other/m", "Aa/target"),
+    ] {
+        assert_eq!(select(model, pin, None).unwrap_err().status, 404);
+    }
+    let mut who = identity();
+    who.accounts = vec!["Aa/third".into()];
+    assert_eq!(
+        select("Aa/m", "Aa@target", Some(&who)).unwrap_err().status,
+        404
+    );
+    who.accounts = vec!["Aa/first".into()];
+    let hidden = select("Aa/m", "Aa/target", Some(&who)).unwrap_err();
+    let missing = select("Aa/m", "Aa/missing", Some(&who)).unwrap_err();
+    assert_eq!((hidden.status, missing.status), (404, 404));
+    assert_eq!(hidden.message, missing.message);
+    assert!(!hidden.message.contains("target"));
+}
+
 fn fallback() -> ProviderSettings {
     let mut a = provider("a", &["x"]);
     a.routing

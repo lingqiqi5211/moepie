@@ -13,6 +13,8 @@ use std::{
     time::Duration,
 };
 
+#[doc(hidden)]
+pub mod accounts;
 mod controls;
 mod fields;
 mod groups;
@@ -80,9 +82,15 @@ pub enum Commands {
         #[arg(allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Subscription accounts are not available in this release.
-    #[command(alias = "accounts", alias = "quota", alias = "quotas")]
+    /// Sign in to a subscription with accounts add <agent>.
+    #[command(alias = "accounts")]
     Account {
+        #[arg(allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Subscription quotas are not available in this release.
+    #[command(alias = "quotas", hide = true)]
+    Quota {
         #[arg(allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -138,7 +146,10 @@ impl Commands {
                 String::from_utf8(buf).map_err(|_| invalid())
             }
             Self::Sessions { .. } => Err(failure(1, "Sessions are not available in this release.")),
-            Self::Account { .. } => Err(failure(
+            Self::Account { args } if args.first().is_some_and(|s| s == "add") => {
+                accounts::run(root, &args)
+            }
+            Self::Account { .. } | Self::Quota { .. } => Err(failure(
                 1,
                 "Subscription accounts and quotas are not available in this release.",
             )),

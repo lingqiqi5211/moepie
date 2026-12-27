@@ -576,6 +576,63 @@ fn unique_sharing_marker_and_ambiguous_records() {
 }
 
 #[test]
+fn read_only_survives_import_rotation_and_inheritance() {
+    use moepie_core::access::{Edit, oidc};
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    fs::write(
+        root.join("settings.json"),
+        r#"{"lan":true,"lanKey":"synthetic-reader","lanKeyId":"owner"}"#,
+    )
+    .unwrap();
+    fs::write(root.join("caller-keys.json"),json!([
+        {"id":"owner","secret":"synthetic-reader","readOnly":true,"lan":true,"issues":true,"models":["east/*"],"accounts":["east/id"]},
+        {"id":"child","secret":"synthetic-child","issuer":"owner","expires":"2030-01-01T00:00:00Z"},
+        {"id":"old","secret":"synthetic-old"}
+    ]).to_string()).unwrap();
+    standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    let keys = keyring(&root);
+    let now = Fixed.now();
+    let parent = keys.check("synthetic-reader", now).unwrap();
+    assert!(parent.read_only && !parent.issues && !parent.default);
+    assert!(keys.sharing(true, now).unwrap().is_none());
+    assert!(keys.issued_by(Some(&parent), now).is_err());
+    assert!(
+        keys.edit(
+            "owner",
+            &keys.list().unwrap().revision,
+            Edit::Issues(true),
+            now
+        )
+        .is_err()
+    );
+    assert!(matches!(
+        oidc::add(
+            &root,
+            oidc::Rule {
+                issuer: "https://build.invalid".into(),
+                key: "owner".into(),
+                claims: [("sub".into(), "project".into())].into(),
+                ..Default::default()
+            }
+        ),
+        Err(oidc::Error::Parent)
+    ));
+    let child = keys.check("synthetic-child", now).unwrap();
+    assert!(child.read_only && child.restricted() && !child.quotas);
+    let new = keys
+        .rotate("owner", &keys.list().unwrap().revision)
+        .unwrap();
+    assert!(keys.check(new.secret(), now).unwrap().read_only);
+    assert!(keys.refresh(&child, now).unwrap().read_only);
+    assert!(!keys.check("synthetic-old", now).unwrap().read_only);
+    let bytes = fs::read_to_string(root.join("v2/gateway-keys.json")).unwrap();
+    assert_eq!(bytes.matches("readOnly").count(), 1);
+}
+
+#[test]
 fn legacy_mirror_cannot_replace_a_named_key() {
     for (id, secret) in [
         ("lan-b22b0884a1614afec821f59c", "synthetic-other"),

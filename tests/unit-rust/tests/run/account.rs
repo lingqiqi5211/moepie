@@ -19,6 +19,8 @@ mod http;
 mod last;
 #[path = "account_outage.rs"]
 mod outage;
+#[path = "account_pin.rs"]
+mod pin_scope;
 #[path = "account_retry.rs"]
 mod retry;
 #[path = "account_review.rs"]
@@ -147,7 +149,12 @@ impl Accounts for Host {
                                 agent
                             }
                             .into(),
-                            user: id.into(),
+                            user: if self.failure == "pin-off" && id == "next" {
+                                "北冥"
+                            } else {
+                                id
+                            }
+                            .into(),
                             ..review::account(self.failure, id)
                         })
                         .into(),
@@ -193,6 +200,9 @@ impl Accounts for Host {
                 && self.refreshed.lock().unwrap().len() > 1
             {
                 format!("sk-rotated-{id}")
+            } else if !id.is_ascii() {
+                // Login IDs can be Unicode, but the fixture's bearer token must be ASCII.
+                "sk-fake-unicode".into()
             } else {
                 format!("sk-fake-{id}")
             };
@@ -326,6 +336,7 @@ fn account_upstream(kind: &'static str, failure: &'static str, sink: RecordedReq
                     return reply((502, "proxy unavailable"));
                 }
                 assert!(!h.contains_key("x-magpie-private"));
+                assert!(!h.contains_key("x-magpie-account"));
                 let auth = h
                     .get("authorization")
                     .map_or("", |v| v.to_str().unwrap())

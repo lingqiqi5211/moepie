@@ -143,6 +143,7 @@ impl Rule {
                     && k.issues
                     && !k.off
                     && !k.browser
+                    && !k.read_only
                     && k.issuer.is_empty()
                     && k.expires.is_none()
             })

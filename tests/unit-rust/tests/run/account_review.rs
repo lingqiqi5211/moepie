@@ -15,6 +15,11 @@ pub(super) fn account(case: &str, id: &str) -> Account {
         "writer" | "pool-writer" | "prefer" | "capped-reader" | "held-reader" if id == "next" => {
             a.listed = Some(vec!["n".into()])
         }
+        "pin-off" if id == "next" => {
+            a.test_off = true;
+            a.label = "Shared display name".into();
+            a.disabled = true;
+        }
         "fallback" | "expired" => a.expires_ms = Some(1),
         "alias" => a.models = Some(vec!["original".into()]),
         _ => (),
@@ -24,6 +29,40 @@ pub(super) fn account(case: &str, id: &str) -> Account {
 pub(super) fn deferred(case: &str, readings: &mut Readings) {
     use moepie_core::allowance::{Allowance, Limit};
     let key = "codex@first".to_owned();
+    if matches!(case, "pin-unicode" | "pin-unicode-quota") {
+        let accounts = readings.accounts.get_mut("a").unwrap();
+        for id in [
+            "Étage", "Ä", "Σigma", "ςigma", "a%2Fb", "b", "%6Eext", "a+b",
+        ] {
+            accounts.push(Account {
+                id: id.into(),
+                user: format!("user-{id}"),
+                agent: "codex".into(),
+                ..Default::default()
+            });
+        }
+    }
+    if matches!(case, "pin-names" | "pin-expired-name") {
+        let accounts = readings.accounts.get_mut("a").unwrap();
+        accounts[0].user = "a@example.test".into();
+        accounts[1].user = "b@example.test".into();
+        for (id, user, off) in [
+            ("foo/bar", "with-slash", false),
+            ("alias", "a@foo/bar", false),
+            ("stopped", "off", true),
+            ("other", "a@stopped", false),
+        ] {
+            accounts.push(Account {
+                id: id.into(),
+                user: user.into(),
+                agent: "codex".into(),
+                disabled: off,
+                test_off: off,
+                expires_ms: (case == "pin-expired-name" && id == "foo/bar").then_some(1),
+                ..Default::default()
+            });
+        }
+    }
     if case == "gemini-mates" {
         let logins = readings.accounts.get_mut("a").unwrap();
         let other = logins.split_off(1);
@@ -100,6 +139,11 @@ pub(super) fn providers(case: &str, ps: &mut [ProviderSettings]) {
     if case == "list-live" {
         ps[1].add_key("b2", None).unwrap();
     }
+    if case == "pin-source" {
+        ps[0].keys.clear();
+        ps[0].account_only = true;
+        ps[1].enabled = false;
+    }
     if case == "list-missing" {
         ps[1].keys.clear();
         ps[1].account_only = true;
@@ -115,7 +159,7 @@ pub(super) fn providers(case: &str, ps: &mut [ProviderSettings]) {
 }
 pub(super) fn listing_frame(case: &str, frame: &mut Arc<Frame>) {
     use moepie_core::catalog::{Live, Metadata, Model, Snapshot};
-    if !matches!(case, "list-live" | "list-missing") {
+    if !matches!(case, "list-live" | "list-missing" | "pin-source") {
         return;
     }
     let g = Arc::get_mut(&mut Arc::get_mut(frame).unwrap().generation).unwrap();
@@ -153,14 +197,19 @@ pub(super) fn listing_frame(case: &str, frame: &mut Arc<Frame>) {
         now,
         defaults: Default::default(),
     };
-    let signed = if case == "list-missing" {
+    let signed = if case == "pin-source" {
+        ["a".into()].into()
+    } else if case == "list-missing" {
         ["b".into()].into()
     } else {
         Default::default()
     };
     g.groups = Arc::new(groups::Snapshot::build_with_accounts(
         inputs,
-        Default::default(),
+        groups::Config {
+            no_auto_groups: case == "pin-source",
+            ..Default::default()
+        },
         &signed,
     ));
 }
@@ -179,6 +228,7 @@ pub(super) fn preferences(case: &str, p: &mut moepie_core::catalog::Preferences)
 }
 pub(super) fn fixture(case: &str) -> Option<Response> {
     match case {
+        "pin-unicode-quota" => Some(reply(QUOTA)),
         "fallback" => Some(reply((400, "unexpected fallback"))),
         "legacy" => Some(reply((200, backend::SEALED))),
         "disabled" => Some(
@@ -199,6 +249,104 @@ pub(super) fn fixture(case: &str) -> Option<Response> {
         _ => None,
     }
 }
+#[tokio::test]
+async fn pin_unicode_login_id_keeps_the_stored_identity() {
+    let a = AccountRig::new(API, "pin-unicode").await;
+    let r = &a.rig;
+    // pinTargets matches stable IDs. A1 permits final sigma as a separate ID.
+    // pinTo compares internal keys exactly. pinnedName decodes only once.
+    let cases = [
+        ("%C3%A9tage", "Étage"),
+        ("A%2F%C3%A9tage", "Étage"),
+        ("%C3%A4", "Ä"),
+        ("A%2F%C3%A4", "Ä"),
+        ("%CF%83igma", "Σigma"),
+        ("A%2F%CF%83igma", "Σigma"),
+        ("%CF%82igma", "ςigma"),
+        ("A%2F%CF%82igma", "ςigma"),
+        ("a%40%C3%A9tage", "Étage"),
+        ("a%252Fb", "a%2Fb"),
+        ("a%2Fb", "b"),
+    ];
+    for (pin, id) in cases {
+        pin::send(r, "a/m", pin, 200).await;
+        assert_eq!(*a.host.refreshed.lock().unwrap(), [id], "{pin}");
+        a.host.refreshed.lock().unwrap().clear();
+        assert_eq!(cases::route(r).order.len(), 1);
+    }
+    for pin in [
+        "b%2F%C3%A9tage",
+        "A%40%C3%A9tage",
+        "a%40%C3%89tage",
+        "%D0%90%2F%C3%A9tage", // Cyrillic A, not the provider a
+        "%C3%A9t%D0%B0ge",     // Cyrillic a in the ID
+        "e%CC%81tage",         // decomposed accent
+    ] {
+        pin::send(r, "a/m", pin, 404).await;
+    }
+    assert!(a.host.refreshed.lock().unwrap().is_empty());
+    assert_eq!(r.keys().len(), cases.len());
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn pin_unicode_login_id_never_switches_after_quota_failure() {
+    let mut a = AccountRig::new(API, "pin-unicode-quota").await;
+    a.restrict(&["a/Étage", "a/next"]).await;
+    let hidden = pin::send(&a.rig, "a/m", "A%2F%C3%A4", 404).await;
+    assert!(!hidden.contains('Ä') && !hidden.contains('ä'));
+    assert!(a.host.refreshed.lock().unwrap().is_empty());
+    pin::send(&a.rig, "a/m", "A%2F%C3%A9tage", 429).await;
+    assert_eq!(*a.host.refreshed.lock().unwrap(), ["Étage"]);
+    assert_eq!(a.rig.keys(), ["sk-fake-unicode"]);
+    a.rig.gateway.services().shutdown().await.unwrap();
+    a.rig.idle();
+}
+
+#[tokio::test]
+async fn pin_stopped_login_by_user_or_stable_id() {
+    let a = AccountRig::new(CHATGPT, "pin-off").await;
+    let r = &a.rig;
+    for path in ["/v1/responses", POST] {
+        for pin in ["%E5%8C%97%E5%86%A5", "a/next", "next", "a@next"] {
+            let response = r
+                .client
+                .post(format!("{}{path}", r.url))
+                .header("x-magpie-account", pin)
+                .json(&json!({"model":"a/m","input":"ping","stream":true}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+            assert!(
+                response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("response.completed")
+            );
+        }
+    }
+    assert_eq!(r.keys(), ["sk-fake-next"; 8]);
+    let label = r
+        .client
+        .post(format!("{}/v1/responses", r.url))
+        .header("x-magpie-account", "Shared display name")
+        .json(&json!({"model":"a/m","input":"ping"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(label.status(), 404);
+    assert_eq!(r.keys().len(), 8);
+    let regular = r.post(CHAT, request("a/m")).await;
+    assert_eq!(regular.status(), 200);
+    regular.bytes().await.unwrap();
+    assert_eq!(r.keys().last().unwrap(), "sk-fake-first");
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
 #[tokio::test]
 async fn socket_seat_follows_local_login_only() {
     for (restricted, login, expected) in [

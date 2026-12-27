@@ -2,6 +2,7 @@
 //! observation of gateway state. Advance consumes turns and reserves openings.
 mod expand;
 mod explain;
+mod pin;
 mod rules;
 
 use crate::{
@@ -56,6 +57,8 @@ pub struct Plan {
     /// Retry only after a model refusal from the listed credentials.
     pub unlisted: Vec<Candidate>,
     pub pinned: Option<String>,
+    /// One explicit test of a stopped credential. No retries or routing feedback.
+    pub test_off: bool,
     pub scope: String,
     pub asked_effort: String,
     /// Context-limited alternatives retained for the attempt loop.
@@ -111,8 +114,22 @@ pub struct LeftOut {
     pub window: Option<(f64, u8)>,
 }
 
+fn left(s: &routes::Skipped) -> LeftOut {
+    LeftOut {
+        provider: s.member.provider.clone(),
+        model: s.member.model.clone(),
+        key: s.key.clone(),
+        reason: s.reason,
+        detail: format!("{:?}", s.reason),
+        until_ms: None,
+        window: None,
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct NoRoute {
+    /// The name, alternatives and reason have already passed account visibility checks.
+    pub scoped_pin: bool,
     pub status: u16,
     pub message: String,
     pub retry_after: Option<u64>,
@@ -135,8 +152,8 @@ impl<'a> From<&crate::chat::Ask<'a>> for Query<'a> {
             protocol: ask.protocol,
             pin: ask
                 .headers
-                .get("x-magpie-account")
-                .and_then(|h| h.to_str().ok())
+                .get(crate::codex::upstream::PIN)
+                .and_then(|h| std::str::from_utf8(h.as_bytes()).ok())
                 .unwrap_or_default(),
             request: None,
         }
@@ -146,6 +163,9 @@ impl<'a> From<&crate::chat::Ask<'a>> for Query<'a> {
 /// Account discovery supplies stable IDs and user order, never login secrets.
 #[derive(Clone, Default)]
 pub struct Account {
+    pub label: String,
+    /// Only an explicit stop, never an expired, lapsed or switch-only login.
+    pub test_off: bool,
     pub id: String,
     pub agent: String,
     pub user: String,
@@ -155,6 +175,20 @@ pub struct Account {
     pub models: Option<Vec<String>>,
     pub listed: Option<Vec<String>>,
     pub weight: i32,
+}
+
+impl Account {
+    pub(crate) fn current(&self, now_ms: i64) -> bool {
+        !self.disabled && self.expires_ms.is_none_or(|t| t > now_ms)
+    }
+    pub(crate) fn permits(&self, model: &str, original: &str) -> bool {
+        !barred(&self.models, model, original)
+            || self.agent == "codex" && model.eq_ignore_ascii_case("codex-auto-review")
+    }
+}
+fn barred(ids: &Option<Vec<String>>, model: &str, own: &str) -> bool {
+    ids.as_ref()
+        .is_some_and(|ids| !ids.is_empty() && !ids.iter().any(|id| id == model || id == own))
 }
 
 /// Prepared once with the generation. ProviderSet stores settings by value,
@@ -322,6 +356,7 @@ pub(crate) fn filtered(
     let groups = &generation.groups;
     let facts = rules::facts(view, ask);
     let mut work = Expansion::new(generation, view, ask.protocol, facts);
+    work.pin = pin::Pin::new(ask.pin, generation, view);
     let mut result = Plan {
         asked_effort: effort,
         ..Default::default()
@@ -389,9 +424,12 @@ pub(crate) fn filtered(
     if let Some((group, members)) = root {
         rules::apply(&mut result, group, members, &work)?;
     }
-    let pin = ask.pin.trim();
-    if !pin.is_empty() {
-        work.pin(&mut result, pin)?;
+    if let Some(pin) = &work.pin {
+        pin.select(&work, &mut result, filter.eligible)?;
+        if result.test_off {
+            result.affinity = None;
+            return Ok(result);
+        }
     }
     rules::roomy(&mut result, &work);
     work.probe(&mut result);

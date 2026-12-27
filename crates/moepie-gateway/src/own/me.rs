@@ -84,14 +84,22 @@ fn info(call: Call<'_>, data: &Data<'_>) -> Result<Response, Error> {
         }
     }
     let inv = data.inventory;
-    let entries = inv.shown(Call { agent: "", ..call });
+    let entries = if who.read_only {
+        Vec::new()
+    } else {
+        inv.shown(Call { agent: "", ..call })
+    };
     let labels = inv.preferences.labels("", &entries);
     let shown: Vec<_> = entries
         .iter()
         .zip(labels)
         .map(|(e, label)| json!({"id":e.id,"label":label}))
         .collect();
-    Ok(Json(json!({"name":who.key_name,"limits":limits,"usage":usage,"topModels":models,"models":shown,"version":data.version})).into_response())
+    let mut out = json!({"name":who.key_name,"readOnly":who.read_only,"limits":limits,"usage":usage,"topModels":models,"models":shown,"version":data.version});
+    if who.read_only {
+        out["tiers"] = json!({});
+    }
+    Ok(Json(out).into_response())
 }
 pub(super) fn bad_query(call: Call<'_>) -> Option<Response> {
     let raw = call.request.uri().query().unwrap_or_default();

@@ -1,7 +1,11 @@
+#[path = "own/accounts.rs"]
+mod accounts_api;
 #[path = "own/conversation.rs"]
 mod conversation;
 #[path = "own/oidc_wire.rs"]
 mod oidc_wire;
+#[path = "own/read_only.rs"]
+mod read_only;
 #[path = "own/review.rs"]
 mod review;
 #[path = "own/workers.rs"]

@@ -154,6 +154,15 @@ impl Row {
         })
     }
 
+    pub(super) fn signed_in(&mut self) -> Result<(), Error> {
+        self.patch(|fields| {
+            for key in ["lapsed", "refused", "hidden"] {
+                fields.remove(key);
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn renew(
         &mut self,
         auth: &RawValue,

@@ -18,6 +18,8 @@ use home::TestSandbox;
 
 mod catalog;
 mod cli;
+#[cfg(target_os = "linux")]
+mod executable;
 pub mod upstream;
 
 // Cargo doesn't provide CARGO_BIN_EXE_* across packages. Ask it for the exact
@@ -391,7 +393,11 @@ impl CliProcess {
                 .wrap(CreationFlags(CREATE_NO_WINDOW))
                 .wrap(JobObject);
         }
-        Self(command.spawn().unwrap())
+        #[cfg(target_os = "linux")]
+        let child = command.spawn_with(|cmd| executable::start(|| cmd.spawn()));
+        #[cfg(not(target_os = "linux"))]
+        let child = command.spawn();
+        Self(child.unwrap())
     }
 }
 

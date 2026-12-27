@@ -1,5 +1,6 @@
 //! Post-guard adapters. The dispatcher supplies the decoded, bounded body and
 //! runs synchronous store operations on a blocking worker.
+pub(crate) mod accounts;
 pub mod disabled;
 pub mod info;
 pub mod keys;
