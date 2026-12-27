@@ -334,6 +334,7 @@ impl Store {
             if let Some((host, wait)) = &mut schedule
                 && wait.defer(&e.spec, host.quiet_in())
             {
+                waiting.push(item);
                 continue;
             }
             let to = match self.apply_update(&item).await {
