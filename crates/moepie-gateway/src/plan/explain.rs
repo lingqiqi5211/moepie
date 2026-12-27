@@ -345,6 +345,28 @@ pub(super) fn unknown(work: &Expansion<'_>, target: &str, name: &str) -> NoRoute
     {
         return unavailable_accounts();
     }
+    // A channel kept for its agent has no public model entries. Preserve the
+    // ordinary direct-account refusal, after scope and availability checks.
+    if !m.is_empty()
+        && matches!(p, "claude" | "antigravity")
+        && let Some(rows) = work.view.readings.accounts.get(p)
+        && !rows.is_empty()
+        && rows.iter().all(|a| a.agent == p && a.disabled)
+    {
+        let left = rows
+            .iter()
+            .map(|a| LeftOut {
+                provider: p.into(),
+                model: m.into(),
+                key: format!("{p}@{}", a.id.to_lowercase()),
+                reason: Skip::Disabled,
+                detail: "account disabled".into(),
+                until_ms: None,
+                window: None,
+            })
+            .collect();
+        return work.refusal(name, left);
+    }
     missing(work.generation, name)
 }
 

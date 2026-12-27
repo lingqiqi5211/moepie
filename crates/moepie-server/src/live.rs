@@ -8,7 +8,7 @@ use moepie_core::{
     providers::vertex::{CredentialPaths, VertexClient},
     routes::groups,
 };
-use moepie_gateway::live::{Generation, Live};
+use moepie_gateway::live::{Generation, Live, Subscriptions};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
@@ -46,6 +46,7 @@ pub struct Frame {
     pub generation: Arc<Generation>,
     pub accounts: Option<Arc<Library>>,
     account_problem: Option<Discovery>,
+    account_deadline: Option<Timestamp>,
     account_changes: Option<tokio::sync::watch::Receiver<()>>,
     pub connections: Arc<Connections>,
     pub skipped: Vec<usize>,
@@ -74,7 +75,11 @@ impl Frame {
     }
 
     pub fn deadline(&self) -> Option<Timestamp> {
-        self.version.deadline()
+        self.version
+            .deadline()
+            .into_iter()
+            .chain(self.account_deadline)
+            .min()
     }
 }
 
@@ -149,10 +154,11 @@ impl Runtime {
             let now = self.clock.now();
             // A local edit publishes the new file digest immediately. The group
             // snapshot still belongs to the previous membership until reassembly.
-            let accounts_changed = old
-                .account_changes
-                .as_ref()
-                .is_some_and(|rx| rx.has_changed().unwrap_or(true))
+            let accounts_changed = old.account_deadline.is_some_and(|at| now >= at)
+                || old
+                    .account_changes
+                    .as_ref()
+                    .is_some_and(|rx| rx.has_changed().unwrap_or(true))
                 || old
                     .accounts
                     .as_ref()
@@ -170,6 +176,7 @@ impl Runtime {
                     generation: old.generation.clone(),
                     accounts: old.accounts.clone(),
                     account_problem: old.account_problem,
+                    account_deadline: old.account_deadline,
                     account_changes: old.account_changes.clone(),
                     connections: old.connections.clone(),
                     skipped: old.skipped.clone(),
@@ -228,7 +235,7 @@ fn assemble(
         &catalog,
         zone.clone(),
     ));
-    let inputs = groups::Inputs {
+    let mut inputs = groups::Inputs {
         providers: providers.clone(),
         catalog: catalog.clone(),
         metadata: db.clone(),
@@ -245,18 +252,23 @@ fn assemble(
     )
     .map(Arc::new);
     let mut signed_in = std::collections::HashSet::new();
+    let mut account_deadline = None;
     let account_problem = accounts.as_ref().and_then(|library| {
         let Ok(snapshot) = library.snapshot(&providers, now) else {
             return Some(Discovery::Unavailable);
         };
-        // Keep disabled rows reachable so planning can explain why they were skipped.
-        signed_in.extend(
-            snapshot
-                .accounts
-                .iter()
-                .filter(|(_, rows)| !rows.is_empty())
-                .map(|(id, _)| id.clone()),
-        );
+        account_deadline = snapshot.next_change;
+        // The legacy directory keeps local-only channels as idle auto-group
+        // members. Disable only the group index's private view of the channel.
+        for (i, p) in providers.providers.iter().enumerate() {
+            let Some(rows) = snapshot.accounts.get(&p.id).filter(|rows| !rows.is_empty()) else {
+                continue;
+            };
+            signed_in.insert(p.id.clone());
+            if p.enabled && Subscriptions::kept_to_agent(p, rows) {
+                Arc::make_mut(&mut inputs.providers).providers[i].enabled = false;
+            }
+        }
         match snapshot.discovery {
             Discovery::Disabled => None,
             Discovery::Enabled => {
@@ -288,6 +300,7 @@ fn assemble(
     Ok(Frame {
         generation,
         account_problem,
+        account_deadline,
         account_changes: accounts.as_ref().map(|store| store.subscribe()),
         accounts,
         connections,

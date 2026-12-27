@@ -98,6 +98,18 @@ pub(super) fn apply(
             mode: modes.get(&user).and_then(|v| mode(v)).unwrap_or(default),
         });
     }
+    // 0.1.x pausedOwn is conditional on a spare being on after wakeDue.
+    // Never erase the saved pause from the facts used at the next deadline.
+    if !rows
+        .iter()
+        .any(|a| a.login.on && !a.login.active && !a.login.first)
+    {
+        for a in &mut rows {
+            if a.login.active || a.login.first {
+                a.login.paused = false;
+            }
+        }
+    }
     Ok(rows)
 }
 

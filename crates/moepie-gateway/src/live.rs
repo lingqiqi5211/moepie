@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use crate::plan::{Account, Cap, Directory, Readings};
 use futures_util::future::BoxFuture;
-use moepie_core::accounts::{Snapshot, Store};
+use moepie_core::accounts::{Account as Subscription, Mode, Snapshot, Store};
 use moepie_core::{
     catalog::{self, tariff::PriceBook},
     clock::{Clock, SystemClock, TimeZone, Timestamp},
-    providers::{GatewayConfig, Provider},
+    providers::{GatewayConfig, Provider, ProviderSettings},
     routes::groups,
 };
 
@@ -173,17 +173,44 @@ impl Subscriptions {
         })
     }
 
+    /// Keep a signed-in channel in automatic groups while excluding it from
+    /// model lookup when every participating login is reserved for its agent.
+    pub fn kept_to_agent(p: &ProviderSettings, rows: &[Subscription]) -> bool {
+        !rows.is_empty()
+            && rows.iter().all(|row| {
+                let l = &row.login;
+                Self::effective_mode(p, row) == Mode::Switch
+                    || (p.id == "antigravity" && l.agent == p.id && (!l.on || l.paused))
+            })
+    }
+
+    /// The gateway and account listing use the same pinned provider and login.
+    /// Codex switchOnly affects config writes. Claude follows the channel flag
+    /// alone. Only Antigravity has per-login modes.
+    pub fn effective_mode(p: &ProviderSettings, row: &Subscription) -> Mode {
+        match (p.id.as_str(), row.login.agent.as_str()) {
+            ("claude", "claude")
+                if p.accounts
+                    .get("switchOnly")
+                    .is_some_and(|v| v.get().trim() == "true") =>
+            {
+                Mode::Switch
+            }
+            ("antigravity", "antigravity") => row.mode,
+            _ => Mode::Proxy,
+        }
+    }
+
+    /// Eligibility before time, quota, model and access checks.
+    pub fn enabled(p: &ProviderSettings, row: &Subscription) -> bool {
+        row.login.enabled() && Self::effective_mode(p, row) != Mode::Switch
+    }
+
     fn project(snapshot: &Snapshot, generation: &Generation) -> Readings {
         let mut out = Readings::default();
         for (provider, rows) in &snapshot.accounts {
             let pool = out.accounts.entry(provider.clone()).or_default();
-            // 0.1.x KeptToAgent: Codex's switchOnly only affects config writes.
-            // Claude uses the channel flag. Only Antigravity has per-login modes.
-            let switch_only = generation
-                .providers
-                .get(provider)
-                .and_then(|p| p.accounts.get("switchOnly"))
-                .is_some_and(|v| v.get() == "true");
+            let channel = generation.providers.get(provider);
             for row in rows {
                 let l = &row.login;
                 pool.push(Account {
@@ -191,11 +218,7 @@ impl Subscriptions {
                     agent: l.agent.clone(),
                     user: l.user.clone(),
                     plan: l.plan.clone(),
-                    disabled: match (provider.as_str(), l.agent.as_str()) {
-                        ("claude", "claude") => switch_only || !l.enabled(),
-                        ("antigravity", "antigravity") => !row.enabled(),
-                        _ => !l.enabled(),
-                    },
+                    disabled: !channel.is_some_and(|p| Self::enabled(p, row)),
                     expires_ms: l.expires.map(|at| at.as_millisecond()),
                     models: row.models.clone(),
                     listed: l.listed.clone(),

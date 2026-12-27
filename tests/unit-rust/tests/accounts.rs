@@ -12,6 +12,8 @@ use moepie_unit_tests::{ManualClock, TestSandbox, role};
 use serde_json::{Value, json, value::to_raw_value};
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
+#[path = "accounts/channels.rs"]
+mod channels;
 #[path = "accounts/compat.rs"]
 mod compat;
 #[path = "accounts/legacy.rs"]

@@ -236,6 +236,29 @@ fn active_pause_and_known_room_are_evaluated_without_holding_the_store_lock() {
     );
 }
 
+#[test]
+fn active_pause_is_recomputed_after_the_spare_wakes_and_clock_rewinds() {
+    let (home, _) = fixture();
+    let store = Library::new(home.home(), clock(), vec![Arc::new(Active)]).unwrap();
+    let ps = providers();
+    let original = json!([{"agent":"pool","user":"North","id":"a","paused":true},
+        {"agent":"pool","user":"South","id":"b","offUntil":later().to_string()}])
+    .to_string();
+    fs::write(home.path("logins.json"), &original).unwrap();
+    store.reload(NOW).unwrap();
+    for (now, paused) in [(NOW, false), (later(), true), (NOW, false)] {
+        let snapshot = store.snapshot(&ps, now).unwrap();
+        let rows = &snapshot.accounts["pool"];
+        assert_eq!(rows[0].login.paused, paused);
+        assert_eq!(rows[0].enabled(), !paused);
+        assert_eq!(rows[1].enabled(), paused);
+    }
+    assert_eq!(
+        fs::read_to_string(home.path("logins.json")).unwrap(),
+        original
+    );
+}
+
 pub(super) fn route(g: &Generation, readings: &Readings, pin: &str) -> Result<Plan, NoRoute> {
     route_model(g, readings, pin, "pool/model")
 }

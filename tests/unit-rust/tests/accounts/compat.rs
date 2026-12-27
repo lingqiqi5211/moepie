@@ -35,6 +35,23 @@ fn gateway_modes_follow_the_agent_and_channel() {
         let row = json!([{"agent":id,"user":"North","on":true,"id":"a"}]);
         fs::write(home.path("logins.json"), row.to_string()).unwrap();
         let frame = Runtime::open(home.home(), clock()).unwrap().pin();
+        let channel = frame.generation.providers.get(id).unwrap();
+        let view = frame
+            .accounts
+            .as_ref()
+            .unwrap()
+            .snapshot(&frame.generation.providers, NOW)
+            .unwrap();
+        let row = &view.accounts[id][0];
+        assert_eq!(Subscriptions::enabled(channel, row), ready);
+        let expected = if !ready {
+            Mode::Switch
+        } else if id == "antigravity" && override_mode == "acp" {
+            Mode::Acp
+        } else {
+            Mode::Proxy
+        };
+        assert_eq!(Subscriptions::effective_mode(channel, row), expected);
         let readings = Subscriptions::new(frame.accounts.as_ref().unwrap().clone())
             .read(&frame.generation, NOW)
             .unwrap();

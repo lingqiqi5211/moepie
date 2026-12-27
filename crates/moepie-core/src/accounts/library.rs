@@ -424,7 +424,7 @@ fn project(rows: &Records, source: &dyn Source, now: Timestamp) -> Result<Vec<Lo
         .filter(|row| row.agent() == source.agent())
         .map(|row| row.saved(source.provider()))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut logins = source.logins(&saved, now)?;
+    let logins = source.logins(&saved, now)?;
     let mut ids = HashSet::new();
     for login in &logins {
         if login.key.provider != source.provider()
@@ -434,16 +434,6 @@ fn project(rows: &Records, source: &dyn Source, now: Timestamp) -> Result<Vec<Lo
             || !ids.insert(login.key.id.to_lowercase())
         {
             return Err(Error::InvalidData);
-        }
-    }
-    // Pausing the active login is conditional on another login taking its place.
-    if !logins.iter().any(|l| {
-        l.on && !l.active && !l.first || l.off_until.is_some_and(|at| at <= now) && !l.paused
-    }) {
-        for l in &mut logins {
-            if l.active || l.first {
-                l.paused = false;
-            }
         }
     }
     Ok(logins)
