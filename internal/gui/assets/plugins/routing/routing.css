@@ -185,7 +185,7 @@
 .rt-accts li.hit { animation: rthit .45s; }
 .rt-accts li.new { animation: rtin .4s ease-out; }
 @keyframes rthit { 20% { translate: -5px; } 40% { translate: 4px; } 60% { translate: -2px; } 80% { translate: 1px; } }
-.rt-accts .tag { position: absolute; right: 10px; top: -10px; padding: 1px 7px; border-radius: 6px; background: var(--red); color: #fff; font: var(--code-style, normal) 600 10.5px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); opacity: 0; transform: translateY(4px) scale(.9); transition: opacity .25s, transform .25s; pointer-events: none; }
+.rt-accts .tag { position: absolute; right: 10px; top: -10px; padding: 1px 7px; border-radius: 6px; background: var(--confirm-fill); color: var(--confirm-fg); font: var(--code-style, normal) 600 10.5px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); opacity: 0; transform: translateY(4px) scale(.9); transition: opacity .25s, transform .25s; pointer-events: none; }
 .rt-accts li.tagged .tag { opacity: 1; transform: none; }
 /* a provider's keys for one model, folded into one row (#1319): it opens
    to head them, as a group in the group heads its models */
@@ -356,6 +356,17 @@
 .rt-evidence li { font-size: 11px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
 .rt-evidence li.said { font-family: var(--code-font, var(--code)); white-space: pre-wrap; }
 .rt-evidence .rt-named > .ic { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; }
+/* a list of many members in a story line: their number, which opens it
+   under the line (memFold) */
+:is(.rt-evidence li, .rt-decision-why).folds { cursor: pointer; }
+.rt-memb { display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.rt-memb svg { flex: none; color: var(--muted); transition: transform .16s cubic-bezier(.23, 1, .32, 1); }
+.rt-memb[aria-expanded="true"] svg { transform: rotate(180deg); }
+@media (hover: hover) and (pointer: fine) { :is(.rt-evidence li, .rt-decision-why).folds:hover > .rt-memb svg { color: var(--fg); } }
+@media (prefers-reduced-motion: reduce) { .rt-memb svg { transition: none; } }
+:root[data-motion="reduce"] .rt-memb svg { transition: none; }
+.rt-mems { margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; cursor: auto; }
+.rt-mems[hidden] { display: none; }
 .rt-stats > span.rt-errs:not([aria-disabled="true"]) { cursor: pointer; }
 .rt-stats > span.rt-errs:not([aria-disabled="true"]):hover b { color: var(--red); }
 .rt-steps li.aside::before { background: none; border: 1px solid var(--muted); width: 4px; height: 4px; }
@@ -488,10 +499,12 @@ body.linux:not(.side-nav) #view-groups .rt-gsec > .row-head:first-child::before 
    few accounts'. Only where the requests' column still keeps each request
    on one line (wider than 760px, see below): narrower, one column of
    one-line requests reads better than two with each request on three
-   (#860, huoranxuanyuan). Where the page is 1150px wide or more. Kept to
-   28%, no more than 360px: in a page kept to 1200px the accounts had room
-   to spare while the requests' models were cut (#1926, hibaliqya-yonma) */
-:where(.rt-more.min1150) .rt-cols { grid-template-columns: minmax(0, 1fr) clamp(260px, 28%, 360px); }
+   (#860, huoranxuanyuan). Where the page is 1150px wide or more. The
+   accounts take 34%, no more than 480px (#9175, bibibiu-84), never more
+   than leaves the requests 764px (their 760px one-line floor plus rounding
+   room), so a page only just wide enough still sits beside them rather
+   than squeezing them onto three lines. */
+:where(.rt-more.min1150) .rt-cols { grid-template-columns: minmax(0, 1fr) minmax(260px, min(34%, 480px, calc(100% - 780px))); }
 :where(.rt-more.min1150) .rt-cols:not(.solo) .rt-col:last-child { display: flex; flex-direction: column; }
 :where(.rt-more.min1150) .rt-cols:not(.solo) .rt-acts { flex: 1 1 auto; height: 0; min-height: 216px; overflow-y: auto; overscroll-behavior: contain; }
 /* each column sized by its own width: a request's row lays itself out by
@@ -678,7 +691,10 @@ button.rt-session { cursor: pointer; }
 /* a subscription account's windows each (#1833), under its one figure */
 .rt-act .wins { display: flex; flex-wrap: wrap; gap: 2px 12px; min-width: 0; color: var(--fg-2); font-size: 11px; font-variant-numeric: tabular-nums; }
 .rt-act .wins span { min-width: 0; overflow-wrap: anywhere; }
-.rt-act .tally { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+/* in full, on the next line if it must: why requests failed was cut at the
+   column's edge, with no way to read the rest (cxzlw on Discord) */
+.rt-act .tally { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.rt-act .tally > span { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: keep-all; } /* 限流 stays one word */
 .rt-act .tally .bad { color: var(--red); }
 .rt-act .mdls { display: flex; flex-wrap: wrap; gap: 4px; }
 .rt-act .mdls code { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -738,7 +754,7 @@ button.rt-session { cursor: pointer; }
 .rt-group .nm code.mdl { font: var(--code-style, normal) 500 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); background: var(--card-2); border-radius: 5px; padding: 0 5px; white-space: nowrap; }
 .rt-group .nm small.auto { font-size: 11px; color: var(--faint); white-space: nowrap; }
 /* the check a group just saved shows by its name (savedMark) */
-.rt-group .nm .rt-gsaved { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; border-radius: 50%; background: var(--accent); color: #fff; }
+.rt-group .nm .rt-gsaved { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; border-radius: 50%; background: var(--accent); color: var(--accent-fg); }
 /* Save, while the gateway saves: a small spinner, as iOS's */
 .rt-gedit button.primary.busy { opacity: .75; display: inline-flex; align-items: center; gap: 6px; }
 .rt-gedit button.primary.busy::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.6px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite; }
@@ -1146,7 +1162,7 @@ body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4p
 .rp-top .grow { flex: 1; }
 .rp-what { display: grid; gap: 3px; min-height: 20px; }
 .rp-req { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); min-width: 0; cursor: pointer; }
-.rp-req b { color: var(--fg); font-weight: 600; }
+.rp-req b { flex: 0 2 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 600; }
 .rp-req.on .rp-n { color: var(--fg); }
 .rp-req i.ag { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--agent); }
 .rp-req .rp-to { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1200,7 +1216,7 @@ body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4p
 .ps-dot.wait { animation: ps-wait 1.2s ease-in-out infinite; }
 .ps-dot.gone { opacity: 0; }
 @keyframes ps-wait { 50% { opacity: .45; } }
-.panel-routing { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 2px 2px 6px; }
+.panel-routing { flex: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .pr-head { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 2px 0 4px; font-size: 12px; color: var(--muted); }
 .pr-head .rt-livedot { margin-left: 0; flex: none; }
 .pr-today { font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1217,15 +1233,15 @@ body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4p
 .pr-pick .sess-pick { flex: 0 1 auto; min-width: 0; max-width: 62%; }
 .pr-none { margin: 0; padding: 12px; border-radius: 11px; background: var(--card); box-shadow: var(--card-edge); font-size: 12px; line-height: 1.55; color: var(--muted); }
 .pr-none b { display: block; color: var(--fg); font-weight: 550; }
-.pr-list { display: flex; flex-direction: column; padding: 4px; border-radius: 11px; background: var(--card); box-shadow: var(--card-edge); }
-.pr-req { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 6px 8px; border-radius: 8px; font: inherit; font-size: 12px; text-align: left; color: var(--fg-2); background: none; border: 0; cursor: pointer; }
+.pr-list { display: flex; flex-direction: column; min-width: 0; overflow: hidden; padding: 4px; border-radius: 11px; background: var(--card); box-shadow: var(--card-edge); }
+.pr-req { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; min-width: 0; padding: 6px 8px; border-radius: 8px; font: inherit; font-size: 12px; text-align: left; color: var(--fg-2); background: none; border: 0; cursor: pointer; }
 .pr-req:hover { background: var(--card-2); }
-.pr-a, .pr-to { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pr-a, .pr-to { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .pr-a .ic, .pr-a .ic img, .pr-a .ic svg { width: 14px; height: 14px; flex: none; }
-.pr-who { flex: none; color: var(--fg); font-weight: 550; }
-.pr-a .m { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--code-style, normal) 500 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); background: var(--card-2); border-radius: 5px; padding: 0 5px; }
+.pr-who { flex: 0 3 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 550; }
+.pr-a .m { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--code-style, normal) 500 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); background: var(--card-2); border-radius: 5px; padding: 0 5px; }
 .pr-a .kind { flex: 0 100 auto; min-width: 3.2em; max-width: 8em; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; line-height: 16px; padding: 0 5px; border-radius: 5px; color: var(--muted); background: var(--card-2); border: 1px solid var(--line); white-space: nowrap; }
-.pr-req .at { justify-self: end; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11px; }
+.pr-req .at { justify-self: end; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11px; }
 .pr-to { padding-left: 20px; gap: 5px; color: var(--fg-2); }
 .pr-to > i { flex: none; width: 14px; margin-left: -20px; margin-right: 1px; text-align: center; font-style: normal; font-size: 11px; color: var(--faint); }
 .pr-req.moved .pr-to > i { color: var(--accent); }
