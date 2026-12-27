@@ -34,16 +34,30 @@ function childOptions(value: Record<string, unknown> = {}) {
   return options;
 }
 
+// Bun on Windows writes synchronously to stderr pipes. A full pipe would
+// prevent even the shutdown frame and its timer from running. Serialize
+// asynchronous writes there to preserve the order of console calls.
+let queued = Promise.resolve();
+function writeLog(line: string) {
+  if (process.platform === "win32") {
+    queued = queued.then(async () => { await Bun.write(Bun.stderr, line); }).catch(() => {});
+  } else {
+    process.stderr.write(line);
+  }
+}
+
 // Bun can acknowledge an empty write before earlier writes reach the pipe.
 // An empty line queues behind them and the Rust reader discards it. Never
 // depend on a reader being present during shutdown (including stdin EOF).
 export function drainLogs(): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, 1000);
-    process.stderr.write("\n", () => {
+    const done = () => {
       clearTimeout(timer);
       resolve();
-    });
+    };
+    if (process.platform === "win32") void queued.then(done);
+    else process.stderr.write("\n", done);
   });
 }
 
@@ -51,7 +65,7 @@ export function protectPipes() {
   const log = (...args: unknown[]) => {
     // A structured value may be a request, an account or the plugin's entire environment.
     const safe = args.map((x) => x instanceof Error ? x.message : x && typeof x === "object" ? "[redacted]" : x);
-    process.stderr.write(format(...safe) + "\n");
+    writeLog(format(...safe) + "\n");
   };
   console.log = console.info = console.warn = console.debug = console.error = console.dir = log;
   process.stdout.write = process.stderr.write.bind(process.stderr);
