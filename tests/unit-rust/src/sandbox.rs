@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::{ffi::OsStr, path::Path};
 
 use moepie_core::proc::Command;
 
@@ -7,6 +7,23 @@ mod home;
 pub use home::{TestSandbox, temp_dir};
 
 const ROLE: &str = "MOEPIE_TEST_ROLE";
+
+/// A link at `at` to the folder `target`.
+pub fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    // A junction, which needs no privilege.
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j"])
+            .args([at, target])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+}
 
 impl TestSandbox {
     #[expect(clippy::new_without_default, reason = "it makes a folder")]

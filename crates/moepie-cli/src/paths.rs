@@ -44,10 +44,7 @@ pub fn paths() -> io::Result<Paths> {
         state,
         local,
         program,
-        image: app("APPIMAGE")
-            .map(std::path::absolute)
-            .transpose()?
-            .map(crate::followed),
+        image: app("APPIMAGE").map(std::path::absolute).transpose()?,
         mount: app("APPDIR"),
     };
     paths.environment().map_err(io::Error::other)?;

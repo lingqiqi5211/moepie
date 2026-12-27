@@ -136,6 +136,12 @@ pub fn followed(path: PathBuf) -> PathBuf {
     if path.components().any(|c| c == Component::ParentDir) || !path.ancestors().any(linked) {
         return path;
     }
+    real(&path)
+}
+
+/// The one name of a place that several may lead to: a link, a short name or a
+/// mapped drive on Windows. What does not exist yet is added as written.
+fn real(path: &Path) -> PathBuf {
     for part in path.ancestors() {
         if let (Ok(real), Ok(rest)) = (part.canonicalize(), path.strip_prefix(part)) {
             let mut out = plain(real);
@@ -143,7 +149,7 @@ pub fn followed(path: PathBuf) -> PathBuf {
             return out;
         }
     }
-    path
+    path.to_owned()
 }
 
 /// Where 0.1.x keeps portable data: beside the program, its `.app` or its

@@ -19,14 +19,21 @@ pub enum Os {
     Android,
 }
 impl Os {
+    /// For comparing only. Removal relies on it to see that two names, of which
+    /// `followed` may have resolved one, lead to the same folder.
     fn key(self, path: &Path) -> PathBuf {
+        let path = if path.is_absolute() {
+            crate::real(path)
+        } else {
+            path.to_owned()
+        };
         if matches!(self, Self::Windows | Self::Mac) {
-            crate::plain(path.to_owned())
+            crate::plain(path)
                 .components()
                 .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
                 .collect()
         } else {
-            path.to_owned()
+            path
         }
     }
     fn same(self, a: &Path, b: &Path) -> bool {

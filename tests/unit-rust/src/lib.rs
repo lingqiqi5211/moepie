@@ -4,4 +4,4 @@ mod clock;
 mod sandbox;
 
 pub use clock::ManualClock;
-pub use sandbox::{TestSandbox, role, temp_dir};
+pub use sandbox::{TestSandbox, link, role, temp_dir};

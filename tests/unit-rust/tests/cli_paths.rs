@@ -1,5 +1,5 @@
 use moepie_cli::Paths;
-use moepie_unit_tests::TestSandbox;
+use moepie_unit_tests::{TestSandbox, link};
 use std::path::PathBuf;
 
 #[test]
@@ -97,9 +97,21 @@ async fn xdg_paths_follow_the_same_root_and_normalization_rules() {
     );
 }
 
-#[test]
-fn links_on_the_way_to_a_folder_are_followed_and_the_data_folder_is_not() {
+#[tokio::test]
+async fn links_on_the_way_to_a_folder_are_followed_and_the_data_folder_is_not() {
     use moepie_cli::{config_home, followed};
+    use std::env;
+    // Started again below, with a home behind a link.
+    if let Some(real) = env::var_os("CLI_LINK_TEST_HOME").map(PathBuf::from) {
+        let p = moepie_cli::paths().unwrap();
+        let config = real.join("dotfiles").join("config");
+        assert_eq!((&p.home, &p.config), (&real, &config));
+        assert_eq!(p.data_root().unwrap(), config.join("moepie"));
+        if cfg!(windows) {
+            assert_eq!((&p.app_data, &p.local), (&real, &real));
+        }
+        return;
+    }
     let sandbox = TestSandbox::new();
     // Windows may name the temporary folder in its short form.
     let dir = moepie_cli::plain(sandbox.home().canonicalize().unwrap());
@@ -122,6 +134,26 @@ fn links_on_the_way_to_a_folder_are_followed_and_the_data_folder_is_not() {
         config
     );
 
+    let mut child = moepie_core::proc::Command::new(env::current_exe().unwrap())
+        .env_clear()
+        .args([
+            "--exact",
+            "links_on_the_way_to_a_folder_are_followed_and_the_data_folder_is_not",
+        ])
+        .env("CLI_LINK_TEST_HOME", &real);
+    for name in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
+        child = child.env(name, &home);
+    }
+    let output = child
+        .output(std::time::Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
     let paths = |home: PathBuf, config: PathBuf| Paths {
         app_data: config.clone(),
         cache: home.join("cache"),
@@ -141,22 +173,6 @@ fn links_on_the_way_to_a_folder_are_followed_and_the_data_folder_is_not() {
     std::fs::create_dir(&elsewhere).unwrap();
     link(&elsewhere, &root);
     assert!(user.data_root().is_err());
-}
-
-fn link(target: &std::path::Path, at: &std::path::Path) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, at).unwrap();
-    // A junction, which needs no privilege.
-    #[cfg(windows)]
-    assert!(
-        std::process::Command::new("cmd.exe")
-            .args(["/d", "/c", "mklink", "/j"])
-            .args([at, target])
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    );
 }
 
 #[test]

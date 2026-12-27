@@ -103,6 +103,45 @@ fn cache_alias_preserves_windows_logs_in_preview_and_deletion() {
     });
 }
 
+/// One folder can have two names here: only a path with a link is resolved.
+#[test]
+fn folders_under_another_name_are_still_protected() {
+    let dir = moepie_unit_tests::TestSandbox::new();
+    let home = dir.path("home");
+    let alias = dir.path("alias");
+    std::fs::create_dir(&home).unwrap();
+    moepie_unit_tests::link(&home, &alias);
+    fixture(Os::Windows, |user, _| {
+        let mut paths = user.paths.clone();
+        (paths.home, paths.local) = (home.clone(), home.join("local"));
+        (paths.config, paths.cache) = (home.join("config"), alias.join("local"));
+        let root = paths.config.join("moepie");
+        let user = User {
+            paths: &paths,
+            root: &root,
+            ..*user
+        };
+        assert_eq!(user.cache(), paths.local.join("moepie/cache"));
+    });
+    // Its cache would be the folder of the settings, Library and all.
+    for os in [Os::Windows, Os::Mac, Os::Linux] {
+        fixture(os, |user, ops| {
+            let mut paths = user.paths.clone();
+            (paths.home, paths.config) = (home.clone(), home.join("moepie"));
+            paths.cache = alias.clone();
+            let root = paths.config.join("moepie");
+            let user = User {
+                paths: &paths,
+                root: &root,
+                ..*user
+            };
+            let denied = uninstall::run(&user, &paths.home, |_| panic!("unsafe plan"));
+            assert!(denied.unwrap_err().to_string().contains("Unsafe removal"));
+            assert!(ops.erased.borrow().is_empty());
+        });
+    }
+}
+
 #[test]
 fn no_confirmation_before_foreground_check_and_no_changes_before_lock() {
     fixture(Os::Linux, |u, ops| {
