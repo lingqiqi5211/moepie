@@ -8,10 +8,10 @@ use moepie_core::{
 use moepie_server::signin::{Credential, Network, Operation, Refresh, Renewals, Rotation};
 use std::{
     future::IntoFuture,
-    path::Path,
+    process::Stdio,
     sync::atomic::{AtomicUsize, Ordering::SeqCst},
 };
-use tokio::{sync::Semaphore, time::timeout};
+use tokio::{io::AsyncWriteExt, sync::Semaphore, time::timeout};
 const LIMIT: Duration = Duration::from_secs(15);
 fn old() -> Observed {
     Observed::new("alpha".into(), b"old").unwrap()
@@ -337,18 +337,35 @@ async fn renewal_uses_the_verified_workspace_proxy_after_reload() {
     assert_eq!(rows(&h)[1]["auth"]["token"], "other");
     host.shutdown().await;
 }
+// Keep startup independent of the lock wait. A slow sandbox may need longer
+// to launch a second test binary than a whole exchange normally takes.
+fn barrier(role: &str) -> bool {
+    fs::write(format!("{role}.ready"), []).unwrap();
+    // Parent exit closes the pipes. Only the explicit release starts work.
+    let mut command = String::new();
+    std::io::stdin().read_line(&mut command).unwrap();
+    command == "go\n"
+}
 pub(super) fn helper(role: &str) {
     let root = std::env::current_dir().unwrap();
     if role == "hold" {
         let _guard = rotation_lock(&root, LIMIT).unwrap();
-        fs::write("hold.ready", []).unwrap();
-        std::thread::park_timeout(LIMIT);
+        barrier(role);
         return;
     }
     let rt = Arc::new(Runtime::open(&root, Arc::new(SystemClock)).unwrap());
-    let host = service(rt, fs::read_to_string("target-url").unwrap(), LIMIT);
-    assert!(rotation_lock(&root, Duration::ZERO).is_err());
-    fs::write(format!("{role}.ready"), []).unwrap();
+    let host = service(
+        rt,
+        fs::read_to_string("target-url").unwrap(),
+        Duration::from_secs(60),
+    );
+    assert!(matches!(
+        rotation_lock(&root, Duration::ZERO),
+        Err(Error::Busy)
+    ));
+    if !barrier(role) {
+        return;
+    }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -359,28 +376,44 @@ pub(super) fn helper(role: &str) {
             host.shutdown().await;
         });
 }
-async fn ready(path: &Path) {
-    timeout(LIMIT, async {
+async fn ready(h: &TestSandbox, role: &str) {
+    let path = h.path(&format!("{role}.ready"));
+    timeout(Duration::from_secs(60), async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| panic!("{role} did not reach the rotation barrier"));
 }
 #[tokio::test]
 async fn killed_owner_releases_lock_and_two_processes_spend_once() {
     let (h, _) = setup(TWO, |_| {});
     let up = Upstream::start(200).await;
     fs::write(h.path("target-url"), &up.url).unwrap();
-    let mut holder = h.helper("hold").spawn().unwrap();
-    ready(&h.path("hold.ready")).await;
+    let spawn = |role| h.helper(role).stdin(Stdio::piped()).spawn().unwrap();
+    let mut holder = spawn("hold");
+    ready(&h, "hold").await;
     assert!(h.path("logins.json.renew.lock").is_file());
-    let mut one = h.helper("one").spawn().unwrap();
-    let mut two = h.helper("two").spawn().unwrap();
-    ready(&h.path("one.ready")).await;
-    ready(&h.path("two.ready")).await;
+    let mut one = spawn("one");
+    let mut two = spawn("two");
+    tokio::join!(ready(&h, "one"), ready(&h, "two"));
+    assert!(matches!(
+        rotation_lock(h.home(), Duration::ZERO),
+        Err(Error::Busy)
+    ));
+    assert_eq!(up.count.load(SeqCst), 0);
+    for child in [&mut one, &mut two] {
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"go\n")
+            .await
+            .unwrap();
+    }
     holder.kill().await.unwrap();
+    assert!(!holder.wait().await.unwrap().success());
     up.wait().await;
     let ordinary = FileLock::take(&h.path("logins.json.lock"), Duration::ZERO).unwrap();
     let providers = FileLock::take(&h.path("v2/providers.json.lock"), Duration::ZERO).unwrap();
@@ -399,4 +432,8 @@ async fn killed_owner_releases_lock_and_two_processes_spend_once() {
     }
     assert_eq!(up.count.load(SeqCst), 1);
     assert_eq!(rows(&h)[0]["auth"]["token"], "fresh");
+    assert_eq!(rows(&h)[1]["auth"]["token"], "other");
+    let home = h.home().to_path_buf();
+    drop(h);
+    assert!(!home.exists());
 }
