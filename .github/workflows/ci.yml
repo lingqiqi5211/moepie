@@ -96,16 +96,13 @@ jobs:
           cd /work/workspace
           sw_vers
           rustc --version --verbose
-          # These fail or hang here and are left to mac.yml: stopping a program with
-          # a signal it handles, and TLS with the system's own tools.
+          # These hang here and are left to mac.yml: stopping a program with a signal it handles.
           cargo test --workspace --locked --no-fail-fast -- \
             --skip gateway_contract \
             --skip directory_cli_entry \
             --skip first_start_second_writer_signal_and_reopen \
             --skip auto_upgrade_then_serve_with_registered_steps \
             --skip ignored_hup_survives_until_interrupt_and_durable_shutdown \
-            --skip stopping_lets_a_command_clean_up_and_kills_one_that_will_not \
-            --skip wire::tls::custom_tls_upgrade \
-            --skip http2::alpn_silence_reconnect_and_slow_upload
+            --skip stopping_lets_a_command_clean_up_and_kills_one_that_will_not
           EOF
           "$MAC" --root "$ROOT" --ikernel "$IKERNEL" --timeout 2400 -- /bin/bash /work/test.sh

@@ -40,7 +40,8 @@ def upgrade(stream):
 def main(directory):
     key, cert = directory / "key.pem", directory / "cert.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
-                    "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                    "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve",
+                    "-nodes", "-days", "1",
                     "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
                     "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", str(key),
                     "-out", str(cert)], check=True, timeout=15)
