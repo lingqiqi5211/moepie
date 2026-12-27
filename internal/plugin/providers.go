@@ -1307,6 +1307,10 @@ type UsageWindow struct {
 	Models    []string `json:"models"`
 	NotModels []string `json:"notModels"`
 	Aside     bool     `json:"aside"`
+	// Credits: used up, the window doesn't stop the account, which goes on
+	// past it on credits it holds. Sent with Aside, which a magpie that
+	// doesn't know it goes by (provider.QuotaWindow.Credits).
+	Credits bool `json:"credits"`
 	// RunsOutAt (RFC 3339) is when the soonest credits left in the window
 	// are lost, and RunsOut how many, when the vendor's credits expire
 	// apart from the window's reset (WorkBuddy's packages)

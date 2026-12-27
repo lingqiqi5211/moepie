@@ -1193,8 +1193,23 @@ func unlistedInLive(find entryOf, p Provider, m string) bool {
 	if slices.ContainsFunc(live, func(x catalog.Model) bool { return strings.EqualFold(x.ID, own) }) {
 		return false
 	}
-	return true
+	// Drawing and video models are stripped from catalog.Live (chat-only),
+	// so check LiveAll before treating a media-group member as delisted.
+	if all, ok := catalog.LiveAll(p.ID); ok && slices.ContainsFunc(all, func(x catalog.Model) bool {
+		return strings.EqualFold(x.ID, own) || strings.EqualFold(x.ID, m)
+	}) {
+		return false
+	}
+	// nor is one magpie knows p makes itself, which no list of p's names
+	// (a ChatGPT account's gpt-image-2)
+	return MakesMedia == nil || !MakesMedia(p, m)
 }
+
+// MakesMedia is set by the gateway: whether p draws, films or embeds with
+// model by magpie's own lists, whatever p's fetched list says. The vendor's
+// list of chat models never names such a model, so its absence there
+// doesn't mean the vendor dropped it (unlistedInLive).
+var MakesMedia func(p Provider, model string) bool
 
 // listedSpelling is provider pid's model m as its list spells it, where
 // the two differ only in case (DeepSeek-V4-Pro for deepseek-v4-pro), else

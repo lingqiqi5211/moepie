@@ -10,11 +10,6 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 )
 
-const (
-	bridgeBoundaries = `{"error":{"type":"bad_response_status_code","message":"Error handling request Signed GenAI history no longer matches its text Part boundaries"}}`
-	bridgeLayout     = `{"error":{"type":"bad_response_status_code","message":"Error handling request Signed GenAI history contains content outside its Part layout"}}`
-)
-
 // The bridge's 500 for a turn it signed is the request's history, not the
 // account's or a moment's: read as no credit, quota or rate limit, asked
 // once (not again in place, as a passing 500 is), and no account rests

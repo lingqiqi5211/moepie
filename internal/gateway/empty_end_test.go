@@ -262,20 +262,33 @@ func TestReasonedThenEndedFromEachUpstreamFailsOver(t *testing.T) {
 }
 
 // The same turn given whole, to an agent that didn't ask for a stream,
-// goes to the next member too, relayed or translated.
+// goes to the next member too, on each protocol.
 func TestReasonedWholeReplyFailsOverToTheNextMember(t *testing.T) {
-	thought := `{"id":"c1","object":"chat.completion","created":1763600000,"model":"longcat-2.5","choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning_content":"Let me output tool calls. Let me start with reads."},"finish_reason":"stop"}],"usage":{"prompt_tokens":50000,"completion_tokens":811,"total_tokens":50811}}`
-	for _, x := range []struct{ path, body string }{
-		{"/v1/chat/completions", `{"model":"group/g","messages":[{"role":"user","content":"hi"}]}`},
-		{"/v1/messages", `{"model":"group/g","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`},
-		{"/v1/responses", `{"model":"group/g","input":"hi"}`},
+	chatThought := `{"id":"c1","object":"chat.completion","created":1763600000,"model":"longcat-2.5","choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning_content":"Let me output tool calls. Let me start with reads."},"finish_reason":"stop"}],"usage":{"prompt_tokens":50000,"completion_tokens":811,"total_tokens":50811}}`
+	anthThought := `{"id":"m1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"Let me output tool calls. Let me start with reads."}],"stop_reason":"end_turn","usage":{"input_tokens":50000,"output_tokens":811}}`
+	anthOK := `{"id":"m2","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`
+	respThought := `{"id":"r1","status":"completed","output":[{"id":"rs","type":"reasoning","summary":[{"type":"summary_text","text":"Let me output tool calls. Let me start with reads."}]}],"usage":{"input_tokens":50000,"output_tokens":811}}`
+	respOK := `{"id":"r2","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":10,"output_tokens":2}}`
+	for _, x := range []struct {
+		path, body      string
+		proto           provider.Protocol
+		thought, answer string
+	}{
+		{"/v1/chat/completions", `{"model":"group/g","messages":[{"role":"user","content":"hi"}]}`, provider.Chat, chatThought, chatOK},
+		{"/v1/messages", `{"model":"group/g","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`, provider.Anthropic, anthThought, anthOK},
+		{"/v1/responses", `{"model":"group/g","input":"hi"}`, provider.Responses, respThought, respOK},
 	} {
 		t.Run(x.path, func(t *testing.T) {
 			fresh(t)
-			a := &scripted{replies: []reply{{200, "", thought}}}
-			b := &scripted{replies: []reply{{200, "", chatOK}}}
-			c := &scripted{replies: []reply{{200, "", chatOK}}}
-			threeGroup(t, a, b, c)
+			a := &scripted{replies: []reply{{200, "", x.thought}}}
+			b := &scripted{replies: []reply{{200, "", x.answer}}}
+			c := &scripted{replies: []reply{{200, "", x.answer}}}
+			scriptedOn(t, "a", x.proto, a)
+			scriptedOn(t, "b", x.proto, b)
+			scriptedOn(t, "c", x.proto, c)
+			if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"a/m", "b/m", "c/m"}, Routing: provider.Ordered}); err != nil {
+				t.Fatal(err)
+			}
 			s := New()
 			rec := httptest.NewRecorder()
 			s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", x.path, strings.NewReader(x.body)))

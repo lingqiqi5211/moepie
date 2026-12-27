@@ -20,15 +20,25 @@ type keyed struct {
 }
 
 func (k *keyed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	io.ReadAll(r.Body)
+	body, _ := io.ReadAll(r.Body)
 	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	k.tried = append(k.tried, key)
-	w.Header().Set("Content-Type", "application/json")
 	if c := k.fail[key]; c != 0 {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(c)
 		io.WriteString(w, `{"error":{"message":"slow down"}}`)
 		return
 	}
+	if streamOf(body) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, sse(
+			`data: {"id":"x","choices":[{"index":0,"delta":{"role":"assistant","content":"from `+key+`"}}]}`,
+			`data: {"id":"x","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":2500}}}`,
+			`data: [DONE]`,
+		))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
 	io.WriteString(w, `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"from `+key+`"},"finish_reason":"stop"}],`+
 		`"usage":{"prompt_tokens":3000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":2500}}}`)
 }

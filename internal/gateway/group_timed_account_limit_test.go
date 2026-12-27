@@ -66,18 +66,19 @@ func TestGroupSkipsTimedAccountLimit(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			err := provider.Save(provider.Provider{
+			b := provider.KeyID(keyB)
+			p := provider.Provider{
 				ID: "relay", Name: "Relay", Anthropic: srv.URL, Models: []string{fable, opus},
-				Key: keyA, Keys: []provider.KeyAccount{{Key: keyB}},
-			})
-			if err != nil {
+				Key: keyA,
+			}
+			if x.withSpare {
+				p.Keys = []provider.KeyAccount{{Key: keyB}}
+				p.AccountModels = map[string][]string{b: {opus}}
+			}
+			if err := provider.Save(p); err != nil {
 				t.Fatal(err)
 			}
-			a, b := provider.KeyID(keyA), provider.KeyID(keyB)
-			members := []string{"relay/" + fable + "#" + a, "relay/" + opus + "#" + a}
-			if x.withSpare {
-				members = append(members, "relay/"+opus+"#"+b)
-			}
+			members := []string{"relay/" + fable, "relay/" + opus}
 			if err := provider.SaveGroup(provider.Group{Name: "Chain", Routing: provider.Ordered, Members: members}); err != nil {
 				t.Fatal(err)
 			}

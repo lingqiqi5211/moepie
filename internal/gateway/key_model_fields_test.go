@@ -301,18 +301,23 @@ func TestHeldKeyNamesNoOtherModelToDraw(t *testing.T) {
 			io.WriteString(w, `{"id":"cgt-1"}`)
 		}))
 		t.Cleanup(a.Close)
-		was := isArk
-		isArk = func(p provider.Provider) bool { return p.ID == "ark" }
-		t.Cleanup(func() { isArk = was })
-		const model = "doubao-seedance-2-0-260128"
-		if err := provider.Save(provider.Provider{ID: "ark", Name: "Ark", Chat: a.URL + "/api/v3", Key: "key", Models: []string{model}}); err != nil {
+		// this fork films on Ark by its Agent Plan preset alone, and sends it
+		// only the fields it knows: no seed
+		const model = "doubao-seedance-2.0-mini"
+		p, err := provider.FromPreset("volcengine")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.ID, p.Key = "ark", "key"
+		p.Chat, p.Responses, p.Anthropic = a.URL+"/api/plan/v3", a.URL+"/api/plan/v3", a.URL+"/api/plan"
+		if err := provider.Save(p); err != nil {
 			t.Fatal(err)
 		}
 		w := askWith(New().Handler(), held("ark/"+model), "/v1/videos", "application/json",
 			`{"model":"evil","prompt":"a magpie","seed":4,"fallbacks":["evil"],"draft_model":"evil","model":"ark/`+model+`"}`)
 		mu.Lock()
 		defer mu.Unlock()
-		if w.Code != 200 || len(bodies) == 0 || strings.Contains(bodies[0], "evil") || !strings.Contains(bodies[0], `"seed":4`) || !strings.Contains(bodies[0], `"model":"`+model+`"`) {
+		if w.Code != 200 || len(bodies) == 0 || strings.Contains(bodies[0], "evil") || !strings.Contains(bodies[0], `"model":"`+model+`"`) {
 			t.Fatalf("%d %s, sent %v", w.Code, w.Body, bodies)
 		}
 	})

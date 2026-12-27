@@ -346,6 +346,9 @@ func BareDisabled(id string) (string, bool) {
 				return pat, true
 			}
 		}
+		if pat, off := ModelDisabled(p, id); off && (p.listsItself(id) || slices.ContainsFunc(p.otherSpellings(id), p.listsItself)) {
+			return pat, true
+		}
 	}
 	return "", false
 }

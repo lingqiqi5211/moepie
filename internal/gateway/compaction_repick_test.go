@@ -22,7 +22,16 @@ func smallAndBig(t *testing.T, routing, stays string) *Server {
 	no := false
 	for id, window := range map[string]int{"a": 20_000, "b": 1_000_000} {
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			io.Copy(io.Discard, r.Body)
+			reqBody, _ := io.ReadAll(r.Body)
+			if streamOf(reqBody) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, sse(
+					`data: {"choices":[{"delta":{"role":"assistant","content":"from `+id+`"}}]}`,
+					`data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9000,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":8000}}}`,
+					`data: [DONE]`,
+				))
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"from `+id+`"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9000,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":8000}}}`)
 		}))

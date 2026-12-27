@@ -97,18 +97,29 @@ func TestCannedLineAsksTheNextMember(t *testing.T) {
 // The same line given whole, not streamed: #5075's reply byte for byte,
 // to an agent on Chat and one on Anthropic Messages.
 func TestCannedLineGivenWholeAsksTheNextMember(t *testing.T) {
-	answer := `{"id":"c2","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"池子确实就是一种容器"},"finish_reason":"stop"}],"usage":{"prompt_tokens":44,"completion_tokens":9,"total_tokens":53}}`
-	for _, finish := range []string{"content_filter", "stop"} {
-		for _, client := range []struct{ name, path, ask string }{
-			{"chat", "/v1/chat/completions", `{"model":"group/g","max_tokens":64,"stream":false,"messages":[{"role":"user","content":"池子就是装水的容器。"},{"role":"assistant","content":"池子"},{"role":"user","content":"继续"}]}`},
-			{"messages", "/v1/messages", `{"model":"group/g","max_tokens":64,"messages":[{"role":"user","content":"继续"}]}`},
+	chatAnswer := `{"id":"c2","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"池子确实就是一种容器"},"finish_reason":"stop"}],"usage":{"prompt_tokens":44,"completion_tokens":9,"total_tokens":53}}`
+	anthropicWhole := func(stop string) string {
+		return `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"` + codeArtsCanned + `"}],"stop_reason":"` + stop + `","usage":{"input_tokens":44,"output_tokens":47}}`
+	}
+	anthropicWholeAnswer := `{"id":"msg_2","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"池子确实就是一种容器"}],"stop_reason":"end_turn","usage":{"input_tokens":44,"output_tokens":9}}`
+	for _, finish := range []struct{ chat, anthropic string }{
+		{"content_filter", "refusal"},
+		{"stop", "end_turn"},
+	} {
+		for _, client := range []struct {
+			name, path, ask string
+			proto           provider.Protocol
+			canned, answer  string
+		}{
+			{"chat", "/v1/chat/completions", `{"model":"group/g","max_tokens":64,"stream":false,"messages":[{"role":"user","content":"池子就是装水的容器。"},{"role":"assistant","content":"池子"},{"role":"user","content":"继续"}]}`, provider.Chat, codeArtsCannedWhole(finish.chat), chatAnswer},
+			{"messages", "/v1/messages", `{"model":"group/g","max_tokens":64,"messages":[{"role":"user","content":"继续"}]}`, provider.Anthropic, anthropicWhole(finish.anthropic), anthropicWholeAnswer},
 		} {
-			t.Run(finish+" to "+client.name, func(t *testing.T) {
+			t.Run(finish.chat+" to "+client.name, func(t *testing.T) {
 				fresh(t)
-				a := &scripted{replies: []reply{{200, "application/json", codeArtsCannedWhole(finish)}}}
-				b := &scripted{replies: []reply{{200, "application/json", answer}}}
-				scriptedOn(t, "a", provider.Chat, a)
-				scriptedOn(t, "b", provider.Chat, b)
+				a := &scripted{replies: []reply{{200, "application/json", client.canned}}}
+				b := &scripted{replies: []reply{{200, "application/json", client.answer}}}
+				scriptedOn(t, "a", client.proto, a)
+				scriptedOn(t, "b", client.proto, b)
 				refusalGroup(t, "a/m", "b/m")
 				s := New()
 				code, body := sendTo(s, client.path, client.ask)

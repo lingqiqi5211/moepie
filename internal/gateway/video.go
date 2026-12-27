@@ -92,6 +92,16 @@ func Videomakers(p provider.Provider) []catalog.Model {
 	return out
 }
 
+// A routing group keeps the models magpie knows a provider draws, films or
+// embeds with, though the vendor's fetched list never names them.
+func init() {
+	provider.MakesMedia = func(p provider.Provider, model string) bool {
+		is := func(m catalog.Model) bool { return strings.EqualFold(m.ID, model) }
+		return drawsFamily(p, model) || drawsGrok(p) && strings.HasPrefix(model, grokVideoFamily) ||
+			slices.ContainsFunc(Drawers(p), is) || slices.ContainsFunc(Videomakers(p), is) || slices.ContainsFunc(p.PlanEmbeddings(), is)
+	}
+}
+
 // customVideomakers are the video models of a provider set up with a base
 // URL — not a subscription's account, not another magpie, not a preset plan
 // whose own video API magpie speaks — that its fetched model list marks

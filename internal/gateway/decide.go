@@ -420,30 +420,36 @@ func maskedState(ctx context.Context, text, user, reply string) (string, string,
 func (s *Server) systemOne(ctx context.Context, p provider.Provider, model string, body []byte) ([]byte, error) {
 	start := time.Now()
 	status, b, header, err := s.postDecide(ctx, p, model, body)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, errNoAnswer
-		}
-		return nil, err
-	}
-	if status >= 300 {
-		return nil, decideRefused{fmt.Errorf("%s: %s", p.Name, p.MaskError(provider.APIError(b, fmt.Sprintf("%d %s", status, http.StatusText(status))))), status, header, b}
-	}
-	var use struct {
-		Model string `json:"model"` // the one that answered, when the reply says
-		Usage struct {
-			Input  int `json:"input_tokens"`
-			Output int `json:"output_tokens"`
-		} `json:"usage"`
-	}
-	_ = decodeJSON(b, &use)
-	var keyID, keyName string
+	rec := usage.Record{Time: start, Agent: usage.AgentOf(RouterAgent), Kind: "routing", Provider: p.ID, Host: p.Where(), Model: model, Requested: model,
+		ProviderAccount: accountOf(p), Status: status}
 	if p.Account == nil && p.Key != "" {
-		keyID, keyName = provider.KeyID(p.Key), p.KeyName
+		rec.ProviderKeyID, rec.ProviderKeyName = provider.KeyID(p.Key), p.KeyName
 	}
-	usage.Append(usage.Record{Time: start, Agent: usage.AgentOf(RouterAgent), Kind: "routing", Provider: p.ID, Host: p.Where(), Model: model, Requested: model, Served: use.Model,
-		ProviderKeyID: keyID, ProviderKeyName: keyName, ProviderAccount: accountOf(p),
-		Input: use.Usage.Input, Output: use.Usage.Output, Millis: time.Since(start).Milliseconds(), Status: status})
+	var out error
+	switch {
+	case err != nil && ctx.Err() != nil:
+		rec.Status, rec.Error, out = http.StatusGatewayTimeout, errNoAnswer.Error(), errNoAnswer
+	case err != nil:
+		rec.Status, rec.Error, out = http.StatusBadGateway, err.Error(), err
+	case status >= 300:
+		rec.Error = p.MaskError(provider.APIError(b, fmt.Sprintf("%d %s", status, http.StatusText(status))))
+		out = decideRefused{fmt.Errorf("%s: %s", p.Name, rec.Error), status, header, b}
+	default:
+		var use struct {
+			Model string `json:"model"` // the one that answered, when the reply says
+			Usage struct {
+				Input  int `json:"input_tokens"`
+				Output int `json:"output_tokens"`
+			} `json:"usage"`
+		}
+		_ = decodeJSON(b, &use)
+		rec.Served, rec.Input, rec.Output = use.Model, use.Usage.Input, use.Usage.Output
+	}
+	rec.Millis = time.Since(start).Milliseconds()
+	usage.Append(rec)
+	if out != nil {
+		return nil, out
+	}
 	return b, nil
 }
 
