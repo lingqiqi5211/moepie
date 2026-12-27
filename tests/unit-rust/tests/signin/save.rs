@@ -214,6 +214,31 @@ fn claims_and_conflicts_precede_every_write() {
     assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), altered);
 }
 #[test]
+fn cli_reauthentication_cannot_take_a_siblings_normalized_name() {
+    // Without a management target, a CLI reauthentication resolves the seat
+    // after approval. Two distinct IDs can already share a legacy name.
+    let original = TWO.replace("Test · B", " test ");
+    let (h, rt) = setup(&original, prepare);
+    let previous = fs::read(h.path("v2/providers.json")).unwrap();
+    for identity in ["alpha", "beta"] {
+        let t = Ticket::begin(
+            rt.pin().accounts.clone().unwrap(),
+            key(""),
+            revision(&rt),
+            Some(Choice::Global),
+        )
+        .unwrap();
+        assert!(matches!(
+            t.commit(connection(identity, "Test"), NOW, seat, || panic!(
+                "claimed ambiguous name"
+            )),
+            Err(Error::Conflict)
+        ));
+        assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), original);
+        assert_eq!(fs::read(h.path("v2/providers.json")).unwrap(), previous);
+    }
+}
+#[test]
 fn refuses_ambiguous_targets_and_untrusted_fields_before_claim() {
     let (h, rt) = setup(TWO, prepare);
     let start = |id: &str, choice| {
