@@ -35,6 +35,7 @@ nix = { workspace = true, features = ["resource"] }
 
 [target.'cfg(windows)'.dependencies]
 ipconfig.workspace = true
+windows-registry.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
