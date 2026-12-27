@@ -13,6 +13,8 @@ add-generic-password) [ "$2" = -U ] && [ "$3" = -s ] && [ "$4" = 'Codex Auth' ] 
     printf 'put %s\n' "$6" >> calls
     [ ! -e deny-write ] || exit 51
     printf '%s' "$8" > item
+    if [ -e concurrent-bookmark ]; then /bin/mv concurrent-bookmark logins.json; fi
+    if [ -e concurrent-login ]; then /bin/mv concurrent-login item; fi
     ;;
 find-generic-password|delete-generic-password)
     [ "$2" = -s ] && [ "$3" = 'Codex Auth' ] && [ "$4" = -a ] || exit 2
@@ -187,6 +189,61 @@ fn keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable
     local.forget(&db, &key("one"), NOW).unwrap();
     assert!(!h.path("item").exists());
     assert_eq!(calls(&h, "delete"), 1);
+}
+#[test]
+fn failed_commit_compensates_only_the_exact_keychain_write() {
+    for change in ["none", "original", "external"] {
+        let h = home();
+        let local = fixture(&h, "keyring");
+        let original = auth("ws-one", "old");
+        let external = auth("ws-two", "outside");
+        let concurrent = json!([{"agent":"codex","id":"other","user":"sibling","auth":external}]);
+        fs::write(h.path("concurrent-bookmark"), concurrent.to_string()).unwrap();
+        if change != "none" {
+            fs::write(h.path("item"), original.to_string()).unwrap();
+        }
+        if change == "external" {
+            fs::write(h.path("concurrent-login"), external.to_string()).unwrap();
+        }
+        let result = save(&h, &local, "next");
+        assert_eq!(
+            result,
+            Err(if change == "external" {
+                Error::Recovery
+            } else {
+                Error::Conflict
+            })
+        );
+        assert_eq!(read(&h, "logins.json"), concurrent);
+        assert!(providers(&h).snapshot().get("codex").is_none());
+        let backups = fs::read_dir(h.home())
+            .unwrap()
+            .flatten()
+            .filter(|f| {
+                f.file_name()
+                    .to_string_lossy()
+                    .starts_with("codex-recovery-")
+            })
+            .collect::<Vec<_>>();
+        if change == "external" {
+            assert_eq!(read(&h, "item"), external);
+            assert_eq!(calls(&h, "put"), 1);
+            assert_eq!(backups.len(), 1);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(backups[0].path()).unwrap()).unwrap(),
+                auth("ws-one", "next")
+            );
+        } else {
+            assert!(backups.is_empty());
+            if change == "original" {
+                assert_eq!(read(&h, "item"), original);
+                assert_eq!(calls(&h, "put"), 2);
+            } else {
+                assert!(!h.path("item").exists());
+                assert_eq!(calls(&h, "delete"), 1);
+            }
+        }
+    }
 }
 #[test]
 fn auto_falls_back_only_when_missing_and_keeps_uncertain_files_read_only() {

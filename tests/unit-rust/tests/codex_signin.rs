@@ -251,7 +251,9 @@ fn access_only_reimport_keeps_id_and_never_switches_or_steals_a_home() {
 }
 #[test]
 fn late_rotation_keeps_the_new_token_private_without_restoring_the_old_login() {
-    for change in ["switch", "exit", "renew", "config", "bookmark", "none"] {
+    for change in [
+        "switch", "exit", "renew", "config", "bookmark", "row", "sibling", "none",
+    ] {
         let h = home();
         let db = library(&h);
         let local = local(&h);
@@ -278,6 +280,12 @@ fn late_rotation_keeps_the_new_token_private_without_restoring_the_old_login() {
             )
             .unwrap(),
             "bookmark" => fs::write(h.path("logins.json"), "[]").unwrap(),
+            "row" => {
+                let mut changed = bookmark.clone();
+                changed[0]["on"] = json!(true);
+                fs::write(h.path("logins.json"), changed.to_string()).unwrap();
+            }
+            "sibling" => put(&h, ".codex-other", auth("ws-two", "sibling")),
             _ => (),
         }
         let before = fs::read(h.path(".codex/auth.json")).ok();

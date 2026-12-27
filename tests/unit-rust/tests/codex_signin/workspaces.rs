@@ -126,6 +126,49 @@ fn other_home_removal_tracks_only_its_generation_and_relogin_writes_that_home() 
     );
 }
 #[test]
+fn discovered_seats_keep_ids_and_names_when_a_bookmark_is_added() {
+    for first in ["ws-one", "ws-two"] {
+        let h = home();
+        providers(&h).insert(codex::provider()).unwrap();
+        put(&h, ".codex", team("ws-one", "primary"));
+        put(&h, ".codex-other", team("ws-two", "secondary"));
+        let db = library(&h);
+        let local = local(&h);
+        let initial = local
+            .discover(h.home(), NOW)
+            .unwrap()
+            .logins(&[], NOW)
+            .unwrap();
+        let main = initial.iter().find(|r| r.active).unwrap();
+        let other = initial.iter().find(|r| !r.active).unwrap();
+        assert_eq!(main.user, BASE);
+        assert_eq!(other.user, format!("{BASE} · ws-two"));
+        let third = login(&h, team("ws-three", "third"), Some(Choice::Global));
+        let saved = db.saved("codex").unwrap();
+        assert_eq!(
+            saved.get(&third).unwrap().login.user,
+            format!("{BASE} · ws-three")
+        );
+        for (ws, row) in [("ws-one", main), ("ws-two", other)] {
+            let check = local.checkout(&db, &row.key, NOW).unwrap();
+            assert_eq!(check.user, row.user);
+            assert_eq!(check.auth.account_id, ws);
+        }
+        let (second, a, b) = if first == "ws-one" {
+            ("ws-two", main, other)
+        } else {
+            ("ws-one", other, main)
+        };
+        for (ws, row) in [(first, a), (second, b)] {
+            let key = login(&h, team(ws, "again"), None);
+            assert_eq!(key, row.key);
+            assert_eq!(saved.get(&key).unwrap().login.user, row.user);
+        }
+        assert_eq!(read(&h, ".codex/auth.json"), team("ws-one", "again"));
+        assert_eq!(read(&h, ".codex-other/auth.json"), team("ws-two", "again"));
+    }
+}
+#[test]
 fn access_only_expiry_is_inclusive_and_never_spends_an_embedded_refresh_token() {
     let h = home();
     let db = library(&h);
