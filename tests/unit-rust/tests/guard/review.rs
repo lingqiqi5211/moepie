@@ -534,8 +534,12 @@ fn concurrent_hits_never_wait_for_an_unpolled_success() {
             let h = [("x-api-key", another.secret())];
             let mut first = Box::pin(code(&g, LAN, &[("x-api-key", GOOD)]));
             let mut second = Box::pin(code(&g, LAN, &h));
+            // A free worker could finish before the first poll returns.
+            let (release, blocked) = block_worker();
             assert!(futures_util::poll!(&mut first).is_pending());
             assert!(futures_util::poll!(&mut second).is_pending());
+            release.send(()).unwrap();
+            blocked.await.unwrap();
             tokio::task::spawn_blocking(|| ()).await.unwrap();
             assert_eq!(count.load(Ordering::SeqCst) - n, 2);
             assert_eq!(second.await, 200);
