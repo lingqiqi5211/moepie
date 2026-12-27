@@ -109,6 +109,37 @@ fn derived_and_missing_ids_survive_removal_and_restart_without_reassigning_old_s
         }
     }
 }
+// Construct the expectation from the original fixture and the public IDs
+// before removal. The Go reader checks every known field in the saved file.
+#[tokio::test]
+#[ignore = "requires the offline 0.1.17 reader"]
+async fn survivor_legacy_readback() {
+    let oracle = std::env::var_os("MOEPIE_ACCOUNT_ORACLE").unwrap();
+    for ids in [[OLD, OLD], ["", ""], [OLD, ""]] {
+        for active in [true, false] {
+            let h = fixture(ids);
+            let rows = project(&h);
+            let removed = rows.iter().find(|r| r.active == active).unwrap();
+            let kept = rows.iter().find(|r| r.active != active).unwrap();
+            let mut expected = read(&h, "logins.json")[usize::from(!active)].clone();
+            expected["id"] = json!(kept.key.id);
+            expected["user"] = json!(kept.user);
+            local(&h).forget(&library(&h), &removed.key, NOW).unwrap();
+            let cases = json!([{"Before":[expected],"After":h.path("logins.json")}]);
+            fs::write(h.path("cases.json"), cases.to_string()).unwrap();
+            let output = h
+                .command(&oracle)
+                .arg("cases.json")
+                .output(std::time::Duration::from_secs(30))
+                .await
+                .unwrap();
+            assert!(output.status.success());
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(result[0][0][0], kept.key.id);
+            assert_eq!(result[0][0][1], kept.user);
+        }
+    }
+}
 #[test]
 fn switch_and_renew_keep_the_same_two_legacy_seats() {
     for ids in [[OLD, OLD], ["", ""]] {

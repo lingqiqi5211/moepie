@@ -79,6 +79,36 @@ still race the last read and the write. No lock spans independent applications.
 | `ephemeral` | No persistent login can be selected. |
 | Invalid config, unknown backend or `secret_auth_storage` with system storage | Leave uncertain storage alone. Some modes allow reading a fallback file. An API key never counts as a signed-out ChatGPT login. |
 
+## Legacy workspace collisions
+
+In 0.1.17 `writeLogins` assigns IDs before the reader adds workspace suffixes.
+Two Team rows in `codex_workspaces_test.go` can therefore carry the same ID
+on disk. A group with the same normalized name is eligible only when each ID
+is missing or equals the old name hash, every seat is known and distinct and
+no other row owns that ID. Explicit collisions stay unresolved. Both new IDs
+use the entire seat. Labels include a short workspace prefix and the seat ID
+so changing file order cannot transfer one workspace's name to another.
+
+Discovery leaves the original bytes alone. Refresh does not migrate sibling
+rows. Deleting the penultimate member would make the last row look like the
+sole owner of the old name and ID. That deletion writes the survivor's new
+`user` and `id` in the same locked file replacement. An ambiguous model,
+mode, proxy or cap prevents using the affected account. Old weights do not
+follow either seat. Selectors for the old ID cannot select either new ID.
+While a generated label survives, the old name stays reserved. Once the
+whole group has been removed, the file contains no name history. A future
+login can reuse the label and encounter remaining name-based settings.
+
+`workspaces::legacy` covers the original duplicate hash, missing IDs and a
+mixed pair, each with active and inactive deletion. It reopens the gateway
+and tries the old selector and a late refresh. It also checks equal prefixes,
+reordered rows, four ambiguous settings and five invalid groups. For a
+separate check with the [offline Go reader](accounts-coverage.md), set
+`MOEPIE_ACCOUNT_ORACLE` and run the `codex_signin` target with
+`survivor_legacy_readback -- --ignored --test-threads=1`. The reader compares
+all known fields in six survivor files to the original rows with the expected
+IDs and names. This does not run the old application.
+
 ## Offline comparisons
 
 Run `cargo test --offline --locked -j2 -p moepie-unit-tests --test codex_signin -- --test-threads=1` in the isolated runner. The references below are Go tests from
