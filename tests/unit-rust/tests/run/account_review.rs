@@ -29,6 +29,17 @@ pub(super) fn account(case: &str, id: &str) -> Account {
 pub(super) fn deferred(case: &str, readings: &mut Readings) {
     use moepie_core::allowance::{Allowance, Limit};
     let key = "codex@first".to_owned();
+    if matches!(case, "pin-unicode" | "pin-unicode-quota") {
+        let accounts = readings.accounts.get_mut("a").unwrap();
+        for id in ["Étage", "Ä", "Σigma", "ςigma", "a%2Fb", "b"] {
+            accounts.push(Account {
+                id: id.into(),
+                user: format!("user-{id}"),
+                agent: "codex".into(),
+                ..Default::default()
+            });
+        }
+    }
     if case == "gemini-mates" {
         let logins = readings.accounts.get_mut("a").unwrap();
         let other = logins.split_off(1);
@@ -184,6 +195,7 @@ pub(super) fn preferences(case: &str, p: &mut moepie_core::catalog::Preferences)
 }
 pub(super) fn fixture(case: &str) -> Option<Response> {
     match case {
+        "pin-unicode-quota" => Some(reply(QUOTA)),
         "fallback" => Some(reply((400, "unexpected fallback"))),
         "legacy" => Some(reply((200, backend::SEALED))),
         "disabled" => Some(
@@ -204,6 +216,61 @@ pub(super) fn fixture(case: &str) -> Option<Response> {
         _ => None,
     }
 }
+#[tokio::test]
+async fn pin_unicode_login_id_keeps_the_stored_identity() {
+    let a = AccountRig::new(API, "pin-unicode").await;
+    let r = &a.rig;
+    // pinTargets matches stable IDs. A1 permits final sigma as a separate ID.
+    // pinTo compares internal keys exactly. pinnedName decodes only once.
+    let cases = [
+        ("%C3%A9tage", "Étage"),
+        ("A%2F%C3%A9tage", "Étage"),
+        ("%C3%A4", "Ä"),
+        ("A%2F%C3%A4", "Ä"),
+        ("%CF%83igma", "Σigma"),
+        ("A%2F%CF%83igma", "Σigma"),
+        ("%CF%82igma", "ςigma"),
+        ("A%2F%CF%82igma", "ςigma"),
+        ("a%40%C3%A9tage", "Étage"),
+        ("a%252Fb", "a%2Fb"),
+        ("a%2Fb", "b"),
+    ];
+    for (pin, id) in cases {
+        pin::send(r, "a/m", pin, 200).await;
+        assert_eq!(*a.host.refreshed.lock().unwrap(), [id], "{pin}");
+        a.host.refreshed.lock().unwrap().clear();
+        assert_eq!(cases::route(r).order.len(), 1);
+    }
+    for pin in [
+        "b%2F%C3%A9tage",
+        "A%40%C3%A9tage",
+        "a%40%C3%89tage",
+        "%D0%90%2F%C3%A9tage", // Cyrillic A, not the provider a
+        "%C3%A9t%D0%B0ge",     // Cyrillic a in the ID
+        "e%CC%81tage",         // decomposed accent
+    ] {
+        pin::send(r, "a/m", pin, 404).await;
+    }
+    assert!(a.host.refreshed.lock().unwrap().is_empty());
+    assert_eq!(r.keys().len(), cases.len());
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn pin_unicode_login_id_never_switches_after_quota_failure() {
+    let mut a = AccountRig::new(API, "pin-unicode-quota").await;
+    a.restrict(&["a/Étage", "a/next"]).await;
+    let hidden = pin::send(&a.rig, "a/m", "A%2F%C3%A4", 404).await;
+    assert!(!hidden.contains('Ä') && !hidden.contains('ä'));
+    assert!(a.host.refreshed.lock().unwrap().is_empty());
+    pin::send(&a.rig, "a/m", "A%2F%C3%A9tage", 429).await;
+    assert_eq!(*a.host.refreshed.lock().unwrap(), ["Étage"]);
+    assert_eq!(a.rig.keys(), ["sk-fake-unicode"]);
+    a.rig.gateway.services().shutdown().await.unwrap();
+    a.rig.idle();
+}
+
 #[tokio::test]
 async fn pin_stopped_login_by_user_or_stable_id() {
     let a = AccountRig::new(CHATGPT, "pin-off").await;

@@ -90,7 +90,8 @@ impl<'a> Pin<'a> {
             return false;
         }
         match c {
-            Credential::Account { id: actual, .. } => actual.eq_ignore_ascii_case(id),
+            // Match the account library's uniqueness rule, keeping the stored ID intact.
+            Credential::Account { id: actual, .. } => actual.to_lowercase() == id.to_lowercase(),
             Credential::Key(k) => {
                 k.legacy_fingerprint().eq_ignore_ascii_case(id)
                     || provider == want

@@ -2,7 +2,7 @@ use super::*;
 use moepie_core::access::Edit;
 use moepie_gateway::trace::{Origin, Reader};
 
-async fn send(r: &Rig, model: &str, pin: &str, status: u16) -> String {
+pub(super) async fn send(r: &Rig, model: &str, pin: &str, status: u16) -> String {
     let reply = r
         .client
         .post(format!("{}{CHAT}", r.url))

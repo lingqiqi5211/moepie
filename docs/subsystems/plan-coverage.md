@@ -36,6 +36,15 @@ is display text and can be shared by multiple users. Use `pin` to disambiguate.
 Percent escapes decode as a UTF-8 path component. A plus sign stays literal
 and an invalid encoding falls back to the original value.
 
+`pinTargets` in Go uses `strings.EqualFold`. Here stable login IDs use the
+account library's Unicode lowercase comparison. `Σigma` and `ςigma` can
+coexist, and the host receives the original ID. Internal routing keys match
+exactly. Provider prefixes ignore ASCII case only, so distinct non-ASCII
+provider IDs stay separate. `pin_unicode_login_id_keeps_the_stored_identity`
+checks these login and routing key cases, including a literal percent escape.
+`pin_unicode_login_id_never_switches_after_quota_failure` checks a restricted
+caller and a single upstream attempt on 429.
+
 The following cases follow upstream `bd86391015fb`. Names omit `Test`.
 
 | Go case | Rust regression |

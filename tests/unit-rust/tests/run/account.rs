@@ -198,6 +198,9 @@ impl Accounts for Host {
                 && self.refreshed.lock().unwrap().len() > 1
             {
                 format!("sk-rotated-{id}")
+            } else if !id.is_ascii() {
+                // Login IDs can be Unicode, but the fixture's bearer token must be ASCII.
+                "sk-fake-unicode".into()
             } else {
                 format!("sk-fake-{id}")
             };
