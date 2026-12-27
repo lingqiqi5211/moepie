@@ -71,6 +71,7 @@ pub struct Snapshot {
     pub pid: Option<u32>,
     pub plugins: Vec<Outcome>,
     pub loads: Arc<RwLock<Loads>>,
+    pub(super) rpc: Option<(Arc<rpc::Channel>, Arc<rpc::Capacity>)>,
     successful_call: Arc<AtomicBool>,
 }
 
@@ -80,6 +81,7 @@ impl Snapshot {
             pid: None,
             plugins: vec![],
             loads: Arc::default(),
+            rpc: None,
             successful_call: Arc::default(),
         }
     }
@@ -108,8 +110,12 @@ pub struct Host {
     stop: watch::Sender<bool>,
     stopped: watch::Receiver<Option<Result<(), Failure>>>,
     options: Duration,
+    capacity: Arc<rpc::Capacity>,
 }
 impl Host {
+    pub fn active_calls(&self) -> (usize, usize) {
+        self.capacity.active()
+    }
     pub fn new(launch: Launch, init: Init) -> Self {
         let limits = launch.limits;
         Self::build(init, limits, startup::Source::Fixed(launch))
@@ -126,8 +132,13 @@ impl Host {
         let (stop, closing) = watch::channel(false);
         let (finished, stopped) = watch::channel(None);
         let options = limits.options;
+        let capacity = Arc::<rpc::Capacity>::default();
+        let shared = capacity.clone();
+        let shutdown = closing.clone();
         tokio::spawn(async move {
             let mut owner = Owner {
+                capacity: shared,
+                shutdown,
                 source,
                 limits,
                 init,
@@ -153,6 +164,7 @@ impl Host {
             stop,
             stopped,
             options,
+            capacity,
         }
     }
     async fn request(&self, action: Action) -> Reply {
@@ -192,6 +204,8 @@ impl Host {
 }
 
 struct Owner {
+    capacity: Arc<rpc::Capacity>,
+    shutdown: watch::Receiver<bool>,
     source: startup::Source,
     limits: Limits,
     init: Init,
@@ -213,16 +227,19 @@ impl Owner {
     }
     fn retire(&mut self) {
         if let Some(host) = self.detach() {
-            self.retiring.spawn(host.session.stop(self.limits));
+            host.session.rpc.retire();
+            self.retiring
+                .spawn(host.session.drain(self.limits, self.shutdown.clone()));
         }
     }
     async fn crash(&mut self) {
         let host = self.detach();
         self.crashes += 1;
-        if let Some(host) = host
-            && host.session.reap().await.is_err()
-        {
-            self.failed = true;
+        if let Some(host) = host {
+            host.session.rpc.finish(Failure::Exit);
+            if host.session.reap().await.is_err() {
+                self.failed = true;
+            }
         }
     }
     async fn run(&mut self, mut rx: mpsc::Receiver<Request>, mut closing: watch::Receiver<bool>) {
@@ -234,7 +251,6 @@ impl Owner {
                 self.retire();
             }
             tokio::select! {
-                biased;
                 _=closing.changed()=>break,
                 Some(result)=self.retiring.join_next(), if !self.retiring.is_empty()=>self.failed|=!matches!(result,Ok(Ok(()))),
                 frame=async {self.running.as_mut().expect("active").session.recv().await}, if self.running.is_some()=> {
@@ -317,6 +333,7 @@ impl Owner {
             pid: h.session.child.id(),
             plugins: h.reports.clone(),
             loads: h.session.loads.clone(),
+            rpc: Some((h.session.rpc.clone(), self.capacity.clone())),
             successful_call: h.successful_call.clone(),
         })
     }
@@ -372,7 +389,28 @@ impl Session {
             && self.wait_for(id, true, end).await.is_ok();
         Err((Failure::Timeout, alive))
     }
+    async fn drain(
+        mut self,
+        limits: Limits,
+        mut closing: watch::Receiver<bool>,
+    ) -> Result<(), Failure> {
+        let end = Instant::now() + RETIRE_TIMEOUT;
+        let channel = self.rpc.clone();
+        while !channel.empty() && !*closing.borrow() {
+            tokio::select! {
+                biased;
+                _ = closing.changed() => break,
+                _ = tokio::time::sleep_until(end) => break,
+                _ = channel.drained.notified() => continue,
+                next = self.recv() => {
+                    if next.and_then(|frame| self.event(frame)).is_err() { return self.reap().await; }
+                }
+            }
+        }
+        self.stop(limits).await
+    }
     pub(super) async fn stop(mut self, limits: Limits) -> Result<(), Failure> {
+        self.rpc.finish(Failure::Stopped);
         let start = Instant::now();
         let normal = start + limits.stop;
         let hard = start + limits.renewal;

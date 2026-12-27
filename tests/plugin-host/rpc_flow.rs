@@ -1,0 +1,219 @@
+use super::*;
+use futures_util::poll;
+use std::path::Path;
+
+fn peer(s: &TestSandbox) -> Host {
+    let env = Environment {
+        root: s.home().into(),
+        cache: s.path("cache"),
+        vars: s.environment(),
+    };
+    let file = s.path("peer.py");
+    fs::write(&file, include_bytes!("rpc_peer.py")).unwrap();
+    let command = Arc::new(move || {
+        env.command(
+            Path::new(if cfg!(windows) { "python" } else { "python3" }),
+            &env.root,
+        )
+        .arg("-I")
+        .arg(&file)
+    });
+    Host::new(
+        Launch {
+            command,
+            log: Arc::new(|_| {}),
+            limits: Limits::default(),
+        },
+        init(s),
+    )
+}
+async fn reading(snapshot: &Snapshot, key: &str, expected: f64) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let n = snapshot
+                .loads
+                .read()
+                .unwrap()
+                .get("local", "", key, Instant::now())
+                .map_or(0., |reading| reading.0);
+            assert!(n <= expected, "extra {key}: {n}");
+            if n == expected {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn admission_is_shared_with_retired_streams_and_waiting_never_spends_an_rpc() {
+    assert_eq!(rpc::MAX_STREAMS * rpc::WINDOW, 64 << 20);
+    let sandbox = TestSandbox::new();
+    let host = peer(&sandbox);
+    let room = Room::for_memory(0);
+    let old = Arc::new(host.get().await.unwrap());
+    let mut responses = vec![];
+    for _ in 0..128 {
+        responses.push(
+            old.fetch(request("/stall"), &[], charge(&room), deadline())
+                .await
+                .unwrap(),
+        );
+    }
+    let new = Arc::new(host.reload(init(&sandbox)).await.unwrap());
+    assert_eq!(host.active_calls(), (128, 128));
+    let waiting = new.fetch(
+        request("/stall"),
+        &[],
+        charge(&room),
+        Instant::now() + Duration::from_secs(180),
+    );
+    tokio::pin!(waiting);
+    assert!(poll!(&mut waiting).is_pending());
+    assert_eq!(host.active_calls(), (128, 128));
+    // Hold the completed RPC futures after their first poll. Even queued
+    // answers count towards admission until each caller takes its result.
+    let mut calls = vec![];
+    for _ in 0..64 {
+        let mut call = Box::pin(new.providers(deadline()));
+        assert!(poll!(&mut call).is_pending());
+        calls.push(call);
+    }
+    assert_eq!(host.active_calls(), (192, 128));
+    assert!(matches!(
+        new.providers(deadline()).await,
+        Err(rpc::Error::Host(Failure::Busy))
+    ));
+    assert_eq!(
+        host.set_provider_options(Default::default())
+            .await
+            .unwrap()
+            .pid,
+        new.pid
+    );
+    for call in calls {
+        assert!(call.await.unwrap().is_empty());
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    assert!(matches!(
+        waiting.await,
+        Err(rpc::Error::Host(Failure::Timeout))
+    ));
+    tokio::time::resume();
+    drop(responses);
+    assert_eq!(host.active_calls(), (0, 0));
+    host.shutdown().await.unwrap();
+    assert_eq!(room.usage(), (0, 0, 0));
+}
+
+#[tokio::test]
+async fn retirement_deadline_cancels_live_calls_but_keeps_the_replacement_usable() {
+    let sandbox = TestSandbox::new();
+    let host = peer(&sandbox);
+    let room = Room::for_memory(0);
+    let old = Arc::new(host.get().await.unwrap());
+    let mut r = old
+        .fetch(request("/stall"), &[], charge(&room), deadline())
+        .await
+        .unwrap();
+    let new = host.reload(init(&sandbox)).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(RETIRE_TIMEOUT + Duration::from_secs(1)).await;
+    tokio::time::resume();
+    assert_eq!(
+        timeout(Duration::from_secs(5), r.body.read(&mut [0]))
+            .await
+            .unwrap(),
+        Err(rpc::Error::Host(Failure::Stopped))
+    );
+    assert!(new.providers(deadline()).await.unwrap().is_empty());
+    assert_eq!(host.active_calls(), (0, 0));
+    host.shutdown().await.unwrap();
+    assert_eq!(room.usage(), (0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_late_ack_after_upload_timeout_cannot_restart_the_body_or_poison_the_next_call() {
+    let sandbox = TestSandbox::new();
+    let host = peer(&sandbox);
+    let snapshot = Arc::new(host.get().await.unwrap());
+    let room = Room::for_memory(0);
+    let payload = vec![b'a'; 24 << 20];
+    let pending = snapshot.fetch(request("/ack"), &payload, charge(&room), deadline());
+    tokio::pin!(pending);
+    tokio::select! {
+        _ = wait_for(&snapshot, "block") => (),
+        _ = &mut pending => panic!("expected an outstanding upload"),
+    }
+    assert!(room.usage().1 >= payload.len());
+    assert!(snapshot.providers(deadline()).await.unwrap().is_empty());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    assert!(matches!(
+        pending.await,
+        Err(rpc::Error::Host(Failure::Timeout))
+    ));
+    tokio::time::resume();
+    reading(&snapshot, "aborts", 1.).await;
+    assert!(snapshot.providers(deadline()).await.unwrap().is_empty());
+    assert_eq!(room.usage(), (0, 0, 0));
+    assert_eq!(host.active_calls(), (0, 0));
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn return_payload_per_read_and_overhead_only_on_the_final_byte() {
+    let sandbox = TestSandbox::new();
+    let host = peer(&sandbox);
+    let snapshot = Arc::new(host.get().await.unwrap());
+    let room = Room::for_memory(0);
+    let mut r = snapshot
+        .fetch(request("/credit"), &[], charge(&room), deadline())
+        .await
+        .unwrap();
+    assert_eq!(r.body.read(&mut []).await.unwrap(), 0);
+    assert_eq!(r.body.read(&mut [0; 2]).await.unwrap(), 2);
+    reading(&snapshot, "credits", 2.).await;
+    assert_eq!(r.body.read(&mut [0; 2]).await.unwrap(), 1);
+    reading(&snapshot, "credits", 2051.).await;
+    drop(r);
+    reading(&snapshot, "aborts", 1.).await;
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_sequences_fail_only_the_affected_stream() {
+    let sandbox = TestSandbox::new();
+    let host = peer(&sandbox);
+    let snapshot = Arc::new(host.get().await.unwrap());
+    let room = Room::for_memory(0);
+    assert!(matches!(
+        snapshot
+            .fetch(request("/before"), &[], charge(&room), deadline())
+            .await,
+        Err(rpc::Error::Host(Failure::Protocol))
+    ));
+    for path in ["/bad", "/duplicate", "/over"] {
+        let mut r = snapshot
+            .fetch(request(path), &[], charge(&room), deadline())
+            .await
+            .unwrap();
+        if path == "/over" {
+            wait_for(&snapshot, "sent").await;
+            for _ in 0..7 {
+                assert_eq!(r.body.read(&mut [0; 65536]).await.unwrap(), 65536);
+            }
+        }
+        assert_eq!(
+            r.body.read(&mut [0]).await,
+            Err(rpc::Error::Host(Failure::Protocol))
+        );
+    }
+    reading(&snapshot, "aborts", 4.).await;
+    assert!(snapshot.providers(deadline()).await.unwrap().is_empty());
+    assert_eq!(host.active_calls(), (0, 0));
+    host.shutdown().await.unwrap();
+}

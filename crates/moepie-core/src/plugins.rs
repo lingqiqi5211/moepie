@@ -13,6 +13,7 @@ pub mod environment;
 mod host;
 pub mod loads;
 mod pipes;
+pub mod rpc;
 mod startup;
 pub mod store;
 pub use host::{Failure, Host, Launch, Limits, Snapshot};
@@ -81,6 +82,31 @@ pub struct Outcome {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ToHost {
+    Providers {
+        v: Version,
+        id: Id,
+    },
+    Fetch {
+        v: Version,
+        id: Id,
+        params: Box<rpc::Fetch>,
+        window: usize,
+        #[serde(rename = "bodyBytes", skip_serializing_if = "Option::is_none")]
+        body_bytes: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+    },
+    Upload {
+        v: Version,
+        id: Id,
+        offset: usize,
+        data: String,
+    },
+    Credit {
+        v: Version,
+        id: Id,
+        n: usize,
+    },
     Init {
         v: Version,
         id: Id,
@@ -112,9 +138,15 @@ pub enum ToHost {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    Unsupported,
+    AccountChanged,
+    InvalidRequest,
+    Proxy,
+    Refused,
+    Interrupted,
     InvalidState,
     LoadFailed,
     ConfigFailed,
@@ -125,6 +157,32 @@ pub enum ErrorCode {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FromHost {
+    Providers {
+        v: Version,
+        id: Id,
+        providers: Vec<rpc::Provider>,
+    },
+    Received {
+        v: Version,
+        id: Id,
+        #[serde(rename = "nextOffset")]
+        next_offset: usize,
+    },
+    Head {
+        v: Version,
+        id: Id,
+        status: u16,
+        headers: BTreeMap<String, String>,
+    },
+    Chunk {
+        v: Version,
+        id: Id,
+        data: String,
+    },
+    End {
+        v: Version,
+        id: Id,
+    },
     Initialized {
         v: Version,
         id: Id,

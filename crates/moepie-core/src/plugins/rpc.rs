@@ -1,0 +1,239 @@
+//! Calls on a pinned generation. A stream keeps both permits until the consumer
+//! has seen the terminal frame or has dropped the body, even after a reload.
+mod dispatch;
+mod upload;
+
+use super::*;
+use std::sync::Arc;
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
+    time::{Instant, timeout_at},
+};
+
+pub(super) use dispatch::Channel;
+pub const WINDOW: usize = 512 << 10;
+pub const MAX_STREAMS: usize = 128;
+pub const MAX_CALLS: usize = MAX_STREAMS + 64;
+pub const FRAME: usize = 64 << 10;
+pub const OVERHEAD: usize = 2048;
+const WINDOW_WAIT: Duration = Duration::from_secs(60);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provider {
+    pub id: String,
+    pub spec: String,
+    pub name: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fetch {
+    pub provider: String,
+    pub account: String,
+    pub model: String,
+    pub path: String,
+    pub method: String,
+    pub headers: BTreeMap<String, String>,
+    pub session: String,
+    pub proxy: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Host(#[from] Failure),
+    #[error("plugin operation failed: {0:?}")]
+    Operation(ErrorCode),
+    #[error("plugin upload memory is full")]
+    Full,
+}
+
+type Result<T> = std::result::Result<T, Error>;
+pub type Charge = Arc<dyn Send + Sync>;
+
+pub(super) struct Capacity {
+    calls: Arc<Semaphore>,
+    streams: Arc<Semaphore>,
+}
+impl Default for Capacity {
+    fn default() -> Self {
+        Self {
+            calls: Arc::new(Semaphore::new(MAX_CALLS)),
+            streams: Arc::new(Semaphore::new(MAX_STREAMS)),
+        }
+    }
+}
+impl Capacity {
+    pub(super) fn active(&self) -> (usize, usize) {
+        (
+            MAX_CALLS - self.calls.available_permits(),
+            MAX_STREAMS - self.streams.available_permits(),
+        )
+    }
+}
+
+enum Message {
+    Providers(Vec<Provider>),
+    Received,
+    Head(u16, BTreeMap<String, String>),
+    Chunk(Vec<u8>),
+    End,
+}
+struct Ticket {
+    id: Id,
+    channel: Arc<Channel>,
+    rx: mpsc::Receiver<Result<Message>>,
+    _call: OwnedSemaphorePermit,
+    _stream: Option<OwnedSemaphorePermit>,
+}
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.channel.release(self.id);
+    }
+}
+impl Ticket {
+    async fn receive(&mut self) -> Result<Message> {
+        self.rx.recv().await.ok_or(Failure::Exit)?
+    }
+}
+
+pub struct Response {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: Body,
+}
+
+pub struct Body {
+    snapshot: Arc<Snapshot>,
+    ticket: Option<Ticket>,
+    chunk: Vec<u8>,
+    offset: usize,
+}
+impl Body {
+    /// An empty destination never polls the channel or returns credit.
+    pub async fn read(&mut self, out: &mut [u8]) -> Result<usize> {
+        let Some(ticket) = &mut self.ticket else {
+            return Ok(0);
+        };
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.offset == self.chunk.len() {
+            match ticket.receive().await {
+                Ok(Message::Chunk(chunk)) => {
+                    self.chunk = chunk;
+                    self.offset = 0;
+                }
+                result => {
+                    self.ticket = None;
+                    return match result? {
+                        Message::End => {
+                            self.snapshot.record_call_success();
+                            Ok(0)
+                        }
+                        _ => Err(Failure::Protocol.into()),
+                    };
+                }
+            }
+        }
+        let n = (self.chunk.len() - self.offset).min(out.len());
+        out[..n].copy_from_slice(&self.chunk[self.offset..self.offset + n]);
+        self.offset += n;
+        let cost = if self.offset == self.chunk.len() {
+            self.chunk = Vec::new();
+            self.offset = 0;
+            n + OVERHEAD
+        } else {
+            n
+        };
+        ticket.channel.consume(ticket.id, cost);
+        Ok(n)
+    }
+}
+
+impl Snapshot {
+    async fn ticket(&self, stream: bool, end: Instant) -> Result<Ticket> {
+        let (channel, capacity) = self.rpc.as_ref().ok_or(Failure::Stopped)?;
+        if Instant::now() >= end {
+            return Err(Failure::Timeout.into());
+        }
+        let window = if stream {
+            let until = end.min(Instant::now() + WINDOW_WAIT);
+            let permit = tokio::select! {
+                biased;
+                _ = channel.closed() => return Err(Failure::Stopped.into()),
+                result = timeout_at(until, capacity.streams.clone().acquire_owned()) => {
+                    result.map_err(|_| Failure::Timeout)?.map_err(|_| Failure::Stopped)?
+                }
+            };
+            Some(permit)
+        } else {
+            None
+        };
+        let permit = capacity
+            .calls
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Failure::Busy)?;
+        // The last upload ACK, head and terminal may coexist with a full
+        // window of minimum-cost chunks. No reader ever waits for capacity.
+        let (tx, rx) = mpsc::channel(WINDOW / OVERHEAD + 3);
+        let id = channel.register(tx, stream)?;
+        Ok(Ticket {
+            id,
+            channel: channel.clone(),
+            rx,
+            _call: permit,
+            _stream: window,
+        })
+    }
+
+    pub async fn providers(&self, end: Instant) -> Result<Vec<Provider>> {
+        let mut ticket = self.ticket(false, end).await?;
+        let msg = ToHost::Providers {
+            v: Version::V1,
+            id: ticket.id,
+        };
+        ticket
+            .channel
+            .open(ticket.id, dispatch::Packet::new(msg)?, None)?;
+        let Message::Providers(providers) = timeout_at(end, ticket.receive())
+            .await
+            .map_err(|_| Failure::Timeout)??
+        else {
+            return Err(Failure::Protocol.into());
+        };
+        self.record_call_success();
+        Ok(providers)
+    }
+
+    pub async fn fetch(
+        self: &Arc<Self>,
+        params: Fetch,
+        body: &[u8],
+        reserve: impl Fn(usize) -> Option<Charge>,
+        end: Instant,
+    ) -> Result<Response> {
+        let mut ticket = self.ticket(true, end).await?;
+        let head = timeout_at(end, async {
+            ticket.upload(params, body, reserve, end).await?;
+            ticket.receive().await
+        })
+        .await
+        .map_err(|_| Failure::Timeout)??;
+        let Message::Head(status, headers) = head else {
+            return Err(Failure::Protocol.into());
+        };
+        Ok(Response {
+            status,
+            headers,
+            body: Body {
+                snapshot: self.clone(),
+                ticket: Some(ticket),
+                chunk: Vec::new(),
+                offset: 0,
+            },
+        })
+    }
+}
