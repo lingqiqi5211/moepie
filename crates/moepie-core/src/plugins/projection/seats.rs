@@ -1,0 +1,173 @@
+use super::*;
+use crate::accounts::{Error, Login, SavedLogin};
+use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
+
+pub(super) struct Seats {
+    pub index: usize,
+    id: String,
+    agent: String,
+    publication: Arc<Published>,
+    positions: OnceLock<HashMap<String, usize>>,
+}
+
+fn identity(agent: &str, slot: &str) -> String {
+    let digest = Sha256::digest(format!("magpie plugin slot\n{agent}\n{slot}"));
+    format!(
+        "{:016x}",
+        u64::from_be_bytes(digest[..8].try_into().unwrap())
+    )
+}
+
+fn label(slot: &rpc::Account) -> String {
+    if slot.account_id.trim().is_empty() || slot.account_id.contains(char::is_control) {
+        return if slot.kind == "api" {
+            "API key"
+        } else {
+            "Signed in"
+        }
+        .into();
+    }
+    slot.account_id.trim().to_owned()
+}
+
+impl Seats {
+    pub fn new(id: &str, index: usize, publication: Arc<Published>) -> Self {
+        Self {
+            id: id.into(),
+            agent: format!("plugin:{}", publication.providers[index].id),
+            index,
+            publication,
+            positions: OnceLock::new(),
+        }
+    }
+    pub fn valid(&self) -> bool {
+        self.positions.get().is_some()
+    }
+    pub fn position(&self, id: &str) -> Option<usize> {
+        self.positions.get()?.get(id).copied()
+    }
+
+    fn login(&self, slot: &rpc::Account, user: String) -> Login {
+        Login {
+            key: AccountKey {
+                provider: self.id.clone(),
+                id: identity(&self.agent, &slot.key),
+            },
+            agent: self.agent.clone(),
+            user,
+            plan: String::new(),
+            seen: None,
+            active: false,
+            first: false,
+            on: true,
+            paused: false,
+            off_until: None,
+            own: false,
+            switchable: false,
+            returns: false,
+            lapsed: None,
+            expires: None,
+            listed: slot.models.clone(),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Legacy {
+    home: Option<String>,
+    first: Option<bool>,
+}
+
+impl Source for Seats {
+    fn provider(&self) -> &str {
+        &self.id
+    }
+    fn agent(&self) -> &str {
+        &self.agent
+    }
+    fn logins(&self, saved: &[SavedLogin], _: Timestamp) -> Result<Vec<Login>, Error> {
+        // A malformed pool leaves positions unset and is marked unavailable
+        // by the projection. A1 can still publish all other pools.
+        Ok(self.project(saved).unwrap_or_default())
+    }
+}
+
+impl Seats {
+    fn project(&self, saved: &[SavedLogin]) -> Result<Vec<Login>, Error> {
+        let p = &self.publication.providers[self.index];
+        let mut keys = HashMap::new();
+        let mut names = HashMap::new();
+        for (index, slot) in p.accounts.iter().enumerate() {
+            if slot.key.split('#').next() != Some(p.id.as_str())
+                || keys.insert(&slot.key, index).is_some()
+            {
+                return Err(Error::InvalidData);
+            }
+            *names.entry(label(slot).to_lowercase()).or_insert(0) += 1;
+        }
+        let mut rows = Vec::new();
+        let mut seen = HashSet::new();
+        let mut positions = HashMap::new();
+        let mut first = None;
+        for saved in saved {
+            let legacy: Legacy =
+                serde_json::from_str(saved.record.get()).map_err(|_| Error::InvalidData)?;
+            let Some(index) = legacy
+                .home
+                .as_ref()
+                .and_then(|home| keys.get(home))
+                .copied()
+            else {
+                continue;
+            };
+            if !seen.insert(index) {
+                return Err(Error::InvalidData);
+            }
+            if saved.hidden {
+                continue;
+            }
+            let mut login = saved.login.clone();
+            login.listed.clone_from(&p.accounts[index].models);
+            if legacy.first == Some(true) {
+                first = Some(rows.len());
+            }
+            positions.insert(login.key.id.clone(), index);
+            rows.push(login);
+        }
+        if let Some(first) = first {
+            rows[..=first].rotate_right(1);
+        }
+        for (index, slot) in p.accounts.iter().enumerate() {
+            if seen.contains(&index) {
+                continue;
+            }
+            let mut user = label(slot);
+            if names[&user.to_lowercase()] > 1
+                && let Some((_, suffix)) = slot.key.split_once('#')
+            {
+                user.push_str(&format!(" ({suffix})"));
+            }
+            let login = self.login(slot, user);
+            positions.insert(login.key.id.clone(), index);
+            rows.push(login);
+        }
+        let mut ids = HashSet::new();
+        if positions.len() != rows.len()
+            || rows.iter().any(|l| {
+                l.key.id.is_empty()
+                    || l.key.id.contains(['/', '@', '#'])
+                    || l.key.id.contains(char::is_whitespace)
+                    || l.key.id.contains(char::is_control)
+                    || !ids.insert(l.key.id.to_lowercase())
+                    || l.user.trim().is_empty()
+            })
+        {
+            return Err(Error::InvalidData);
+        }
+        self.positions
+            .set(positions)
+            .map_err(|_| Error::InvalidData)?;
+        Ok(rows)
+    }
+}

@@ -1,0 +1,306 @@
+//! One read-only view of a Bun publication, pinned with its gateway generation.
+//! The account library applies its usual discovery, order and preferences. It is
+//! never handed to an editor or used to check out credentials.
+mod seats;
+
+use super::{Snapshot, listed::Published, rpc};
+use crate::{
+    accounts::{self, AccountKey, Library, Source, Store},
+    catalog,
+    clock::{Clock, Timestamp},
+    providers::{ProviderSet, ProviderSettings, presets},
+};
+use seats::Seats;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
+
+pub struct Projection {
+    publication: Arc<Published>,
+    channels: HashMap<String, Arc<Seats>>,
+    accounts: Option<Arc<accounts::Snapshot>>,
+}
+
+fn reserved(id: &str) -> bool {
+    matches!(
+        id,
+        "auto"
+            | "group"
+            | "magpie"
+            | "dimagent"
+            | "antigravity"
+            | "claude"
+            | "codex"
+            | "commandcode-plan"
+            | "copilot"
+            | "cursor"
+            | "devin"
+            | "factory"
+            | "gemini"
+            | "grok"
+            | "kiro"
+            | "mimo-app"
+            | "chatgpt-api"
+            | "qoder"
+            | "qoder-cn"
+            | "workbuddy"
+            | "workbuddy-ai"
+            | "zcode"
+            | "zed"
+    ) || presets().get(id).is_some()
+}
+
+fn occupied(p: &ProviderSettings) -> bool {
+    let e = &p.endpoints;
+    !p.account_only
+        || p.preset.is_some()
+        || !p.keys.is_empty()
+        || p.decide.is_some()
+        || e.chat.is_some()
+        || e.responses.is_some()
+        || e.anthropic.is_some()
+        || e.gemini.is_some()
+}
+
+fn channel(set: &ProviderSet, id: &str) -> Option<String> {
+    if id.is_empty()
+        || id.contains(['/', '@', '#'])
+        || id.contains(char::is_whitespace)
+        || id.contains(char::is_control)
+    {
+        return None;
+    }
+    if !reserved(id) && !set.get(id).is_some_and(occupied) {
+        return Some(id.into());
+    }
+    let other = format!("{id}-plugin");
+    (!set.get(&other).is_some_and(occupied)).then_some(other)
+}
+
+fn talks(m: &rpc::Model) -> bool {
+    !m.id.is_empty()
+        && m.outputs.as_ref().is_none_or(|v| {
+            v.iter()
+                .any(|s| matches!(s.as_str(), "text" | "image" | "video"))
+        })
+}
+
+fn model(raw: &str, m: &rpc::Model) -> catalog::Model {
+    let cost = m.cost.as_ref().filter(|c| c.input > 0. || c.output > 0.).and_then(|c| {
+        serde_json::value::to_raw_value(&serde_json::json!({
+            "input": c.input, "output": c.output, "cache_read": c.cache.read, "cache_write": c.cache.write
+        })).ok()
+    });
+    catalog::Model {
+        id: m.id.clone(),
+        name: if m.name.is_empty() {
+            m.id.clone()
+        } else {
+            m.name.clone()
+        },
+        provider: raw.into(),
+        released: m.released.clone(),
+        apis: vec![m.protocol(raw)],
+        context: [m.input, m.context]
+            .into_iter()
+            .filter(|&n| n >= 2048)
+            .min()
+            .unwrap_or_default(),
+        output: m.output,
+        free: m.free,
+        cost,
+        temperature: m.temperature,
+        tiers: m.service_tiers.clone(),
+        reasoning: m.reasoning,
+        efforts: if m.reasoning {
+            m.variants.clone()
+        } else {
+            vec![]
+        },
+        web_search: if m.searches {
+            "native".into()
+        } else {
+            String::new()
+        },
+        image_input: m.image,
+        images: m.image.unwrap_or_default(),
+        inputs: m.image.and(m.inputs.clone()),
+        outputs: m.outputs.clone(),
+        ..Default::default()
+    }
+}
+
+fn accounts(
+    channels: &HashMap<String, Arc<Seats>>,
+    root: &Path,
+    clock: Arc<dyn Clock>,
+    providers: &Arc<ProviderSet>,
+    now: Timestamp,
+) -> Option<Arc<accounts::Snapshot>> {
+    if channels.is_empty() {
+        return None;
+    }
+    let sources = channels
+        .values()
+        .map(|s| s.clone() as Arc<dyn Source>)
+        .collect();
+    let library = Library::new(root, clock, sources).ok()?;
+    library.reload(now).ok()?;
+    let mut snapshot = library.snapshot(providers, now).ok()?;
+    drop(library);
+    let rows = Arc::get_mut(&mut snapshot)?;
+    rows.accounts.retain(|id, pool| {
+        // Matching a user, a label or an ID must never point at a different
+        // seat. Fail only the ambiguous pool, preserving unrelated accounts.
+        let mut names = HashMap::new();
+        let unique = pool.iter().enumerate().all(|(i, row)| {
+            [&row.login.key.id, &row.login.user, &row.label]
+                .into_iter()
+                .all(|name| {
+                    names
+                        .insert(name.trim().to_lowercase(), i)
+                        .is_none_or(|prev| prev == i)
+                })
+        });
+        if unique && channels[id].valid() {
+            return true;
+        }
+        Arc::make_mut(&mut rows.unavailable).insert(id.clone());
+        false
+    });
+    Some(snapshot)
+}
+
+impl Projection {
+    /// Run on the assembly worker, before building the catalog and groups.
+    pub fn build(
+        publication: Arc<Published>,
+        root: &Path,
+        clock: Arc<dyn Clock>,
+        now: Timestamp,
+        providers: &mut Arc<ProviderSet>,
+        listings: &mut HashMap<String, catalog::Live>,
+    ) -> Arc<Self> {
+        let mut channels = HashMap::new();
+        let mut ambiguous = HashSet::new();
+        for (index, p) in publication.providers.iter().enumerate() {
+            let Some(id) = channel(providers, &p.id) else {
+                continue;
+            };
+            if channels
+                .insert(
+                    id.clone(),
+                    Arc::new(Seats::new(&id, index, publication.clone())),
+                )
+                .is_some()
+            {
+                ambiguous.insert(id);
+            }
+        }
+        channels.retain(|id, _| !ambiguous.contains(id));
+        // Preserve publication order even when two models share a bare name.
+        for (index, p) in publication.providers.iter().enumerate() {
+            let Some(id) = channel(providers, &p.id) else {
+                continue;
+            };
+            if channels.get(&id).is_none_or(|s| s.index != index) {
+                continue;
+            }
+            if providers.get(&id).is_none() {
+                let mut row = ProviderSettings::new(&id);
+                row.account_only = true;
+                if !p.name.is_empty() {
+                    row.name.clone_from(&p.name);
+                }
+                Arc::make_mut(providers).providers.push(row);
+            }
+            listings.insert(
+                id,
+                catalog::Live {
+                    models: p
+                        .models
+                        .iter()
+                        .filter(|m| talks(m))
+                        .map(|m| model(&p.id, m))
+                        .collect(),
+                    ..Default::default()
+                },
+            );
+        }
+        let accounts = accounts(&channels, root, clock, providers, now);
+        Arc::new(Self {
+            publication,
+            channels,
+            accounts,
+        })
+    }
+
+    pub fn owns(&self, provider: &str) -> bool {
+        self.channels.contains_key(provider)
+    }
+    pub fn providers(&self) -> impl Iterator<Item = &str> {
+        self.channels.keys().map(String::as_str)
+    }
+    pub fn accounts(&self) -> Option<&Arc<accounts::Snapshot>> {
+        self.accounts.as_ref()
+    }
+
+    /// Lookup only. The plan already applied the on/off, pin and cap policy.
+    /// Keep the exact binding even for a permitted one-off disabled account.
+    pub fn target(&self, key: &AccountKey) -> Option<(&Arc<Snapshot>, rpc::Target)> {
+        let seats = self.channels.get(&key.provider)?;
+        self.accounts
+            .as_ref()?
+            .accounts
+            .get(&key.provider)?
+            .iter()
+            .find(|r| r.login.key == *key)?;
+        let (host, provider) = self
+            .publication
+            .serving(&self.publication.providers[seats.index].id)?;
+        let account = provider.accounts.get(seats.position(&key.id)?)?;
+        if account.binding.is_empty() {
+            return None;
+        }
+        Some((
+            host,
+            rpc::Target {
+                provider: provider.id.clone(),
+                account: account.key.clone(),
+                binding: account.binding.clone(),
+                proxy: String::new(),
+            },
+        ))
+    }
+
+    pub fn route(&self, key: &AccountKey, original: &str) -> Option<Route<'_>> {
+        let (host, target) = self.target(key)?;
+        let seats = self.channels.get(&key.provider)?;
+        let provider = &self.publication.providers[seats.index];
+        let account = provider.accounts.get(seats.position(&key.id)?)?;
+        if account
+            .models
+            .as_ref()
+            .is_some_and(|ids| !ids.iter().any(|id| id == original))
+        {
+            return None;
+        }
+        let model = provider
+            .models
+            .iter()
+            .find(|m| m.id == original && talks(m))?;
+        Some(Route {
+            host,
+            target,
+            model,
+        })
+    }
+}
+
+pub struct Route<'a> {
+    pub host: &'a Arc<Snapshot>,
+    pub target: rpc::Target,
+    pub model: &'a rpc::Model,
+}

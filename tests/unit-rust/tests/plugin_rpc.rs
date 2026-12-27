@@ -2,6 +2,8 @@
 mod flow;
 #[path = "../../plugin-host/listed.rs"]
 mod listing;
+#[path = "../../plugin-host/projected.rs"]
+mod projected;
 #[path = "../../plugin-host/transport.rs"]
 mod transport;
 

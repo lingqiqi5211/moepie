@@ -14,6 +14,7 @@ mod host;
 pub mod listed;
 pub mod loads;
 mod pipes;
+pub mod projection;
 pub mod rpc;
 mod startup;
 pub mod store;
