@@ -53,7 +53,8 @@ impl Request {
     }
     pub(super) fn no_route(&self, e: NoRoute, protocol: Protocol) -> Response {
         let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-        let message = if self.g.identity.as_ref().is_some_and(|id| id.restricted())
+        let message = if !e.scoped_pin
+            && self.g.identity.as_ref().is_some_and(|id| id.restricted())
             && matches!(e.status, 403 | 429 | 503)
         {
             "no permitted route available".into()
@@ -218,7 +219,7 @@ impl Request {
                 continue;
             }
             match result {
-                Ok(_) if mode == Mode::Peek && ask.purpose != Purpose::Count => {
+                Ok(ref p) if !p.test_off && mode == Mode::Peek && ask.purpose != Purpose::Count => {
                     mode = Mode::Advance
                 }
                 Ok(mut p) => {

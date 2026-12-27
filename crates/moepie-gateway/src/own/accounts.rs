@@ -89,7 +89,7 @@ impl<'a> Item<'a> {
             Self::Key(k) => &k.id,
         }
     }
-    fn serves(self, model: &str, original: &str) -> bool {
+    pub(crate) fn serves(self, model: &str, original: &str) -> bool {
         match self {
             Self::Login(a) => a.permits(model, original),
             Self::Key(k) => k.models.as_ref().is_none_or(|ids| {

@@ -136,6 +136,8 @@ struct PendingGroup<'a> {
 }
 
 pub(super) struct Expansion<'a> {
+    pub pin: Option<pin::Pin<'a>>,
+    pub stopped: Option<Candidate>,
     pub ruled: bool,
     pub owner: Option<affinity::Answer>,
     pending: Option<PendingGroup<'a>>,
@@ -174,6 +176,8 @@ impl<'a> Expansion<'a> {
             view,
             protocol,
             facts,
+            pin: None,
+            stopped: None,
             ruled: false,
             owner: None,
             pending: None,
@@ -580,7 +584,20 @@ impl<'a> Expansion<'a> {
             left.detail.clone_from(&slot.detail);
             left.until_ms = slot.until;
             left.window = slot.window;
-            if matches!(s.reason, Skip::Unlisted | Skip::Capped) {
+            if s.reason == Skip::Disabled
+                && self.stopped.is_none()
+                && self
+                    .pin
+                    .as_ref()
+                    .is_some_and(|pin| pin.stopped(&s.member.provider, &s.key, &slot.credential))
+            {
+                self.stopped = Some(self.candidate(scheduler.row(
+                    &s.member,
+                    &slot.core(self),
+                    &b.routing,
+                    &self.view.planning,
+                )));
+            } else if matches!(s.reason, Skip::Unlisted | Skip::Capped) {
                 let row =
                     scheduler.row(&s.member, &slot.core(self), &b.routing, &self.view.planning);
                 let c = self.candidate(row);
@@ -714,34 +731,10 @@ pub(super) fn rows(result: &mut Plan) -> routes::Plan {
         ..Default::default()
     }
 }
-impl Account {
-    pub(crate) fn current(&self, now_ms: i64) -> bool {
-        !self.disabled && self.expires_ms.is_none_or(|t| t > now_ms)
-    }
-    pub(crate) fn permits(&self, model: &str, original: &str) -> bool {
-        !barred(&self.models, model, original)
-            || self.agent == "codex" && model.eq_ignore_ascii_case("codex-auto-review")
-    }
-}
-fn barred(ids: &Option<Vec<String>>, model: &str, own: &str) -> bool {
-    ids.as_ref()
-        .is_some_and(|ids| !ids.is_empty() && !ids.iter().any(|id| id == model || id == own))
-}
 fn patience(n: i32, default: i32) -> u32 {
     match if n == 0 { default } else { n } {
         0 => 60,
         value => value.clamp(0, 240) as u32,
-    }
-}
-fn left(s: &routes::Skipped) -> LeftOut {
-    LeftOut {
-        provider: s.member.provider.clone(),
-        model: s.member.model.clone(),
-        key: s.key.clone(),
-        reason: s.reason,
-        detail: format!("{:?}", s.reason),
-        until_ms: None,
-        window: None,
     }
 }
 

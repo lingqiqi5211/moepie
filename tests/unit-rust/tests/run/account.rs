@@ -147,7 +147,12 @@ impl Accounts for Host {
                                 agent
                             }
                             .into(),
-                            user: id.into(),
+                            user: if self.failure == "pin-off" && id == "next" {
+                                "北冥"
+                            } else {
+                                id
+                            }
+                            .into(),
                             ..review::account(self.failure, id)
                         })
                         .into(),
@@ -326,6 +331,7 @@ fn account_upstream(kind: &'static str, failure: &'static str, sink: RecordedReq
                     return reply((502, "proxy unavailable"));
                 }
                 assert!(!h.contains_key("x-magpie-private"));
+                assert!(!h.contains_key("x-magpie-account"));
                 let auth = h
                     .get("authorization")
                     .map_or("", |v| v.to_str().unwrap())

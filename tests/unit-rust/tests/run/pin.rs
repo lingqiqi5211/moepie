@@ -1,0 +1,239 @@
+use super::*;
+use moepie_core::access::Edit;
+use moepie_gateway::trace::{Origin, Reader};
+
+async fn send(r: &Rig, model: &str, pin: &str, status: u16) -> String {
+    let reply = r
+        .client
+        .post(format!("{}{CHAT}", r.url))
+        .header("x-magpie-account", pin)
+        .json(&request(model))
+        .send()
+        .await
+        .unwrap();
+    let code = reply.status();
+    assert!(!reply.headers().contains_key("x-magpie-account"));
+    let text = reply.text().await.unwrap();
+    assert_eq!(code, status, "{pin}: {text}");
+    text
+}
+fn keys(r: &Rig) -> &[moepie_core::providers::ProviderKey] {
+    &r.frame.generation.providers.get("a").unwrap().keys
+}
+fn stopped(p: &mut [ProviderSettings]) {
+    p[0].keys[0].label = Some("main".into());
+    p[0].keys[1].enabled = false;
+    p[0].keys[1].label = Some("spare".into());
+}
+
+#[tokio::test]
+async fn pin_off_key_alone_never_retries_or_rests() {
+    let r = Rig::configured(
+        &[
+            OK,
+            OK,
+            OK,
+            (401, "Incorrect API key a2"),
+            (429, "quota for two hours"),
+            BUSY,
+            OK,
+            OK,
+        ],
+        stopped,
+        false,
+    )
+    .await;
+    let key = &keys(&r)[1];
+    let id = key.legacy_fingerprint();
+    let scoped = format!("a/{id}");
+    for pin in [&scoped, &id, "SPARE"] {
+        send(&r, "team", pin, 200).await;
+        let route = cases::route(&r);
+        assert_eq!(route.order.len(), 1);
+        let raw = format!("a#{}", key.id);
+        let lane = moepie_gateway::trace::Lane::new("a", "m", &raw);
+        assert_eq!(route.order[0].id(), lane.id());
+        assert!(!serde_json::to_string(&route).unwrap().contains(&raw));
+        assert!(route.left.is_empty());
+        assert_eq!(route.tries.len(), 1);
+    }
+    for (code, reason) in [
+        (401, "Incorrect API key"),
+        (429, "quota for two hours"),
+        (503, "high demand"),
+    ] {
+        let body = send(&r, "a/m", &scoped, code).await;
+        assert!(body.contains(reason) && !body.contains("a2"), "{body}");
+        assert!(!r.resting(1) && !r.resting(0));
+    }
+    send(&r, "a/m", "spare", 200).await;
+    send(&r, "a/m", "absent", 404).await;
+    assert_eq!(r.keys(), ["a2"; 7]);
+    assert_eq!(r.post(CHAT, request("a/m")).await.status(), 200);
+    assert_eq!(r.keys().last().unwrap(), "a1");
+    r.idle();
+}
+
+#[tokio::test]
+async fn pin_fingerprint_scopes_same_key_and_label_to_a_provider() {
+    let r = Rig::configured(
+        &[],
+        |p| {
+            p[1].keys = vec![p[0].keys[1].clone()];
+            p[0].keys[1].label = Some("北冥".into());
+            p[1].keys[0].label = Some("北冥".into());
+            p[0].keys[0].label = Some("invalid%FF+literal".into());
+        },
+        false,
+    )
+    .await;
+    let id = keys(&r)[1].legacy_fingerprint();
+    for p in ["a", "b"] {
+        send(&r, "team", &format!("{p}/{id}").to_uppercase(), 200).await;
+        let route = cases::route(&r);
+        assert!(route.order.iter().all(|l| l.provider == p));
+        assert_eq!(route.tries[0].lane.provider, p);
+    }
+    send(&r, "b/m", &id, 200).await;
+    send(&r, "b/m", "b", 200).await;
+    send(&r, "a/m", "%E5%8C%97%E5%86%A5", 200).await;
+    send(&r, "a/m", "invalid%FF+literal", 200).await;
+    send(&r, "a/m", &format!("a#{}", keys(&r)[0].id), 200).await;
+    let msg = send(&r, "a/m", "%E5%8D%97%E6%B5%B7", 404).await;
+    assert!(msg.contains("南海") && msg.contains("北冥"), "{msg}");
+    assert_eq!(r.keys(), ["a2", "a2", "a2", "a2", "a2", "a1", "a1"]);
+}
+
+#[tokio::test]
+async fn pin_scope_never_enumerates_hidden_peers() {
+    for quotas in [false, true] {
+        let mut r = Rig::configured(
+            &[OK],
+            |p| {
+                p[0].keys[0].label = Some("public".into());
+                p[0].keys[1].label = Some("private".into());
+            },
+            false,
+        )
+        .await;
+        let public = &keys(&r)[0];
+        let id = public.legacy_fingerprint();
+        let allowed = credentials::only("a", &public.id);
+        let hidden = keys(&r)[1].legacy_fingerprint();
+        let who = r
+            .restricted([Edit::Accounts(allowed), Edit::Quotas(quotas)])
+            .await;
+        send(&r, "a/m", &format!("a/{id}"), 200).await;
+        let route = cases::route(&r);
+        assert_eq!(route.order.len(), 1);
+        assert!(route.left.is_empty());
+        assert!(
+            r.gateway
+                .trace()
+                .snapshot(
+                    Reader {
+                        origin: Origin::Local,
+                        who: Some(&who)
+                    },
+                    0
+                )
+                .is_err()
+        );
+        let none = send(&r, "a/m", "nobody", 404).await;
+        assert_eq!(none.contains("its accounts are public"), quotas, "{none}");
+        assert!(!none.contains("private") && !none.contains(&hidden));
+        for pin in ["private", &hidden, &format!("a/{hidden}")] {
+            let msg = send(&r, "a/m", pin, 404).await;
+            assert_eq!(msg.matches(pin).count(), usize::from(quotas));
+            assert_eq!(msg.replace(pin, "nobody"), none);
+        }
+        assert_eq!(r.keys(), ["a1"]);
+    }
+}
+
+#[tokio::test]
+async fn pin_off_denied_or_barred_never_reaches_a_peer() {
+    let mut r = Rig::configured(
+        &[],
+        |p| {
+            stopped(p);
+            p[0].keys[1].models = Some(vec!["n".into()]);
+        },
+        false,
+    )
+    .await;
+    let msg = send(&r, "a/m", "spare", 400).await;
+    assert!(msg.contains("account-models") && !msg.contains("plan doesn't list"));
+    for limit in [credentials::tokens(100), Edit::Models(vec!["a/*".into()])] {
+        let mut held = Rig::configured(&[], stopped, false).await;
+        held.restricted([limit]).await;
+        let msg = send(&held, "a/m", "spare", 403).await;
+        assert!(msg.contains("turned off") && !msg.contains("spare"));
+        assert!(held.keys().is_empty());
+    }
+    r.restricted([Edit::Models(vec!["a/*".into()])]).await;
+    let msg = send(&r, "a/n", "spare", 403).await;
+    assert!(msg.contains("turned off") && !msg.contains("spare"));
+    assert!(r.keys().is_empty());
+}
+
+#[tokio::test]
+async fn pin_cannot_restore_a_provider_with_no_regular_lane() {
+    let r = Rig::configured(
+        &[],
+        |p| {
+            stopped(p);
+            p[0].keys[0].enabled = false;
+        },
+        false,
+    )
+    .await;
+    let ordinary = r.post(CHAT, request("a/m")).await;
+    assert_eq!(ordinary.status(), 404);
+    let error = ordinary.text().await.unwrap();
+    assert_eq!(send(&r, "a/m", "spare", 404).await, error);
+    assert!(!error.contains("spare") && r.keys().is_empty());
+}
+
+#[tokio::test]
+async fn pin_cooldown_discloses_only_the_permitted_label() {
+    for quotas in [false, true] {
+        let mut r = Rig::configured(
+            &[],
+            |p| {
+                p[0].keys[0].label = Some("shown".into());
+                p[0].keys[1].label = Some("hidden-peer".into());
+            },
+            false,
+        )
+        .await;
+        let id = keys(&r)[0].legacy_fingerprint();
+        let account = credentials::only("a", &keys(&r)[0].id);
+        r.restricted([Edit::Accounts(account), Edit::Quotas(quotas)])
+            .await;
+        review::seed_rests(&r, false);
+        let msg = send(&r, "a/m", &id, 429).await;
+        assert!(
+            msg.contains("rests until") && msg.contains("no other account is tried"),
+            "{msg}"
+        );
+        assert_eq!(msg.contains("shown"), quotas);
+        assert!(!msg.contains("hidden-peer"));
+        assert!(!msg.contains("quota exceeded") && !msg.contains("a#") && !msg.contains(&id));
+        assert!(r.keys().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn pin_caps_keep_other_accounts_private() {
+    let mut r = Rig::configured(&[OK], |p| p[0].name = "cap-after-first".into(), false).await;
+    r.restricted([Edit::Models(vec!["group/keep".into()])])
+        .await;
+    send(&r, "keep", "a/listed", 200).await;
+    let msg = send(&r, "keep", "listed", 429).await;
+    assert!(
+        msg.contains("past the cap") && !msg.contains("listed") && !msg.contains("extra"),
+        "{msg}"
+    );
+    assert_eq!(r.keys(), ["a1"]);
+}

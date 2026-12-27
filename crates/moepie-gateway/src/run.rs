@@ -230,6 +230,22 @@ impl Request {
         }
     }
 
+    async fn wait_to_retry(
+        &mut self,
+        failure: Failure,
+        ask: &Ask<'_>,
+        alive: &mut hold::KeepAlive,
+    ) -> Result<(), Response> {
+        if failure.repeat
+            && let Some(delay) = failure.delay
+        {
+            patience::Round::backoff(delay)
+                .wait(self, ask, alive)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn attempts(
         mut self,
         ask: Ask<'_>,
@@ -309,6 +325,11 @@ impl Request {
                 }
                 ResultOf::Failed(f) => *f,
             };
+            if self.plan.test_off {
+                Self::remember_reply(&mut failure, &mut last, &model);
+                self.failed(&failure, false);
+                break;
+            }
             let mut retry = order.failed(&self, &c, &failure);
             Self::remember_reply(&mut failure, &mut last, &model);
             if ask.purpose == Purpose::Generate {
@@ -319,17 +340,11 @@ impl Request {
                 retry = scheduled.is_some() || order.resort(&self, &mut last);
             }
             self.failed(&failure, retry);
-            if retry
-                && failure.repeat
-                && let Some(delay) = failure.delay
-                && let Err(reply) = patience::Round::backoff(delay)
-                    .wait(&mut self, &ask, &mut alive)
-                    .await
-            {
-                return self.stop(reply, trace::Failure::Http);
-            }
             if !retry {
                 break;
+            }
+            if let Err(reply) = self.wait_to_retry(failure, &ask, &mut alive).await {
+                return self.stop(reply, trace::Failure::Http);
             }
         }
         let reply = order.result(last.or(local), ask.protocol, &self);

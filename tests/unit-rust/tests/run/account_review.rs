@@ -15,6 +15,11 @@ pub(super) fn account(case: &str, id: &str) -> Account {
         "writer" | "pool-writer" | "prefer" | "capped-reader" | "held-reader" if id == "next" => {
             a.listed = Some(vec!["n".into()])
         }
+        "pin-off" if id == "next" => {
+            a.test_off = true;
+            a.label = "Shared display name".into();
+            a.disabled = true;
+        }
         "fallback" | "expired" => a.expires_ms = Some(1),
         "alias" => a.models = Some(vec!["original".into()]),
         _ => (),
@@ -199,6 +204,49 @@ pub(super) fn fixture(case: &str) -> Option<Response> {
         _ => None,
     }
 }
+#[tokio::test]
+async fn pin_stopped_login_by_user_or_stable_id() {
+    let a = AccountRig::new(CHATGPT, "pin-off").await;
+    let r = &a.rig;
+    for path in ["/v1/responses", POST] {
+        for pin in ["%E5%8C%97%E5%86%A5", "a/next", "next", "a@next"] {
+            let response = r
+                .client
+                .post(format!("{}{path}", r.url))
+                .header("x-magpie-account", pin)
+                .json(&json!({"model":"a/m","input":"ping","stream":true}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+            assert!(
+                response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("response.completed")
+            );
+        }
+    }
+    assert_eq!(r.keys(), ["sk-fake-next"; 8]);
+    let label = r
+        .client
+        .post(format!("{}/v1/responses", r.url))
+        .header("x-magpie-account", "Shared display name")
+        .json(&json!({"model":"a/m","input":"ping"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(label.status(), 404);
+    assert_eq!(r.keys().len(), 8);
+    let regular = r.post(CHAT, request("a/m")).await;
+    assert_eq!(regular.status(), 200);
+    regular.bytes().await.unwrap();
+    assert_eq!(r.keys().last().unwrap(), "sk-fake-first");
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
 #[tokio::test]
 async fn socket_seat_follows_local_login_only() {
     for (restricted, login, expected) in [

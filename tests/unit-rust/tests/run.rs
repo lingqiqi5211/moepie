@@ -96,6 +96,9 @@ impl Drop for Frozen {
     }
 }
 
+#[path = "run/pin.rs"]
+mod pin;
+
 type Step = (u16, &'static str);
 const OK: Step = (
     200,

@@ -395,7 +395,7 @@ fn account_scope_is_applied_before_any_explanation() {
     for (model, pin, status) in [
         ("b/z", "", 403),
         ("group/team", "", 403),
-        ("a/y", "label-private", 403),
+        ("a/y", "label-private", 404),
         ("unrecognized", "", 404),
     ] {
         let mut q = query(model);
@@ -747,13 +747,12 @@ fn unknown_and_pinned_cooldown() {
     let e = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q)
         .err()
         .unwrap();
-    assert_eq!(
-        (e.status, e.message.as_str()),
-        (
-            404,
-            "X-Magpie-Account: no account \"unknown\" serves this model"
-        )
+    assert_eq!(e.status, 404);
+    assert!(
+        e.message
+            .starts_with("X-Magpie-Account: no account \"unknown\" serves this model")
     );
+    assert!(e.message.contains("its accounts are"));
 }
 #[path = "plan/preview.rs"]
 mod preview;
