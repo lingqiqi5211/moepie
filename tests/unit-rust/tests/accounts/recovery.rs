@@ -128,6 +128,59 @@ fn backup_can_appear_late_but_never_authorizes_gateway_repairs() {
 }
 
 #[test]
+fn backup_replacement_removal_and_return_require_new_checkouts() {
+    let home = TestSandbox::new();
+    setup(home.home());
+    let path = home.path("logins.json");
+    let backup = home.path("logins.json.bak");
+    fs::write(&path, BAD).unwrap();
+    fs::write(&backup, TWO).unwrap();
+    let runtime = Runtime::open(home.home(), clock()).unwrap();
+    let handle = || {
+        runtime
+            .pin()
+            .accounts
+            .as_ref()
+            .unwrap()
+            .saved("pool")
+            .unwrap()
+    };
+    let old = handle();
+    let first = old.get(&key("a")).unwrap();
+    let auth = to_raw_value(&json!({"token":"fresh"})).unwrap();
+    fs::write(&backup, TWO.replace("South", "North-2")).unwrap();
+    assert!(runtime.poll().unwrap());
+    stable(&runtime);
+    assert_eq!(read(&runtime.pin()).accounts["pool"][1].user, "North-2");
+    assert!(old.get(&key("a")).is_err());
+    let changed = handle();
+    let second = changed.get(&key("a")).unwrap();
+    assert_eq!(
+        changed.renew(&first, &auth, None, NOW),
+        Err(Error::Conflict)
+    );
+    fs::remove_file(&backup).unwrap();
+    assert!(runtime.poll().unwrap());
+    unavailable(&runtime.pin());
+    stable(&runtime);
+    assert!(changed.get(&key("a")).is_err());
+    fs::write(&backup, TWO).unwrap();
+    assert!(runtime.poll().unwrap());
+    stable(&runtime);
+    let current = handle();
+    assert_eq!(old.get(&key("a")).err(), Some(Error::Conflict));
+    assert_eq!(old.renew(&first, &auth, None, NOW), Err(Error::Conflict));
+    for row in [&first, &second] {
+        assert_eq!(current.renew(row, &auth, None, NOW), Err(Error::Conflict));
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), BAD);
+    let fresh = current.get(&key("a")).unwrap();
+    current.renew(&fresh, &auth, None, NOW).unwrap();
+    assert!(fs::read_to_string(&path).unwrap().contains("fresh"));
+    assert_eq!(fs::read_to_string(&backup).unwrap(), TWO);
+}
+
+#[test]
 fn snapshot_error_is_confined_to_subscriptions() {
     let home = TestSandbox::new();
     setup(home.home());

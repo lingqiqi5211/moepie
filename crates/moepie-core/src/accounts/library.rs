@@ -8,7 +8,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     path::Path,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// A configured subscription with no local sign-in observations yet. A host
@@ -50,8 +53,23 @@ struct Facts {
     pools: HashMap<String, Vec<Login>>,
 }
 
+// A backup can disappear and return with identical bytes. Invalidate private
+// access across pinned frames without changing their public account lists.
+#[derive(Clone, Default)]
+struct Recovery(Arc<AtomicBool>);
+
+impl PartialEq for Recovery {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(PartialEq)]
+pub(super) struct Generation(Discovery, [u8; 32], Option<Recovery>);
+
 struct Published {
     facts: Facts,
+    recovery: Option<Recovery>,
     // One projection, replaced on generation changes and deadline crossings.
     cached: Option<(Arc<ProviderSet>, Timestamp, Arc<Snapshot>)>,
 }
@@ -118,7 +136,10 @@ impl Library {
             return None;
         }
         let library = Self::empty(root, clock, sources, true);
-        library.publish(library.gateway_facts(now, previous));
+        let previous = previous.filter(|old| old.disk.root == root && old.gateway);
+        let facts = library.gateway_facts(now, previous);
+        let prior = previous.map(|old| locked(&old.published));
+        library.publish_from(facts, prior.as_deref().and_then(Option::as_ref));
         Some(library)
     }
 
@@ -139,10 +160,7 @@ impl Library {
                 if let Some(old) =
                     previous.filter(|old| old.disk.root == self.disk.root && old.gateway)
                     && let Some(state) = locked(&old.published).as_ref()
-                    && matches!(
-                        state.facts.discovery,
-                        Discovery::Enabled | Discovery::Stale | Discovery::Recovered
-                    )
+                    && matches!(state.facts.discovery, Discovery::Enabled | Discovery::Stale)
                 {
                     let mut facts = state.facts.clone();
                     if facts.discovery == Discovery::Enabled {
@@ -183,7 +201,14 @@ impl Library {
                 let loaded = self.disk.load()?;
                 loaded.damaged.is_none() || digest != fingerprint(loaded.bytes.as_deref())
             }
-            Discovery::Stale | Discovery::Recovered => self.disk.current().is_ok(),
+            Discovery::Stale => self.disk.current().is_ok(),
+            Discovery::Recovered => {
+                self.disk.current().is_ok()
+                    || !self
+                        .disk
+                        .backup()
+                        .is_ok_and(|file| digest == fingerprint(file.bytes.as_deref()))
+            }
         })
     }
 
@@ -191,6 +216,9 @@ impl Library {
         Ok(Arc::new(Scoped {
             library: self.clone(),
             source: self.source(provider)?.clone(),
+            recovery: locked(&self.published)
+                .as_ref()
+                .and_then(|state| state.recovery.clone()),
         }))
     }
 
@@ -202,12 +230,28 @@ impl Library {
     }
 
     fn publish(&self, facts: Facts) {
+        self.publish_from(facts, None);
+    }
+
+    fn publish_from(&self, facts: Facts, previous: Option<&Published>) {
         let mut slot = locked(&self.published);
         if slot.as_ref().is_some_and(|old| old.facts == facts) {
             return;
         }
+        let mut recovery =
+            (self.gateway && facts.discovery == Discovery::Recovered).then(Recovery::default);
+        if let Some(old) = previous.or(slot.as_ref())
+            && let Some(token) = &old.recovery
+        {
+            if recovery.is_some() && old.facts.digest == facts.digest {
+                recovery = Some(token.clone());
+            } else {
+                token.0.store(true, Ordering::Release);
+            }
+        }
         *slot = Some(Published {
             facts,
+            recovery,
             cached: None,
         });
         drop(slot);
@@ -260,11 +304,7 @@ impl Library {
 
     // Both checkout and renewal re-read under logins.json.lock. Public facts
     // retained during an outage never authorize a fallback to older credentials.
-    fn generation(
-        &self,
-        file: &Loaded,
-        key: &AccountKey,
-    ) -> Result<Option<(Discovery, [u8; 32])>, Error> {
+    fn generation(&self, file: &Loaded, key: &AccountKey) -> Result<Option<Generation>, Error> {
         if !self.gateway {
             return Ok(None);
         }
@@ -278,7 +318,15 @@ impl Library {
         };
         let digest = fingerprint(file.bytes.as_deref()).ok_or(Error::NotFound)?;
         let slot = locked(&self.published);
-        let facts = &slot.as_ref().ok_or(Error::Unavailable)?.facts;
+        let state = slot.as_ref().ok_or(Error::Unavailable)?;
+        if state
+            .recovery
+            .as_ref()
+            .is_some_and(|token| token.0.load(Ordering::Acquire))
+        {
+            return Err(Error::Conflict);
+        }
+        let facts = &state.facts;
         if facts.discovery != discovery || facts.digest != Some(digest) {
             return Err(Error::Conflict);
         }
@@ -289,7 +337,7 @@ impl Library {
         {
             return Err(Error::NotFound);
         }
-        Ok(Some((discovery, digest)))
+        Ok(Some(Generation(discovery, digest, state.recovery.clone())))
     }
 
     fn write<T>(
@@ -561,6 +609,7 @@ fn switch(
 
 struct Scoped {
     library: Arc<Library>,
+    recovery: Option<Recovery>,
     source: Arc<dyn Source>,
 }
 impl SavedLogins for Scoped {
@@ -579,6 +628,11 @@ impl SavedLogins for Scoped {
         };
         let file = self.library.disk.load()?;
         let generation = self.library.generation(&file, key)?;
+        if let Some(Generation(_, _, Some(token))) = &generation
+            && Some(token) != self.recovery.as_ref()
+        {
+            return Err(Error::Conflict);
+        }
         let i = file.rows.index(self.source.agent(), &key.id)?;
         let mut saved = file.rows.0[i].saved(&key.provider)?;
         saved.generation = generation;
@@ -592,6 +646,11 @@ impl SavedLogins for Scoped {
         plan: Option<&str>,
         now: Timestamp,
     ) -> Result<(), Error> {
+        if let Some(Generation(_, _, Some(token))) = &previous.generation
+            && Some(token) != self.recovery.as_ref()
+        {
+            return Err(Error::Conflict);
+        }
         self.library.write(now, Some(previous), |rows| {
             let i = rows.checked(self.source.as_ref(), previous)?;
             rows.0[i].renew(auth, plan, now)

@@ -199,7 +199,7 @@ pub struct SavedLogin {
     pub record: Box<RawValue>,
     pub hidden: bool,
     // Only a gateway checkout carries proof of the published file it came from.
-    generation: Option<(Discovery, [u8; 32])>,
+    generation: Option<library::Generation>,
 }
 
 fn normalized(value: &str) -> String {

@@ -101,9 +101,39 @@ fn stale_public_rows_never_release_older_credentials() {
         assert!(saved.get(&key("a")).is_err());
         assert!(rotate(saved.as_ref(), &old).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), BAD);
+        assert!(!store.disk_changed().unwrap());
+        store.reload(NOW).unwrap();
+        assert_eq!(
+            store.snapshot(&providers(), NOW).unwrap().discovery,
+            Discovery::Stale
+        );
         assert_eq!(fs::read_to_string(&backup).unwrap(), data);
     }
     assert!(!home.path(ARCHIVE).exists());
+}
+
+#[test]
+fn reload_rechecks_the_backup_even_without_a_new_library() {
+    let (home, store) = recovered();
+    let saved = store.saved("pool").unwrap();
+    let old = saved.get(&key("a")).unwrap();
+    let backup = home.path("logins.json.bak");
+    fs::write(&backup, TWO.replace("North", "East")).unwrap();
+    store.reload(NOW).unwrap();
+    assert_eq!(
+        store.snapshot(&providers(), NOW).unwrap().accounts["pool"][0]
+            .login
+            .user,
+        "East"
+    );
+    assert!(saved.get(&key("a")).is_err());
+    fs::write(&backup, TWO).unwrap();
+    store.reload(NOW).unwrap();
+    let current = store.saved("pool").unwrap();
+    assert!(saved.get(&key("a")).is_err());
+    assert_eq!(rotate(current.as_ref(), &old), Err(Error::Conflict));
+    let next = current.get(&key("a")).unwrap();
+    rotate(current.as_ref(), &next).unwrap();
 }
 
 #[test]
