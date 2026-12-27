@@ -1,4 +1,4 @@
-"""Windows-only Bun smoke test with a real, short-lived file sharing conflict."""
+"""Windows-only Bun tests with real sharing conflicts on the auth file and its lock."""
 import ctypes
 import json
 import os
@@ -8,12 +8,13 @@ import subprocess
 import tempfile
 import time
 import unittest
+from contextlib import ExitStack
 from ctypes import wintypes
 
 
 @unittest.skipUnless(os.name == 'nt', 'requires Win32 file sharing')
 class Sharing(unittest.TestCase):
-    def test_update_during_a_short_read_or_replace_conflict(self):
+    def test_auth_file_sharing(self):
         kernel = ctypes.WinDLL('kernel32', use_last_error=True)
         create = kernel.CreateFileW
         create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
@@ -26,39 +27,71 @@ class Sharing(unittest.TestCase):
         source = '''
             const {changeAuth} = await import(process.env.AUTH_MODULE);
             await Bun.write('ready', '1');
-            try { changeAuth('added', {type:'api'}); }
-            catch (e) { console.error(e.code); process.exit(1); }
+            try { changeAuth(process.env.LOGIN, {type:'api'}); }
+            catch (e) { console.error(e.code, e.syscall); process.exit(1); }
         '''
-        for sharing in (0, 3):  # exclusive read, then allow read/write but block replacement
-            with self.subTest(sharing=sharing), tempfile.TemporaryDirectory() as directory:
+
+        def hold(handles, path, sharing):
+            handle = create(str(path), 0x80000000, sharing, None, 3, 0, None)
+            self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+            handles.callback(kernel.CloseHandle, handle)
+
+        for conflict in ('read', 'replace', 'unlock', 'persistent unlock', 'replace and unlock'):
+            with self.subTest(conflict=conflict), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 path = root / 'plugin-auth.json'
                 path.write_text('{"old":{"type":"api"}}', encoding='utf8')
                 env = {name: directory for name in ['HOME', 'USERPROFILE', 'TMP', 'TEMP', 'XDG_CONFIG_HOME']}
                 env.update(SystemRoot=os.environ['SystemRoot'], AUTH_MODULE=auth,
                            BUN_DISABLE_TELEMETRY='1', BUN_INSTALL_CACHE_DIR=str(root / 'cache'))
-                handle = create(str(path), 0x80000000, sharing, None, 3, 0, None)
-                self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
-                with subprocess.Popen([bun, '--no-install', '-e', source], cwd=root, env=env,
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
-                    try:
+                lock = root / 'plugin-auth.json.lock'
+                command = [bun, '--no-install', '-e', source]
+                with ExitStack() as main, ExitStack() as locks:
+                    # Share read/write but deny delete to hold the writer before rename.
+                    hold(main, path, 0 if conflict == 'read' else 3)
+                    with subprocess.Popen(command, cwd=root, env=dict(env, LOGIN='added'),
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                         end = time.monotonic() + 4
-                        while not (root / 'ready').exists() and child.poll() is None and time.monotonic() < end:
+                        while not lock.exists() and child.poll() is None and time.monotonic() < end:
                             time.sleep(.005)
-                        time.sleep(.12)
-                    finally:
-                        kernel.CloseHandle(handle)
-                    try:
-                        _, err = child.communicate(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        child.wait()
-                        raise
-                    self.assertTrue((root / 'ready').exists())
-                    self.assertEqual(child.returncode, 0, err)
-                self.assertEqual(set(json.loads(path.read_text(encoding='utf8'))), {'old', 'added'})
+                        self.assertTrue(lock.exists())
+                        if conflict in ('read', 'replace'):
+                            time.sleep(.12)
+                        else:
+                            hold(locks, lock, 3)
+                        if conflict != 'replace and unlock':
+                            main.close()
+                        if conflict == 'unlock':
+                            while 'added' not in json.loads(path.read_text(encoding='utf8')):
+                                self.assertLess(time.monotonic(), end)
+                                time.sleep(.005)
+                            time.sleep(.09)
+                            locks.close()
+                        try:
+                            _, err = child.communicate(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                            child.wait()
+                            raise
+                self.assertTrue((root / 'ready').exists())
                 self.assertEqual(set(json.loads((root / 'plugin-auth.json.bak').read_text(encoding='utf8'))), {'old'})
-                self.assertFalse((root / 'plugin-auth.json.lock').exists())
+                saved = set(json.loads(path.read_text(encoding='utf8')))
+                if conflict in ('persistent unlock', 'replace and unlock'):
+                    self.assertEqual(child.returncode, 1, err)
+                    failed_write = conflict == 'replace and unlock'
+                    syscall = b'rename' if failed_write else b'unlink'
+                    self.assertRegex(err.strip(), rb'^(EBUSY|EPERM|EACCES) ' + syscall + b'$')
+                    self.assertEqual(saved, {'old'} if failed_write else {'old', 'added'})
+                    self.assertTrue(lock.exists())
+                    continue
+                self.assertEqual(saved, {'old', 'added'})
+                self.assertEqual(child.returncode, 0, err)
+                self.assertFalse(lock.exists())
+                if conflict == 'unlock':
+                    # Complete a second write well before the ten-second stale-lock cutoff.
+                    subprocess.run(command, cwd=root, env=dict(env, LOGIN='next'), check=True, timeout=3)
+                    self.assertEqual(set(json.loads(path.read_text(encoding='utf8'))), {'old', 'added', 'next'})
+                    self.assertFalse(lock.exists())
 
 
 if __name__ == '__main__':

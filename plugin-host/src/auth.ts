@@ -57,6 +57,7 @@ function parse(bytes: string): Record<string, unknown> | undefined {
 
 export function changeAuth(id: string, body?: object) {
   acquire();
+  let failed = false;
   try {
     let current: string;
     try { current = steady(() => readFileSync(file, "utf8")); }
@@ -72,5 +73,12 @@ export function changeAuth(id: string, body?: object) {
     else delete all[id];
     save(own ? file + ".bak" : `${file}.bad-${crypto.randomUUID()}`, current);
     save(file, JSON.stringify(all, null, 2) + "\n");
-  } finally { unlinkSync(lock); }
+  } catch (e) {
+    failed = true;
+    throw e;
+  } finally {
+    // Retry only our own release. A stale lock must be rechecked on each attempt.
+    try { steady(() => unlinkSync(lock)); }
+    catch (e) { if (!failed) throw e; }
+  }
 }
