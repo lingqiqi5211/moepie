@@ -75,6 +75,9 @@ fn helper_program() {
         return recovery::transitions();
     }
     let store = library(Path::new("."));
+    if matches!(role.as_str(), "a" | "b") {
+        return storage::writer(&store, &role);
+    }
     store.reload(NOW).unwrap();
     match role.as_str() {
         "off" => {
@@ -90,10 +93,6 @@ fn helper_program() {
             store.snapshot(&providers(), NOW).unwrap().accounts["pool"].len(),
             2
         ),
-        "a" | "b" => {
-            fs::write(format!("{role}.ready"), []).unwrap();
-            store.edit(set(&role, Setting::Off), NOW).unwrap();
-        }
         _ => panic!("unexpected role"),
     }
 }

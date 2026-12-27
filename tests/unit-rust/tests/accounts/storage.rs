@@ -293,6 +293,51 @@ async fn discovery_off_never_opens_logins_or_creates_a_lock() {
     assert_eq!(fs::read_to_string(&path).unwrap(), TWO);
 }
 
+// Only a fixed error category crosses the process boundary. Keep child output private.
+const WRITER_ERRORS: &[Error] = &[
+    Error::DiscoveryOff,
+    Error::Read,
+    Error::InvalidData,
+    Error::Lock,
+    Error::Write,
+    Error::NotFound,
+    Error::Conflict,
+    Error::InvalidSetting,
+    Error::Unavailable,
+];
+const ERROR_BASE: i32 = 40;
+
+pub(super) fn writer(store: &Library, role: &str) {
+    let result = store.reload(NOW).and_then(|()| {
+        fs::write(format!("{role}.ready"), []).map_err(|_| Error::Write)?;
+        store.edit(set(role, Setting::Off), NOW)
+    });
+    if let Err(error) = result {
+        let index = WRITER_ERRORS.iter().position(|e| *e == error).unwrap();
+        std::process::exit(ERROR_BASE + index as i32);
+    }
+}
+
+fn writer_error(code: Option<i32>) -> Option<Error> {
+    let index = code?.checked_sub(ERROR_BASE)?;
+    WRITER_ERRORS.get(usize::try_from(index).ok()?).copied()
+}
+
+#[tokio::test]
+async fn writer_failure_reports_only_the_error_category() {
+    let (home, _) = fixture();
+    fs::create_dir(home.path("logins.json.lock")).unwrap();
+    let output = home
+        .helper("a")
+        .output(Duration::from_secs(15))
+        .await
+        .unwrap();
+    assert_eq!(writer_error(output.status.code()), Some(Error::Lock));
+    assert!(home.path("a.ready").exists());
+    assert_eq!(writer_error(Some(101)), None);
+    assert_eq!(writer_error(None), None);
+}
+
 #[tokio::test]
 async fn two_processes_reread_the_locked_generation() {
     let (home, store) = fixture();
@@ -301,24 +346,36 @@ async fn two_processes_reread_the_locked_generation() {
     let mut a = home.helper("a").spawn().unwrap();
     let mut b = home.helper("b").spawn().unwrap();
     assert_ne!(a.id(), b.id());
-    tokio::time::timeout(Duration::from_secs(8), async {
+    let ready = tokio::time::timeout(Duration::from_secs(8), async {
         while !(home.path("a.ready").exists() && home.path("b.ready").exists()) {
             tokio::task::yield_now().await;
         }
     })
-    .await
-    .unwrap();
+    .await;
     assert_eq!(fs::read_to_string(home.path("logins.json")).unwrap(), TWO);
     drop(lock);
-    for child in [&mut a, &mut b] {
-        assert!(
-            tokio::time::timeout(Duration::from_secs(15), child.wait())
-                .await
-                .unwrap()
-                .unwrap()
-                .success()
-        );
+    let mut failures = Vec::new();
+    for (role, child) in [("a", &mut a), ("b", &mut b)] {
+        let phase = if home.path(&format!("{role}.ready")).exists() {
+            "edit"
+        } else {
+            "setup"
+        };
+        match tokio::time::timeout(Duration::from_secs(15), child.wait()).await {
+            Ok(Ok(status)) if status.success() => (),
+            Ok(Ok(status)) => failures.push(format!(
+                "writer {role} {phase}: {status}, {:?}",
+                writer_error(status.code())
+            )),
+            Ok(Err(e)) => failures.push(format!("writer {role} {phase}: wait {:?}", e.kind())),
+            Err(_) => {
+                child.kill().await.unwrap();
+                failures.push(format!("writer {role} {phase}: timeout"));
+            }
+        }
     }
+    assert!(failures.is_empty(), "{failures:?}");
+    ready.unwrap();
     store.reload(NOW).unwrap();
     let snapshot = store.snapshot(&providers(), NOW).unwrap();
     assert_eq!(
