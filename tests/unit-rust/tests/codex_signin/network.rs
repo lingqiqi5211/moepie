@@ -1,4 +1,6 @@
 use super::*;
+#[path = "network/grants.rs"]
+mod grants;
 use axum::{
     Router,
     http::{StatusCode, Uri},

@@ -1,0 +1,303 @@
+use super::*;
+use moepie_server::{
+    management::login::{AccountLogin, CallbackBlocked, LoginState},
+    signin::{Method, Scope, SignIns},
+};
+use std::collections::HashMap;
+use tokio::{io::AsyncReadExt, time::advance};
+fn scope() -> Scope {
+    Scope {
+        session: "local-test".into(),
+        target: key(""),
+    }
+}
+fn tokens() -> (u16, Value) {
+    (200, auth("ws-one", "private-access")["tokens"].take())
+}
+fn params(url: &str) -> HashMap<String, String> {
+    reqwest::Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect()
+}
+async fn finish(host: &SignIns, id: &str) -> AccountLogin {
+    timeout(LIMIT, host.wait_done(&scope(), id))
+        .await
+        .unwrap()
+        .unwrap();
+    host.status(&scope(), id).unwrap()
+}
+fn redacted(status: &AccountLogin) {
+    let status = serde_json::to_string(status).unwrap();
+    for secret in [
+        "private-access",
+        "private-poll",
+        "private-verifier",
+        "private-grant",
+        "auth/callback",
+        "deviceauth/callback",
+        "private-error",
+    ] {
+        assert!(!status.contains(secret));
+    }
+}
+#[tokio::test]
+async fn browser_pkce_checks_state_exact_redirect_and_exchanges_once() {
+    for mode in ["listen", "busy", "reserved", "cancel", "expired"] {
+        let h = home();
+        let vendor = Vendor::serve(vec![tokens()]).await;
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        if mode != "busy" {
+            drop(socket)
+        }
+        let (adapter, rt) = host(h.home(), vendor.addr, port);
+        let mut sign = adapter.sign_ins(rt);
+        if mode == "reserved" {
+            sign = sign.with_listener(|_| Err(std::io::ErrorKind::PermissionDenied.into()));
+        }
+        let a = sign.add(scope(), Some(Method::Browser)).await.unwrap();
+        let id = &a.login_id;
+        let query = params(a.sign_in_url.as_deref().unwrap());
+        let redirect = format!("http://localhost:{port}/auth/callback");
+        assert_eq!(query["redirect_uri"], redirect);
+        assert_eq!(query["code_challenge_method"], "S256");
+        assert_eq!(a.callback_port, Some(port));
+        assert!(a.paste_callback);
+        let reply = format!("{redirect}?state={}&code=private-grant", query["state"]);
+        for wrong in [
+            reply.replace("/auth/", "/wrong/"),
+            reply.replace(&query["state"], "bad"),
+            format!("{reply}&code=twice"),
+        ] {
+            assert!(sign.submit(&scope(), id, &wrong).is_err());
+        }
+        match mode {
+            "listen" => {
+                let response = reqwest::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .unwrap()
+                    .get(reply.replace("localhost", "127.0.0.1"))
+                    .header("Host", format!("localhost:{port}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 200);
+            }
+            "cancel" => {
+                sign.cancel(&scope(), id).unwrap();
+            }
+            "expired" => {
+                tokio::time::pause();
+                advance(Duration::from_secs(599)).await;
+                assert!(matches!(
+                    sign.status(&scope(), id).unwrap().state,
+                    LoginState::Pending
+                ));
+                advance(Duration::from_secs(1)).await;
+                assert!(matches!(
+                    sign.status(&scope(), id).unwrap().state,
+                    LoginState::Expired
+                ));
+                tokio::time::resume();
+            }
+            _ => {
+                assert!(matches!(
+                    (mode, a.callback_blocked),
+                    ("busy", Some(CallbackBlocked::Busy))
+                        | ("reserved", Some(CallbackBlocked::Reserved))
+                ));
+                sign.submit(&scope(), id, &reply).unwrap();
+            }
+        }
+        assert!(sign.submit(&scope(), id, &reply).is_err());
+        let result = finish(&sign, id).await;
+        redacted(&result);
+        sign.shutdown().await;
+        let calls = vendor.calls.lock().unwrap();
+        if matches!(mode, "cancel" | "expired") {
+            assert!(calls.is_empty());
+            assert!(!h.path("logins.json").exists());
+            continue;
+        }
+        assert!(matches!(result.state, LoginState::Connected));
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "/oauth/token");
+        let form = params(&format!("http://localhost/?{}", calls[0].1));
+        assert_eq!(form["code"], "private-grant");
+        assert_eq!(form["redirect_uri"], redirect);
+        assert_eq!(
+            moepie_core::accounts::codex::challenge(form["code_verifier"].as_bytes()),
+            query["code_challenge"]
+        );
+        assert_eq!(
+            read(&h, ".codex/auth.json")["tokens"]["access_token"],
+            "private-access"
+        );
+    }
+}
+fn approved() -> Value {
+    json!({"authorization_code":"private-grant","code_verifier":"private-verifier"})
+}
+fn code(alias: bool) -> Value {
+    if alias {
+        json!({"usercode":"ABCD","device_auth_id":"private-poll","interval":"1"})
+    } else {
+        json!({"user_code":"ABCD","usercode":"wrong","device_auth_id":"private-poll","interval":1})
+    }
+}
+#[tokio::test]
+async fn device_requires_no_listener_accepts_both_spellings_and_pending_responses() {
+    for alias in [false, true] {
+        let h = home();
+        let v = Vendor::serve(vec![
+            (200, code(alias)),
+            (403, Value::Null),
+            (404, Value::Null),
+            (200, approved()),
+            tokens(),
+        ])
+        .await;
+        let (adapter, rt) = host(h.home(), v.addr, v.addr.port());
+        let sign = adapter
+            .sign_ins(rt)
+            .with_listener(|_| panic!("device must not listen"));
+        let a = sign.add(scope(), Some(Method::Device)).await.unwrap();
+        assert_eq!(a.device_code.as_deref(), Some("ABCD"));
+        assert!(a.callback_port.is_none());
+        redacted(&a);
+        let result = finish(&sign, &a.login_id).await;
+        sign.shutdown().await;
+        redacted(&result);
+        assert!(matches!(result.state, LoginState::Connected));
+        let calls = v.calls.lock().unwrap();
+        assert_eq!(calls.len(), 5);
+        assert_eq!(calls[0].0, "/api/accounts/deviceauth/usercode");
+        for (path, body) in &calls[1..4] {
+            assert_eq!(path, "/api/accounts/deviceauth/token");
+            assert_eq!(
+                serde_json::from_str::<Value>(body).unwrap(),
+                json!({"device_auth_id":"private-poll","user_code":"ABCD"})
+            );
+        }
+        let form = params(&format!("http://localhost/?{}", calls[4].1));
+        assert_eq!(
+            form["redirect_uri"],
+            format!("http://{}/deviceauth/callback", v.addr)
+        );
+        assert_eq!(form["code_verifier"], "private-verifier");
+        assert_eq!(form["code"], "private-grant");
+    }
+    let h = home();
+    let v = Vendor::serve(vec![(404, json!({"error":"private-error"}))]).await;
+    let (a, rt) = host(h.home(), v.addr, v.addr.port());
+    let sign = a.sign_ins(rt);
+    assert!(matches!(
+        sign.add(scope(), Some(Method::Device)).await,
+        Err(Error::DeviceUnavailable)
+    ));
+    sign.shutdown().await;
+    assert_eq!(v.calls.lock().unwrap().len(), 1);
+    assert!(!h.path("logins.json").exists());
+}
+async fn respond(listener: &TcpListener, reply: Option<(u16, Value)>) {
+    let (mut stream, _) = timeout(LIMIT, listener.accept()).await.unwrap().unwrap();
+    let mut bytes = [0; 8192];
+    assert!(
+        timeout(LIMIT, stream.read(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap()
+            > 0
+    );
+    if let Some((status, body)) = reply {
+        let content = body.to_string();
+        let text = format!(
+            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",
+            content.len()
+        );
+        stream.write_all(text.as_bytes()).await.unwrap();
+    }
+}
+#[tokio::test]
+async fn device_stops_after_five_consecutive_transport_failures_but_pending_resets_them() {
+    for recover in [false, true] {
+        let h = home();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (adapter, rt) = host(h.home(), addr, addr.port());
+        let sign = adapter.sign_ins(rt);
+        let server = tokio::spawn(async move {
+            respond(&listener, Some((200, code(true)))).await;
+            for _ in 0..4 {
+                respond(&listener, None).await;
+            }
+            if recover {
+                respond(&listener, Some((403, Value::Null))).await;
+                respond(&listener, None).await;
+                respond(&listener, Some((200, approved()))).await;
+                respond(&listener, Some(tokens())).await;
+            } else {
+                respond(&listener, None).await;
+            }
+            listener
+        });
+        let a = sign.add(scope(), Some(Method::Device)).await.unwrap();
+        let result = finish(&sign, &a.login_id).await;
+        let listener = server.await.unwrap();
+        sign.shutdown().await;
+        assert!(matches!(
+            (recover, result.state),
+            (true, LoginState::Connected) | (false, LoginState::Failed)
+        ));
+        assert!(
+            timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+        assert_eq!(h.path("logins.json").exists(), recover);
+    }
+}
+#[tokio::test]
+async fn device_expires_while_a_poll_is_in_flight() {
+    let h = home();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (adapter, rt) = host(h.home(), addr, addr.port());
+    let sign = adapter.sign_ins(rt);
+    let server = tokio::spawn(async move {
+        let mut body = code(false);
+        body["interval"] = json!(899);
+        respond(&listener, Some((200, body))).await;
+        listener
+    });
+    let a = sign.add(scope(), Some(Method::Device)).await.unwrap();
+    let listener = server.await.unwrap();
+    let id = &a.login_id;
+    tokio::time::pause();
+    tokio::task::yield_now().await;
+    advance(Duration::from_secs(899)).await;
+    let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+    for _ in 0..2048 {
+        if accept.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(accept.is_finished());
+    let (_pending, _) = accept.await.unwrap();
+    assert!(matches!(
+        sign.status(&scope(), id).unwrap().state,
+        LoginState::Pending
+    ));
+    advance(Duration::from_secs(1)).await;
+    assert!(matches!(
+        sign.status(&scope(), id).unwrap().state,
+        LoginState::Expired
+    ));
+    tokio::time::resume();
+    sign.shutdown().await;
+    assert!(!h.path("logins.json").exists());
+}

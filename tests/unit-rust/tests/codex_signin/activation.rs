@@ -164,17 +164,13 @@ async fn activation_only_after_durable_save_and_release_preserves_both_warnings(
             .unwrap();
         let state = host.status(&scope, id).unwrap().state;
         if matches!(case, "cancel" | "account failure") {
-            assert_eq!(
-                state,
-                if case == "cancel" {
-                    LoginState::Canceled
-                } else {
-                    LoginState::Failed
-                }
-            );
+            assert!(matches!(
+                (case, state),
+                ("cancel", LoginState::Canceled) | ("account failure", LoginState::Failed)
+            ));
             assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), before);
         } else {
-            assert_eq!(state, LoginState::Connected);
+            assert!(matches!(state, LoginState::Connected));
             assert_eq!(read(&h, "logins.json")[0]["auth"]["token"], "new");
         }
         assert_eq!(
