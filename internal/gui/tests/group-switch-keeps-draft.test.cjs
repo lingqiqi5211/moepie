@@ -168,9 +168,10 @@ for (const [name, launcher] of Object.entries(engines)) {
       const models = [
         { id: "openai/gpt-a", name: "GPT-A", provider: "openai", providerName: "OpenAI", ready: true },
         { id: "openai/gpt-b", name: "GPT-B", provider: "openai", providerName: "OpenAI", ready: true },
+        { id: "openai/gpt-c", name: "GPT-C", provider: "openai", providerName: "OpenAI", ready: true },
       ];
       let gList = [
-        { id: "g1", name: "Manual Group", routing: "manual", pick: "openai/gpt-a", members: ["openai/gpt-a", "openai/gpt-b"], rules: [] },
+        { id: "g1", name: "Manual Group", routing: "manual", pick: "openai/gpt-a", members: ["openai/gpt-a", "openai/gpt-b", "openai/gpt-c"], rules: [] },
       ];
       const saved = [];
       let releaseFirstSave;
@@ -201,22 +202,26 @@ for (const [name, launcher] of Object.entries(engines)) {
 
       await page.goto("http://magpie.test/");
       await page.locator('#nav button[data-view="groups"]').click();
-      // Start quick-pick to GPT-B (stays in flight until releaseFirstSave).
+      // Start quick-pick to GPT-B (stays in flight until releaseFirstSave),
+      // then immediately click GPT-C before B completes.
       await page.locator('.rt-group[data-id="g1"] .rt-picks button.rt-pick[data-member="openai/gpt-b"]').click();
+      await page.locator('.rt-group[data-id="g1"] .rt-picks button.rt-pick[data-member="openai/gpt-c"]').click();
       await page.waitForTimeout(80);
-      // Before quick-pick finishes, open the editor and rename the group.
+      assert.equal(saved.length, 1, "second quick pick must queue behind first in-flight save");
+      // Before either quick-pick finishes, open the editor, rename the group, AND click Save immediately.
       await page.locator('.rt-group[data-id="g1"]').click();
       await page.locator(".rt-gedit input").first().fill("Manual Group Renamed");
-      // Complete the in-flight quick-pick save, then save the renamed editor.
-      releaseFirstSave();
-      await page.waitForTimeout(150);
-      assert.equal(await page.locator(".rt-gedit").count(), 1, "editor must remain open after in-flight quick pick completes");
-      assert.equal(await page.locator(".rt-gedit input").first().inputValue(), "Manual Group Renamed");
       await page.locator(".rt-gedit button.primary", { hasText: "Save" }).click();
-      await page.waitForTimeout(150);
-      assert.equal(saved.length, 2);
-      assert.equal(saved[1].name, "Manual Group Renamed");
-      assert.equal(saved[1].pick, "openai/gpt-b", "saving renamed editor must preserve the concurrently picked model");
+      await page.waitForTimeout(100);
+      assert.equal(saved.length, 1, "editor save must wait for queued quick picks before sending");
+      // Release B: C must run second, then editor save runs third with rebased pick=GPT-C.
+      releaseFirstSave();
+      await page.waitForTimeout(250);
+      assert.equal(saved.length, 3, "B, C, and editor save must execute strictly in order");
+      assert.equal(saved[0].pick, "openai/gpt-b");
+      assert.equal(saved[1].pick, "openai/gpt-c");
+      assert.equal(saved[2].name, "Manual Group Renamed");
+      assert.equal(saved[2].pick, "openai/gpt-c", "saving renamed editor before chained quick picks finish must preserve the latest picked model");
     } finally {
       await browser.close();
     }

@@ -6035,69 +6035,80 @@ function routingPage(part) {
   // what app.js asks before the reader leaves the page
   part.dirty = groupDirty;
   part.discard = () => { gEdit = null; renderGroups(); };
+  const groupInFlight = new Map(); // group id -> active save promise
   async function groupAction(action, body, ok, { keepEdit = false } = {}) {
     if (action === "delete" && !await confirmRemoval(groups?.groups.find((g) => g.id === body.id)?.name || body.id,
       "This routing group will no longer be available to agents.")) return;
     const editBefore = gEdit;
     // an editor or Smart create's box folding into the row it saved
     const folds = action === "save" && !keepEdit && ((!!gEdit && (gEdit.id || "") === (body.from || "")) || !!gSmart?.saving);
-    try {
-      groups = groupsFrom(await api("groups/" + action, body));
-      if (action === "save" && !keepEdit && gEdit && gEdit === editBefore) { gMorph = [gEdit.id, body.id]; gSaved = body.id; }
-      // Smart create's Allow and create: its box folds into the new row
-      if (action === "save" && !keepEdit && gSmart?.saving) { gMorph = [SMART_SLOT, body.id]; gSaved = body.id; gSmart = null; gSmartFlow = null; gSmartAbort = null; }
-      // Close an editor only if it is the same editor instance that started the action
-      // (avoid closing a brand-new editor opened while an async switch/action was in flight),
-      // or if the group being edited was deleted.
-      if ((!keepEdit && gEdit === editBefore) ||
-        (action === "delete" && gEdit && gEdit.id === body.id) ||
-        (gEdit && gEdit === editBefore && (gEdit.id === body.id || gEdit.id === body.from))) {
-        gEdit = null;
-      } else if (action === "save" && gEdit && gEdit !== editBefore && (gEdit.id === body.id || gEdit.id === body.from)) {
-        // Rebase unedited fields of a concurrently opened editor onto the
-        // server's freshly saved group so saving another field (e.g. name)
-        // does not overwrite an in-flight quick pick or routing change.
-        const fresh = groups.groups.find((x) => x.id === (body.id || gEdit.id));
-        if (fresh) {
-          gEdit.id = fresh.id;
-          const freshDraft = editDraftOf(fresh);
-          if (gEdit.draft.id !== undefined) freshDraft.id = fresh.id;
-          const prevBase = gEdit.base || {};
-          for (const k of Object.keys(freshDraft)) {
-            if (JSON.stringify(gEdit.draft[k]) === JSON.stringify(prevBase[k])) {
-              gEdit.draft[k] = freshDraft[k];
+    const run = async () => {
+      try {
+        groups = groupsFrom(await api("groups/" + action, body));
+        if (action === "save" && !keepEdit && gEdit && gEdit === editBefore) { gMorph = [gEdit.id, body.id]; gSaved = body.id; }
+        // Smart create's Allow and create: its box folds into the new row
+        if (action === "save" && !keepEdit && gSmart?.saving) { gMorph = [SMART_SLOT, body.id]; gSaved = body.id; gSmart = null; gSmartFlow = null; gSmartAbort = null; }
+        // Close an editor only if it is the same editor instance that started the action
+        // (avoid closing a brand-new editor opened while an async switch/action was in flight),
+        // or if the group being edited was deleted.
+        if ((!keepEdit && gEdit === editBefore) ||
+          (action === "delete" && gEdit && gEdit.id === body.id) ||
+          (gEdit && gEdit === editBefore && (gEdit.id === body.id || gEdit.id === body.from))) {
+          gEdit = null;
+        } else if (action === "save" && gEdit && gEdit !== editBefore && (gEdit.id === body.id || gEdit.id === body.from)) {
+          // Rebase unedited fields of a concurrently opened editor onto the
+          // server's freshly saved group so saving another field (e.g. name)
+          // does not overwrite an in-flight quick pick or routing change.
+          const fresh = groups.groups.find((x) => x.id === (body.id || gEdit.id));
+          if (fresh) {
+            gEdit.id = fresh.id;
+            const freshDraft = editDraftOf(fresh);
+            if (gEdit.draft.id !== undefined) freshDraft.id = fresh.id;
+            const prevBase = gEdit.base || {};
+            for (const k of Object.keys(freshDraft)) {
+              if (JSON.stringify(gEdit.draft[k]) === JSON.stringify(prevBase[k])) {
+                gEdit.draft[k] = freshDraft[k];
+              }
             }
+            const freshOwn = freshDraft.levels.length > 0;
+            if (gEdit.ownLevels === undefined || gEdit.ownLevels === gEdit.wasOwnLevels) {
+              gEdit.ownLevels = freshOwn;
+            }
+            gEdit.wasOwnLevels = freshOwn;
+            gEdit.base = JSON.parse(JSON.stringify(freshDraft));
+            gEdit.was = JSON.stringify(effectiveDraft(freshDraft, freshOwn));
           }
-          const freshOwn = freshDraft.levels.length > 0;
-          if (gEdit.ownLevels === undefined || gEdit.ownLevels === gEdit.wasOwnLevels) {
-            gEdit.ownLevels = freshOwn;
-          }
-          gEdit.wasOwnLevels = freshOwn;
-          gEdit.base = JSON.parse(JSON.stringify(freshDraft));
-          gEdit.was = JSON.stringify(effectiveDraft(freshDraft, freshOwn));
         }
-      }
-      renderGroups();
-      // The editor closed on its Save, and the page is shorter by its height: the
-      // click-hold then has nothing of the editor left to hold, and left to the
-      // browser's own clamp the reader lands at the foot of the list — rows away
-      // from the group saved, which was where they clicked. Its row comes back
-      // into sight, as the reader's own scroll — and only when it really is out
-      // of sight: readerScrolls lets go of the held element for a second, so
-      // calling it on a row already in view would drop the hold the next editor
-      // opens under (backToReader, app.js, guards the same way). Only then:
-      // a row a switch, a menu or its routing tag changed is not followed
-      // to where it went, as no click moves the page (Jiabubu on Discord).
-      const saved = folds && (body.id || body.from || "");
-      const row = saved && gList.querySelector(`.rt-group[data-id="${CSS.escape(saved)}"]`);
-      const view = row && gFolded !== saved && gView();
-      if (view) {
-        const rr = row.getBoundingClientRect(), vb = view.getBoundingClientRect();
-        if (rr.bottom > vb.bottom || rr.top < vb.top) { readerScrolls(1000); row.scrollIntoView({ block: "nearest" }); }
-      }
-      if (ok) status(ok, "ok");
-      load(); // the gateway's model list, the agents' pickers
-    } catch (e) { status(e.message, "err"); }
+        renderGroups();
+        // The editor closed on its Save, and the page is shorter by its height: the
+        // click-hold then has nothing of the editor left to hold, and left to the
+        // browser's own clamp the reader lands at the foot of the list — rows away
+        // from the group saved, which was where they clicked. Its row comes back
+        // into sight, as the reader's own scroll — and only when it really is out
+        // of sight: readerScrolls lets go of the held element for a second, so
+        // calling it on a row already in view would drop the hold the next editor
+        // opens under (backToReader, app.js, guards the same way). Only then:
+        // a row a switch, a menu or its routing tag changed is not followed
+        // to where it went, as no click moves the page (Jiabubu on Discord).
+        const saved = folds && (body.id || body.from || "");
+        const row = saved && gList.querySelector(`.rt-group[data-id="${CSS.escape(saved)}"]`);
+        const view = row && gFolded !== saved && gView();
+        if (view) {
+          const rr = row.getBoundingClientRect(), vb = view.getBoundingClientRect();
+          if (rr.bottom > vb.bottom || rr.top < vb.top) { readerScrolls(1000); row.scrollIntoView({ block: "nearest" }); }
+        }
+        if (ok) status(ok, "ok");
+        load(); // the gateway's model list, the agents' pickers
+      } catch (e) { status(e.message, "err"); }
+    };
+    const gid = body.from || body.id || "";
+    if (action === "save" && gid) {
+      const prev = groupInFlight.get(gid) || Promise.resolve();
+      const p = prev.then(run).finally(() => { if (groupInFlight.get(gid) === p) groupInFlight.delete(gid); });
+      groupInFlight.set(gid, p);
+      return p;
+    }
+    return run();
   }
   // a member may be a model at an effort of its own, "provider/model:low" —
   // unless the whole is a model's own id (a :free, a :7b); see
@@ -9577,50 +9588,73 @@ function routingPage(part) {
     const cancel = el("button", "text", t("Cancel"));
     cancel.onclick = cancelGroup;
     const saveBtn = el("button", "text primary", t(g ? "Save" : "Add"));
-    const save = () => {
-      if (addPattern() === null) return pin.focus({ preventScroll: true }); // typed, not added: it is meant
-      if (!d.members.length && !d.match.length) { addBtn.focus({ preventScroll: true }); return status(t("A group needs a model in it"), "warn"); }
-      d.rules.forEach((r) => { r.intent = (r.intent || "").trim(); });
-      // hours: both times, or none and no days; days alone are all day
-      const badTime = d.rules.findIndex((r) => {
-        const w = r.time;
-        if (!w || !w.from && !w.to && !w.days?.length) return r.time = null, false;
-        if (!w.from && !w.to) { w.from = w.to = "00:00"; return false; }
-        const from = clockOf(w.from), to = clockOf(w.to);
-        if (!from || !to) return true;
-        w.from = from; w.to = to;
-        return from === to && !w.days?.length;
-      });
-      if (badTime >= 0) {
-        const w = d.rules[badTime].time;
-        return status(clockOf(w.from) && clockOf(w.from) === clockOf(w.to)
-          ? t("Rule {n}: its hours are the whole day — pick days, or other hours", { n: badTime + 1 })
-          : t("Rule {n}: the hours are two times like 09:00 and 18:00", { n: badTime + 1 }), "warn");
-      }
-      // a folder is a whole path (provider.cleanFolder)
-      const badDir = d.rules.findIndex((r) => [...(r.folders || []), ...(r.exceptFolders || [])].some((f) => !/^(~$|~[\\/]|\/|\\\\|[A-Za-z]:([\\/]|$))/.test(f)));
-      if (badDir >= 0) return status(t("Rule {n}: a folder is a whole path, like ~/work or /Users/me/work", { n: badDir + 1 }), "warn");
-      // a rule with nothing to match by: said under each such rule, with
-      // the way out (its + or its ⋯'s Remove rule), and in the status line
-      const bares = d.rules.filter(bareRule);
-      if (bares.length) {
-        for (const r of bares) refused.add(r);
-        const n = d.rules.indexOf(bares[0]);
-        focusCond = { r: bares[0], k: "+" };
-        drawRules();
-        return status(t(bares[0].pause ? "Rule {n}: a pause needs hours, days, agents or folders. Add one with its +, or remove the rule from its ⋯ menu" : "Rule {n} has no condition. Add one with its +, or remove the rule from its ⋯ menu", { n: n + 1 }), "warn");
-      }
-      if (d.rules.some((r) => r.intent) && !d.classifier) return status(t("Choose the model that tells which intent a message is"), "warn");
-      if (d.effort === "auto" && !d.classifier) return status(t("Choose the model that rates how hard a turn is"), "warn");
-      if (own && !d.levels.length) return status(t("Pick a level to offer, or leave them to its models"), "warn");
+    const save = async () => {
+      if (saveBtn.classList.contains("busy")) return;
       saveBtn.classList.add("busy");
-      // refused, Add can be pressed again (busy, it takes no clicks)
-      groupAction("save", { id: idOf(), from: g?.id, name: d.name.trim() || idOf(), members: namedOf(d), placed: d.members, match: d.match, routing: d.routing, pick: d.pick || "", affinity: d.affinity, sink: d.sink === "sink" && sinkable(d.routing), noSink: d.sink === "", firstToken: d.firstToken || 0, patience: d.patience || 0, rules: d.rules, effort: d.effort, classifier: d.rules.some((r) => r.intent) || d.effort === "auto" ? d.classifier : "", context: d.context || 0, levels: own ? d.levels : [], family: g?.family || "", fast: d.fast.filter((x) => d.members.includes(x)), off: d.off.filter((x) => d.members.includes(x)), weights: someWeights(Object.fromEntries(Object.entries(d.weights).filter(([x]) => d.members.includes(x)))), unlists: !!d.unlists }, t(g ? "{name} saved" : "{name} added", { name: d.name.trim() || idOf() }))
-        .then(() => saveBtn.classList.remove("busy"));
+      const clearBusy = () => {
+        saveBtn.classList.remove("busy");
+        gsec.querySelector(".rt-gedit .bar button.primary")?.classList.remove("busy");
+      };
+      try {
+        if (addPattern() === null) { pin.focus({ preventScroll: true }); return; } // typed, not added: it is meant
+        // Wait for any in-flight save on this group (e.g. a quick pick started
+        // right before opening the editor) so unedited fields rebase before we
+        // serialize and send this save.
+        while (g && groupInFlight.get(g.id)) {
+          await groupInFlight.get(g.id);
+          if (!gEdit || gEdit.draft !== d) return;
+        }
+        own = gEdit.ownLevels ?? (d.levels.length > 0);
+        gsec.querySelector(".rt-gedit .bar button.primary")?.classList.add("busy");
+        if (!d.members.length && !d.match.length) { addBtn.focus({ preventScroll: true }); status(t("A group needs a model in it"), "warn"); return; }
+        d.rules.forEach((r) => { r.intent = (r.intent || "").trim(); });
+        // hours: both times, or none and no days; days alone are all day
+        const badTime = d.rules.findIndex((r) => {
+          const w = r.time;
+          if (!w || !w.from && !w.to && !w.days?.length) return r.time = null, false;
+          if (!w.from && !w.to) { w.from = w.to = "00:00"; return false; }
+          const from = clockOf(w.from), to = clockOf(w.to);
+          if (!from || !to) return true;
+          w.from = from; w.to = to;
+          return from === to && !w.days?.length;
+        });
+        if (badTime >= 0) {
+          const w = d.rules[badTime].time;
+          status(clockOf(w.from) && clockOf(w.from) === clockOf(w.to)
+            ? t("Rule {n}: its hours are the whole day — pick days, or other hours", { n: badTime + 1 })
+            : t("Rule {n}: the hours are two times like 09:00 and 18:00", { n: badTime + 1 }), "warn");
+          return;
+        }
+        // a folder is a whole path (provider.cleanFolder)
+        const badDir = d.rules.findIndex((r) => [...(r.folders || []), ...(r.exceptFolders || [])].some((f) => !/^(~$|~[\\/]|\/|\\\\|[A-Za-z]:([\\/]|$))/.test(f)));
+        if (badDir >= 0) { status(t("Rule {n}: a folder is a whole path, like ~/work or /Users/me/work", { n: badDir + 1 }), "warn"); return; }
+        // a rule with nothing to match by: said under each such rule, with
+        // the way out (its + or its ⋯'s Remove rule), and in the status line
+        const bares = d.rules.filter(bareRule);
+        if (bares.length) {
+          for (const r of bares) refused.add(r);
+          const n = d.rules.indexOf(bares[0]);
+          focusCond = { r: bares[0], k: "+" };
+          drawRules();
+          status(t(bares[0].pause ? "Rule {n}: a pause needs hours, days, agents or folders. Add one with its +, or remove the rule from its ⋯ menu" : "Rule {n} has no condition. Add one with its +, or remove the rule from its ⋯ menu", { n: n + 1 }), "warn");
+          return;
+        }
+        if (d.rules.some((r) => r.intent) && !d.classifier) { status(t("Choose the model that tells which intent a message is"), "warn"); return; }
+        if (d.effort === "auto" && !d.classifier) { status(t("Choose the model that rates how hard a turn is"), "warn"); return; }
+        if (own && !d.levels.length) { status(t("Pick a level to offer, or leave them to its models"), "warn"); return; }
+        // refused, Add can be pressed again (busy, it takes no clicks)
+        await groupAction("save", { id: idOf(), from: g?.id, name: d.name.trim() || idOf(), members: namedOf(d), placed: d.members, match: d.match, routing: d.routing, pick: d.pick || "", affinity: d.affinity, sink: d.sink === "sink" && sinkable(d.routing), noSink: d.sink === "", firstToken: d.firstToken || 0, patience: d.patience || 0, rules: d.rules, effort: d.effort, classifier: d.rules.some((r) => r.intent) || d.effort === "auto" ? d.classifier : "", context: d.context || 0, levels: own ? d.levels : [], family: g?.family || "", fast: d.fast.filter((x) => d.members.includes(x)), off: d.off.filter((x) => d.members.includes(x)), weights: someWeights(Object.fromEntries(Object.entries(d.weights).filter(([x]) => d.members.includes(x)))), unlists: !!d.unlists }, t(g ? "{name} saved" : "{name} added", { name: d.name.trim() || idOf() }));
+      } finally {
+        clearBusy();
+      }
     };
     // what goes wrong is said where it is seen, never a click that does nothing
     saveBtn.onclick = () => {
-      try { save(); } catch (e) { saveBtn.classList.remove("busy"); status(t("Couldn't save the group: {error}", { error: e.message }), "err"); }
+      Promise.resolve().then(save).catch((e) => {
+        saveBtn.classList.remove("busy");
+        gsec.querySelector(".rt-gedit .bar button.primary")?.classList.remove("busy");
+        status(t("Couldn't save the group: {error}", { error: e.message }), "err");
+      });
     };
     bar.append(cancel, saveBtn);
     ed.append(bar);
@@ -9740,9 +9774,16 @@ function routingPage(part) {
   if (pBox) pBox.hidden = false;
   const P_ROWS = 6;
   const pShown = () => pBox && document.body.dataset.ptab === "routing";
-  let today = null, todayAt = 0, todayTimer = 0, todayPending = false, todayInFlight = false;
+  let today = null, todayAt = 0, todayRetryAt = 0, todayFails = 0, todayTimer = 0, todayPending = false, todayInFlight = false;
   let pStale = false; // a draw skipped while the panel was hidden
   if (pBox) document.addEventListener("visibilitychange", () => { if (pStale && !document.hidden) renderPanel(); });
+  function armTodayTimer(delay) {
+    if (todayTimer) return;
+    todayTimer = setTimeout(() => {
+      todayTimer = 0;
+      if (todayPending && pBox) loadToday();
+    }, Math.max(50, Math.ceil(delay)));
+  }
   async function loadToday() {
     if (todayInFlight) { todayPending = true; return; }
     clearTimeout(todayTimer);
@@ -9755,31 +9796,35 @@ function routingPage(part) {
       ok = true;
       today = next;
       todayAt = performance.now();
+      todayRetryAt = 0;
+      todayFails = 0;
       renderPanel();
     } catch {
-      todayAt = 0; // allow immediate retry after transient failure
+      // Enforce a 5s+ backoff floor after failures (never bypassed by bursts),
+      // and schedule up to 3 automatic retries when the panel is visible even if
+      // no further routing events arrive.
+      todayFails++;
+      const backoff = Math.min(60e3, 5e3 * Math.pow(2, Math.min(todayFails - 1, 4)));
+      todayRetryAt = performance.now() + backoff;
+      if (todayFails <= 3 && pShown()) todayPending = true;
     } finally {
       todayInFlight = false;
       if (todayPending && pBox) {
         if (ok) scheduleToday();
-        else {
-          todayPending = false;
-          todayTimer = setTimeout(() => { todayTimer = 0; if (pBox) loadToday(); }, 5e3);
-        }
+        else armTodayTimer(todayRetryAt - performance.now());
       }
     }
   }
   function scheduleToday() {
     if (todayInFlight) { todayPending = true; return; }
-    const gap = todayAt ? performance.now() - todayAt : Infinity;
-    if (gap > 5e3) { loadToday(); return; }
+    const nowMs = performance.now();
+    const wait = Math.max(
+      todayAt ? 5e3 - (nowMs - todayAt) : 0,
+      todayRetryAt ? todayRetryAt - nowMs : 0,
+    );
+    if (wait <= 0) { loadToday(); return; }
     todayPending = true;
-    if (!todayTimer) {
-      todayTimer = setTimeout(() => {
-        todayTimer = 0;
-        if (todayPending && pBox) loadToday();
-      }, Math.max(50, Math.ceil(5e3 - gap)));
-    }
+    armTodayTimer(wait);
   }
   window.panelRoutingShown = () => {
     inSightAgain();
