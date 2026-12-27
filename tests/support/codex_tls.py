@@ -4,11 +4,10 @@ import hashlib
 import json
 import socket
 import ssl
-import subprocess
 import sys
 from pathlib import Path
 
-from live_tls import read_exact
+from live_tls import read_exact, server_context
 
 
 def upgrade(stream):
@@ -38,16 +37,7 @@ def upgrade(stream):
 
 
 def main(directory):
-    key, cert = directory / "key.pem", directory / "cert.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
-                    "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve",
-                    "-nodes", "-days", "1",
-                    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
-                    "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", str(key),
-                    "-out", str(cert)], check=True, timeout=15)
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(cert, key)
-    ctx.set_alpn_protocols(["h2", "http/1.1"])
+    ctx = server_context(directory)
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(12)
         port = listener.getsockname()[1]

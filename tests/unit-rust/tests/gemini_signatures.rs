@@ -54,6 +54,9 @@ fn atomic_write_failure_inlines_the_signature_in_the_reply() {
     let parent = tmp.path().to_path_buf();
     #[cfg(unix)]
     let parent = {
+        // The limit counts the real name, and macOS reaches its temporary
+        // folder through a link.
+        let parent = parent.canonicalize().unwrap();
         // Leave room for the real file, but not write_atomic's longer
         // sibling. This also fails for root, unlike directory permissions.
         let limit = if cfg!(target_os = "macos") {

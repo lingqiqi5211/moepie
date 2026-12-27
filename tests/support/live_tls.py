@@ -86,17 +86,38 @@ def serve_h2(stream, action):
             return
 
 
-def main(directory):
-    key, cert = directory / "key.pem", directory / "cert.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
-                    "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve",
-                    "-nodes", "-days", "1",
-                    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
-                    "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", str(key),
-                    "-out", str(cert)], check=True, timeout=15)
+CONFIG = """[req]
+distinguished_name = name
+x509_extensions = extensions
+prompt = no
+[name]
+CN = localhost
+[extensions]
+subjectAltName = IP:127.0.0.1
+basicConstraints = critical, CA:FALSE
+"""
+
+
+def server_context(directory):
+    """Offer h2 first with a new certificate for 127.0.0.1.
+
+    The configuration is complete, so the computer's own adds nothing to the
+    certificate, and LibreSSL names the curve only when told to.
+    """
+    config, key, cert = (directory / name for name in ("openssl.cnf", "key.pem", "cert.pem"))
+    config.write_text(CONFIG, encoding="ascii")
+    subprocess.run(["openssl", "req", "-x509", "-config", str(config), "-newkey", "ec",
+                    "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-pkeyopt", "ec_param_enc:named_curve", "-nodes", "-days", "1",
+                    "-keyout", str(key), "-out", str(cert)], check=True, timeout=15)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert, key)
     ctx.set_alpn_protocols(["h2", "http/1.1"])
+    return ctx
+
+
+def main(directory):
+    ctx = server_context(directory)
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(30)
         port = listener.getsockname()[1]
