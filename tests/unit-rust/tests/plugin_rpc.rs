@@ -198,7 +198,25 @@ async fn pi_attempt_belongs_to_one_host_and_cannot_restart_after_cancel() {
         snap.prompt(form.clone(), deadline()).await,
         Err(rpc::Error::Operation(ErrorCode::InvalidState))
     ));
+    let pending = Form {
+        attempt: Some(snap.pi_attempt().unwrap()),
+        ..form.clone()
+    };
+    assert!(
+        snap.prompt(pending.clone(), deadline())
+            .await
+            .unwrap()
+            .is_some()
+    );
     let next = host.reload(init).await.unwrap();
+    assert!(matches!(
+        snap.prompt(pending.clone(), deadline()).await,
+        Err(rpc::Error::Host(Failure::Stopped))
+    ));
+    assert!(matches!(
+        next.prompt(pending, deadline()).await,
+        Err(rpc::Error::Operation(ErrorCode::InvalidState))
+    ));
     assert!(matches!(
         next.prompt(form, deadline()).await,
         Err(rpc::Error::Operation(ErrorCode::InvalidState))
@@ -288,6 +306,17 @@ async fn login_stages_one_use_results_and_cannot_cross_host_generations() {
     snapshot.cancel_login(api.handle, deadline()).await.unwrap();
     let old = snapshot.authorize(form, deadline()).await.unwrap();
     let new = host.reload(init).await.unwrap();
+    let late = || Callback::CallbackUrl("https://test.invalid/done?code=late&state=ok".into());
+    assert!(matches!(
+        snapshot
+            .callback(old.handle.clone(), late(), deadline())
+            .await,
+        Err(rpc::Error::Host(Failure::Stopped))
+    ));
+    assert!(matches!(
+        new.callback(old.handle.clone(), late(), deadline()).await,
+        Err(rpc::Error::Operation(ErrorCode::InvalidState))
+    ));
     assert!(matches!(
         snapshot.cancel_login(old.handle.clone(), deadline()).await,
         Err(rpc::Error::Host(Failure::Stopped))
