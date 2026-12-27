@@ -59,8 +59,12 @@ impl Disk {
         self.read_logins(false)
     }
 
+    pub fn backup_path(&self) -> PathBuf {
+        self.root.join("logins.json.bak")
+    }
+
     pub fn backup(&self) -> Result<Loaded, Error> {
-        let bytes = read(&self.root.join("logins.json.bak"))?.ok_or(Error::InvalidData)?;
+        let bytes = read(&self.backup_path())?.ok_or(Error::InvalidData)?;
         let rows = Records::parse(&bytes)?;
         Ok(Loaded {
             rows,
@@ -98,7 +102,7 @@ impl Disk {
 
     pub fn commit(&self, old: &Loaded, bytes: &[u8]) -> Result<(), Error> {
         let path = self.file.path();
-        let backup = self.root.join("logins.json.bak");
+        let backup = self.backup_path();
         if backup.is_symlink() {
             return Err(Error::Write);
         }

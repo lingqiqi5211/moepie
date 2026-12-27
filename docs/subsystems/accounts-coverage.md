@@ -20,8 +20,10 @@ facts or effective deadlines change. `next_change` gives the next transition.
 `noAccountDiscovery` in settings or `MAGPIE_NO_ACCOUNTS` (trimmed, ignoring
 case, except empty, `0` or `false`) means `Discovery::Disabled`, an empty map
 and `DiscoveryOff` on private access or edits. Skip all login IO and sources.
-A missing file is an enabled, empty store. A damaged file with a usable backup
-is `Recovered`. Without any good data the read fails.
+A missing file is an enabled, empty store. A gateway with no previous facts can
+publish a valid backup as `Recovered` on startup or when the backup appears.
+It marks the affected pools unavailable until it has usable data. If a previously
+read primary becomes unreadable, `Stale` keeps only the public login facts.
 
 A `watch::Receiver<()>` signals that readers should take another snapshot.
 Changes may coalesce. Publish before signaling, including after a successful
@@ -101,9 +103,30 @@ store locks. Pass the original record to `remove` or in a `Replacement` to
 `save`. One batch belongs to one source. Check all rows before one atomic write,
 including a switch's outgoing credentials and `LoginState` (on, paused and
 stop deadline). A stale record, changed identity or insert collision returns
-`Conflict`. Re-read before deciding
-whether another renewal is necessary. Preserve unrelated fields on update.
-The public `Store` has no credential getter. Errors carry fixed categories only.
+`Conflict`. Preserve unrelated fields on update. The public `Store` has no
+credential getter. Errors carry fixed categories only.
+
+### Rotating a saved credential (A2a)
+
+Serialize rotations for the same login file in the host, as the old
+`savedTokenMu` did. After admission and inside that critical section, call
+`get(&key)` just before using the credential. Validate
+the vendor identity and decide whether renewal is needed. Release all store
+locks for network IO. Pass the unmodified checkout to
+`renew(&previous, auth, plan, now)` on the same handle. `auth` is the new raw
+auth value, without the outer login object. A nonempty plan replaces the old
+plan. Success records `renewed`, clears `lapsed` and publishes the new facts.
+On conflict discard the checkout and consult the current frame. Never replay
+a spent token or retry a failed renewal through `save`.
+
+The gateway rechecks discovery, the published file source and the whole-file
+digest under `logins.json.lock` at checkout and again at commit. Only listed
+rows qualify. Commit also checks the original raw record. A missing primary,
+a stale frame or a changed backup cannot supply a credential. Only `renew`
+may write through a confirmed recovered generation. It archives the damaged
+bytes and leaves the good backup intact. Gateway edits, batch updates and
+removals cannot repair a damaged primary. Standalone `Library::new` keeps its
+existing backup recovery rules.
 
 ## Storage and test coverage
 
@@ -140,6 +163,7 @@ checks that an account model restriction reaches a real loopback gateway.
 
 | Legacy behavior or tests | Rust coverage or owner |
 | --- | --- |
+| `renewSaved`, `readLogins`, `lastgood.Keep` | `renewal::cold_backup_can_persist_a_rotation`, `renewal::late_backup_requires_publication_before_rotation`, `renewal::stale_public_rows_never_release_older_credentials` and the other `renewal` cases cover checkout and conditional persistence. The adapter owns the upstream exchange. |
 | `LoginIDStable`, `SideLoginsNotCollapsed` | `disabled_login_keeps_its_public_pin_across_a_rename`, `unknown_records_and_private_fields_survive_a_rename`, `random_legacy_readback`. Side credentials stay separate on disk. |
 | `LoginsOtherMagpie`, `LoginsKeepAnotherMagpiesWrite`, `LoginsReadAfreshUnderLock`, `LoginsKeptWhileAnotherMagpieWrites` | `two_processes_reread_the_locked_generation` starts two writers, verifies both edits and the intermediate backup. `batches_are_conditional_scoped_and_publish_only_after_commit` and `batch_rejects_two_inserts_for_the_same_user_even_with_different_ids` cover in-process conflicts. |
 | `UnreadLoginsWriteErrorsKeepCredentials`, `UnreadLoginsFieldTypesKeptBeforeWrite`, `ReadableLoginsNotKeptAside`, `UnreadLoginsNotWrittenOver` | `startup_backup_damage_and_intentional_removal_are_distinct`, `failed_backup_prevents_primary_replacement_and_notification`, `missing_and_truncated_files_have_different_revisions`, `relative_file_link_survives_and_companions_keep_legacy_names`. |

@@ -1,4 +1,8 @@
-use super::{disk::Disk, records::Records, *};
+use super::{
+    disk::{Disk, Loaded},
+    records::Records,
+    *,
+};
 use crate::clock::Clock;
 use sha2::{Digest, Sha256};
 use std::{
@@ -246,7 +250,7 @@ impl Library {
         })
     }
 
-    fn writable(&self) -> Result<super::disk::Loaded, Error> {
+    fn writable(&self) -> Result<Loaded, Error> {
         if self.gateway {
             self.disk.current()
         } else {
@@ -254,16 +258,59 @@ impl Library {
         }
     }
 
+    // Both checkout and renewal re-read under logins.json.lock. Public facts
+    // retained during an outage never authorize a fallback to older credentials.
+    fn generation(
+        &self,
+        file: &Loaded,
+        key: &AccountKey,
+    ) -> Result<Option<(Discovery, [u8; 32])>, Error> {
+        if !self.gateway {
+            return Ok(None);
+        }
+        if self.disk.backup_path().is_symlink() {
+            return Err(Error::Write);
+        }
+        let discovery = if file.damaged.is_some() {
+            Discovery::Recovered
+        } else {
+            Discovery::Enabled
+        };
+        let digest = fingerprint(file.bytes.as_deref()).ok_or(Error::NotFound)?;
+        let slot = locked(&self.published);
+        let facts = &slot.as_ref().ok_or(Error::Unavailable)?.facts;
+        if facts.discovery != discovery || facts.digest != Some(digest) {
+            return Err(Error::Conflict);
+        }
+        if !facts
+            .pools
+            .get(&key.provider)
+            .is_some_and(|rows| rows.iter().any(|row| row.key == *key))
+        {
+            return Err(Error::NotFound);
+        }
+        Ok(Some((discovery, digest)))
+    }
+
     fn write<T>(
         &self,
         now: Timestamp,
+        renewal: Option<&SavedLogin>,
         edit: impl FnOnce(&mut Records) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let _writer = locked(&self.writers);
         self.check()?;
         let _lock = self.disk.lock()?;
         self.check()?;
-        let mut loaded = self.writable()?;
+        let mut loaded = if let Some(old) = renewal {
+            let file = self.disk.load()?;
+            if self.generation(&file, &old.login.key)? != old.generation {
+                return Err(Error::Conflict);
+            }
+            file
+        } else {
+            self.writable()?
+        };
         let result = edit(&mut loaded.rows)?;
         let bytes = loaded.rows.encode(&self.sources, now)?;
         let facts = self.facts(&loaded.rows, Some(&bytes), now, Discovery::Enabled)?;
@@ -420,7 +467,7 @@ impl Store for Library {
 
     fn edit(&self, edit: Edit, now: Timestamp) -> Result<(), Error> {
         match edit {
-            Edit::Order { provider, ids } => self.write(now, |rows| {
+            Edit::Order { provider, ids } => self.write(now, None, |rows| {
                 let source = self.source(&provider)?;
                 let logins = project(rows, source.as_ref(), now)?;
                 order(rows, source.agent(), logins, &ids, now)
@@ -428,7 +475,7 @@ impl Store for Library {
             Edit::Set {
                 key,
                 setting: setting @ (Setting::On | Setting::Off | Setting::OffUntil(_)),
-            } => self.write(now, |rows| {
+            } => self.write(now, None, |rows| {
                 let source = self.source(&key.provider)?;
                 let logins = project(rows, source.as_ref(), now)?;
                 switch(rows, logins, key, setting, now)
@@ -510,18 +557,41 @@ impl SavedLogins for Scoped {
         if key.provider != self.source.provider() {
             return Err(Error::NotFound);
         }
-        let rows = self.library.disk.load()?.rows;
-        let i = rows.index(self.source.agent(), &key.id)?;
-        rows.0[i].saved(&key.provider)
+        let _lock = if self.library.gateway {
+            let lock = self.library.disk.lock()?;
+            self.library.check()?;
+            Some(lock)
+        } else {
+            None
+        };
+        let file = self.library.disk.load()?;
+        let generation = self.library.generation(&file, key)?;
+        let i = file.rows.index(self.source.agent(), &key.id)?;
+        let mut saved = file.rows.0[i].saved(&key.provider)?;
+        saved.generation = generation;
+        Ok(saved)
+    }
+
+    fn renew(
+        &self,
+        previous: &SavedLogin,
+        auth: &RawValue,
+        plan: Option<&str>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        self.library.write(now, Some(previous), |rows| {
+            let i = rows.checked(self.source.as_ref(), previous)?;
+            rows.0[i].renew(auth, plan, now)
+        })
     }
 
     fn save(&self, batch: &[Replacement<'_>], now: Timestamp) -> Result<Vec<AccountKey>, Error> {
         self.library
-            .write(now, |rows| rows.replace(self.source.as_ref(), batch))
+            .write(now, None, |rows| rows.replace(self.source.as_ref(), batch))
     }
 
     fn remove(&self, previous: &SavedLogin) -> Result<(), Error> {
-        self.library.write(self.library.clock.now(), |rows| {
+        self.library.write(self.library.clock.now(), None, |rows| {
             let i = rows.checked(self.source.as_ref(), previous)?;
             rows.0.remove(i);
             Ok(())

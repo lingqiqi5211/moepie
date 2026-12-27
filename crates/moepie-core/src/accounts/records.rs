@@ -121,6 +121,24 @@ impl Row {
             login,
             record: self.raw.clone(),
             hidden: !self.visible(),
+            generation: None,
+        })
+    }
+
+    pub(super) fn renew(
+        &mut self,
+        auth: &RawValue,
+        plan: Option<&str>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        self.patch(|fields| {
+            put(fields, "auth", auth)?;
+            if let Some(plan) = plan.filter(|p| !p.is_empty()) {
+                put(fields, "plan", plan)?;
+            }
+            put(fields, "renewed", now.to_string())?;
+            fields.remove("lapsed");
+            Ok(())
         })
     }
 

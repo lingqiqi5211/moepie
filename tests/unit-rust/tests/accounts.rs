@@ -18,6 +18,8 @@ mod legacy;
 mod planning;
 #[path = "accounts/recovery.rs"]
 mod recovery;
+#[path = "accounts/renewal.rs"]
+mod renewal;
 #[path = "accounts/storage.rs"]
 mod storage;
 

@@ -198,6 +198,8 @@ pub struct SavedLogin {
     pub login: Login,
     pub record: Box<RawValue>,
     pub hidden: bool,
+    // Only a gateway checkout carries proof of the published file it came from.
+    generation: Option<(Discovery, [u8; 32])>,
 }
 
 fn normalized(value: &str) -> String {
@@ -269,7 +271,17 @@ pub struct Replacement<'a> {
 /// Scoped to one registered source. Only the trusted host receives this handle.
 /// Blocking operations. Perform credential work between get and save, unlocked.
 pub trait SavedLogins: Send + Sync {
+    /// Check out immediately before use. Never reuse a record across renewals.
     fn get(&self, key: &AccountKey) -> Result<SavedLogin, Error>;
+    /// Commit rotated auth for the unmodified checkout, preserving identity and state.
+    /// Only this operation may recover a damaged primary in a gateway library.
+    fn renew(
+        &self,
+        previous: &SavedLogin,
+        auth: &RawValue,
+        plan: Option<&str>,
+        now: Timestamp,
+    ) -> Result<(), Error>;
     /// Check every precondition against the same locked generation before writing once.
     /// Returns stable keys in input order. A single replacement is a batch of one.
     fn save(&self, batch: &[Replacement<'_>], now: Timestamp) -> Result<Vec<AccountKey>, Error>;
