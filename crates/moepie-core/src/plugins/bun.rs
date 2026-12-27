@@ -95,13 +95,21 @@ impl Runtime {
             mirror: false,
         }
     }
-    pub fn root(&self) -> PathBuf {
+    pub fn platform(&self, os: &str, arch: &str, system: &Path) -> (PathBuf, Option<String>) {
         let root = self.env.cache.join("bun");
-        if cfg!(all(target_os = "linux", target_env = "musl")) {
-            root.join("musl")
-        } else {
-            root
-        }
+        // The same static binary and cache volume can move between Debian and Alpine.
+        let musl = os == "linux"
+            && ["lib/libc.musl-x86_64.so.1", "lib/libc.musl-aarch64.so.1"]
+                .iter()
+                .any(|loader| system.join(loader).exists());
+        (
+            if musl { root.join("musl") } else { root },
+            target(os, arch, musl),
+        )
+    }
+    pub fn root(&self) -> PathBuf {
+        self.platform(std::env::consts::OS, std::env::consts::ARCH, Path::new("/"))
+            .0
     }
     pub async fn ensure(&self) -> io::Result<PathBuf> {
         if let Some(path) = self.env.get("MAGPIE_BUN") {
@@ -131,19 +139,29 @@ impl Runtime {
             Ok(exe) => return Ok(exe),
             Err(e) => e,
         };
-        let Some(path) = self.env.get("PATH") else {
-            return Err(error);
-        };
+        let home = self
+            .env
+            .get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(Path::new)
+            .filter(|dir| dir.is_absolute());
         let _permit = DOWNLOAD.acquire().await.map_err(io::Error::other)?;
         let root = self.root();
         let mut state = read_state(&root);
         let exe = EXE.trim_start_matches("magpie-");
-        let candidates = std::env::split_paths(path)
+        let candidates = self
+            .env
+            .get("PATH")
+            .into_iter()
+            .flat_map(std::env::split_paths)
             .filter(|dir| dir.is_absolute())
             .take(256)
             .map(|dir| dir.join(exe))
             .filter(|p| p.is_file())
-            .take(4);
+            .take(4)
+            .chain(
+                home.map(|dir| dir.join(".bun/bin").join(exe))
+                    .filter(|p| p.is_file()),
+            );
         for file in candidates {
             let Some(v) = self.trial(&file).await else {
                 continue;
@@ -173,9 +191,11 @@ impl Runtime {
         Err(error)
     }
     async fn trial(&self, file: &Path) -> Option<String> {
+        let root = self.root();
+        fs::create_dir_all(&root).ok()?;
         let out = self
             .env
-            .command(file, &self.root())
+            .command(file, &root)
             .args(["--no-install", "-e", r#"
                 const ctx = new (require('node:async_hooks').AsyncLocalStorage)();
                 await ctx.run(1, async () => {
@@ -191,12 +211,9 @@ impl Runtime {
         (out.status.success() && version(&v).is_some()).then_some(v)
     }
     async fn fetch(&self, v: &str) -> io::Result<PathBuf> {
-        let name = target(
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            cfg!(target_env = "musl"),
-        )
-        .ok_or_else(|| io::Error::other("unsupported Bun platform"))?;
+        let (root, target) =
+            self.platform(std::env::consts::OS, std::env::consts::ARCH, Path::new("/"));
+        let name = target.ok_or_else(|| io::Error::other("unsupported Bun platform"))?;
         let expected = if v == VERSION {
             self.sources.checksums.get(&name).cloned()
         } else {
@@ -209,7 +226,7 @@ impl Runtime {
             })
         }
         .ok_or_else(|| io::Error::other("missing release checksum"))?;
-        let dir = self.root().join(v);
+        let dir = root.join(v);
         fs::create_dir_all(&dir)?;
         let suffix = format!("/bun-v{v}/{name}.zip");
         let zip = if self.mirror && !self.sources.mirror.is_empty() {
@@ -349,9 +366,11 @@ impl Runtime {
             save_state(&root, &state)?;
             if age < Duration::from_secs(48 * 3600)
                 || version(v) <= version(VERSION)
-                || state["current"]
-                    .as_str()
-                    .is_some_and(|current| version(current) >= version(v))
+                || state["current"].as_str().is_some_and(|current| {
+                    usable(&state, current)
+                        && version(current) >= version(v)
+                        && cached(&root, current).is_some()
+                })
                 || state["bad"]
                     .as_array()
                     .is_some_and(|bad| bad.iter().any(|n| n == v))

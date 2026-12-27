@@ -42,6 +42,28 @@ async fn local(rt: &Runtime) -> (PathBuf, String) {
     assert!(out.status.success());
     serde_json::from_slice(&out.stdout).unwrap()
 }
+#[tokio::test]
+async fn home_bun_recovers_without_path_or_a_trial_directory() {
+    let s = TestSandbox::new();
+    let mut rt = runtime(&s);
+    let (src, v) = local(&rt).await;
+    let dir = s.path(".bun/bin");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(bun::EXE.trim_start_matches("magpie-"));
+    if fs::hard_link(&src, &file).is_err() {
+        fs::copy(&src, &file).unwrap();
+    }
+    rt.env
+        .vars
+        .retain(|(k, _)| !k.eq_ignore_ascii_case(std::ffi::OsStr::new("PATH")));
+    rt.sources.checksums.clear();
+    fs::remove_dir(rt.root()).unwrap();
+    let cached = rt.ready().await.unwrap();
+    assert_eq!(cached, exe(&rt, &v));
+    assert!(cached.is_file());
+    assert_eq!(rt.ensure().await.unwrap(), cached);
+}
+
 fn record(rt: &Runtime, previous: Option<&str>) -> Vec<u8> {
     let mut value = json!({"current":NEW,"checked":"2026-01-02T03:04:05Z","bad":["8.0.0"]});
     if let Some(v) = previous {

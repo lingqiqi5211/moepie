@@ -86,6 +86,47 @@ async fn release_feed_waits_two_days_and_quarantines_a_failed_trial() {
 }
 
 #[tokio::test]
+async fn missing_current_downloads_the_release_again() {
+    use axum::{Json, Router, routing::get};
+    let s = TestSandbox::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert!(![3425, 3430].contains(&addr.port()));
+    let app = Router::new().route("/repos/oven-sh/bun/releases/latest", get(|| async {
+        Json(serde_json::json!({"tag_name":"bun-v2.3.4","published_at":"2026-01-01T00:00:00Z","draft":false,"prerelease":false}))
+    })).route("/bun-v2.3.4/SHASUMS256.txt", get(|| async { "unavailable" }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut rt = Runtime::new(
+        Environment {
+            root: s.path("data"),
+            cache: s.path("cache"),
+            vars: s.environment(),
+        },
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+    );
+    rt.sources.github_api = format!("http://{addr}");
+    rt.sources.release = rt.sources.github_api.clone();
+    let root = rt.root();
+    fs::create_dir_all(root.join(bun::VERSION)).unwrap();
+    fs::write(root.join(bun::VERSION).join(bun::EXE), b"floor").unwrap();
+    fs::write(root.join("state.json"), br#"{"current":"2.3.4"}"#).unwrap();
+    let now = "2026-01-04T00:00:00Z".parse().unwrap();
+    let result = rt.check_upgrade(now).await;
+    server.abort();
+    let _ = server.await;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("missing release checksum")
+    );
+    assert_eq!(
+        rt.ensure().await.unwrap(),
+        root.join(bun::VERSION).join(bun::EXE)
+    );
+}
+
+#[tokio::test]
 async fn interrupted_or_corrupt_release_never_publishes_and_retry_uses_mirror() {
     let s = TestSandbox::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -102,7 +143,7 @@ async fn interrupted_or_corrupt_release_never_publishes_and_retry_uses_mirror() 
     let target = bun::target(
         std::env::consts::OS,
         std::env::consts::ARCH,
-        cfg!(target_env = "musl"),
+        rt.root().ends_with("musl"),
     )
     .unwrap();
     let archive = zip(&target, b"complete executable");

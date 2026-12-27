@@ -66,6 +66,41 @@ fn release_targets_are_pinned_including_musl_and_android() {
         }
     );
 }
+#[test]
+fn runtime_libc_selects_the_cache_and_release_together() {
+    let s = TestSandbox::new();
+    let rt = store(&s).runtime;
+    let root = s.path("cache/bun");
+    fs::create_dir_all(s.path("lib")).unwrap();
+    for (arch, loader, asset) in [
+        (
+            "x86_64",
+            "lib/libc.musl-x86_64.so.1",
+            "bun-linux-x64-musl-baseline",
+        ),
+        (
+            "aarch64",
+            "lib/libc.musl-aarch64.so.1",
+            "bun-linux-aarch64-musl",
+        ),
+    ] {
+        assert_eq!(
+            rt.platform("linux", arch, s.home()),
+            (root.clone(), bun::target("linux", arch, false))
+        );
+        fs::write(s.path(loader), []).unwrap();
+        assert_eq!(
+            rt.platform("linux", arch, s.home()),
+            (root.join("musl"), Some(asset.into()))
+        );
+        assert_eq!(
+            rt.platform("android", arch, s.home()),
+            (root.clone(), bun::target("android", arch, false))
+        );
+        fs::remove_file(s.path(loader)).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn old_bun_cache_is_renamed_without_network() {
     let s = TestSandbox::new();
