@@ -16,6 +16,8 @@ use std::{fs, sync::Arc};
 mod activation;
 #[path = "codex_signin/network.rs"]
 mod network;
+#[path = "codex_signin/workspaces.rs"]
+mod workspaces;
 #[test]
 fn helper_program() {
     if let Some(role) = moepie_unit_tests::role() {
