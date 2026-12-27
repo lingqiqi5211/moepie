@@ -109,6 +109,20 @@ pub(super) struct Session {
     pub log: Logger,
 }
 
+pub async fn receive_frame(
+    frames: &mut mpsc::Receiver<Result<FromHost, Failure>>,
+    wait: impl Future<Output = std::io::Result<std::process::ExitStatus>>,
+) -> Result<FromHost, Failure> {
+    tokio::select! {
+        biased;
+        frame = frames.recv() => frame.ok_or(Failure::Exit)?,
+        result = wait => {
+            result.map_err(|_| Failure::Sweep)?;
+            frames.recv().await.ok_or(Failure::Exit)?
+        },
+    }
+}
+
 impl Session {
     pub fn spawn(launch: &Launch) -> Result<Self, Failure> {
         let log = launch.log.clone();
@@ -185,11 +199,7 @@ impl Session {
     pub async fn recv(&mut self) -> Result<FromHost, Failure> {
         // A grandchild may still own an inherited descriptor when Bun dies.
         // Sweep it, then drain buffered progress before attributing the exit.
-        tokio::select! {
-            biased;
-            frame = self.frames.recv() => frame.ok_or(Failure::Exit)?,
-            _ = self.child.wait() => self.frames.recv().await.ok_or(Failure::Exit)?,
-        }
+        receive_frame(&mut self.frames, self.child.wait()).await
     }
 
     pub fn event(&mut self, msg: FromHost) -> Result<(), Failure> {

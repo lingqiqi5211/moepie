@@ -75,6 +75,14 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    fn idle() -> Self {
+        Self {
+            pid: None,
+            plugins: vec![],
+            loads: Arc::default(),
+            successful_call: Arc::default(),
+        }
+    }
     /// E2 reports a completed ordinary RPC against the generation that served it.
     pub fn record_call_success(&self) {
         self.successful_call.store(true, Ordering::Relaxed);
@@ -251,13 +259,20 @@ impl Owner {
             self.skipped.clear();
             self.crashes = 0;
         }
+        // 0.1.17 only sends setProviderOptions to an existing host. Otherwise
+        // the first init reads the saved switches, without starting Bun here.
+        if self.running.is_none()
+            && let Action::Options(ref options, end) = action
+        {
+            if Instant::now() >= end {
+                return Err(Failure::Timeout);
+            }
+            self.init.provider_options = options.clone();
+            self.crashes = 0;
+            return Ok(Snapshot::idle());
+        }
         if self.init.plugins.is_empty() {
-            return Ok(Snapshot {
-                pid: None,
-                plugins: vec![],
-                loads: Arc::default(),
-                successful_call: Arc::default(),
-            });
+            return Ok(Snapshot::idle());
         }
         if self.crashes >= MAX_CRASHES {
             return Err(Failure::Suspended);
@@ -365,9 +380,8 @@ impl Session {
         let _ = self
             .send(ToHost::Shutdown { v: Version::V1, id }, normal)
             .await;
-        let mut end;
+        let mut end = if self.renewing > 0 { hard } else { normal };
         loop {
-            end = if self.renewing > 0 { hard } else { normal };
             if Instant::now() >= end {
                 break;
             }
@@ -377,7 +391,15 @@ impl Session {
                     break;
                 }
                 Ok(Ok(frame)) => {
+                    let saving = self.renewing > 0;
                     let _ = self.event(frame);
+                    if self.renewing > 0 {
+                        end = hard;
+                    } else if saving {
+                        // The normal deadline may already have elapsed. Only a
+                        // real transition to zero earns time to drain and exit.
+                        end = hard.min(Instant::now() + limits.stop);
+                    }
                 }
                 _ => break,
             }

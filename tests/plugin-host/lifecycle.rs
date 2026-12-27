@@ -22,6 +22,9 @@ fn init(specs: &[&str]) -> Init {
     }
 }
 fn host(s: &TestSandbox, mode: &'static str, specs: &[&str]) -> Host {
+    logged_host(s, mode, specs, Arc::new(|_| {}))
+}
+fn logged_host(s: &TestSandbox, mode: &'static str, specs: &[&str], log: Logger) -> Host {
     let env = Environment {
         root: s.home().into(),
         cache: s.path("cache"),
@@ -50,7 +53,7 @@ fn host(s: &TestSandbox, mode: &'static str, specs: &[&str]) -> Host {
     Host::new(
         Launch {
             command,
-            log: Arc::new(|_| {}),
+            log,
             limits,
         },
         init(specs),
@@ -170,7 +173,14 @@ async fn missed_probe_replaces_only_an_unresponsive_process() {
 async fn unsaved_renewals_survive_shutdown_and_replacement() {
     for mode in ["renew", "heavy", "never"] {
         let s = TestSandbox::new();
-        let h = host(&s, mode, &["ok"]);
+        let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let logs = saved.clone();
+        let h = logged_host(
+            &s,
+            mode,
+            &["ok"],
+            Arc::new(move |line| logs.lock().unwrap().push(line.to_owned())),
+        );
         let pid = h.get().await.unwrap().pid;
         h.set_provider_options(Default::default()).await.unwrap();
         if mode == "heavy" {
@@ -191,9 +201,41 @@ async fn unsaved_renewals_survive_shutdown_and_replacement() {
                     .unwrap()
                     .contains("saved")
             );
+            let pid = pid.unwrap().to_string();
+            assert!(
+                fs::read_to_string(s.path("exited"))
+                    .unwrap()
+                    .lines()
+                    .any(|v| v == pid)
+            );
+            assert!(saved.lock().unwrap().contains(&format!("saved by {pid}")));
+            assert!(start.elapsed() < Duration::from_secs(4));
         }
     }
 }
+
+#[tokio::test]
+async fn no_renewal_has_no_extended_shutdown() {
+    let s = TestSandbox::new();
+    let h = host(&s, "no-stop", &["ok"]);
+    h.get().await.unwrap();
+    let start = Instant::now();
+    h.shutdown().await.unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(200));
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn failed_wait_never_blocks_on_a_live_writer() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let wait = async {
+        Err::<std::process::ExitStatus, _>(std::io::Error::from(std::io::ErrorKind::TimedOut))
+    };
+    let result = timeout(Duration::from_secs(1), receive_frame(&mut rx, wait)).await;
+    assert!(matches!(result, Ok(Err(Failure::Sweep))));
+    assert!(!tx.is_closed());
+}
+
 #[tokio::test]
 async fn retirement_cannot_publish_to_the_new_session() {
     let s = TestSandbox::new();

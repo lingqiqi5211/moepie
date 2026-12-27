@@ -14,7 +14,8 @@ export const renewals = new Renewals((count) => send({ v: "1", type: "renewing",
 async function stop(id?: number) {
   if (closing) return;
   closing = true;
-  await Promise.all([renewals.close(), drainLogs()]);
+  await renewals.close();
+  await drainLogs();
   if (id) await send({ v: "1", type: "stopped", id });
   process.exit(0);
 }

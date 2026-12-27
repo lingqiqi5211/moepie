@@ -104,8 +104,11 @@ redact credentials and local paths with core outage rules, then clip to 2048
 UTF-8 bytes. Plugin names may be shown after the same checks. Route console
 output to stderr. Drain it line by line, dropping excess bytes after 4 MiB
 until the next LF. Never log wire bytes, options or parser exceptions.
-At shutdown, wait up to one second for already queued stderr writes while
-renewals finish. On Windows, issue console writes asynchronously in order
+At shutdown, close renewal admission and wait for saves before draining
+queued stderr for up to one second. A transition from a positive renewal
+count to zero allows up to two seconds to finish draining and exit, always
+within 15 seconds of shutdown. Without renewal the original two seconds
+cover everything. On Windows, issue console writes asynchronously in order
 so an unread pipe cannot block the shutdown handler. On Unix, an empty line
 serves as a write barrier and the log reader discards it. Rust drains the
 reader within the original 2 s or 15 s deadline.
@@ -171,7 +174,11 @@ release change.
 `Store::host` returns a cloneable `Host`. `get` starts Bun on demand and
 returns a `Snapshot` with the PID, ordered outcomes and generation-local
 load readings. `reload` replaces the input list and resets the crash counter.
-`set_provider_options` replaces the switches. Await `shutdown` before leaving
+`set_provider_options` replaces the switches. When Bun has not started,
+store them for the next `init` and return an idle snapshot without a PID,
+as in the old `SetProviderOptions` idle path. A request that expired while
+queued during startup is discarded. A live RPC timeout still reports timeout.
+Await `shutdown` before leaving
 Tokio. The bounded owner queue holds up to 64 requests. Every session gets
 new pipes, IDs and load readings. At most 4096 active load scopes are kept.
 E1 serializes ordinary control calls so they finish before retirement. E2
@@ -210,9 +217,11 @@ the actual JavaScript host.
 
 | Original case or file | E1 checks |
 | --- | --- |
-| `StuckPluginLoadHoldsNoOther` | `pending_factory_expires`, `synchronous_loop_is_diagnosed`, `process_exit_is_diagnosed`, `thrown_import_is_local`, `stuck_config_is_diagnosed`, `malformed_output_is_diagnosed`. Each checks the failed spec, both survivors and a subsequent call. |
+| `StuckPluginLoadHoldsNoOther` | `late_rejection_leaves_siblings_and_process_alive`, `pending_factory_expires`, `synchronous_loop_is_diagnosed`, `process_exit_is_diagnosed`, `thrown_import_is_local`, `stuck_config_is_diagnosed`, `malformed_output_is_diagnosed`. Each checks the failed spec, both survivors and a subsequent call. |
 | `HostFailureRejectsLateWork`, `HostShutdownWithoutAnswerEndsRead`, `FreezeWaitsForEveryHost` | `serial_confirmation_is_bounded_and_preserves_order`, `lazy_restarts_coalesce_and_stop_after_three_crashes`, `shutdown_during_init_stops_the_pending_launch`, `shutdown_reaps_bun_and_its_grandchild`, `retirement_cannot_publish_to_the_new_session` |
 | `HostBlockedWriterHonorsCtx`, `HostReadRejectsAnUnboundedLine` | `lifetime_and_log_limits_are_the_contract` checks limits. `missed_probe_replaces_only_an_unresponsive_process` and `a_late_answer_after_pong_cannot_kill_the_host` cover timeouts. Direct blocked writes and a full 32 MiB protocol overflow still need stress coverage. |
+| `SetProviderOptions`, `PluginOptions` | `cold_options_are_applied_on_first_start`, `queued_options_timeout_does_not_apply_later` use the real Bun host. |
+| Child cleanup and shutdown | `failed_wait_never_blocks_on_a_live_writer` injects a failed wait while the frame sender stays open. `renewal_tail_is_drained_before_bun_exits` checks the last line from Bun. `no_renewal_has_no_extended_shutdown` checks the short deadline. |
 | `StopLetsARenewalEnd`, `StopWithoutRenewalIsQuick`, `HeavyHostIsReplaced`, `LightHostIsKept`, `HeavyBoundFitsTheContainer` | `unsaved_renewals_survive_shutdown_and_replacement`, `least_cgroup_limit_including_parents_and_v1`, JS renewal and RSS tests |
 | `DrainStderrKeepsTheChildGoing`, `HostStartsPastAnOverlongStderrLine` | `oversized_console_lines_are_drained_and_redacted`, `shutdown_is_bounded_with_an_unread_stderr_pipe`, `lifetime_and_log_limits_are_the_contract` |
 | `MuslBunKeptApartFromGlibc`, `pathBuns`, `inUseLocked` | `runtime_libc_selects_the_cache_and_release_together` simulates both Linux loaders. `home_bun_recovers_without_path_or_a_trial_directory` tries a real local executable. `missing_current_downloads_the_release_again` verifies a fresh checksum request. |
@@ -224,6 +233,7 @@ the actual JavaScript host.
 | `CheckBunWaitsAndKeepsTheFloor`, `CheckBunSetsAsideOneThatFailsItsTry`, `TryBunOnRealBun` | `release_feed_waits_two_days_and_quarantines_a_failed_trial`, `cached_runtime_uses_the_proxy_process_name` |
 | `BunIsGivenTheSystemsRoots`, `BunReadsTheSystemsStore`, `BunTrustsTheSystemsStore` | `system_trust_is_passed_to_the_child_and_respects_overrides` checks the child environment. `bun_verifies_loopback_tls_with_the_supplied_roots` checks rejection and acceptance with test roots. Native store contents require separate platform validation. |
 | `PluginReportsModelLoad`, `PluginReportsAccountLoad`, `ModelLoadGoesStale`, `AccountLoadsKeptApart`, `AccountLoadsCapped` | `model_load_scopes_age_and_caps`, `upgrade_reuses_manifests_auth_and_local_install`, JS shared factory test |
+| Windows auth file sharing | `python -I -B tests/plugin-host/auth_sharing.py` denies reads and replacement in turn, then checks both logins, the backup and lock release. |
 | `TwoPluginsOneProvider`, `PluginOptions`, `ZeroedPluginAuthReadFromBackup`, `ZeroedPluginListReadFromBackup` | JS shared factory and damaged auth tests, `legacy_list_backup_and_registry_precedence`, `upgrade_reuses_manifests_auth_and_local_install` |
 | `RegistryPrecedence`, `SetRegistryRefusesWhatIsntOne`, `BunTakesTheUsersRegistry`, `LookupsAskTheUsersRegistry`, `ResolveCommunityNames`, `ResolveRefusesWhatItCantName`, `ResolveListUnread`, `GitPluginLeavesTheTypedTokenOut`, `OldPluginTokensLeftOut` | `legacy_list_backup_and_registry_precedence`, `resolution_and_git_credentials_are_safe`, `legacy_null_lists_and_repository_userinfo`, `local_registry_install_update_and_remove` |
 | `pruneDist`, `mendDist` | `dist_prunes_only_unreferenced_archives`, `dist_keeps_both_lock_and_manifest_references`, `dist_reconciles_stale_package_resolution` cover #3622, duplicate sources of references, and Unix links. |

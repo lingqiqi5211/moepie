@@ -102,6 +102,150 @@ async fn fault(source: &str, reason: &str) {
     assert!(matches!(h.get().await, Err(Failure::Stopped)));
 }
 #[tokio::test]
+async fn renewal_tail_is_drained_before_bun_exits() {
+    let s = TestSandbox::new();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = lines.clone();
+    let h = host(
+        &s,
+        r#"export default async () => {
+        const {renewals}=await import(process.argv[1]);
+        const saved=renewals.begin();
+        setTimeout(async ()=>{
+            console.warn('x'.repeat(4200000));
+            console.warn('last renewal log');
+            await saved();
+        },500);
+        return {};
+    }"#,
+        Arc::new(move |line| seen.lock().unwrap().push(line.to_owned())),
+        Limits {
+            stop: Duration::from_millis(200),
+            renewal: Duration::from_secs(4),
+            ..Default::default()
+        },
+    );
+    let snap = h.get().await.unwrap();
+    assert!(snap.plugins[1].ok, "{:?}", snap.plugins[1].reason);
+    h.shutdown().await.unwrap();
+    assert!(
+        lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == "last renewal log")
+    );
+}
+
+#[tokio::test]
+async fn late_rejection_leaves_siblings_and_process_alive() {
+    let s = TestSandbox::new();
+    let h = host(
+        &s,
+        r#"export default async () => {
+        while (!Bun.file(import.meta.dir+'/reject').size) await Bun.sleep(10);
+        setTimeout(()=>Bun.write(import.meta.dir+'/rejected','yes'),100);
+        throw new Error('late rejection');
+    }"#,
+        Arc::new(|_| {}),
+        Limits {
+            plugin: Duration::from_secs(1),
+            ..Default::default()
+        },
+    );
+    let snap = h.get().await.unwrap();
+    assert!(
+        snap.plugins[1]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("timed out")
+    );
+    fs::write(s.path("reject"), b"go").unwrap();
+    timeout(Duration::from_secs(4), async {
+        while !s.path("rejected").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let next = h.set_provider_options(Default::default()).await.unwrap();
+    assert_eq!(next.pid, snap.pid);
+    assert_eq!(next.plugins[0].provides, ["first"]);
+    assert_eq!(next.plugins[2].provides, ["last"]);
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cold_options_are_applied_on_first_start() {
+    let s = TestSandbox::new();
+    let h = host(
+        &s,
+        r#"export default async ({magpie})=>{
+        await Bun.sleep(500);
+        return {auth:{provider:'fixture', options:[{key:'on',label:'On'}]},config(){
+            if(!magpie.option('fixture','on')) throw new Error('old switches');
+        }};
+    }"#,
+        Arc::new(|_| {}),
+        Limits {
+            options: Duration::from_millis(200),
+            ..Default::default()
+        },
+    );
+    let values = serde_json::from_value(json!({"fixture":{"on":true}})).unwrap();
+    let cold = h.set_provider_options(values).await;
+    let snap = h.get().await.unwrap();
+    h.shutdown().await.unwrap();
+    assert!(snap.plugins[1].ok, "{:?}", snap.plugins[1].reason);
+    assert!(cold.unwrap().pid.is_none());
+    assert!(snap.pid.is_some());
+}
+
+#[tokio::test]
+async fn queued_options_timeout_does_not_apply_later() {
+    let s = TestSandbox::new();
+    let h = host(
+        &s,
+        r#"export default async ({magpie})=>{
+        await Bun.write(import.meta.dir+'/started','yes'); await Bun.sleep(500);
+        return {auth:{provider:'fixture', options:[{key:'on',label:'On'}]},config(){
+            setTimeout(()=>Bun.write(import.meta.dir+'/observed',String(magpie.option('fixture','on'))),200);
+        }};
+    }"#,
+        Arc::new(|_| {}),
+        Limits {
+            options: Duration::from_millis(100),
+            ..Default::default()
+        },
+    );
+    let caller = h.clone();
+    let pending = tokio::spawn(async move { caller.get().await });
+    timeout(Duration::from_secs(5), async {
+        while !s.path("started").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let values = serde_json::from_value(json!({"fixture":{"on":true}})).unwrap();
+    assert!(matches!(
+        h.set_provider_options(values).await,
+        Err(Failure::Timeout)
+    ));
+    assert!(pending.await.unwrap().unwrap().plugins[1].ok);
+    timeout(Duration::from_secs(5), async {
+        while !s.path("observed").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    h.shutdown().await.unwrap();
+    assert_eq!(fs::read_to_string(s.path("observed")).unwrap(), "false");
+}
+
+#[tokio::test]
 async fn synchronous_loop_is_diagnosed() {
     fault("export default ()=>{for(;;){}}", "timed out").await;
 }

@@ -16,7 +16,7 @@ mod pipes;
 mod startup;
 pub mod store;
 pub use host::{Failure, Host, Launch, Limits, Snapshot};
-pub use pipes::{Logger, diagnostic};
+pub use pipes::{Logger, diagnostic, receive_frame};
 
 pub const MAX_LINE_BYTES: usize = 32 << 20;
 pub const INIT_TIMEOUT: Duration = Duration::from_secs(120);

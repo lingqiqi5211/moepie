@@ -39,6 +39,8 @@ for line in sys.stdin:
         emit("optionsSet", id=call-1)
         emit("load", provider="late", account=None, loads={"seen": 1})
     elif method == "shutdown":
+        if mode == "no-stop":
+            time.sleep(30)
         if mode == "retire" and spec["spec"] == "previous":
             emit("load", provider="old", account=None, loads={"stale": 99})
             emit("optionsSet", id=2)
@@ -50,5 +52,11 @@ for line in sys.stdin:
             with open("saved", "a") as f:
                 f.write("saved\n")
             emit("renewing", count=0)
+            time.sleep(.04)
+            print("saved by", os.getpid(), file=sys.stderr, flush=True)
         emit("stopped", id=call)
+        if mode in ("renew", "heavy"):
+            time.sleep(.02)
+            with open("exited", "a") as f:
+                f.write(str(os.getpid()) + "\n")
         break
