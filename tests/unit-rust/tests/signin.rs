@@ -13,6 +13,14 @@ use moepie_unit_tests::TestSandbox;
 use serde_json::{Value, json, value::to_raw_value};
 use std::{fs, sync::Arc, time::Duration};
 
+#[path = "signin/renew.rs"]
+mod renew;
+#[test]
+fn helper_program() {
+    if let Some(role) = moepie_unit_tests::role() {
+        renew::helper(&role);
+    }
+}
 #[path = "signin/save.rs"]
 mod save;
 const NOW: Timestamp = Timestamp::UNIX_EPOCH;
