@@ -1,0 +1,237 @@
+use super::*;
+use moepie_core::{accounts::Store, gateway_settings::GatewayFile};
+use reqwest::Url;
+fn ticket(rt: &Runtime, choice: Option<Choice>) -> Ticket {
+    Ticket::begin(
+        rt.pin().accounts.clone().unwrap(),
+        key("a"),
+        revision(rt),
+        choice,
+    )
+    .unwrap()
+}
+fn prepare(p: &mut ProviderSettings) {
+    p.proxy = Some("http://127.0.0.1:12120".into());
+    p.accounts.insert(
+        "accountProxies".into(),
+        to_raw_value(&json!({" TEST ":"direct","test · b":"http://127.0.0.1:12121"})).unwrap(),
+    );
+    p.accounts.insert(
+        "unknown".into(),
+        to_raw_value(&json!({"other":17})).unwrap(),
+    );
+}
+#[test]
+fn global_follows_reload_and_changes_only_final_seat() {
+    let (h, rt) = setup(TWO, prepare);
+    let t = ticket(&rt, Some(Choice::Global));
+    assert!(t.route().choice().is_none());
+    let saved = t
+        .commit(connection("alpha", "Test"), NOW, seat, || true)
+        .unwrap();
+    assert_eq!(saved.key, key("a"));
+    assert_eq!(saved.warning, None);
+    let f = GatewayFile::open(h.home()).unwrap();
+    for port in [12122, 12123] {
+        let proxy = format!("http://127.0.0.1:{port}");
+        f.replace(
+            &f.snapshot().revision(),
+            GatewaySettings {
+                proxy,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rt.reload().unwrap();
+        let frame = rt.pin();
+        let p = frame.generation.providers.get("pool").unwrap();
+        let route = Route::choose(p, Some("Test"), None).unwrap();
+        let url = Url::parse("https://192.0.2.2/token").unwrap();
+        assert_eq!(
+            frame
+                .connections
+                .clients
+                .proxy(&url, route.choice(), &[])
+                .unwrap()
+                .unwrap()
+                .port(),
+            Some(port)
+        );
+        assert_eq!(
+            p.accounts["accountProxySources"].get(),
+            r#"{"test":"global"}"#
+        );
+        assert_eq!(p.accounts["unknown"].get(), r#"{"other":17}"#);
+        assert_eq!(
+            Route::choose(p, Some("Test · B"), None).unwrap().choice(),
+            Some("http://127.0.0.1:12121")
+        );
+    }
+    let t = ticket(&rt, Some(Choice::Direct));
+    t.commit(connection("alpha", "Test"), NOW, seat, || true)
+        .unwrap();
+    rt.reload().unwrap();
+    assert_eq!(ticket(&rt, None).route().choice(), Some("direct"));
+    assert!(
+        !rt.pin()
+            .generation
+            .providers
+            .get("pool")
+            .unwrap()
+            .accounts
+            .contains_key("accountProxySources")
+    );
+}
+#[test]
+fn choices_omit_inherit_copy_and_reject_ambiguous_data() {
+    let (h, rt) = setup(TWO, prepare);
+    let before = fs::read(h.path("v2/providers.json")).unwrap();
+    assert_eq!(
+        ticket(&rt, Some(Choice::Provider)).route().choice(),
+        Some("http://127.0.0.1:12120")
+    );
+    assert_eq!(
+        ticket(&rt, Some(Choice::Account("b".into())))
+            .route()
+            .choice(),
+        Some("http://127.0.0.1:12121")
+    );
+    assert_eq!(ticket(&rt, None).route().choice(), Some("direct"));
+    ticket(&rt, None)
+        .commit(connection("alpha", "Test"), NOW, seat, || true)
+        .unwrap();
+    assert_eq!(fs::read(h.path("v2/providers.json")).unwrap(), before);
+    assert_eq!(rows(&h)[0]["extra"], 42);
+    let mut p = ProviderSettings::new("pool");
+    for bad in [
+        r#"{"test":"direct"," TEST ":"direct"}"#,
+        r#"{"test":"direct","test":"direct"}"#,
+        r#"{"test":false}"#,
+        r#"{"test":"bad url"}"#,
+    ] {
+        p.accounts
+            .insert("accountProxies".into(), serde_json::from_str(bad).unwrap());
+        assert!(matches!(
+            Route::choose(&p, Some("Test"), None),
+            Err(Error::Proxy)
+        ));
+    }
+    prepare(&mut p);
+    p.accounts.insert(
+        "accountProxySources".into(),
+        to_raw_value(&json!({"test":"global"})).unwrap(),
+    );
+    assert!(matches!(
+        Route::choose(&p, Some("Test"), None),
+        Err(Error::Proxy)
+    ));
+    assert!(matches!(
+        Route::choose(&p, None, Some(Choice::Custom("direct".into()))),
+        Err(Error::Proxy)
+    ));
+    Route::choose(&p, None, Some(Choice::Provider))
+        .unwrap()
+        .apply(&mut p, "test")
+        .unwrap();
+    assert_eq!(
+        Route::choose(&p, Some("test"), None).unwrap().choice(),
+        p.proxy.as_deref()
+    );
+}
+#[test]
+fn other_workspace_added_by_final_name() {
+    let (h, rt) = setup(TWO, prepare);
+    let pick = "http://127.0.0.1:12222";
+    let saved = ticket(&rt, Some(Choice::Custom(pick.into())))
+        .commit(connection("gamma", "Test · C"), NOW, seat, || true)
+        .unwrap();
+    assert_ne!(saved.key, key("a"));
+    assert_eq!(rows(&h).as_array().unwrap().len(), 3);
+    rt.reload().unwrap();
+    let frame = rt.pin();
+    let p = frame.generation.providers.get("pool").unwrap();
+    assert_eq!(
+        Route::choose(p, Some("Test · C"), None).unwrap().choice(),
+        Some(pick)
+    );
+    assert_eq!(
+        Route::choose(p, Some("Test"), None).unwrap().choice(),
+        Some("direct")
+    );
+    assert_eq!(
+        Route::choose(p, Some("Test · B"), None).unwrap().choice(),
+        Some("http://127.0.0.1:12121")
+    );
+}
+#[test]
+fn claims_and_conflicts_precede_every_write() {
+    let (h, rt) = setup(TWO, prepare);
+    for (identity, user) in [
+        ("alpha", "Test · B"),
+        ("beta", "Test · B"),
+        ("gamma", "Test"),
+    ] {
+        assert!(matches!(
+            ticket(&rt, Some(Choice::Global)).commit(
+                connection(identity, user),
+                NOW,
+                seat,
+                || panic!()
+            ),
+            Err(Error::Conflict)
+        ));
+    }
+    let attempted = ticket(&rt, Some(Choice::Global));
+    assert!(
+        attempted
+            .commit(connection("alpha", "Test"), NOW, seat, || false)
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), TWO);
+    let t = ticket(&rt, Some(Choice::Global));
+    let altered = TWO.replace("beta", "gamma");
+    fs::write(h.path("logins.json"), &altered).unwrap();
+    assert!(matches!(
+        t.commit(connection("alpha", "Test"), NOW, seat, || panic!()),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), altered);
+    let t = ticket(&rt, None);
+    provider(&h)
+        .update("pool", &revision(&rt), |p| {
+            p.name = "changed".into();
+            Ok(())
+        })
+        .unwrap();
+    assert!(matches!(
+        t.commit(connection("alpha", "Test"), NOW, seat, || panic!()),
+        Err(Error::Revision)
+    ));
+    assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), altered);
+}
+#[test]
+fn failed_login_never_publishes_and_failed_proxy_returns_warning() {
+    let (h, rt) = setup(TWO, prepare);
+    let mut changes = rt.pin().accounts.as_ref().unwrap().subscribe();
+    fs::create_dir(h.path("logins.json.bak")).unwrap();
+    assert!(matches!(
+        ticket(&rt, Some(Choice::Global)).commit(connection("alpha", "Test"), NOW, seat, || true),
+        Err(Error::Storage)
+    ));
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), TWO);
+    fs::remove_dir(h.path("logins.json.bak")).unwrap();
+    let backup = h.path("v2/providers.json.bak");
+    if backup.is_file() {
+        fs::remove_file(&backup).unwrap();
+    }
+    fs::create_dir(backup).unwrap();
+    let receipt = ticket(&rt, Some(Choice::Global))
+        .commit(connection("alpha", "Test"), NOW, seat, || true)
+        .unwrap();
+    assert_eq!(receipt.warning, Some(Warning::ProxyNotSaved));
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    assert_eq!(rows(&h)[0]["auth"]["token"], "new");
+    assert_eq!(ticket(&rt, None).route().choice(), Some("direct"));
+}
