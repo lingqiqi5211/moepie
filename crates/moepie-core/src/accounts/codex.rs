@@ -1,5 +1,7 @@
 //! Only explicitly selected directories may touch Codex's local storage.
 mod identity;
+mod login;
+pub use login::Pending;
 mod projection;
 mod storage;
 use super::{AccountKey, Error as AccountError, Library, Login, SavedLogin, Source, normalized};

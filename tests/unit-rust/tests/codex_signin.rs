@@ -103,6 +103,67 @@ fn conflicting_provider_and_api_key_do_not_become_chatgpt() {
     assert!(rt.pin().accounts.is_none());
     assert_eq!(read(&h, ".codex/auth.json"), auth("ws-one", "one"));
 }
+fn attempt(h: &TestSandbox) -> (Ticket, moepie_core::accounts::codex::Pending, Connection) {
+    let library = Arc::new(
+        moepie_core::accounts::Library::new(
+            h.home(),
+            Arc::new(SystemClock),
+            vec![Arc::new(moepie_core::accounts::StoredSource(
+                "codex".into(),
+            ))],
+        )
+        .unwrap(),
+    );
+    let ticket = Ticket::add_codex(library).unwrap();
+    let pending = local(h).begin(h.home(), Timestamp::UNIX_EPOCH).unwrap();
+    let c =
+        moepie_core::accounts::codex::Auth::parse(auth("ws-one", "fresh").to_string().as_bytes())
+            .unwrap()
+            .connection(Timestamp::UNIX_EPOCH)
+            .unwrap();
+    (ticket, pending, c)
+}
+#[test]
+fn first_login_only_commits_after_claim_and_checks_provider_and_local_generation() {
+    for race in ["cancel", "insert", "login", "config", "none"] {
+        let h = home();
+        let (ticket, pending, c) = attempt(&h);
+        match race {
+            "insert" => {
+                let mut p = ProviderSettings::new("codex");
+                p.account_only = true;
+                providers(&h).insert(p).unwrap();
+            }
+            "login" => put(&h, ".codex", auth("ws-two", "external")),
+            "config" => {
+                fs::create_dir_all(h.path(".codex")).unwrap();
+                fs::write(
+                    h.path(".codex/config.toml"),
+                    "cli_auth_credentials_store='ephemeral'",
+                )
+                .unwrap();
+            }
+            _ => (),
+        }
+        let before = fs::read(h.path("v2/providers.json")).unwrap();
+        let receipt = pending.commit(ticket, c, Timestamp::UNIX_EPOCH, || race != "cancel");
+        if race == "none" {
+            assert!(receipt.is_ok());
+            assert_eq!(read(&h, ".codex/auth.json"), auth("ws-one", "fresh"));
+            assert_eq!(read(&h, "logins.json")[0]["on"], false);
+            assert!(providers(&h).snapshot().get("codex").unwrap().account_only);
+        } else {
+            assert!(receipt.is_err(), "{race}");
+            assert_eq!(fs::read(h.path("v2/providers.json")).unwrap(), before);
+            assert!(!h.path("logins.json").exists());
+            if race == "login" {
+                assert_eq!(read(&h, ".codex/auth.json"), auth("ws-two", "external"));
+            } else {
+                assert!(!h.path(".codex/auth.json").exists());
+            }
+        }
+    }
+}
 #[test]
 fn signing_in_does_not_normalize_an_unrelated_legacy_workspace() {
     let h = home();
