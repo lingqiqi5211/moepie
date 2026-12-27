@@ -33,7 +33,7 @@ function acquire() {
   }
 }
 
-function save(path: string, bytes: string) {
+function save(path: string, bytes: string | Uint8Array) {
   const tmp = `${path}.${crypto.randomUUID()}.tmp`;
   const fd = openSync(tmp, "wx", 0o600);
   try {
@@ -59,19 +59,19 @@ export function changeAuth(id: string, body?: object) {
   acquire();
   let failed = false;
   try {
-    let current: string;
-    try { current = steady(() => readFileSync(file, "utf8")); }
+    let current: Buffer | undefined;
+    try { current = steady(() => readFileSync(file)); }
     catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-      current = "{}";
     }
-    const own = parse(current);
+    // Deletion is intentional in 0.1.x. Start empty and leave any old backup alone.
+    const own = current === undefined ? {} : parse(current.toString("utf8"));
     const all = own ?? parse(steady(() => readFileSync(file + ".bak", "utf8")));
     if (!all) throw new Error("Cannot read saved sign-ins");
     if (JSON.stringify(all[id]) === JSON.stringify(body)) return;
     if (body) Object.defineProperty(all, id, { value: body, enumerable: true, configurable: true });
     else delete all[id];
-    save(own ? file + ".bak" : `${file}.bad-${crypto.randomUUID()}`, current);
+    if (current !== undefined) save(own ? file + ".bak" : `${file}.bad-${crypto.randomUUID()}`, current);
     save(file, JSON.stringify(all, null, 2) + "\n");
   } catch (e) {
     failed = true;
