@@ -1,5 +1,5 @@
 use super::{Network, Operation, blocking, lock};
-use crate::live::Runtime;
+use crate::live::{Frame, Runtime};
 use moepie_core::{
     accounts::{AccountKey, Discovery, Error as StoreError, SavedLogin, SavedLogins, Store},
     clock::Timestamp,
@@ -120,13 +120,13 @@ struct Checkout {
     handle: Arc<dyn SavedLogins>,
     row: SavedLogin,
     discovery: Discovery,
-    network: Network,
+    frame: Arc<Frame>,
 }
 fn checkout(rt: &Runtime, key: &AccountKey) -> Result<Checkout, Error> {
     rt.reload().map_err(|_| Error::Storage)?;
     let frame = rt.pin();
     let providers = &frame.generation.providers;
-    let p = providers.get(&key.provider).ok_or(Error::Conflict)?;
+    providers.get(&key.provider).ok_or(Error::Conflict)?;
     let store = frame.accounts.as_ref().ok_or(Error::Storage)?;
     let now = rt.clock.now();
     let before = store.snapshot(providers, now)?;
@@ -143,13 +143,11 @@ fn checkout(rt: &Runtime, key: &AccountKey) -> Result<Checkout, Error> {
     {
         return Err(Error::Conflict);
     }
-    let route = Route::choose(p, Some(&row.login.user), None)?;
-    let network = Network::new(frame.connections.clients.clone(), &route);
     Ok(Checkout {
         handle,
         row,
         discovery: before.discovery,
-        network,
+        frame,
     })
 }
 
@@ -173,9 +171,17 @@ async fn rotate(
     if current.observed != observed {
         return Ok(Arc::new(current));
     }
+    let frame = &previous.frame;
+    let provider = frame
+        .generation
+        .providers
+        .get(&previous.row.login.key.provider)
+        .ok_or(Error::Conflict)?;
+    let route = Route::choose(provider, Some(&previous.row.login.user), None)?;
+    let network = Network::new(frame.connections.clients.clone(), &route);
     let result = timeout(
         Duration::from_secs(45),
-        adapter.refresh(&previous.network, &previous.row),
+        adapter.refresh(&network, &previous.row),
     )
     .await
     .map_err(|_| Error::Timeout)??;

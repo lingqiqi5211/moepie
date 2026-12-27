@@ -223,6 +223,48 @@ async fn unrelated_write_retries_persistence_only_and_caller_can_leave() {
     assert_eq!(up.count.load(SeqCst), 1);
 }
 #[tokio::test]
+async fn write_retry_survives_a_new_proxy_conflict_but_next_exchange_rejects_it() {
+    let (h, rt) = setup(TWO, |_| {});
+    let up = Upstream::start(200).await;
+    let host = up.host(rt.clone());
+    let task = run(host.clone());
+    up.wait().await;
+    let changed = TWO.replace("other", "edited");
+    fs::write(h.path("logins.json"), &changed).unwrap();
+    provider(&h)
+        .update("pool", &revision(&rt), |p| {
+            p.accounts.insert(
+                "accountProxies".into(),
+                to_raw_value(&json!({"test":"direct"})).unwrap(),
+            );
+            p.accounts.insert(
+                "accountProxySources".into(),
+                to_raw_value(&json!({"test":"global"})).unwrap(),
+            );
+            Ok(())
+        })
+        .unwrap();
+    let before = fs::read(h.path("v2/providers.json")).unwrap();
+    up.complete();
+    let token = timeout(LIMIT, task).await.unwrap().unwrap().unwrap();
+    assert_eq!(token.access.0, b"fresh");
+    assert_eq!(rows(&h)[0]["auth"]["token"], "fresh");
+    let sibling = |bytes: &str| {
+        serde_json::from_str::<Vec<Box<serde_json::value::RawValue>>>(bytes)
+            .unwrap()
+            .remove(1)
+    };
+    let after = fs::read_to_string(h.path("logins.json")).unwrap();
+    assert_eq!(sibling(&after).get(), sibling(&changed).get());
+    assert!(matches!(
+        host.renew(key("a"), token.observed.clone()).await,
+        Err(Error::Proxy)
+    ));
+    host.shutdown().await;
+    assert_eq!(up.count.load(SeqCst), 1);
+    assert_eq!(fs::read(h.path("v2/providers.json")).unwrap(), before);
+}
+#[tokio::test]
 async fn conflicts_cannot_retarget_or_repair_a_replaced_backup() {
     for case in [
         "same",
