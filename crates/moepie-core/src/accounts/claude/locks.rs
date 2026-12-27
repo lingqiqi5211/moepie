@@ -97,11 +97,11 @@ pub(super) async fn drain(dir: &Path) -> Result<(), Error> {
 }
 
 struct Lease {
+    // None permanently disqualifies this owner, even after path reuse.
     handle: Option<fs::File>,
     modified: SystemTime,
     stale: Duration,
     clock: Arc<dyn Clock>,
-    lost: bool,
 }
 
 impl Lease {
@@ -123,25 +123,29 @@ impl Lease {
         }
         #[cfg(windows)]
         {
-            // The handle denies delete sharing, including rename.
-            if file.metadata()?.created()? != current.created()? {
+            use std::os::windows::fs::MetadataExt;
+            // A live handle denies delete sharing. Also reject redirection
+            // through a junction or a change to the creation timestamp.
+            if current.file_attributes() & 0x400 != 0
+                || file.metadata()?.created()? != current.created()?
+            {
                 return Ok(false);
             }
         }
         Ok(true)
     }
     fn check(&mut self, path: &Path) -> Result<SystemTime, Error> {
-        let now = SystemTime::try_from(self.clock.now()).map_err(|_| Error::Lock)?;
-        if self.lost
-            || now
+        let now = SystemTime::try_from(self.clock.now());
+        if let Ok(now) = now
+            && !now
                 .duration_since(self.modified)
                 .is_ok_and(|d| d > self.stale)
-            || !self.owns(path).unwrap_or(false)
+            && self.owns(path).unwrap_or(false)
         {
-            self.lost = true;
-            return Err(Error::Lock);
+            return Ok(now);
         }
-        Ok(now)
+        self.handle.take();
+        Err(Error::Lock)
     }
     fn touch(&mut self, path: &Path) -> Result<(), Error> {
         let now = self.check(path)?;
@@ -229,7 +233,6 @@ async fn take(path: PathBuf, stale: u64, clock: Arc<dyn Clock>) -> Result<Guard,
         modified,
         stale: Duration::from_secs(stale),
         clock,
-        lost: false,
     }));
     let worker = lease.clone();
     let name = path.clone();
@@ -238,7 +241,7 @@ async fn take(path: PathBuf, stale: u64, clock: Arc<dyn Clock>) -> Result<Guard,
             sleep(Duration::from_secs(2)).await;
             let Ok(mut state) = worker.lock() else { return };
             if state.touch(&name).is_err() {
-                state.lost = true;
+                state.handle.take();
                 return;
             }
         }

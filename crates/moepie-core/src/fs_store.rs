@@ -28,7 +28,9 @@ pub fn append_private(path: &std::path::Path, record: &[u8]) -> std::io::Result<
 pub(crate) fn directory_for_heartbeat(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     let handle = std::fs::OpenOptions::new()
-        .access_mode(0x100 | 0x80) // FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES
+        // Attribute-only opens do not participate in Windows share checks.
+        // FILE_LIST_DIRECTORY pins this directory against rename and deletion.
+        .access_mode(0x001 | 0x080 | 0x100) // LIST_DIRECTORY | READ_ATTRIBUTES | WRITE_ATTRIBUTES
         .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
         .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
         .open(path)?;

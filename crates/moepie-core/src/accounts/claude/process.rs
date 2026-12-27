@@ -40,9 +40,9 @@ impl Temp {
         let parent = root.join("claude-accounts");
         location::create(&parent)?;
         let dir = parent.join(format!("{prefix}-{}", nonce()?));
-        let mut builder = fs::DirBuilder::new();
+        let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
         builder.create(&dir).map_err(|_| Error::Storage)?;
         Ok(Self(dir))
     }

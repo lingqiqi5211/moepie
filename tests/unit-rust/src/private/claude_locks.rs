@@ -18,7 +18,11 @@ async fn dropped_directory_handle_can_be_reacquired_immediately() {
         held.lease.lock().unwrap().touch(&path).unwrap();
         held.check().unwrap();
         #[cfg(windows)]
-        assert!(fs::rename(&path, temp.path().join("replacement")).is_err());
+        {
+            assert!(fs::rename(&path, temp.path().join("replacement")).is_err());
+            assert_eq!(fs::remove_dir(&path).unwrap_err().raw_os_error(), Some(32));
+            held.check().unwrap();
+        }
         drop(held);
         assert!(!path.exists());
     }
@@ -33,22 +37,14 @@ async fn stale_lease_cannot_revive_or_release_a_successor() {
     clock.0.fetch_add(12, Ordering::SeqCst);
     assert_eq!(old.check(), Err(Error::Lock));
     assert_eq!(old.lease.lock().unwrap().touch(&path), Err(Error::Lock));
-    #[cfg(unix)]
-    {
-        fs::remove_dir(&path).unwrap();
-        let next = take(path.clone(), 10, Arc::new(SystemClock)).await.unwrap();
-        drop(old);
-        next.check().unwrap();
-        drop(next);
-    }
-    #[cfg(windows)]
-    {
-        drop(old);
-        fs::remove_dir(&path).unwrap();
-        let next = take(path.clone(), 10, Arc::new(SystemClock)).await.unwrap();
-        next.check().unwrap();
-        drop(next);
-    }
+    // Even Windows must let the next owner in before the old guard drops.
+    fs::remove_dir(&path).unwrap();
+    let next = take(path.clone(), 10, Arc::new(SystemClock)).await.unwrap();
+    clock.0.fetch_sub(12, Ordering::SeqCst);
+    assert_eq!(old.lease.lock().unwrap().touch(&path), Err(Error::Lock));
+    drop(old);
+    next.check().unwrap();
+    drop(next);
     assert!(!path.exists());
 }
 
