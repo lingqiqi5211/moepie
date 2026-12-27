@@ -27,6 +27,51 @@ fn stopped(p: &mut [ProviderSettings]) {
 }
 
 #[tokio::test]
+async fn pin_review_stopped_key_keeps_a_previous_hard_hold() {
+    for (held, code) in [(false, 429), (true, 403)] {
+        let r = Rig::configured(&[], stopped, false).await;
+        review::seed_rests(&r, held);
+        assert!(r.resting(1));
+        send(&r, "a/m", "spare", code).await;
+        assert!(r.resting(1) && r.keys().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn pin_review_stopped_key_can_probe_an_ordinary_backoff_once() {
+    use moepie_core::outage::{Reply, Target, classify};
+    let r = Rig::configured(&[BUSY], stopped, false).await;
+    let now = r.gateway.services().clock.now();
+    let key = format!("a#{}", keys(&r)[1].id);
+    r.gateway.services().with(|t, _| {
+        let target = Target {
+            key: &key,
+            model: "m",
+            ..Default::default()
+        };
+        let rest = classify(
+            target,
+            Reply {
+                status: 429,
+                headers: &Default::default(),
+                body: b"rate limited",
+                now,
+            },
+            &Default::default(),
+            t,
+        )
+        .unwrap()
+        .rest
+        .unwrap();
+        t.record(rest, now);
+    });
+    assert!(r.resting(1));
+    send(&r, "a/m", "spare", 503).await;
+    assert_eq!(r.keys(), ["a2"]);
+    assert!(r.resting(1));
+}
+
+#[tokio::test]
 async fn pin_off_key_alone_never_retries_or_rests() {
     let r = Rig::configured(
         &[

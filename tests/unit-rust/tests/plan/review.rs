@@ -2,6 +2,28 @@ use super::*;
 use serde_json::value::to_raw_value;
 
 #[test]
+fn pin_review_mixed_plan_omits_the_key_not_returned_by_keys_for() {
+    let mut p = ProviderSettings::from_preset("volcengine", None).unwrap();
+    p.models = vec!["api-only".into()];
+    p.add_key("coding", Some("plan-only".into())).unwrap();
+    let id = p.add_key("metered", Some("payg".into())).unwrap();
+    p.set_key_plan(&id, Some("api")).unwrap();
+    let fp = p.keys[0].legacy_fingerprint();
+    let f = Fixture::build(vec![p], json!({}), Preferences::default());
+    for pin in [&fp, &format!("volcengine/{fp}")] {
+        let q = Query {
+            pin,
+            ..query("volcengine/api-only")
+        };
+        let e = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q)
+            .err()
+            .unwrap();
+        assert_eq!(e.status, 404);
+        assert!(e.message.contains("payg") && !e.message.contains("plan-only"));
+    }
+}
+
+#[test]
 fn pin_provider_case_never_falls_through_to_a_login_or_label() {
     let mut other = provider("other", &["m"]);
     other.keys[0].label = Some("Aa/target".into());
