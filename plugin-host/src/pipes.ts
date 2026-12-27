@@ -131,7 +131,9 @@ export function valid(x: unknown): x is ToHost {
         && (x.body === undefined || typeof x.body === "string")
         && (x.bodyBytes === undefined || (x.body === undefined && uint(x.bodyBytes) && x.bodyBytes > 0));
     }
-    case "retireLogins": case "providers": case "ping": case "abort": case "shutdown": return only();
+    case "providers": return only("proxies") && (x.proxies === undefined || (object(x.proxies) &&
+      Object.values(x.proxies).every(row => object(row) && Object.values(row).every(v => typeof v === "string"))));
+    case "retireLogins": case "ping": case "abort": case "shutdown": return only();
     default: return false;
   }
 }

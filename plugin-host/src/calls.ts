@@ -2,6 +2,7 @@ import type { Context } from "./context.ts";
 import { Logins } from "./login.ts";
 import { send } from "./pipes.ts";
 import { providers, quota, Refusal, request } from "./provider.ts";
+import { through } from "./route.ts";
 import { reading, reward } from "./projection.ts";
 import type { ErrorCode, LoginRequest, ToHost } from "./wire.ts";
 
@@ -149,12 +150,12 @@ export class Calls {
     this.active.set(id, call);
     try {
       if (frame.method === "providers") {
-        const result = await providers(this.context, call.controller.signal);
+        const result = await providers(this.context, call.controller.signal, frame.proxies);
         if (this.active.delete(id)) await send({ v, id, type: "providers", providers: result });
         return;
       }
       if (frame.method === "usage" || frame.method === "checkin") {
-        const value = await quota(this.context, frame.method, frame.params, call.controller.signal);
+        const value = await through(frame.params.proxy, () => quota(this.context, frame.method, frame.params, call.controller.signal));
         const result = frame.method === "usage" ? { v, id, type: "usage" as const, reading: reading(value) }
           : { v, id, type: "checkin" as const, reward: reward(value) };
         if (this.active.delete(id)) await send(result);
@@ -167,8 +168,10 @@ export class Calls {
       }
       const body = frame.bodyBytes ? await call.input(frame.bodyBytes) : frame.body ? decode(frame.body) : undefined;
       call.controller.signal.throwIfAborted();
-      const response = await request(this.context, frame.params, body, call.controller.signal);
-      await call.reply(response);
+      await through(frame.params.proxy, async () => {
+        const response = await request(this.context, frame.params, body, call.controller.signal);
+        await call.reply(response);
+      });
       if (this.active.delete(id)) await send({ v, id, type: "end" });
     } catch (error) {
       this.fail(call, error instanceof Refusal ? error.code : "interrupted");

@@ -3,17 +3,19 @@ import { readAuth } from "./auth.ts";
 import type { Context } from "./context.ts";
 import { configured, list, project } from "./models.ts";
 import { methods, object, switches } from "./projection.ts";
+import { through } from "./route.ts";
 import type { Fetch, Provider, Target } from "./wire.ts";
 export { Refusal } from "./accounts.ts";
 
-export async function providers(context: Context, signal: AbortSignal): Promise<Provider[]> {
+export async function providers(context: Context, signal: AbortSignal, proxies: Record<string,Record<string,string>> = {}): Promise<Provider[]> {
   const metadata = object(context.config.modelsDev);
   const switchesAtStart = context.switches;
   const stored = context.accounts ? readAuth() : {};
   return Promise.all(Array.from(context.owners, async ([id, { spec, hooks }]) => {
     const auth = hooks.auth;
     const keys = slots(stored, id);
-    const rows = await Promise.all((keys.length ? keys : [""]).map(async key => {
+    const routes = Object.hasOwn(proxies, id) ? proxies[id] : undefined;
+    const rows = await Promise.all((keys.length ? keys : [""]).map(key => through(routes?.[key] ?? routes?.[""] ?? "", async () => {
       const end = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
       const selected = key ? await context.accounts!.select(key, auth ?? {}, end) : undefined;
       const load = async () => list(context, id, metadata, await selected?.get(), end);
@@ -24,7 +26,7 @@ export async function providers(context: Context, signal: AbortSignal): Promise<
       }
       const models = project(info);
       return { info, fellBack, models, selected };
-    }));
+    })));
     const { info, fellBack } = rows[0]!;
     const merged = new Map<string, ReturnType<typeof project>[number]>();
     const accounts: Provider["accounts"] = [];
@@ -49,11 +51,10 @@ function infoFor(context: Context, provider: string, account: string, binding: s
 }
 
 async function select(context: Context, target: Target, signal: AbortSignal) {
-  const { provider, account, binding, proxy } = target;
+  const { provider, account, binding } = target;
   const auth = context.owners.get(provider)?.hooks.auth;
   if (!auth) throw new Refusal("unsupported");
   if (!binding || !account || account.split("#")[0] !== provider || !context.accounts) throw new Refusal("account_changed");
-  if (proxy && proxy !== "direct") throw new Refusal("proxy");
   return context.accounts.select(account, auth, signal, binding);
 }
 
@@ -79,7 +80,6 @@ export async function request(context: Context, params: Fetch, bytes: Uint8Array
   const { provider, account } = params;
   const auth = context.owners.get(provider)?.hooks.auth;
   if (!auth?.loader) throw new Refusal("unsupported");
-  if (params.proxy && params.proxy !== "direct") throw new Refusal("proxy");
   if (account) {
     const selected = await select(context, { ...params, binding: params.binding ?? "" }, signal);
     return selected.run(() => fetchWith(context, { ...params, binding: selected.binding }, bytes, signal, selected.get));

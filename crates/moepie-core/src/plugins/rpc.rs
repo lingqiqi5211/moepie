@@ -53,6 +53,8 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 pub type Charge = Arc<dyn Send + Sync>;
+/// Raw provider -> exact account slot (empty for the provider default) -> route.
+pub type Proxies = BTreeMap<String, BTreeMap<String, String>>;
 
 pub(super) struct Capacity {
     calls: Arc<Semaphore>,
@@ -257,9 +259,13 @@ impl Snapshot {
     }
 
     pub async fn providers(&self, end: Instant) -> Result<Vec<Provider>> {
+        self.providers_via(Proxies::new(), end).await
+    }
+
+    pub async fn providers_via(&self, proxies: Proxies, end: Instant) -> Result<Vec<Provider>> {
         self.ask(
             end,
-            |v, id| ToHost::Providers { v, id },
+            |v, id| ToHost::Providers { v, id, proxies },
             |reply| match reply {
                 FromHost::Providers { providers, .. } => Some(providers),
                 _ => None,

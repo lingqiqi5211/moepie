@@ -1,6 +1,7 @@
 import { Refusal, signingIn } from "./accounts.ts";
 import type { Context, Hooks } from "./context.ts";
 import { object, text } from "./projection.ts";
+import { through } from "./route.ts";
 import { credential, observe, prepareLogin, saveLogin, signOut } from "./settle.ts";
 import type { Form, LoginReply, LoginRequest, Question } from "./wire.ts";
 
@@ -120,7 +121,7 @@ export class Logins {
       const cancel = () => this.drop(handle);
       signal.addEventListener("abort", cancel, { once: true });
       try {
-        const result = await signingIn(a.start.key, () => finish(request.reply));
+        const result = await through(a.proxy, () => signingIn(a.start.key, () => finish(request.reply)));
         this.current(handle, signal);
         return this.prepare(handle, a, credential(a.start.provider, result));
       } catch (error) { this.drop(handle); throw error; }
@@ -131,12 +132,12 @@ export class Logins {
     const auth = this.context.owners.get(provider)?.hooks.auth;
     const m = auth?.methods?.[index];
     if (!auth || !m) throw new Refusal("unsupported");
-    if (proxy && proxy !== "direct") throw new Refusal("proxy");
+    const run = <T>(fn: () => T) => through(proxy, () => signingIn(start.key, fn));
     const start = observe(accounts, auth, params);
-    if (request.method === "prompt") return { type: "prompt", question: await signingIn(start.key, () => prompt(m, inputs)) };
+    if (request.method === "prompt") return { type: "prompt", question: await run(() => prompt(m, inputs)) };
     if (request.method === "validate") {
       const p = m.prompts?.find(x => x.key === request.field);
-      const reason = await signingIn(start.key, () => typeof p?.validate === "function" ? p.validate(request.value) : null);
+      const reason = await run(() => typeof p?.validate === "function" ? p.validate(request.value) : null);
       return { type: "validated", valid: reason == null };
     }
     if (this.attempts.size >= 192) throw new Refusal("refused");
@@ -148,12 +149,12 @@ export class Logins {
     try {
       if (request.method === "apiKey") {
         if (m.type !== "api") throw new Refusal("unsupported");
-        const result = m.authorize ? await signingIn(start.key, () => m.authorize!(inputs)) : { type: "success" };
+        const result = m.authorize ? await run(() => m.authorize!(inputs)) : { type: "success" };
         this.current(handle, signal);
         return this.prepare(handle, a, credential(provider, result, inputs, request.key));
       }
       if (m.type !== "oauth" || !m.authorize) throw new Refusal("unsupported");
-      const result = await signingIn(start.key, () => m.authorize!(m.prompts?.length ? inputs : undefined));
+      const result = await run(() => m.authorize!(m.prompts?.length ? inputs : undefined));
       this.current(handle, signal);
       const { finish, facts } = challenge(result);
       a.finish = finish;

@@ -55,7 +55,7 @@ export type LoginReply =
 export type ToHost = Call & (
   | LoginRequest
   | { method: "retireLogins" }
-  | { method: "providers" }
+  | { method: "providers"; proxies?: Record<string, Record<string, string>> }
   | { method: "usage"; params: Target }
   | { method: "checkin"; params: Target }
   | { method: "fetch"; params: Fetch; window: number; body?: string; bodyBytes?: number }

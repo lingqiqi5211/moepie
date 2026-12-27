@@ -133,6 +133,8 @@ pub enum ToHost {
     Providers {
         v: Version,
         id: Id,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        proxies: rpc::Proxies,
     },
     Usage {
         v: Version,

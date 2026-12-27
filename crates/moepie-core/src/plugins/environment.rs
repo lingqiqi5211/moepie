@@ -89,6 +89,7 @@ impl Environment {
             "calls.ts",
             "login.ts",
             "settle.ts",
+            "route.ts",
             "provider.ts",
             "projection.ts",
             "models.ts",
