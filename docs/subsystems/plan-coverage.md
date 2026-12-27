@@ -71,6 +71,18 @@ permission, a missing pin may repeat the supplied selector once. Internal
 selectors containing `#` or `@` remain hidden. The plan drops other candidates
 before tracing. A stopped credential is tried only on an explicit unrestricted
 request. It does not advance the scheduler or feed failures back into cooldowns.
+The gateway deliberately omits the raw selector from traces, including the
+upstream `Route.Pinned` field. A selector can contain a login or an internal
+routing key. `pin_review_unnamed_hint_is_a_reusable_scoped_pin` checks that a
+visible unnamed key is suggested by its listed pin. The masked label remains
+for display only.
+
+| Upstream behavior | Regression |
+| --- | --- |
+| `accounts_list.go` `pinOff` follows plan order. The first matching member must pass its own model and eligibility checks. | `pin_review_stopped_uses_the_first_member_after_rules` covers model exclusion, rule effort and member order. `pin_review_stopped_obeys_the_remaining_image_route` checks image filtering and one attempt. `pin_review_stopped_login_remains_within_the_key_scope` checks hidden and absent logins against a visible stopped login. |
+| The final attempt still honors hard holds in `gateway.go`. | `pin_review_stopped_key_keeps_a_previous_hard_hold` checks 429 and 403 with no upstream call. `pin_review_stopped_key_can_probe_an_ordinary_backoff_once` checks one attempt. |
+| `KeysFor` drops a non-covering plan when another plan lists the model. When none lists it, all remain eligible. | `pin_review_mixed_plan_omits_the_key_not_returned_by_keys_for` checks 404 without a hint about that key. `pin_review_all_plans_miss_and_only_the_named_key_returns` checks the fallback for a new model. |
+| The selector is local to the gateway. | `pin_review_messages_count_and_gemini_strip_the_selector` checks Messages, remote token counting and Gemini against a peer that rejects every `X-Magpie-*` header. |
 
 ## Test map
 

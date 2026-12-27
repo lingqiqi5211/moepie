@@ -42,6 +42,26 @@ The four shared catalog scenarios in `tests/conformance/tests/catalog/mod.rs` ch
 | AccountsListModelsOfAHeldKey | `accounts_held_reader_and_hidden_prices` combines a spending limit, quota permission, model and account filters and browser restrictions. |
 | ReadOnlyKeyEveryRoute | `read_only_before_intake_and_each_socket_turn` checks matched methods, aliases, a registered agent prefix, missing routes, child keys, an upgrade and a live socket turn. `read_only_survives_import_rotation_and_inheritance` covers migration. `read_only_parent_disables_an_existing_oidc_rule` checks saved rules and stale issuer identities. |
 
+`pin_review_discovery_advertises_accounts_once` checks both `/v1` spellings.
+`accounts_review_empty_disabled_unicode_and_head` covers empty logins, a disabled
+provider, a masked non-ASCII key and the empty HEAD body. The two
+`read_only_review_*` listener tests check that `/v1/magpie/me` returns
+`readOnly`, an empty model list and empty tiers for a reader, and that a browser
+key can use only an exact GET match for the extension in a test router. A
+parameterized route or an unmounted path stays forbidden. The migration test
+`read_only_review_lan_marker_cannot_displace_a_real_sharing_key` checks the
+legacy LAN flag, key ID and settings mirror.
+
+After quota authorization, discovery and planning use `Frame::account_readings`.
+A custom source has a five-second deadline. Discovery reads no billing ledger.
+`accounts_review_group_only_grant_reads_the_custom_source_once_after_auth`
+checks that a group grant allows the account but omits its direct models.
+`accounts_review_unavailable_is_scoped_and_last_good_survives` and
+`accounts_review_custom_failure_only_affects_an_authorized_query` cover a
+sanitized 503 for a failed source within the caller's query and permissions.
+Unrelated or hidden providers do not cause this error. A valid empty store
+returns an empty list. A stale store retains its last successful snapshot.
+
 `internal/provider/provider.go` uses `Mask` for an unnamed key. An ASCII key
 of eight bytes or fewer becomes one bullet per byte. Longer ASCII keys show
 four bytes at either end with an ellipsis between them. For non-ASCII values
