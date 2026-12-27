@@ -40,7 +40,7 @@ pub struct Window {
 }
 
 impl Window {
-    fn new(scope: &str, span: Duration, used: f64, resets_at: Option<Timestamp>) -> Self {
+    pub(super) fn new(scope: &str, span: Duration, used: f64, resets_at: Option<Timestamp>) -> Self {
         let name = if span == SESSION {
             "5 hours".into()
         } else if scope.is_empty() {

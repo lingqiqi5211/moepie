@@ -48,6 +48,7 @@ impl Claude {
         let latest = record(&self.visible(&row.login.key)?)?;
         if version(&latest["auth"])? != version(&target["auth"])? || identity(&latest)? != identity(&target)? || identity::lapsed(&latest) { return Err(Error::Conflict); }
         self.home.install(&snapshot,&latest).await?;
+        self.invalidate(&row.login.key);
         dir.clear().await?;
         Ok(())
     }

@@ -9,6 +9,8 @@ mod process;
 mod runs;
 mod switch;
 mod locks;
+mod readings;
+pub use readings::{Reading, Limit};
 mod reset;
 pub mod usage;
 
@@ -43,13 +45,14 @@ pub struct Claude {
     saved: Arc<dyn SavedLogins>,
     home: Location,
     clock: Arc<dyn Clock>,
+    cache: Arc<readings::Cache>,
     handed_over: tokio::sync::broadcast::Sender<AccountKey>,
 }
 
 impl Claude {
     pub fn new(library: Arc<Library>, home: Location, clock: Arc<dyn Clock>) -> Result<Self, Error> {
         let saved = library.saved("claude")?;
-        Ok(Self { library, saved, home, clock, handed_over:tokio::sync::broadcast::channel(16).0 })
+        Ok(Self { library, saved, home, clock, cache:Arc::default(), handed_over:tokio::sync::broadcast::channel(16).0 })
     }
 
     pub fn handovers(&self) -> tokio::sync::broadcast::Receiver<AccountKey> { self.handed_over.subscribe() }
@@ -127,6 +130,7 @@ impl Claude {
         if active.as_ref().is_some_and(|v| identity(v).ok() == identity(&data).ok()) {
             self.save(Some(&row),&json!({"hidden":version(&data["auth"])?,"auth":null}))?;
         } else { self.saved.remove(&row)?; }
+        self.invalidate(key);
         dir.clear().await?;
         Ok(())
     }
