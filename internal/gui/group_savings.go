@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"cmp"
 	"net/http"
 	"sort"
 	"strings"
@@ -25,10 +26,38 @@ type groupSaving struct {
 	Cost  float64 `json:"cost"`  // what its priced calls cost
 	Alone float64 `json:"alone"` // the same calls at Member's price
 	// Member is the priciest of its members now, "provider/model", which
-	// Alone is priced at
+	// Alone is priced at, but for a call on a model that was dearer than
+	// it (dear.weigh)
 	Member   string `json:"member"`
 	Calls    int    `json:"calls"`              // its calls priced
 	Unpriced int    `json:"unpriced,omitempty"` // its calls of no known price
+	// Own are the calls weighed at their own model's price, dearer than
+	// Member's was (dear.weigh): Alone has them at what they cost
+	Own int `json:"own,omitempty"`
+	// PeakDiff says at least one call in this period was weighed against a
+	// different member during peak hours (dear.at != d.member), so Member
+	// alone was not the comparator for every call.
+	PeakDiff bool `json:"peakDiff,omitempty"`
+	dearerCalls
+}
+
+// dearerCalls are the calls that cost more than they would have on the
+// priciest member, and by how much: a member of a lower output price can
+// read its cache at a higher one, so a long turn that is nearly all cached
+// input costs more on it. What they lost is in Alone less Cost already;
+// said apart, a day or a period that saved nothing says why.
+type dearerCalls struct {
+	MoreCalls int     `json:"moreCalls,omitempty"`
+	More      float64 `json:"more,omitempty"`
+	// MoreInput says the uncached input of some cost more too, so their
+	// cached input isn't the whole of it
+	MoreInput bool `json:"moreInput,omitempty"`
+}
+
+func (m *dearerCalls) tally(o dearerCalls) {
+	m.MoreCalls += o.MoreCalls
+	m.More += o.More
+	m.MoreInput = m.MoreInput || o.MoreInput
 }
 
 // savingsKept is how long one reading of the week is answered again: the
@@ -60,6 +89,56 @@ type dear struct {
 	member string
 	price  catalog.Price
 	name   string // the group's name
+	// peaks are the members of a lower list price that cost more than it
+	// in their own peak hours (catalog.Peak), the priciest of each kind of
+	// peak: a call made then is weighed against that one, as at.
+	peaks []dear
+}
+
+// at is the member of the group a call made at t would have cost the most
+// on, at its price at that hour, and whether that is a peak one.
+func (d dear) at(t time.Time) (member string, price catalog.Price, peak bool) {
+	member, price, peak = d.member, d.price.In(t), d.price.Peak.At(t)
+	for _, p := range d.peaks {
+		if p.price.Peak.At(t) {
+			if pr := p.price.AtPeak(); pricier(pr, price) {
+				member, price, peak = p.member, pr, true
+			}
+		}
+	}
+	return member, price, peak
+}
+
+// weigh is what call r, priced at p, would have cost alone: on the group's
+// priciest member at the call's hour (at), or at its own price when that is
+// the dearer list price at the call's hour and prompt size, own true. A dear
+// model since taken out of the group, or a call past a price step the priciest
+// member has none of, was weighed against the cheaper one: each such call
+// counted as a loss, and all time said less was saved than the last 30 days
+// (iTialx on X, 12-24). A call on a model of no dearer a list price is weighed
+// against the priciest whatever it cost, and more than that is a loss still (lost).
+func (d dear) weigh(r usage.Record, p catalog.Price) (alone float64, own bool) {
+	_, dearer, _ := d.at(r.Time)
+	prompt := r.Input + r.CacheRead + r.CacheWrite
+	if r.OwnCost == nil && pricier(p.In(r.Time).At(prompt), dearer.At(prompt)) {
+		return r.CostAt(p), true
+	}
+	return r.CostAt(dearer), false
+}
+
+// lost is a call that cost more at p than the alone weigh gave it, as one
+// of dearerCalls; none for any other. Its output cost no more (pricier
+// ranks by it), so its input did: the cached part of it alone when the
+// rest of the call comes to no more than on the priciest.
+func (d dear) lost(r usage.Record, p catalog.Price, cost, alone float64) dearerCalls {
+	if cost-alone < 1e-9 {
+		return dearerCalls{} // the same sum, but for how it was added
+	}
+	_, dearer, _ := d.at(r.Time)
+	prompt := r.Input + r.CacheRead + r.CacheWrite
+	a, b := p.In(r.Time).At(prompt), dearer.At(prompt)
+	fresh := float64(r.Input)*(a.Input-b.Input) + float64(r.Output)*(a.Output-b.Output)
+	return dearerCalls{MoreCalls: 1, More: cost - alone, MoreInput: fresh > 0}
 }
 
 // dearMembers is the priciest member of each group with two or more
@@ -73,6 +152,7 @@ func dearMembers(now time.Time) map[string]dear {
 			continue
 		}
 		priced, best := 0, dear{}
+		var peaks []dear // the members with peak hours
 		seen := map[string]bool{}
 		for _, m := range ms {
 			key := m.Provider.ID + "/" + m.Model
@@ -85,19 +165,44 @@ func dearMembers(now time.Time) map[string]dear {
 				continue // free, or no price: nothing to weigh
 			}
 			priced++
+			d := dear{member: m.ID, price: pr}
+			if len(m.Path) > 0 {
+				d.member = m.Path[len(m.Path)-1]
+			}
+			if pr.Peak != "" {
+				peaks = append(peaks, d)
+			}
 			if priced == 1 || pricier(pr, best.price) {
-				best = dear{member: m.ID, price: pr}
-				if len(m.Path) > 0 {
-					best.member = m.Path[len(m.Path)-1]
-				}
+				best = d
 			}
 		}
 		if priced >= 2 {
-			best.name = g.Name
+			best.name, best.peaks = g.Name, dearerAtPeak(peaks, best.price)
 			dearest[g.ID] = best
 		}
 	}
 	return dearest
+}
+
+// dearerAtPeak is the priciest of ms for each kind of peak hours, those
+// that then cost more than price does at any hour it isn't at its own.
+func dearerAtPeak(ms []dear, price catalog.Price) []dear {
+	var out []dear
+	for _, k := range catalog.Peaks {
+		if k == price.Peak {
+			continue // in the same hours the priciest stays the priciest
+		}
+		var top *dear
+		for i := range ms {
+			if ms[i].price.Peak == k && (top == nil || pricier(ms[i].price, top.price)) {
+				top = &ms[i]
+			}
+		}
+		if top != nil && pricier(top.price.AtPeak(), price) {
+			out = append(out, *top)
+		}
+	}
+	return out
 }
 
 // sumSavings is groupSaving of each group in dearest for its calls since
@@ -124,7 +229,14 @@ func sumSavings(since time.Time, dearest map[string]dear, each func(id string, r
 		s := out[id]
 		s.Member = d.member
 		if p := price(r); p != nil {
-			cost, alone := r.CostAt(*p), r.CostAt(d.price)
+			cost := r.CostAt(*p)
+			alone, own := d.weigh(r, *p)
+			if own {
+				s.Own++
+			} else if m, _, _ := d.at(r.Time); m != d.member {
+				s.PeakDiff = true
+			}
+			s.tally(d.lost(r, *p, cost, alone))
 			s.Calls++
 			s.Cost += cost
 			s.Alone += alone
@@ -153,6 +265,7 @@ type routingSaving struct {
 	Alone    float64 `json:"alone"`
 	Calls    int     `json:"calls"`
 	Unpriced int     `json:"unpriced,omitempty"`
+	dearerCalls
 	// Groups are those with a priced call, the most saved first
 	Groups []groupSaved `json:"groups"`
 	// Days are each day of the period, the oldest first: from the first
@@ -168,12 +281,20 @@ type groupSaved struct {
 	// in their order: the line drawn beside its name and in the chart
 	// when it is picked
 	Daily [][2]float64 `json:"daily"`
+	// DailyInput marks days where this group itself had an uncached-input
+	// loss (dearerCalls.MoreInput), kept apart from daySaved.Input so one
+	// group's overage reason doesn't bleed into another's chart tooltip.
+	DailyInput []bool `json:"dailyInput,omitempty"`
 }
 
 type daySaved struct {
 	Day   string  `json:"day"` // YYYY-MM-DD, the computer's own day
 	Cost  float64 `json:"cost"`
 	Alone float64 `json:"alone"`
+	// Input says some call of the day cost more than Alone has it at for
+	// its uncached input too (dearerCalls.MoreInput): a day whose Cost is
+	// over its Alone is so because of cached input alone without it
+	Input bool `json:"input,omitempty"`
 }
 
 var routingSaved struct {
@@ -214,6 +335,7 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 	dearest := dearMembers(now)
 	days := map[string]*daySaved{}
 	byGroup := map[string]map[string]*[2]float64{} // id → day → [cost, alone]
+	byGroupInput := map[string]map[string]bool{}   // id → day → MoreInput
 	proofs := map[string]*savedProof{}
 	first := ""
 	per := sumSavings(since, dearest, func(id string, r usage.Record, pr *catalog.Price, cost, alone float64) {
@@ -221,6 +343,7 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 		if pr == nil {
 			return
 		}
+		proofs[id].atPeak(r, *pr, dearest[id])
 		day := r.Time.In(now.Location()).Format(time.DateOnly)
 		d := days[day]
 		if d == nil {
@@ -229,6 +352,8 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 		}
 		d.Cost += cost
 		d.Alone += alone
+		moreIn := dearest[id].lost(r, *pr, cost, alone).MoreInput
+		d.Input = d.Input || moreIn
 		g := byGroup[id]
 		if g == nil {
 			g = map[string]*[2]float64{}
@@ -241,6 +366,14 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 		}
 		gd[0] += cost
 		gd[1] += alone
+		if moreIn {
+			gi := byGroupInput[id]
+			if gi == nil {
+				gi = map[string]bool{}
+				byGroupInput[id] = gi
+			}
+			gi[day] = true
+		}
 		if first == "" || day < first {
 			first = day
 		}
@@ -254,6 +387,7 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 		out.Alone += s.Alone
 		out.Calls += s.Calls
 		out.Unpriced += s.Unpriced
+		out.tally(s.dearerCalls)
 		if s.Calls > 0 {
 			out.Groups = append(out.Groups, groupSaved{ID: id, Name: dearest[id].name, groupSaving: s})
 		}
@@ -289,9 +423,16 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 	for i := range out.Groups {
 		g := &out.Groups[i]
 		g.Daily = make([][2]float64, len(out.Days))
+		gi := byGroupInput[g.ID]
+		if len(gi) > 0 {
+			g.DailyInput = make([]bool, len(out.Days))
+		}
 		for j, d := range out.Days {
 			if v := byGroup[g.ID][d.Day]; v != nil {
 				g.Daily[j] = *v
+			}
+			if len(g.DailyInput) > 0 && gi[d.Day] {
+				g.DailyInput[j] = true
 			}
 		}
 	}
@@ -305,42 +446,68 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 }
 
 // pricier is whether a costs more than b: by output, which a turn's
-// price mostly is once its cache is warm, then by input.
+// price mostly is once its cache is warm, then by input, then by what its
+// cache is read and written at. Of two at one list price, the one with
+// peak hours is pricier.
 func pricier(a, b catalog.Price) bool {
-	if a.Output != b.Output {
-		return a.Output > b.Output
+	if c := cmp.Or(cmp.Compare(a.Output, b.Output), cmp.Compare(a.Input, b.Input),
+		cmp.Compare(a.CacheRead, b.CacheRead), cmp.Compare(a.CacheWrite, b.CacheWrite)); c != 0 {
+		return c > 0
 	}
-	return a.Input > b.Input
+	return a.Peak != "" && b.Peak == ""
 }
 
 // routeDear is dearMembers kept a minute for the Routing page's trace,
 // priced on every poll, a second or two apart (routeAlone).
 var routeDear struct {
 	sync.Mutex
-	at time.Time
-	m  map[string]dear
+	at  time.Time
+	m   map[string]dear
+	own *ownPrices // made with m
+}
+
+// ownPrices prices the calls routeAlone weighs, one usage.Pricer kept as
+// long as the members' prices they are weighed against: it reads the
+// settings as it is made.
+type ownPrices struct {
+	sync.Mutex
+	of func(usage.Record) *catalog.Price
+}
+
+func (o *ownPrices) price(r usage.Record) *catalog.Price {
+	o.Lock()
+	defer o.Unlock()
+	if o.of == nil {
+		o.of = usage.Pricer()
+	}
+	return o.of(r)
 }
 
 func dearNow(now time.Time) map[string]dear {
-	routeDear.Lock()
-	m, at := routeDear.m, routeDear.at
-	routeDear.Unlock()
-	if m != nil && !now.Before(at) && now.Sub(at) < time.Minute {
-		return m
-	}
-	m = dearMembers(now) // read outside the lock: it reads settings and every group
-	routeDear.Lock()
-	routeDear.m, routeDear.at = m, now
-	routeDear.Unlock()
+	m, _ := dearOwnNow(now)
 	return m
+}
+
+func dearOwnNow(now time.Time) (map[string]dear, *ownPrices) {
+	routeDear.Lock()
+	m, at, own := routeDear.m, routeDear.at, routeDear.own
+	routeDear.Unlock()
+	if m != nil && own != nil && !now.Before(at) && now.Sub(at) < time.Minute {
+		return m, own
+	}
+	m, own = dearMembers(now), &ownPrices{} // read outside the lock: it reads settings and every group
+	routeDear.Lock()
+	routeDear.m, routeDear.at, routeDear.own = m, now, own
+	routeDear.Unlock()
+	return m, own
 }
 
 // routeAlone is what a route's calls would have cost on the priciest
 // member of the group its model asked for, each call's own tokens at that
-// member's price, as the groups' savings weigh them (sumSavings): the
-// Routing stage's coin is what it saved, this less its cost. 0 for a
-// route that asked for no group of two priced members, or with a call of
-// no known price.
+// member's price, or its own when that was dearer, as the groups' savings
+// weigh them (sumSavings, dear.weigh): the Routing stage's coin is what it
+// saved, this less its cost. 0 for a route that asked for no group of two
+// priced members, or with a call of no known price.
 func routeAlone(model string, recs []usage.Record, unpriced int) float64 {
 	if unpriced > 0 || len(recs) == 0 {
 		return 0
@@ -349,13 +516,21 @@ func routeAlone(model string, recs []usage.Record, unpriced int) float64 {
 	if !ok {
 		return 0
 	}
-	d, ok := dearNow(time.Now())[id]
+	dearest, own := dearOwnNow(time.Now())
+	d, ok := dearest[id]
 	if !ok {
 		return 0
 	}
 	sum := 0.0
 	for _, r := range recs {
-		sum += r.CostAt(d.price)
+		// its own price unknown here (its provider renamed since): as if
+		// it were no dearer
+		p := own.price(r)
+		if p == nil {
+			p = &catalog.Price{}
+		}
+		alone, _ := d.weigh(r, *p)
+		sum += alone
 	}
 	return sum
 }
