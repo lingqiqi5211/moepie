@@ -180,9 +180,25 @@ impl Input {
                     .await
                     .unwrap_or_else(|_| unavailable())
             }
+            "/v1/magpie/accounts" => self.accounts().await,
             "/api/chat" | "/api/generate" => self.conversation().await,
             _ => blocking(move || self.sync()).await,
         }
+    }
+    async fn accounts(self) -> Response {
+        let request = axum::http::Request::from_parts(self.parts, &[][..]);
+        let call = Call::authenticated(&request, &self.caller);
+        if let Err(reply) = quotas::authorize(call) {
+            return *reply;
+        }
+        let frame = self.host.gateway.pin();
+        let accounts = self.host.gateway.services().accounts.as_deref();
+        let readings = frame.account_readings(accounts, self.now).await;
+        blocking(move || {
+            let call = Call::authenticated(&request, &self.caller);
+            super::accounts::list(call, &frame.generation, readings.as_ref(), self.now)
+        })
+        .await
     }
     fn sync(self) -> Response {
         let Self {
@@ -199,9 +215,6 @@ impl Input {
             return ollama::version(call);
         }
         let frame = host.gateway.pin();
-        if path == "/v1/magpie/accounts" {
-            return super::accounts::list(call, &frame, now);
-        }
         if path.starts_with("/v1/magpie/keys") {
             return host.key(call, &frame, now);
         }

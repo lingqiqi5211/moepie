@@ -27,6 +27,38 @@ fn stopped(p: &mut [ProviderSettings]) {
 }
 
 #[tokio::test]
+async fn accounts_review_group_only_grant_reads_the_custom_source_once_after_auth() {
+    let mut r = Rig::configured(&[], |p| p[0].name = "login-after-first".into(), false).await;
+    let (keys, key) = r.credential([Edit::Models(vec!["group/team".into()])]);
+    let url = r.keyed_url(keys.clone(), &key).await;
+    let get = || {
+        r.client
+            .get(format!("{url}/v1/magpie/accounts?provider=a&models=full"))
+    };
+    assert_eq!(get().send().await.unwrap().status(), 403);
+    keyed::edit(
+        &keys,
+        &key,
+        Edit::Quotas(true),
+        r.gateway.services().clock.now(),
+    );
+    for expected in ["key", "account"] {
+        let body = get().send().await.unwrap().json::<Value>().await.unwrap();
+        let rows = body["data"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{body}");
+        for row in rows {
+            assert_eq!(row["kind"], expected, "{body}");
+            assert!(row.get("models").is_none());
+        }
+        if expected == "account" {
+            assert_eq!(rows[0]["pin"], "a/listed");
+            assert_eq!(rows[1]["pin"], "a/extra");
+        }
+    }
+    assert!(r.keys().is_empty());
+}
+
+#[tokio::test]
 async fn pin_review_stopped_obeys_the_remaining_image_route() {
     let r = Rig::configured(
         &[BUSY],

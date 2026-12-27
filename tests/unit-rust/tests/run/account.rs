@@ -19,6 +19,8 @@ mod http;
 mod last;
 #[path = "account_outage.rs"]
 mod outage;
+#[path = "account_pin.rs"]
+mod pin_scope;
 #[path = "account_retry.rs"]
 mod retry;
 #[path = "account_review.rs"]

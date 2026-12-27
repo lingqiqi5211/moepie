@@ -86,6 +86,26 @@ pub struct Frame {
     pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
 }
 impl Frame {
+    /// Use one credential-free account snapshot. Billing belongs only to planning.
+    pub(crate) async fn account_readings(
+        &self,
+        source: Option<&dyn Accounts>,
+        now: Timestamp,
+    ) -> Option<Readings> {
+        if let Some(source) = source {
+            return tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                source.readings(&self.generation, now),
+            )
+            .await
+            .ok()
+            .flatten();
+        }
+        match &self.subscriptions {
+            Some(s) => s.read(&self.generation, now),
+            None => Some(Readings::default()),
+        }
+    }
     pub fn new(generation: Arc<Generation>, network: Option<Arc<dyn Network>>) -> Self {
         Self {
             directory: Directory::new(&generation),

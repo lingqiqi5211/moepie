@@ -24,20 +24,11 @@ fn unavailable() -> NoRoute {
 impl Request {
     async fn readings(&mut self) -> Result<(), NoRoute> {
         let services = self.g.services();
-        if let Some(accounts) = &services.accounts {
-            self.readings = tokio::time::timeout(
-                Duration::from_secs(5),
-                accounts.readings(&self.frame.generation, self.now()),
-            )
+        self.readings = self
+            .frame
+            .account_readings(services.accounts.as_deref(), self.now())
             .await
-            .ok()
-            .flatten()
             .ok_or_else(unavailable)?;
-        } else if let Some(subscriptions) = &self.frame.subscriptions {
-            self.readings = subscriptions
-                .read(&self.frame.generation, self.now())
-                .ok_or_else(unavailable)?;
-        }
         if let Some(b) = &services.billing {
             self.readings.budgets.extend(
                 b.read(

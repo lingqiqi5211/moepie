@@ -69,6 +69,116 @@ async fn pin_review_discovery_advertises_accounts_once() {
 }
 
 #[tokio::test]
+async fn accounts_review_unavailable_is_scoped_and_last_good_survives() {
+    use moepie_core::accounts::Discovery;
+    let h = shared();
+    let peer = socket().await;
+    providers(&h, address(&peer));
+    let mut p = ProviderSettings::new("pool");
+    p.account_only = true;
+    p.models.push("m".into());
+    ProviderFile::open(&h.path("v2/providers.json"))
+        .unwrap()
+        .insert(p)
+        .unwrap();
+    let path = h.path("logins.json");
+    std::fs::write(&path, "broken-fixture-data").unwrap();
+    let s = TestServer::start(&h, environment()).await;
+    let query = format!("{PATH}?provider=POOL");
+    let id = restricted(&s);
+    let keys = s.control.keys();
+    let edit = |e| {
+        keys.edit(&id, &keys.list().unwrap().revision, e, SystemClock.now())
+            .unwrap()
+    };
+    expect(s.remote(PATH).bearer_auth(KEY), 403).await;
+    edit(Edit::Quotas(true));
+    assert_eq!(
+        reply(s.remote(&query).bearer_auth(KEY), 200).await["data"],
+        json!([])
+    );
+    assert_eq!(
+        reply(s.remote(PATH).bearer_auth(KEY), 200).await["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let get = |path: &str| s.request(Method::GET, path);
+    assert_eq!(
+        reply(get(&format!("{PATH}?provider=visible")), 200).await["data"][0]["provider"],
+        "visible"
+    );
+    assert_eq!(
+        reply(get(&format!("{PATH}?provider=missing")), 200).await["data"],
+        json!([])
+    );
+    for target in [PATH, &query] {
+        let body = reply(get(target), 503).await;
+        assert_eq!(body["error"]["message"], "gateway storage unavailable");
+        for hidden in [
+            "logins.json",
+            "broken-fixture-data",
+            "pool",
+            "secretprovider",
+        ] {
+            assert!(!body.to_string().contains(hidden));
+        }
+    }
+    std::fs::write(
+        &path,
+        r#"[{"agent":"pool","user":"fixture","id":"one","on":true}]"#,
+    )
+    .unwrap();
+    for state in [Discovery::Enabled, Discovery::Stale] {
+        if state == Discovery::Stale {
+            std::fs::write(&path, "broken-again").unwrap();
+        }
+        super::super::accounts::wait_for_discovery(&s, state).await;
+        assert_eq!(reply(get(&query), 200).await["data"][0]["pin"], "pool/one");
+    }
+    s.end().await;
+}
+
+#[tokio::test]
+async fn accounts_review_empty_disabled_unicode_and_head() {
+    let h = shared();
+    let peer = socket().await;
+    let file = ProviderFile::open(&h.path("v2/providers.json")).unwrap();
+    let mut off = ProviderSettings::new("offline");
+    off.endpoints.chat = Some(format!("http://{}/v1", address(&peer)));
+    off.models.push("m".into());
+    off.add_key("合成凭据不会出现在行内", None).unwrap();
+    off.enabled = false;
+    file.insert(off).unwrap();
+    let mut p = ProviderSettings::new("pool");
+    p.account_only = true;
+    p.models.push("m".into());
+    file.insert(p).unwrap();
+    std::fs::write(h.path("logins.json"), "[]").unwrap();
+    let s = TestServer::start(&h, environment()).await;
+    let body = reply(s.request(Method::GET, PATH), 200).await;
+    assert_eq!(body["data"].as_array().unwrap().len(), 1);
+    assert_eq!(body["data"][0]["on"], false);
+    assert_eq!(body["data"][0]["label"], "••••••••");
+    assert!(!body.to_string().contains("合成"));
+    let head = s.request(Method::HEAD, PATH).send().await.unwrap();
+    assert_eq!(head.status(), 200);
+    assert!(head.bytes().await.unwrap().is_empty());
+    let keys = s.control.keys();
+    let id = keys.add("held", NewKey::Custom(KEY)).unwrap().key.id;
+    for e in [Edit::Models(vec!["offline/*".into()]), Edit::Quotas(true)] {
+        keys.edit(&id, &keys.list().unwrap().revision, e, SystemClock.now())
+            .unwrap();
+    }
+    assert_eq!(
+        reply(s.remote(PATH).bearer_auth(KEY), 200).await["data"],
+        json!([])
+    );
+    s.end().await;
+}
+
+#[tokio::test]
 async fn accounts_list_ids_full_and_login_state() {
     let mut settings = GatewaySettings {
         lan: true,

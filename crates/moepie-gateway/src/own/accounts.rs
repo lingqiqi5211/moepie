@@ -1,9 +1,9 @@
 //! A single pinned generation supplies grants, rows and prices. Login data is
 //! the same credential-free projection used by the scheduler.
-use super::{Call, models, quotas};
+use super::{Call, models, unavailable};
 use crate::{
-    live::{Frame, Generation},
-    plan::Account,
+    live::Generation,
+    plan::{Account, Readings},
 };
 use axum::{
     Json,
@@ -63,6 +63,24 @@ impl<'a> Scope<'a> {
             }
         }
         scope
+    }
+    // A failed source has no rows to check. Use only the caller's grants,
+    // never the existence of an individual login, to decide whether to report it.
+    fn includes_source(&self, provider: &str) -> bool {
+        let Some(w) = self.who else { return true };
+        w.quotas
+            && self
+                .grants
+                .get(provider)
+                .is_some_and(|g| !g.models.is_empty())
+            && (w.allows_account(provider, "")
+                || w.accounts
+                    .iter()
+                    .filter_map(|s| s.split_once('/'))
+                    .any(|(p, id)| {
+                        p.to_lowercase() == provider.to_lowercase()
+                            && w.allows_account(provider, id)
+                    }))
     }
     pub(crate) fn tells(&self, provider: &str, item: Item<'_>) -> bool {
         let Some(w) = self.who else { return true };
@@ -137,17 +155,13 @@ impl<'a> Item<'a> {
     }
 }
 
-pub(super) fn list(call: Call<'_>, frame: &Frame, now: Timestamp) -> Response {
-    let who = match quotas::authorize(call) {
-        Ok(w) => w,
-        Err(r) => return *r,
-    };
-    let g = &frame.generation;
-    let readings = frame
-        .subscriptions
-        .as_ref()
-        .and_then(|s| s.read(g, now))
-        .unwrap_or_default();
+pub(super) fn list(
+    call: Call<'_>,
+    g: &Generation,
+    readings: Option<&Readings>,
+    now: Timestamp,
+) -> Response {
+    let who = call.held();
     let scope = Scope::new(g, who);
     let only = call.query("provider").trim().to_lowercase();
     let asked = call.query("models").trim().to_ascii_lowercase();
@@ -161,6 +175,12 @@ pub(super) fn list(call: Call<'_>, frame: &Frame, now: Timestamp) -> Response {
         if !only.is_empty() && only != p.id.to_lowercase() {
             continue;
         }
+        let Some(readings) = readings.filter(|r| !r.unavailable_accounts.contains(&p.id)) else {
+            if scope.includes_source(&p.id) {
+                return unavailable();
+            }
+            continue;
+        };
         let items: Vec<_> = if let Some(accounts) = readings.accounts.get(&p.id) {
             accounts.iter().map(Item::Login).collect()
         } else if p.account_only {
