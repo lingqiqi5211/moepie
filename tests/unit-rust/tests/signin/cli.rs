@@ -82,6 +82,87 @@ async fn interrupt_during_paste_cancels_without_saving() {
     .unwrap_err();
     assert_eq!(error.to_string(), Error::Canceled.to_string());
     assert_eq!(rows(&h), json!([]));
+    let next = moepie_server::signin::Scope {
+        session: "other".into(),
+        target: key(""),
+    };
+    let a = host.add(next.clone(), Some(Method::Device)).await.unwrap();
+    host.cancel(&next, &a.login_id).unwrap();
+    host.shutdown().await;
+}
+#[tokio::test]
+async fn eof_cancels_a_paste_only_login_even_with_a_loopback_redirect() {
+    for remote in [true, false] {
+        let (h, rt) = setup("[]", |_| {});
+        let mut fake = Vendor::fake().await;
+        fake.preferred = Method::Browser;
+        fake.paste_only = true;
+        if remote {
+            fake.redirect = "https://example.invalid/callback".into();
+        }
+        let host = Arc::new(fake).host(&rt);
+        let mut out = Vec::new();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            add(
+                &host,
+                &["add".into(), "pool".into()],
+                &mut out,
+                || std::future::ready(None),
+                std::future::pending(),
+            ),
+        )
+        .await;
+        host.shutdown().await;
+        assert_eq!(
+            result.unwrap().unwrap_err().to_string(),
+            Error::Canceled.to_string()
+        );
+        assert_eq!(rows(&h), json!([]));
+    }
+}
+#[tokio::test]
+async fn submitted_browser_callback_prevents_a_late_invalid_prompt() {
+    let (h, rt) = setup("[]", |_| {});
+    let mut fake = Vendor::fake().await;
+    fake.preferred = Method::Browser;
+    let v = Arc::new(fake);
+    let host = v.host(&rt);
+    let screen = Screen::default();
+    let mut reads = 0;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        add(
+            &host,
+            &["add".into(), "pool".into()],
+            &mut screen.clone(),
+            || {
+                reads += 1;
+                let first = reads == 1;
+                let text = screen.text();
+                let state = text.lines().next().unwrap().split_once('?').unwrap().1;
+                let url = format!("{}?code=code-private&{state}", v.redirect);
+                async move {
+                    if !first {
+                        return None;
+                    }
+                    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+                    let res = client.get(url).send().await.map_err(|_| ()).unwrap();
+                    assert_eq!(res.status(), 200);
+                    Some("late".to_string())
+                }
+            },
+            std::future::pending(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result, "Signed in.\n");
+    assert!(!screen.text().contains("Invalid callback"));
+    assert_eq!(reads, 1);
+    assert_eq!(rows(&h)[0]["user"], "Test");
+    host.shutdown().await;
 }
 #[tokio::test]
 async fn headless_add_uses_device_or_stdin_and_redacts_bad_input() {

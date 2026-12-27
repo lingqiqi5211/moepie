@@ -54,14 +54,40 @@ async fn read_line() -> Option<String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .spawn(move || {
-            let mut line = String::new();
-            if let Ok(1..=16386) = io::stdin().lock().take(16387).read_line(&mut line) {
-                let _ = tx.send(line);
-            }
+            let _ = tx.send(callback_line(io::stdin().lock()));
         })
         .ok()?;
-    rx.await.ok()
+    rx.await.ok().flatten()
 }
+// An empty line is invalid input and prompts again. Only EOF or an input
+// failure closes the terminal. Drain oversize lines without buffering the tail.
+fn callback_line(mut input: impl BufRead) -> Option<String> {
+    const MAX: usize = 16384;
+    let mut line = Vec::new();
+    let len = input
+        .by_ref()
+        .take((MAX + 3) as u64)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    if len == 0 {
+        return None;
+    }
+    if line.ends_with(b"\n") {
+        line.pop();
+        if line.ends_with(b"\r") {
+            line.pop();
+        }
+    } else if len > MAX {
+        input.skip_until(b'\n').ok()?;
+    }
+    if line.len() > MAX {
+        return Some(String::new());
+    }
+    Some(String::from_utf8(line).unwrap_or_default())
+}
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/tests/signin/terminal.rs"]
+mod terminal;
 /// Run a parsed `accounts add` against the gateway's adapters. Only the
 /// requesting terminal gets the challenge. The result is safe for diagnostics.
 pub async fn add<F: Future<Output = Option<String>>>(
@@ -89,7 +115,7 @@ pub async fn add<F: Future<Output = Option<String>>>(
         _ = interrupt => {
             // If commit already won, report its actual outcome.
             host.cancel(&scope,id).map_err(problem)?;
-            host.shutdown().await;
+            host.wait_done(&scope,id).await.map_err(problem)?;
             outcome(host,&scope,id)?.ok_or_else(invalid)
         }
     };
@@ -146,13 +172,23 @@ async fn interact<F: Future<Output = Option<String>>>(
             _ = tokio::time::sleep(Duration::from_millis(100)) => {},
             line = &mut input, if paste => {
                 match line {
-                    Some(s) if host.submit(scope,id,s.trim()).is_err() => {
+                    Some(s) if host.submit(scope,id,&s).is_err() => {
+                        if !host.status(scope,id).map_err(problem)?.paste_callback {
+                            paste = false;
+                            continue;
+                        }
                         writeln!(out,"Invalid callback. Paste the address for this sign-in.")?;
                         out.flush()?;
                         drop(input);
                         input = Box::pin(read_if(true,&mut read));
                     }
-                    None if a.callback_blocked.is_some() => return Err(problem(Error::Canceled)),
+                    None => {
+                        let now = host.status(scope,id).map_err(problem)?;
+                        if now.paste_callback && (now.callback_blocked.is_some() || now.callback_port.is_none()) {
+                            return Err(problem(Error::Canceled));
+                        }
+                        paste = false;
+                    }
                     _ => paste = false,
                 }
             }
