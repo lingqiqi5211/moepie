@@ -128,6 +128,43 @@ async fn pin_review_stopped_obeys_the_remaining_image_route() {
 }
 
 #[tokio::test]
+async fn pin_review_left_rejects_the_first_incompatible_match_without_switching() {
+    let r = Rig::configured(
+        &[OK, OK],
+        |p| {
+            stopped(p);
+            p[0].name = "pin-left-probe".into();
+            p[0].keys[0].models = Some(vec!["m".into()]);
+            p[1].keys[0].models = Some(vec!["n".into()]);
+            p[1].add_key("b2", Some("spare".into())).unwrap();
+            p[1].keys[1].enabled = false;
+        },
+        false,
+    )
+    .await;
+    let image = json!({"model":"left-probe","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]}]});
+    let ask = |pin: &str| {
+        r.client
+            .post(format!("{}{CHAT}", r.url))
+            .header("x-magpie-account", pin)
+            .json(&image)
+            .send()
+    };
+    assert_eq!(ask("spare").await.unwrap().status(), 404);
+    assert!(r.keys().is_empty());
+    send(&r, "left-probe", "spare", 200).await;
+    let b = &r.frame.generation.providers.get("b").unwrap().keys[1];
+    assert_eq!(
+        ask(&format!("b/{}", b.legacy_fingerprint()))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(r.keys(), ["a2", "b2"]);
+}
+
+#[tokio::test]
 async fn pin_review_stopped_key_keeps_a_previous_hard_hold() {
     for (held, code) in [(false, 429), (true, 403)] {
         let r = Rig::configured(&[], stopped, false).await;
