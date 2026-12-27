@@ -376,6 +376,7 @@ async fn read_only(req: Request, next: Next) -> Response {
                         | "/me"
                         | "/v1/magpie/me"
                         | "/v1/magpie/quotas"
+                        | "/v1/magpie/accounts"
                         | "/v1/magpie/quotas/history"
                         | "/v1/magpie/quotas/cards"
                         | "/v1/magpie/usage"

@@ -1,0 +1,199 @@
+use super::*;
+use moepie_core::{
+    catalog::{Live, LiveCache, Model},
+    providers::Protocol,
+};
+use serde_json::value::to_raw_value;
+
+const PATH: &str = "/v1/magpie/accounts";
+const FIRST: &str = "fixture-only-first";
+const NEXT: &str = "fixture-only-second";
+const OFF: &str = "fixture-only-stopped";
+
+fn wide(h: &TestSandbox, addr: SocketAddr) -> ProviderSettings {
+    let mut p = ProviderSettings::new("wide");
+    p.name = "Wide".into();
+    p.endpoints.chat = Some(format!("http://{addr}/v1"));
+    p.add_key(FIRST, None).unwrap();
+    let id = p.add_key(NEXT, Some("北冥".into())).unwrap();
+    p.set_key_models(&id, &["m3".into(), "m29".into()]).unwrap();
+    p.add_key(OFF, Some("stopped".into())).unwrap();
+    p.keys[2].enabled = false;
+    p.keys[2].models = Some(vec!["not-listed".into()]);
+    ProviderFile::open(&h.path("v2/providers.json"))
+        .unwrap()
+        .insert(p.clone())
+        .unwrap();
+    let mut models: Vec<_> = (0..30)
+        .map(|i| Model {
+            id: format!("m{i}"),
+            name: format!("Model {i}"),
+            context: 200000 + i,
+            output: 32000,
+            efforts: vec!["low".into(), "high".into()],
+            ..Default::default()
+        })
+        .collect();
+    models.push(Model {
+        id: "wrong-api".into(),
+        apis: vec![Protocol::Messages],
+        ..Default::default()
+    });
+    LiveCache::new(&h.path("v2"), "wide")
+        .store(Live {
+            models,
+            fetched_at: Some(SystemClock.now().to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    p
+}
+
+#[tokio::test]
+async fn accounts_list_ids_full_and_login_state() {
+    let mut settings = GatewaySettings {
+        lan: true,
+        ..Default::default()
+    };
+    settings.preferences.model_prices.insert(
+        "wide/m29".into(),
+        to_raw_value(&json!({"input":3,"output":4,"cache_read":0,"cache_write":0})).unwrap(),
+    );
+    let h = home(settings);
+    let peer = socket().await;
+    let p = wide(&h, address(&peer));
+    let mut pool = ProviderSettings::new("pool");
+    pool.account_only = true;
+    pool.models.push("m".into());
+    pool.accounts.insert(
+        "accountNames".into(),
+        to_raw_value(&json!({"alice":"Same", "bob":"Same"})).unwrap(),
+    );
+    ProviderFile::open(&h.path("v2/providers.json"))
+        .unwrap()
+        .insert(pool)
+        .unwrap();
+    std::fs::write(h.path("logins.json"),json!([
+        {"agent":"pool","id":"one","user":"alice","on":true,"plan":"pro","token":"fixture-login-token"},
+        {"agent":"pool","id":"two","user":"bob","on":false}
+    ]).to_string()).unwrap();
+    let s = TestServer::start(&h, environment()).await;
+    let get = |q: &str| s.request(Method::GET, &format!("{PATH}{q}"));
+    let all = reply(get(""), 200).await;
+    assert_eq!(all["object"], "list");
+    assert_eq!(all["data"].as_array().unwrap().len(), 5, "{all}");
+    for private in [FIRST, NEXT, OFF, "fixture-login-token", &p.keys[0].id] {
+        assert!(!all.to_string().contains(private));
+    }
+    let pool = reply(get("?provider=Pool"), 200).await;
+    let users = pool["data"].as_array().unwrap();
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[0]["label"], "Same");
+    assert_eq!(users[1]["label"], "Same");
+    assert_ne!(users[0]["id"], users[1]["id"]);
+    let a = users.iter().find(|a| a["user"] == "alice").unwrap();
+    assert_eq!(
+        a,
+        &json!({"provider":"pool","providerName":"pool","id":"one","pin":"pool/one","kind":"account","on":true,"label":"Same","user":"alice","plan":"pro"})
+    );
+    assert!(users.iter().any(|a| a["user"] == "bob" && a["on"] == false));
+    assert_eq!(
+        reply(get("?provider=missing"), 200).await,
+        json!({"object":"list","data":[]})
+    );
+    let plain = reply(get("?provider=+WiDE+&models=no"), 200).await;
+    let id = p.keys[0].legacy_fingerprint();
+    assert_eq!(
+        plain["data"][0],
+        json!({"provider":"wide","providerName":"Wide","id":id,"pin":format!("wide/{id}"),"kind":"key","label":"fixt…irst","on":true})
+    );
+    assert_eq!(plain["data"][2]["on"], false);
+    for q in ["1", "TrUe", "+YES+"] {
+        let body = reply(get(&format!("?provider=wide&models={q}")), 200).await;
+        let rows = &body["data"];
+        assert_eq!(
+            rows[0]["models"],
+            json!((0..30).map(|i| format!("m{i}")).collect::<Vec<_>>())
+        );
+        assert_eq!(rows[1]["models"], json!(["m3", "m29"]));
+        assert!(rows[2].get("models").is_none());
+    }
+    let full = reply(get("?provider=wide&models=Full"), 200).await;
+    let shown = reply(s.request(Method::GET, "/v1/models"), 200).await;
+    let far = &full["data"][1]["models"][1];
+    assert_eq!(far["id"], "wide/m29");
+    assert_eq!(far["name"], far["display_name"]);
+    assert_eq!(far["context_window"], 200029);
+    assert_eq!(far["reasoning_levels"], json!(["low", "high"]));
+    assert_eq!(far["pricing"]["prompt"], "0.000003");
+    let shown: Vec<_> = shown["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["owned_by"] == "wide")
+        .collect();
+    assert_eq!(shown.len(), 24);
+    for (name, val) in shown[3].as_object().unwrap() {
+        assert_eq!(&full["data"][1]["models"][0][name], val);
+    }
+    s.end().await;
+}
+
+#[tokio::test]
+async fn accounts_held_reader_and_hidden_prices() {
+    let h = shared();
+    let peer = socket().await;
+    let p = wide(&h, address(&peer));
+    let s = TestServer::start(&h, environment()).await;
+    expect(s.remote(PATH), 401).await;
+    expect(s.remote(PATH).bearer_auth("sk-magpie-unknown"), 401).await;
+    let keys = s.control.keys();
+    let id = keys.add("read", NewKey::Custom(KEY)).unwrap().key.id;
+    read_only::restrict(&h, &id, false);
+    let get = || s.remote(&format!("{PATH}?models=full")).bearer_auth(KEY);
+    assert_eq!(reply(get(), 200).await["data"].as_array().unwrap().len(), 3);
+    let edit = |e| {
+        keys.edit(&id, &keys.list().unwrap().revision, e, SystemClock.now())
+            .unwrap()
+    };
+    edit(Edit::Limit(
+        None,
+        moepie_core::budget::Limit {
+            tokens: 100,
+            ..Default::default()
+        },
+    ));
+    expect(get(), 403).await;
+    edit(Edit::Quotas(true));
+    assert_eq!(reply(get(), 200).await["data"].as_array().unwrap().len(), 3);
+    edit(Edit::Quotas(false));
+    edit(Edit::Models(vec!["wide/m3".into(), "wide/m28".into()]));
+    expect(get(), 403).await;
+    edit(Edit::Quotas(true));
+    let body = reply(get(), 200).await;
+    assert_eq!(body["data"].as_array().unwrap().len(), 2);
+    assert_eq!(body["data"][0]["models"][1]["id"], "wide/m28");
+    assert!(!body.to_string().contains("m29"));
+    let kid = &p.keys[1].id;
+    edit(Edit::Accounts(
+        access::Accounts::resolve(
+            &[format!("wide/{kid}")],
+            &[access::AccountRef {
+                provider: "wide",
+                id: kid,
+                label: "北冥",
+            }],
+        )
+        .unwrap(),
+    ));
+    let body = reply(get(), 200).await;
+    assert_eq!(body["data"].as_array().unwrap().len(), 1);
+    assert_eq!(body["data"][0]["id"], p.keys[1].legacy_fingerprint());
+    assert_eq!(body["data"][0]["models"].as_array().unwrap().len(), 1);
+    edit(Edit::Models(vec!["wide/m4".into()]));
+    assert_eq!(reply(get(), 200).await["data"], json!([]));
+    expect(s.request(Method::POST, CHAT).bearer_auth(KEY), 403).await;
+    read_only::restrict(&h, &id, true);
+    expect(get(), 403).await;
+    s.end().await;
+}

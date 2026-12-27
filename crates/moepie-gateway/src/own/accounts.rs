@@ -1,0 +1,228 @@
+//! A single pinned generation supplies grants, rows and prices. Login data is
+//! the same credential-free projection used by the scheduler.
+use super::{Call, models, quotas};
+use crate::{
+    live::{Frame, Generation},
+    plan::Account,
+};
+use axum::{
+    Json,
+    response::{IntoResponse, Response},
+};
+use moepie_core::{
+    access::Identity,
+    catalog::{Entry, tariff::openrouter_pricing},
+    clock::Timestamp,
+    providers::{ProviderKey, ProviderSettings},
+};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+#[derive(Default)]
+struct Grant<'a> {
+    denied: bool,
+    direct: bool,
+    models: Vec<(&'a str, &'a str)>,
+}
+
+/// Provider visibility comes from the published catalog. A named group may
+/// grant an account without granting its member's direct model ID.
+pub(crate) struct Scope<'a> {
+    who: Option<&'a Identity>,
+    grants: HashMap<&'a str, Grant<'a>>,
+}
+impl<'a> Scope<'a> {
+    pub(crate) fn new(g: &'a Generation, who: Option<&'a Identity>) -> Self {
+        let mut scope = Self {
+            who,
+            grants: HashMap::new(),
+        };
+        let Some(w) = who else { return scope };
+        for e in g.catalog.models() {
+            let grant = scope.grants.entry(&e.provider).or_default();
+            grant.direct = true;
+            if w.allows_model(&g.groups, &e.provider, &e.model.id) {
+                grant.models.push((&e.model.id, &e.original));
+            } else {
+                grant.denied = true;
+            }
+        }
+        for e in g.groups.entries() {
+            if let Some((group, members)) = g.groups.find(&e.entry.id)
+                && w.allows_group(&g.groups, group, members)
+            {
+                for m in members {
+                    let original = g.groups.lookup(&m.id).map_or(&m.model, |e| &e.original);
+                    scope
+                        .grants
+                        .entry(&m.provider)
+                        .or_default()
+                        .models
+                        .push((&m.model, original));
+                }
+            }
+        }
+        scope
+    }
+    pub(crate) fn tells(&self, provider: &str, item: Item<'_>) -> bool {
+        let Some(w) = self.who else { return true };
+        w.quotas
+            && w.allows_account(provider, item.id())
+            && self.grants.get(provider).is_some_and(|g| {
+                g.direct && !g.denied
+                    || g.models
+                        .iter()
+                        .any(|(m, original)| item.serves(m, original))
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Item<'a> {
+    Login(&'a Account),
+    Key(&'a ProviderKey),
+}
+impl<'a> Item<'a> {
+    fn id(self) -> &'a str {
+        match self {
+            Self::Login(a) => &a.id,
+            Self::Key(k) => &k.id,
+        }
+    }
+    fn serves(self, model: &str, original: &str) -> bool {
+        match self {
+            Self::Login(a) => a.permits(model, original),
+            Self::Key(k) => k.models.as_ref().is_none_or(|ids| {
+                ids.is_empty() || ids.iter().any(|id| id == model || id == original)
+            }),
+        }
+    }
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Login(a) if a.label.is_empty() => a.user.clone(),
+            Self::Login(a) => a.label.clone(),
+            Self::Key(k) => k
+                .label
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    let s = k.secret();
+                    if s.len() <= 8 || !s.is_ascii() {
+                        "•".repeat(s.len().min(8))
+                    } else {
+                        format!("{}…{}", &s[..4], &s[s.len() - 4..])
+                    }
+                }),
+        }
+    }
+    fn row(self, p: &ProviderSettings, now: Timestamp) -> Value {
+        let (kind, id, on) = match self {
+            Self::Login(a) => ("account", a.id.clone(), a.current(now.as_millisecond())),
+            Self::Key(k) => ("key", k.legacy_fingerprint(), k.enabled_at(now)),
+        };
+        let mut row = json!({"provider": p.id, "pin":format!("{}/{id}",p.id), "id":id,
+            "kind":kind, "label":self.label(), "on":p.enabled && on});
+        if !p.name.is_empty() {
+            row["providerName"] = json!(p.name);
+        }
+        if let Self::Login(a) = self {
+            if !a.user.is_empty() {
+                row["user"] = json!(a.user);
+            }
+            if !a.plan.is_empty() {
+                row["plan"] = json!(a.plan);
+            }
+        }
+        row
+    }
+}
+
+pub(super) fn list(call: Call<'_>, frame: &Frame, now: Timestamp) -> Response {
+    let who = match quotas::authorize(call) {
+        Ok(w) => w,
+        Err(r) => return *r,
+    };
+    let g = &frame.generation;
+    let readings = frame
+        .subscriptions
+        .as_ref()
+        .and_then(|s| s.read(g, now))
+        .unwrap_or_default();
+    let scope = Scope::new(g, who);
+    let only = call.query("provider").trim().to_lowercase();
+    let asked = call.query("models").trim().to_ascii_lowercase();
+    let full = asked == "full";
+    let with_models = full || matches!(asked.as_str(), "1" | "true" | "yes");
+    let mut data = vec![];
+    let mut entries: Vec<&Entry> = vec![];
+    let mut lists = vec![];
+    let mut selected = vec![];
+    for p in &g.providers.providers {
+        if !only.is_empty() && only != p.id.to_lowercase() {
+            continue;
+        }
+        let items: Vec<_> = if let Some(accounts) = readings.accounts.get(&p.id) {
+            accounts.iter().map(Item::Login).collect()
+        } else if p.account_only {
+            continue;
+        } else {
+            p.keys.iter().map(Item::Key).collect()
+        };
+        let start = data.len();
+        for item in items.into_iter().filter(|a| scope.tells(&p.id, *a)) {
+            data.push(item.row(p, now));
+            selected.push((item, Vec::new()));
+        }
+        if !with_models || data.len() == start {
+            continue;
+        }
+        let Some(list) = g.catalog.listing(&p.id) else {
+            continue;
+        };
+        for e in &list.available {
+            if !list.supports(e)
+                || who.is_some_and(|w| !w.allows_model(&g.groups, &p.id, &e.model.id))
+            {
+                continue;
+            }
+            let mut used = false;
+            for (item, indices) in &mut selected[start..] {
+                if item.serves(&e.model.id, &e.original) {
+                    indices.push(entries.len());
+                    used = true;
+                }
+            }
+            if used {
+                entries.push(e);
+                lists.push(list);
+            }
+        }
+    }
+    let prefs = &g.settings.preferences;
+    let rows: Vec<_> = if full {
+        let labelled = prefs.display_labels(call.agent);
+        entries
+            .iter()
+            .zip(lists)
+            .zip(prefs.labels(call.agent, &entries))
+            .map(|((e, list), label)| {
+                let mut row = models::model_row(e, Some(list), Some(&label), labelled);
+                if row["display_name"].as_str().is_some_and(|s| !s.is_empty()) {
+                    row["name"] = row["display_name"].clone();
+                }
+                if let Some(price) = g.prices.price(&e.provider, &e.model.id, now) {
+                    row["pricing"] = json!(openrouter_pricing(&price));
+                }
+                row
+            })
+            .collect()
+    } else {
+        entries.iter().map(|e| json!(e.model.id)).collect()
+    };
+    for (row, (_, indices)) in data.iter_mut().zip(selected) {
+        if !indices.is_empty() {
+            row["models"] = Value::Array(indices.into_iter().map(|i| rows[i].clone()).collect());
+        }
+    }
+    Json(json!({"object":"list", "data":data})).into_response()
+}

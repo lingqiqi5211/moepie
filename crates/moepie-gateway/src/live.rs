@@ -230,6 +230,10 @@ impl Subscriptions {
             for row in rows {
                 let l = &row.login;
                 pool.push(Account {
+                    label: row.label.clone(),
+                    test_off: (!l.on || l.paused)
+                        && l.lapsed.is_none()
+                        && channel.is_some_and(|p| Self::effective_mode(p, row) != Mode::Switch),
                     id: l.key.id.clone(),
                     agent: l.agent.clone(),
                     user: l.user.clone(),

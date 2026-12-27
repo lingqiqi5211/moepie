@@ -64,6 +64,7 @@ pub(crate) fn routes(
         .route("/v1/magpie/limit", get(handle))
         .route("/v1/magpie/usage", get(handle))
         .route("/v1/magpie/usage/requests", get(handle).post(handle))
+        .route("/v1/magpie/accounts", get(handle))
         .route("/v1/magpie/quotas", get(handle))
         .route("/v1/magpie/quotas/history", get(handle))
         .route("/v1/magpie/quotas/cards", get(handle))
@@ -198,6 +199,9 @@ impl Input {
             return ollama::version(call);
         }
         let frame = host.gateway.pin();
+        if path == "/v1/magpie/accounts" {
+            return super::accounts::list(call, &frame, now);
+        }
         if path.starts_with("/v1/magpie/keys") {
             return host.key(call, &frame, now);
         }

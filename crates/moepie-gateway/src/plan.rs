@@ -146,6 +146,9 @@ impl<'a> From<&crate::chat::Ask<'a>> for Query<'a> {
 /// Account discovery supplies stable IDs and user order, never login secrets.
 #[derive(Clone, Default)]
 pub struct Account {
+    pub label: String,
+    /// Only an explicit stop, never an expired, lapsed or switch-only login.
+    pub test_off: bool,
     pub id: String,
     pub agent: String,
     pub user: String,
