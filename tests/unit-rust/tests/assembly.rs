@@ -16,6 +16,8 @@ use reqwest::{Client, Method, RequestBuilder};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 
+#[path = "assembly/account_tls.rs"]
+mod account_tls;
 #[path = "assembly/accounts.rs"]
 mod accounts;
 #[path = "assembly/boundary.rs"]
