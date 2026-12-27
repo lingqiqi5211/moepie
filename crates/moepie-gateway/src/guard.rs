@@ -356,7 +356,7 @@ impl Replay {
 
 // Run after agent-prefix rewriting and route selection, before body intake.
 // A fallback has no matched pattern. New routes and methods start denied.
-async fn read_only(req: Request, next: Next) -> Response {
+async fn read_only(mut req: Request, next: Next) -> Response {
     let restricted = req
         .extensions()
         .get::<Caller>()
@@ -403,14 +403,20 @@ async fn read_only(req: Request, next: Next) -> Response {
     let pins = req.headers().get_all(crate::codex::upstream::PIN);
     let mut pins = pins.iter();
     if let Some(first) = pins.next()
-        && (pins.next().is_some() || std::str::from_utf8(first.as_bytes()).is_err())
         && uses_selector(&req)
     {
-        return crate::failure(
-            StatusCode::BAD_REQUEST,
-            "Invalid X-Magpie-Account",
-            crate::access::protocol(req.uri().path()),
-        );
+        let value = std::str::from_utf8(first.as_bytes());
+        if pins.next().is_some() || value.is_err() {
+            return crate::failure(
+                StatusCode::BAD_REQUEST,
+                "Invalid X-Magpie-Account",
+                crate::access::protocol(req.uri().path()),
+            );
+        }
+        // Codex also checks for header presence before local planning.
+        if value.is_ok_and(|s| s.trim().is_empty()) {
+            req.headers_mut().remove(crate::codex::upstream::PIN);
+        }
     }
     next.run(req).await
 }

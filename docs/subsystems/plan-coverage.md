@@ -38,7 +38,9 @@ malformed escape (`%ZZ`) or a decoded value with invalid UTF-8 (`%FF`)
 keeps the whole original string. Only that one interpretation participates in
 selection, including for internal keys. A duplicate header or invalid UTF-8
 on the wire fails with 400 after authentication and read-only checks, before
-body intake or WebSocket upgrade. Management reads ignore this selector.
+body intake or WebSocket upgrade. After these checks, a single blank header
+is removed so Codex uses the same route as a request without the header.
+Management reads ignore this selector.
 
 Unlike `accounts_list.go`, discovery escapes a literal percent sign and bytes
 outside printable ASCII in `pin`. This keeps `a/%256Eext` distinct from
@@ -60,13 +62,19 @@ caller and a single upstream attempt on 429.
 names that look like pins. The whole provider directory determines the prefix
 before scope checks. An exact provider wins. Without one, only a unique
 ASCII case-insensitive match is accepted. An ambiguous prefix fails closed.
-A known prefix followed by `/` and a nonempty ID always selects by ID,
-even when the ID is absent or hidden. For a user or key named that way,
-send its own listed `pin`. A name with an unknown prefix, such as `org/user`,
-still works as a name. An exact known provider prefix followed by `@` or
-`#` and a nonempty suffix reserves an internal key. A matching username or
-label cannot substitute for a hidden or cooling key. An ordinary email with
-an unknown prefix remains a name.
+Before splitting on `/`, the planner checks for an exact internal routing
+key among all keys and login IDs in the pinned directory and readings.
+This includes hidden, stopped, expired and cooling credentials. An internal
+key cannot fall back to a matching username or label. When there is no
+such key, an email like `a@example.test` remains a valid username even if
+`a` names a provider. `pin_names_*` exercises these cases and blank Codex
+headers on loopback. The test host supplies `foo/bar` directly to exercise
+slash-containing internal keys. The A1 file store excludes `/` in login IDs.
+
+For other selectors, a known prefix followed by `/` and a nonempty ID
+always selects by ID, even when the ID is absent or hidden. For a user or
+key named that way, send its own listed `pin`. A name with an unknown
+prefix, such as `org/user`, still works as a name.
 
 The following cases follow upstream `bd86391015fb`. Names omit `Test`.
 

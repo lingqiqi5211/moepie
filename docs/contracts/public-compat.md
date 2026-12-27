@@ -89,6 +89,8 @@ non-printable bytes. For example, the IDs `next`, `%6Eext` and `Étage`
 produce `a/next`, `a/%256Eext` and `a/%C3%89tage` under provider `a`.
 A literal `+` stays unchanged. A single raw UTF-8 header is also accepted.
 Repeated headers or invalid wire bytes return 400 after authorization.
+A single empty or whitespace-only header acts like an omitted header,
+including on Codex inference requests.
 
 A pin selects a credential for that request only. With a regular route available, an
 unrestricted caller can test a stopped credential once. A failed test leaves

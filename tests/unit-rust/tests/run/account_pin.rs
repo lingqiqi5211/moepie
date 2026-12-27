@@ -5,6 +5,121 @@ const SELECTOR: &str = "x-magpie-account";
 const CODEX: &str = "/backend-api/codex/responses";
 
 #[tokio::test]
+async fn pin_names_email_can_start_with_a_known_provider() {
+    let a = AccountRig::new(API, "pin-names").await;
+    let r = &a.rig;
+    for (pin, id) in [
+        ("a@example.test", "first"),
+        ("a%40example.test", "first"),
+        ("b@example.test", "next"),
+        ("b%40example.test", "next"),
+    ] {
+        pin::send(r, "a/m", pin, 200).await;
+        assert_eq!(std::mem::take(&mut *a.host.refreshed.lock().unwrap()), [id]);
+    }
+    assert_eq!(
+        r.keys(),
+        [
+            "sk-fake-first",
+            "sk-fake-first",
+            "sk-fake-next",
+            "sk-fake-next"
+        ]
+    );
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pin_names_real_internal_key_precedes_slash_and_alias() {
+    let mut a = AccountRig::new(API, "pin-names").await;
+    for pin in [
+        "a@foo/bar",
+        "a%40foo%2Fbar",
+        "a/foo/bar",
+        "a%2Ffoo%2Fbar",
+        "a@stopped",
+        "a%40stopped",
+    ] {
+        pin::send(&a.rig, "a/m", pin, 200).await;
+        let expected = if pin.ends_with("stopped") {
+            "stopped"
+        } else {
+            "foo/bar"
+        };
+        assert_eq!(
+            std::mem::take(&mut *a.host.refreshed.lock().unwrap()),
+            [expected],
+            "{pin}"
+        );
+        assert_eq!(cases::route(&a.rig).order.len(), 1);
+    }
+    a.restrict(&["a/alias", "a/other"]).await;
+    let r = &a.rig;
+    let missing = pin::send(r, "a/m", "absent", 404).await;
+    for pin in ["a@foo/bar", "a%40foo%2Fbar", "a@stopped", "a%40stopped"] {
+        assert_eq!(pin::send(r, "a/m", pin, 404).await, missing);
+    }
+    assert!(a.host.refreshed.lock().unwrap().is_empty());
+    assert_eq!(
+        r.keys(),
+        [
+            "sk-fake-foo/bar",
+            "sk-fake-foo/bar",
+            "sk-fake-foo/bar",
+            "sk-fake-foo/bar",
+            "sk-fake-stopped",
+            "sk-fake-stopped"
+        ]
+    );
+    assert!(!r.keys().iter().any(|key| key == "sk-fake-alias"));
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pin_names_expired_internal_key_never_reaches_the_alias() {
+    let a = AccountRig::new(API, "pin-expired-name").await;
+    let r = &a.rig;
+    for pin in ["a@foo/bar", "a%40foo%2Fbar"] {
+        pin::send(r, "a/m", pin, 404).await;
+    }
+    assert!(r.keys().is_empty() && a.host.refreshed.lock().unwrap().is_empty());
+    pin::send(r, "a/m", "a/alias", 200).await;
+    assert_eq!(r.keys(), ["sk-fake-alias"]);
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pin_names_blank_codex_header_is_absent_after_validation() {
+    let a = AccountRig::new(CHATGPT, "").await;
+    let r = &a.rig;
+    let post = || {
+        r.client
+            .post(format!("{}{CODEX}", r.url))
+            .bearer_auth("sk-client")
+            .json(&json!({"model":"m", "input":"ok", "stream":true}))
+    };
+    let mut statuses = vec![];
+    for q in [
+        post(),
+        post().header(SELECTOR, ""),
+        post().header(SELECTOR, "   "),
+        post().header(
+            SELECTOR,
+            reqwest::header::HeaderValue::from_bytes("　".as_bytes()).unwrap(),
+        ),
+        post().header(SELECTOR, "").header(SELECTOR, "a/next"),
+    ] {
+        let response = q.send().await.unwrap();
+        statuses.push(response.status().as_u16());
+        response.bytes().await.unwrap();
+    }
+    assert_eq!(statuses, [200, 200, 200, 200, 400]);
+    assert_eq!(r.keys(), ["sk-client"; 4]);
+    assert!(a.host.refreshed.lock().unwrap().is_empty());
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn pin_wire_listed_ids_round_trip_as_ascii() {
     let a = AccountRig::new(API, "pin-unicode").await;
     let r = &a.rig;

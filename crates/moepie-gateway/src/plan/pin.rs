@@ -35,19 +35,35 @@ enum Prefix<'a> {
     Internal,
     Ambiguous,
 }
-fn prefix<'a>(want: &str, directory: &'a Directory) -> Prefix<'a> {
-    let Some((p, id)) = want.split_once('/') else {
-        // A known internal key cannot also select a same-named user. Provider
-        // IDs in legacy settings may themselves contain a delimiter.
-        let mut known = directory.providers.keys().filter(|p| {
-            want.strip_prefix(p.as_str())
-                .is_some_and(|s| s.len() > 1 && s.starts_with(['@', '#']))
+fn prefix<'a>(want: &str, view: &'a View<'a>) -> Prefix<'a> {
+    let directory = view.directory;
+    // Check actual keys before splitting an ID containing '/'. A provider
+    // name alone is also a perfectly valid local part of an email address.
+    if want.contains(['@', '#']) {
+        let mut internal = directory.providers.values().filter(|p| {
+            let Some(tail) = want.strip_prefix(&p.id) else {
+                return false;
+            };
+            if let Some(id) = tail.strip_prefix('@') {
+                return view
+                    .readings
+                    .accounts
+                    .get(&p.id)
+                    .is_some_and(|rows| rows.iter().any(|a| a.id.to_lowercase() == id));
+            }
+            tail.strip_prefix('#')
+                .is_some_and(|id| p.keys.iter().any(|k| k.id == id))
         });
-        return match (known.next(), known.next()) {
-            (None, _) => Prefix::Name,
-            (Some(_), None) => Prefix::Internal,
-            _ => Prefix::Ambiguous,
-        };
+        if internal.next().is_some() {
+            return if internal.next().is_none() {
+                Prefix::Internal
+            } else {
+                Prefix::Ambiguous
+            };
+        }
+    }
+    let Some((p, id)) = want.split_once('/') else {
+        return Prefix::Name;
     };
     if id.trim().is_empty() {
         return Prefix::Name;
@@ -92,7 +108,7 @@ impl<'a> Pin<'a> {
         let who = view.identity.filter(|w| w.restricted() || w.limited());
         let want = decoded(raw).unwrap_or_else(|| raw.into());
         Some(Self {
-            prefix: prefix(&want, view.directory),
+            prefix: prefix(&want, view),
             want,
             view,
             scope: Scope::new(g, who),

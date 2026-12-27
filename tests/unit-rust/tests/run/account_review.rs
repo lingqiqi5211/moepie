@@ -42,6 +42,27 @@ pub(super) fn deferred(case: &str, readings: &mut Readings) {
             });
         }
     }
+    if matches!(case, "pin-names" | "pin-expired-name") {
+        let accounts = readings.accounts.get_mut("a").unwrap();
+        accounts[0].user = "a@example.test".into();
+        accounts[1].user = "b@example.test".into();
+        for (id, user, off) in [
+            ("foo/bar", "with-slash", false),
+            ("alias", "a@foo/bar", false),
+            ("stopped", "off", true),
+            ("other", "a@stopped", false),
+        ] {
+            accounts.push(Account {
+                id: id.into(),
+                user: user.into(),
+                agent: "codex".into(),
+                disabled: off,
+                test_off: off,
+                expires_ms: (case == "pin-expired-name" && id == "foo/bar").then_some(1),
+                ..Default::default()
+            });
+        }
+    }
     if case == "gemini-mates" {
         let logins = readings.accounts.get_mut("a").unwrap();
         let other = logins.split_off(1);
