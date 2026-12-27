@@ -20,12 +20,13 @@ export type Init = {
 };
 
 export type Fetch = {
-  provider: string; account: string; model: string; path: string; method: string;
+  provider: string; account: string; binding?: string; model: string; path: string; method: string;
   headers: Record<string, string>; session: string; proxy: string;
 };
 export type Provider = {
   id: string; spec: string; name: string; npm: string; usage: boolean; checkin: boolean;
   decide: boolean; searches: boolean; fellBack: boolean;
+  accounts: { key: string; type: string; binding: string; accountId: string; models: string[] | null; fellBack: boolean }[];
   methods: ReturnType<typeof import("./projection.ts").methods>;
   options: ReturnType<typeof import("./projection.ts").switches>;
   models: ReturnType<typeof import("./models.ts").project>;
@@ -66,5 +67,7 @@ export type FromHost =
       | { type: "stopped" }
       | { type: "error"; code: ErrorCode; reason: string | null }
     ))
+  | { v: "1"; type: "auth"; provider: string; account: string; binding: string }
+  | { v: "1"; type: "signIn"; provider: string; account: string; binding: string; said: "expired" | "kept" | "renewed" }
   | { v: "1"; type: "renewing" | "heavy"; count: number }
   | { v: "1"; type: "load"; provider: string; account?: string | null; loads: Record<string, number> };

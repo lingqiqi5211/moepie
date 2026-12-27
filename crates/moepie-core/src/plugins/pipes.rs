@@ -195,8 +195,47 @@ impl Session {
         receive_frame(&mut self.frames, self.child.wait()).await
     }
 
+    fn changed(&self, change: rpc::Change) -> Result<(), Failure> {
+        if change.account.split('#').next() != Some(change.provider.as_str())
+            || change.binding.is_empty()
+        {
+            return Err(Failure::Protocol);
+        }
+        if let Some(sender) = self.rpc.changes.get() {
+            let _ = sender.send(change);
+        }
+        Ok(())
+    }
+
     pub fn event(&mut self, msg: FromHost) -> Result<(), Failure> {
         match msg {
+            FromHost::Auth {
+                provider,
+                account,
+                binding,
+                ..
+            } => {
+                return self.changed(rpc::Change {
+                    provider,
+                    account,
+                    binding,
+                    said: None,
+                });
+            }
+            FromHost::SignIn {
+                provider,
+                account,
+                binding,
+                said,
+                ..
+            } => {
+                return self.changed(rpc::Change {
+                    provider,
+                    account,
+                    binding,
+                    said: Some(said),
+                });
+            }
             FromHost::Renewing { count, .. } => self.renewing = count,
             FromHost::Heavy { .. } => self.heavy = true,
             FromHost::Load {

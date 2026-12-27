@@ -2,7 +2,7 @@
 //! has seen the terminal frame or has dropped the body, even after a reload.
 mod dispatch;
 mod facts;
-pub use facts::{Method, Model, Provider, Switch};
+pub use facts::{Account, Method, Model, Provider, Switch};
 mod upload;
 
 use super::*;
@@ -28,6 +28,8 @@ const WINDOW_WAIT: Duration = Duration::from_secs(60);
 pub struct Fetch {
     pub provider: String,
     pub account: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub binding: String,
     pub model: String,
     pub path: String,
     pub method: String,
@@ -172,7 +174,24 @@ impl Body {
     }
 }
 
+#[derive(Clone)]
+pub struct Change {
+    pub provider: String,
+    pub account: String,
+    pub binding: String,
+    pub said: Option<SignIn>,
+}
+
 impl Snapshot {
+    /// A lagged receiver must rebuild its directory. No credentials are sent.
+    pub fn changes(&self) -> Result<tokio::sync::broadcast::Receiver<Change>> {
+        let (channel, _) = self.rpc.as_ref().ok_or(Failure::Stopped)?;
+        Ok(channel
+            .changes
+            .get_or_init(|| tokio::sync::broadcast::channel(MAX_CALLS).0)
+            .subscribe())
+    }
+
     async fn ticket(&self, stream: bool, end: Instant) -> Result<Ticket> {
         let (channel, capacity) = self.rpc.as_ref().ok_or(Failure::Stopped)?;
         if Instant::now() >= end {

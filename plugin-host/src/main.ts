@@ -1,3 +1,4 @@
+import { Accounts } from "./accounts.ts";
 import { Calls } from "./calls.ts";
 import { Renewals, watchMemory } from "./lifetime.ts";
 import { Loader } from "./loader.ts";
@@ -42,6 +43,7 @@ async function dispatch(frame: ToHost) {
     loader = new Loader(id, frame.params);
     watchMemory(frame.params.heavyMb);
     const plugins = await loader.start();
+    loader.context.accounts = new Accounts(renewals);
     calls = new Calls(loader.context);
     ready = true;
     return send({ v, id, type: "initialized", plugins });

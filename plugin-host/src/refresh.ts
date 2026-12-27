@@ -14,7 +14,7 @@ type Storage = {
   read: (slot: string) => unknown;
   // Compare the revision under the short write lock, including for a refusal.
   commit: (slot: string, revision: string, body?: ObjectMap) => boolean;
-  notify: (slot: string, result: "expired" | "renewed") => void;
+  notify: (slot: string, result: "expired" | "renewed", seen: string, next?: string) => void;
 };
 
 // Only used in Bun. Comparing a slot independently lets changes in other slots stand.
@@ -81,7 +81,7 @@ export class Refreshes {
         const result = object(error).signIn === "expired" ? "expired" : "temporary";
         if (!this.storage.commit(slot, seen)) return "changed";
         this.failures.set(slot, { at: Date.now(), revision: seen, result });
-        if (result === "expired") this.storage.notify(slot, result);
+        if (result === "expired") this.storage.notify(slot, result, seen);
         return result;
       }
       if (!value || typeof value !== "object" || Array.isArray(value)) return "fresh";
@@ -89,7 +89,7 @@ export class Refreshes {
       const fields = object(JSON.parse(JSON.stringify(value)));
       const body = { ...object(stored), ...fields, type: "oauth" };
       if (!this.storage.commit(slot, seen, body)) return "changed";
-      this.storage.notify(slot, "renewed");
+      this.storage.notify(slot, "renewed", seen, revision(body));
       return "renewed";
     } finally { release(); }
   }

@@ -8,6 +8,7 @@ pub struct Provider {
     pub spec: String,
     pub name: String,
     pub npm: String,
+    pub accounts: Vec<Account>,
     pub methods: Vec<Method>,
     pub options: Vec<Switch>,
     pub models: Vec<Model>,
@@ -16,6 +17,18 @@ pub struct Provider {
     pub fell_back: bool,
     pub decide: bool,
     pub searches: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Account {
+    pub key: String,
+    pub binding: String,
+    pub account_id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub models: Option<Vec<String>>,
+    pub fell_back: bool,
 }
 
 #[derive(Serialize, Deserialize)]

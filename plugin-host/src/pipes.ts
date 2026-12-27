@@ -100,7 +100,8 @@ export function valid(x: unknown): x is ToHost {
     case "fetch": {
       const p = x.params;
       return only("params", "window", "body", "bodyBytes") && x.window === 524288 && object(p)
-        && fields(p, ["provider", "account", "model", "path", "method", "headers", "session", "proxy"])
+        && fields(p, ["provider", "account", "binding", "model", "path", "method", "headers", "session", "proxy"])
+        && (p.binding === undefined || typeof p.binding === "string")
         && [p.provider, p.account, p.model, p.path, p.method, p.session, p.proxy].every(v => typeof v === "string")
         && object(p.headers) && Object.values(p.headers).every(v => typeof v === "string")
         && (x.body === undefined || typeof x.body === "string")

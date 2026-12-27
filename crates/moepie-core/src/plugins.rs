@@ -154,9 +154,30 @@ pub enum ErrorCode {
     Internal,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignIn {
+    Expired,
+    Kept,
+    Renewed,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FromHost {
+    Auth {
+        v: Version,
+        provider: String,
+        account: String,
+        binding: String,
+    },
+    SignIn {
+        v: Version,
+        provider: String,
+        account: String,
+        binding: String,
+        said: SignIn,
+    },
     Providers {
         v: Version,
         id: Id,

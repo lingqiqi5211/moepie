@@ -1,4 +1,6 @@
+import { account, type Accounts } from "./accounts.ts";
 import { changeAuth } from "./auth.ts";
+import type { Refresh } from "./refresh.ts";
 import { send } from "./pipes.ts";
 import { switches, type ObjectMap } from "./projection.ts";
 import type { Config, ProviderOptions } from "./wire.ts";
@@ -6,7 +8,7 @@ import type { Config, ProviderOptions } from "./wire.ts";
 export type Hooks = {
   config?: (config: Config) => unknown;
   provider?: { id: string; models?: (info: ObjectMap, scope: { auth?: unknown }) => Promise<unknown> };
-  auth?: {
+  auth?: Refresh & {
     provider?: string; options?: unknown;
     usage?: (get: () => Promise<unknown>, info: ObjectMap) => Promise<unknown>;
     checkin?: (get: () => Promise<unknown>, info: ObjectMap) => Promise<unknown>;
@@ -55,6 +57,7 @@ export class Context {
   config: Config = { provider: {} };
   readonly plugins: { spec: string; hooks: Hooks }[] = [];
   readonly owners = new Map<string, { spec: string; hooks: Hooks }>();
+  accounts?: Accounts;
   constructor(public switches: ProviderOptions) {}
 
   values(provider: string) {
@@ -72,17 +75,18 @@ export class Context {
       console.info(b.message ?? "");
       return { data: true };
     };
+    const change = (id: string, body?: object) => this.accounts ? this.accounts.change(id, body) : changeAuth(id, body);
     const client = wrap({
       auth: {
         set: async (opts?: Args) => {
           const id = opts?.path?.id ?? opts?.id ?? opts?.providerID;
           const body = opts?.body ?? opts?.auth;
-          if (typeof id === "string" && body && typeof body === "object") changeAuth(id, body);
+          if (typeof id === "string" && body && typeof body === "object") change(id, body);
           return { data: true };
         },
         remove: async (opts?: Args) => {
           const id = opts?.path?.id ?? opts?.id;
-          if (typeof id === "string") changeAuth(id);
+          if (typeof id === "string") change(id);
           return { data: true };
         },
       },
@@ -93,7 +97,7 @@ export class Context {
       client, directory, worktree: directory, experimental_workspace: { register() {} },
       project: { id: "magpie", worktree: directory, vcs: undefined, time: { created: Date.now() } },
       serverUrl: new URL("http://127.0.0.1:4096"), $: Bun.$,
-      magpie: { load: reportLoad, options: (id: string) => this.values(id), option: (id: string, key: string) => this.values(id)[key] === true },
+      magpie: { account, load: reportLoad, options: (id: string) => this.values(id), option: (id: string, key: string) => this.values(id)[key] === true },
     };
   }
 }

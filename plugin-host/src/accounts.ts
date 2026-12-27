@@ -1,0 +1,102 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { authFile, changeAuth, editAuth, readAuth } from "./auth.ts";
+import type { Renewals } from "./lifetime.ts";
+import { send } from "./pipes.ts";
+import { object, text } from "./projection.ts";
+import { Refreshes, revision, type Refresh } from "./refresh.ts";
+import type { ErrorCode } from "./wire.ts";
+
+export class Refusal extends Error {
+  constructor(readonly code: ErrorCode) { super(code); }
+}
+
+const own = (all: Readonly<Record<string, unknown>>, key: string) => Object.hasOwn(all, key) ? all[key] : undefined;
+const read = (key: string) => own(readAuth(), key);
+const provider = (key: string) => key.split("#")[0]!;
+
+export function slots(all: Record<string, unknown>, id: string) {
+  return Object.keys(all).filter(key => (key === id || key.startsWith(id + "#")) && object(all[key]).type)
+    .sort();
+}
+
+export function identity(value: unknown) {
+  const row = object(value);
+  const name = text(row.accountId ?? object(row.metadata).email ?? row.email);
+  return { type: row.type === "api" || row.type === "oauth" ? row.type : "",
+    accountId: [row.key, row.access, row.refresh].includes(name) ? "" : name.slice(0, 200) };
+}
+
+type Scope = { key: string; seen: string; refreshing?: boolean };
+type Binding = { seen: string; id: string };
+const scope = new AsyncLocalStorage<Scope>();
+
+export function account(id: string) {
+  const current = scope.getStore();
+  return current && provider(current.key) === id ? current.key : id;
+}
+
+export class Accounts {
+  private readonly bindings = new Map<string, Binding>();
+  private readonly refreshes: Refreshes;
+  constructor(lifetime: Renewals) {
+    this.refreshes = new Refreshes({ file: authFile, read,
+      commit: (key, seen, body) => editAuth(all => {
+        if (revision(own(all, key)) !== seen) return { result: false };
+        return body ? { id: key, body, result: true } : { result: true };
+      }),
+      notify: (key, said, seen, next) => {
+        const current = this.bind(key, seen);
+        if (next) this.changed(key, next);
+        void send({ v: "1", type: "signIn", provider: provider(key), account: key, binding: current, said });
+      },
+    }, lifetime);
+  }
+
+  private bind(key: string, seen: string) {
+    const prior = this.bindings.get(key);
+    if (prior?.seen === seen) return prior.id;
+    const id = crypto.randomUUID();
+    this.bindings.set(key, { seen, id });
+    return id;
+  }
+
+  private changed(key: string, seen: string) {
+    const binding = this.bind(key, seen);
+    void send({ v: "1", type: "auth", provider: provider(key), account: key, binding });
+  }
+
+  change(id: string, body?: object) {
+    const active = scope.getStore();
+    if (!active) return changeAuth(id, body);
+    const { key, seen } = active;
+    if (active.refreshing || (id !== key && id !== provider(key))) throw new Refusal("account_changed");
+    const copy = body && JSON.parse(JSON.stringify(body));
+    if (body && (!copy || typeof copy !== "object")) throw new Refusal("invalid_request");
+    const next = revision(copy);
+    const accepted = editAuth(all => revision(own(all, key)) === seen ? { id: key, body: copy, result: true } : { result: false });
+    if (!accepted) throw new Refusal("account_changed");
+    active.seen = next;
+    if (seen !== next) this.changed(key, next);
+  }
+
+  async select(key: string, hook: Refresh, signal: AbortSignal, expected?: string) {
+    const before = read(key);
+    const seen = revision(before);
+    const prior = this.bindings.get(key);
+    if (!before || (expected !== undefined && (prior?.id !== expected || prior.seen !== seen))) throw new Refusal("account_changed");
+    const status = await scope.run({ key, seen, refreshing: true }, () => this.refreshes.fresh(key, hook, signal));
+    signal.throwIfAborted();
+    if (status === "failed") throw new Refusal("interrupted");
+    const current = read(key), after = revision(current);
+    if (!current || (expected !== undefined && after !== seen &&
+        (status !== "renewed" || this.bindings.get(key)?.seen !== after))) throw new Refusal("account_changed");
+    const selected = { key, seen: after };
+    const get = async () => {
+      const auth = read(key);
+      if (revision(auth) !== selected.seen) throw new Refusal("account_changed");
+      return auth;
+    };
+    return { key, get, binding: this.bind(key, after), ...identity(current),
+      run: <T>(fn: () => T) => scope.run(selected, fn) };
+  }
+}

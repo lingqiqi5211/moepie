@@ -196,6 +196,7 @@ impl State {
 
 #[derive(Default)]
 pub(in crate::plugins) struct Channel {
+    pub(in crate::plugins) changes: std::sync::OnceLock<tokio::sync::broadcast::Sender<Change>>,
     state: Mutex<State>,
     ready: Notify,
     closing: watch::Sender<bool>,
