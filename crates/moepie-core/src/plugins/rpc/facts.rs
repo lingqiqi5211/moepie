@@ -67,6 +67,9 @@ pub struct Account {
     /// Public reference derived in Bun. Legacy credentials omit it.
     #[serde(default)]
     pub seat: String,
+    /// This generation minted a keyless credential in memory, with discovery off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public: bool,
     pub account_id: String,
     #[serde(rename = "type")]
     pub kind: String,

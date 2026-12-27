@@ -67,6 +67,7 @@ export class Context {
   readonly plugins: { spec: string; hooks: Hooks }[] = [];
   readonly owners = new Map<string, { spec: string; hooks: Hooks; manifest?: ObjectMap }>();
   accounts?: Accounts;
+  readonly publicSeats = new Map<string, import("./public.ts").PublicSeat>();
   readonly infos = new Map<string, { binding: string; info: Info }>();
   readonly loaders = new Map<string, { binding: string; proxy: string; options: Options }>();
   constructor(public switches: ProviderOptions) {}

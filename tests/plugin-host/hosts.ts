@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { FromHost, Plugin, ToHost } from "../../plugin-host/src/wire.ts";
 
-function spawn(cwd: string) {
+function spawn(cwd: string, publicOnly: boolean) {
   return Bun.spawn([process.execPath, "--no-install", resolve(import.meta.dir, "../../plugin-host/src/main.ts")], {
     cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: {
+      MOEPIE_PLUGIN_PUBLIC_ONLY: publicOnly ? "1" : "0",
       HOME: cwd, USERPROFILE: cwd, XDG_CONFIG_HOME: cwd, TMPDIR: cwd, TEMP: cwd, TMP: cwd,
       SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, BUN_DISABLE_TELEMETRY: "1",
     },
@@ -33,8 +34,8 @@ class Host {
   private readonly reader: ReturnType<typeof frames>;
   private readonly timer: ReturnType<typeof setTimeout>;
   readonly seen: FromHost[] = [];
-  constructor(cwd: string, plugins: Plugin[], timeout: number) {
-    this.process = spawn(cwd);
+  constructor(cwd: string, plugins: Plugin[], timeout: number, publicOnly: boolean) {
+    this.process = spawn(cwd, publicOnly);
     this.timer = setTimeout(() => this.process.kill(), timeout);
     this.errors = new Response(this.process.stderr).text();
     this.reader = frames(this.process.stdout);
@@ -83,8 +84,8 @@ export class Sandbox {
     if (source) writeFileSync(target, source);
     this.plugins.push({ spec, target });
   }
-  async host(timeout = 9000) {
-    const h = new Host(this.dir, this.plugins, timeout);
+  async host(timeout = 9000, publicOnly = false) {
+    const h = new Host(this.dir, this.plugins, timeout, publicOnly);
     this.children.push(h);
     const started = await h.until("initialized");
     expect(started.plugins.every(p => p.ok)).toBe(true);

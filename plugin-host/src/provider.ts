@@ -1,5 +1,6 @@
 import { Refusal, slots } from "./accounts.ts";
-import { readAuth } from "./auth.ts";
+import { publicOnly, readAuth } from "./auth.ts";
+import { publicSeat } from "./public.ts";
 import type { Context } from "./context.ts";
 import { configured, endpoint, list, project } from "./models.ts";
 import { methods, object, switches, text } from "./projection.ts";
@@ -22,14 +23,15 @@ function icon(value: unknown) {
 export async function providers(context: Context, signal: AbortSignal, proxies: Record<string,Record<string,string>> = {}): Promise<Provider[]> {
   const metadata = object(context.config.modelsDev);
   const switchesAtStart = context.switches;
-  const stored = context.accounts ? readAuth() : {};
+  const stored = !publicOnly && context.accounts ? readAuth() : {};
   return Promise.all(Array.from(context.owners, async ([id, { spec, hooks, manifest }]) => {
     const auth = hooks.auth;
     const keys = slots(stored, id);
     const routes = Object.hasOwn(proxies, id) ? proxies[id] : undefined;
     const rows = await Promise.all((keys.length ? keys : [""]).map(key => through(routes?.[key] ?? routes?.[""] ?? "", async () => {
       const end = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
-      const selected = key ? await context.accounts!.select(key, auth ?? {}, end) : undefined;
+      const selected = publicOnly ? await publicSeat(context, id, end) :
+        key ? await context.accounts!.select(key, auth ?? {}, end) : undefined;
       const load = async () => list(context, id, metadata, await selected?.get(), end);
       const { info, fellBack } = await (selected ? selected.run(load) : load());
       signal.throwIfAborted();
@@ -46,7 +48,7 @@ export async function providers(context: Context, signal: AbortSignal, proxies: 
       for (const model of row.models) if (!merged.has(model.id)) merged.set(model.id, model);
       if (row.selected) {
         const { key, binding, seat, type, accountId } = row.selected;
-        accounts.push({ key, binding, seat, type, accountId, fellBack: row.fellBack,
+        accounts.push({ key, binding, seat, type, accountId, ...(publicOnly ? { public: true } : {}), fellBack: row.fellBack,
           models: rows.length > 1 && !row.fellBack ? row.models.map(m => m.id) : null });
       }
     }
@@ -70,6 +72,11 @@ async function select(context: Context, target: Target, signal: AbortSignal) {
   const auth = context.owners.get(provider)?.hooks.auth;
   if (!auth) throw new Refusal("unsupported");
   if (!binding || !account || account.split("#")[0] !== provider || !context.accounts) throw new Refusal("account_changed");
+  if (publicOnly) {
+    const selected = context.publicSeats.get(provider);
+    if (account !== provider || selected?.binding !== binding) throw new Refusal("account_changed");
+    return selected;
+  }
   return context.accounts.select(account, auth, signal, binding);
 }
 
@@ -89,6 +96,7 @@ export async function request(context: Context, params: Fetch, bytes: Uint8Array
   const { provider, account } = params;
   const auth = context.owners.get(provider)?.hooks.auth;
   if (!auth) throw new Refusal("unsupported");
+  if (publicOnly && !account) throw new Refusal("account_changed");
   if (account) {
     const selected = await select(context, { ...params, binding: params.binding ?? "" }, signal);
     const info = infoFor(context, provider, account, selected.binding);

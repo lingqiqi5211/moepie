@@ -76,6 +76,7 @@ impl Environment {
                 .iter()
                 .any(|name| key.eq_ignore_ascii_case(OsStr::new(name)))
         });
+        let public_only = crate::accounts::discovery_disabled(&env.root).unwrap_or(true);
         let directory = env.cache.join("plugin-host/v1");
         fs::create_dir_all(&env.root)?;
         macro_rules! embed {
@@ -104,6 +105,7 @@ impl Environment {
             "transport.ts",
             "route.ts",
             "provider.ts",
+            "public.ts",
             "projection.ts",
             "models.ts",
             "wire.ts"
@@ -112,6 +114,10 @@ impl Environment {
         let command = Arc::new(move || {
             let _keep_version = &pin;
             env.command(&exe, &env.root)
+                .env(
+                    "MOEPIE_PLUGIN_PUBLIC_ONLY",
+                    if public_only { "1" } else { "0" },
+                )
                 .arg("--no-install")
                 .arg(directory.join("main.ts"))
         });

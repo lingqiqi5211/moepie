@@ -105,17 +105,46 @@ impl Source for Seats {
 }
 
 impl Seats {
+    pub fn public(
+        &self,
+        p: &ProviderSettings,
+        now: Timestamp,
+    ) -> Result<Vec<accounts::Account>, Error> {
+        let row = &self.publication.providers[self.index];
+        let [slot] = row.accounts.as_slice() else {
+            return Ok(Vec::new());
+        };
+        if !slot.public
+            || slot.kind != "api"
+            || slot.key != row.id
+            || slot.binding.is_empty()
+            || !slot.seat.is_empty()
+            || row.methods.is_empty()
+            || !row.methods.iter().all(|m| m.kind == "api" && m.keyless)
+        {
+            return Ok(Vec::new());
+        }
+        let mut login = self.login(slot, label(slot));
+        login.active = true;
+        login.key.id = identity(&self.agent, "#public");
+        self.positions
+            .set(HashMap::from([(login.key.id.clone(), 0)]))
+            .map_err(|_| Error::InvalidData)?;
+        accounts::public_plugin_accounts(p, &[login], now)
+    }
+
     fn project(&self, saved: &[SavedLogin]) -> Result<Vec<Login>, Error> {
         let p = &self.publication.providers[self.index];
         let mut keys = HashMap::new();
         let mut names = HashMap::new();
         for (index, slot) in p.accounts.iter().enumerate() {
-            if (!slot.seat.is_empty()
-                && (slot.seat.len() != 32
-                    || !slot
-                        .seat
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())))
+            if slot.public
+                || (!slot.seat.is_empty()
+                    && (slot.seat.len() != 32
+                        || !slot
+                            .seat
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())))
                 || slot.key.split('#').next() != Some(p.id.as_str())
                 || keys.insert(&slot.key, index).is_some()
             {

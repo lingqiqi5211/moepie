@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 
 // OpenCode factories may call client.auth.set before init returns. Preserve the
 // 0.1.x exclusive-create lock across retiring hosts and re-read under the lock.
+// Capture policy before any plugin runs. A change starts a new generation.
+export const publicOnly = process.env.MOEPIE_PLUGIN_PUBLIC_ONLY === "1";
 const file = resolve("plugin-auth.json");
 export { file as authFile };
 const lock = file + ".lock";
@@ -89,13 +91,17 @@ function state() {
 }
 
 // Trusted host code only. Each read parses a new snapshot. Hooks see one slot.
-export function readAuth() { return state().all; }
+export function readAuth() {
+  if (publicOnly) throw new Error("Account discovery disabled");
+  return state().all;
+}
 
 type Decision<T> = { result: T } | { result: T; id: string; body?: object; duplicates?: string[] };
 
 // A decision without an id is a pure refusal, even for a damaged primary.
 // A decision with an id and no body deletes the slot. No hooks run under lock.
 export function editAuth<T>(decide: (snapshot: Readonly<Record<string, unknown>>) => Decision<T>): T {
+  if (publicOnly) throw new Error("Account discovery disabled");
   let marker: string;
   try { marker = acquire(); } catch (error) { throw failure("Cannot lock saved sign-ins", error); }
   let failed = false;

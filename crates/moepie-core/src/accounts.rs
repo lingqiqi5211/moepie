@@ -7,8 +7,35 @@ mod records;
 use crate::{clock::Timestamp, providers::ProviderSet};
 pub use library::{Library, StoredSource};
 use serde_json::value::RawValue;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 use tokio::sync::watch;
+
+/// Check public policy before opening any account storage. An unreadable
+/// setting must never be interpreted as permission to discover credentials.
+pub fn discovery_disabled(root: &Path) -> Result<bool, Error> {
+    if std::env::var_os("MAGPIE_NO_ACCOUNTS").is_some_and(|v| {
+        !matches!(
+            v.to_string_lossy().trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false"
+        )
+    }) {
+        return Ok(true);
+    }
+    crate::migrate::account_discovery_off(root).map_err(|e| match e {
+        crate::migrate::Error::Config(_) => Error::InvalidData,
+        _ => Error::Read,
+    })
+}
+
+/// Apply provider preferences to a verified keyless pool without opening
+/// account files when discovery is disabled.
+pub(crate) fn public_plugin_accounts(
+    provider: &crate::providers::ProviderSettings,
+    logins: &[Login],
+    now: Timestamp,
+) -> Result<Vec<Account>, Error> {
+    preferences::apply(provider, logins, now)
+}
 
 /// Stable across renames, plan changes, reordering and credential rotation.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

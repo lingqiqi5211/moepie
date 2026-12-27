@@ -192,6 +192,77 @@ fn reused_home_and_label_do_not_reuse_preferences_or_proxy() {
     assert_eq!(fs::read_to_string(s.path("logins.json")).unwrap(), saved);
 }
 
+#[test]
+fn only_public_keyless_methods_can_supply_a_seat_when_discovery_is_disabled() {
+    let s = TestSandbox::new();
+    let settings = s.path("settings.json");
+    fs::write(&settings, r#"{"noAccountDiscovery":true}"#).unwrap();
+    for name in ["logins.json", "logins.json.bak", "plugin-auth.json"] {
+        fs::create_dir(s.path(name)).unwrap();
+    }
+    let mut publication = managed("", "free");
+    let entry = Arc::get_mut(&mut publication)
+        .unwrap()
+        .providers
+        .first_mut()
+        .unwrap();
+    let item = &mut entry.accounts[0];
+    item.public = true;
+    item.kind = "api".into();
+    item.binding = "public-only".into();
+    let mut p = ProviderSettings::new("local");
+    p.account_only = true;
+    p.accounts = serde_json::from_value(
+        json!({"accountModels":{"free":["one"]}, "accountProxies":{"free":"direct"}}),
+    )
+    .unwrap();
+    let pool = |directory: &Arc<Published>, p: &ProviderSettings| {
+        let d = project(&s, directory, set(vec![p.clone()]));
+        d.accounts()
+            .and_then(|a| a.accounts.get("local"))
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert!(pool(&publication, &p).is_empty());
+    let keyless = rpc::Method {
+        kind: "api".into(),
+        keyless: true,
+        ..Default::default()
+    };
+    Arc::get_mut(&mut publication).unwrap().providers[0]
+        .methods
+        .push(keyless);
+    let allowed = pool(&publication, &p);
+    assert_eq!(allowed.len(), 1);
+    assert!(allowed[0].login.active && allowed[0].enabled());
+    assert_eq!(allowed[0].models.as_deref().unwrap(), ["one"]);
+    assert_eq!(
+        moepie_core::logins::proxy::Route::choose(&p, Some(&allowed[0].login.user), None)
+            .unwrap()
+            .choice(),
+        Some("direct")
+    );
+    let mut bad = p.clone();
+    bad.accounts = serde_json::from_value(json!({"accountModels":42})).unwrap();
+    assert!(pool(&publication, &bad).is_empty());
+    Arc::get_mut(&mut publication).unwrap().providers[0]
+        .methods
+        .push(rpc::Method {
+            kind: "oauth".into(),
+            ..Default::default()
+        });
+    assert!(pool(&publication, &p).is_empty());
+    Arc::get_mut(&mut publication).unwrap().providers[0]
+        .methods
+        .pop();
+    fs::write(&settings, r#"{"noAccountDiscovery":"bad"}"#).unwrap();
+    assert!(moepie_core::accounts::discovery_disabled(s.home()).is_err());
+    assert!(pool(&publication, &p).is_empty());
+    fs::write(&settings, r#"{"noAccountDiscovery":true}"#).unwrap();
+    Arc::get_mut(&mut publication).unwrap().providers[0].accounts[0].public = false;
+    assert!(pool(&publication, &p).is_empty());
+}
+
 #[tokio::test]
 async fn home_is_exact_and_saved_order_and_limits_survive_real_publication() {
     let s = TestSandbox::new();

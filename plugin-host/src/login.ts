@@ -1,4 +1,5 @@
 import { Refusal, signingIn } from "./accounts.ts";
+import { publicOnly } from "./auth.ts";
 import type { Context, Hooks } from "./context.ts";
 import { Issued, PiLogin } from "./pi-login.ts";
 import { piLogin, type OAuth } from "./pi-provider.ts";
@@ -101,7 +102,7 @@ export class Logins {
 
   async run(request: LoginRequest, signal: AbortSignal): Promise<LoginReply> {
     const accounts = this.context.accounts;
-    if (!accounts || this.retired) throw new Refusal("invalid_state");
+    if (!accounts || this.retired || publicOnly) throw new Refusal("invalid_state");
     signal.throwIfAborted();
     if (request.method === "signOut") {
       signOut(accounts, request.params);

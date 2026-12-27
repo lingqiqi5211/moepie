@@ -125,7 +125,9 @@ pub(super) fn encode(rows: &[Provider]) -> io::Result<Vec<u8>> {
         item["authType"] = json!(first.map_or("", |a| &a.kind));
         let row = item.as_object_mut().ok_or_else(invalid)?;
         for a in array(row, "accounts")? {
-            a.as_object_mut().ok_or_else(invalid)?.remove("binding");
+            let fields = a.as_object_mut().ok_or_else(invalid)?;
+            fields.remove("binding");
+            fields.remove("public");
         }
         for model in array(row, "models")? {
             model["imageSaid"] = json!(!model["image"].is_null());

@@ -151,6 +151,19 @@ fn accounts(
     let mut snapshot = library.snapshot(providers, now).ok()?;
     drop(library);
     let rows = Arc::get_mut(&mut snapshot)?;
+    if rows.discovery == accounts::Discovery::Disabled {
+        for (id, seats) in channels {
+            match seats.public(providers.get(id)?, now) {
+                Ok(pool) if !pool.is_empty() => {
+                    rows.accounts.insert(id.clone(), pool);
+                }
+                Ok(_) => (),
+                Err(_) => {
+                    Arc::make_mut(&mut rows.unavailable).insert(id.clone());
+                }
+            }
+        }
+    }
     rows.accounts.retain(|id, pool| {
         // Matching a user, a label or an ID must never point at a different
         // seat. Fail only the ambiguous pool, preserving unrelated accounts.
