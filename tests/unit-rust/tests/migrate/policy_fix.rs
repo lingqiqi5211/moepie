@@ -2,6 +2,34 @@ use super::*;
 use moepie_core::routes::groups::Group;
 use serde_json::Value;
 
+#[test]
+fn read_only_review_lan_marker_cannot_displace_a_real_sharing_key() {
+    for (id, lan, owner) in [("", true, true), ("reader", false, true), ("", true, false)] {
+        let (_tmp, env) = sandbox("portable");
+        let root = env.locate().unwrap().unwrap();
+        fs::write(
+            root.join("settings.json"),
+            json!({"lan":true,"lanKeyId":id,"lanKey":"synthetic-mirror"}).to_string(),
+        )
+        .unwrap();
+        fs::write(root.join("caller-keys.json"), json!([
+            {"id":"reader","secret":"synthetic-reader","readOnly":true,"browser":true,"lan":lan},
+            {"id":"owner","secret":"synthetic-owner","lan":owner}
+        ]).to_string()).unwrap();
+        standard(&Control::default(), &env)
+            .import_legacy(false)
+            .unwrap();
+        let keys = keyring(&root);
+        let reader = keys.check("synthetic-reader", Fixed.now()).unwrap();
+        assert!(reader.read_only && reader.browser && !reader.default);
+        assert_eq!(
+            keys.check("synthetic-owner", Fixed.now()).unwrap().default,
+            owner
+        );
+        assert!(keys.check("synthetic-mirror", Fixed.now()).is_err());
+    }
+}
+
 fn offline(mut group: Value) {
     let (_tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();
