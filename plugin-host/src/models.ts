@@ -104,7 +104,7 @@ function declared(value: ObjectMap) {
   return kinds.some(k => typeof value[k] === "boolean") ? Object.keys(value).filter(k => value[k] === true) : null;
 }
 function count(value: unknown) { return Math.min(0xffffffff, Math.floor(positive(value))); }
-function endpoint(value: unknown) {
+export function endpoint(value: unknown) {
   if (!value) return "";
   try {
     const url = new URL(text(value));

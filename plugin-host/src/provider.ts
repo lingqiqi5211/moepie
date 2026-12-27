@@ -1,18 +1,29 @@
 import { Refusal, slots } from "./accounts.ts";
 import { readAuth } from "./auth.ts";
 import type { Context } from "./context.ts";
-import { configured, list, project } from "./models.ts";
-import { methods, object, switches } from "./projection.ts";
+import { configured, endpoint, list, project } from "./models.ts";
+import { methods, object, switches, text } from "./projection.ts";
 import { through } from "./route.ts";
 import { fetchWith } from "./transport.ts";
 import type { Fetch, Provider, Target } from "./wire.ts";
 export { Refusal } from "./accounts.ts";
 
+function limit(value: unknown) {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? Math.min(value, 1000) : 0;
+}
+
+function icon(value: unknown) {
+  const raw = text(value).trim();
+  if (raw.length > (3 << 19)) return "";
+  if (/^data:image\//i.test(raw)) return raw;
+  return /^https:\/\//i.test(raw) ? endpoint(raw) : "";
+}
+
 export async function providers(context: Context, signal: AbortSignal, proxies: Record<string,Record<string,string>> = {}): Promise<Provider[]> {
   const metadata = object(context.config.modelsDev);
   const switchesAtStart = context.switches;
   const stored = context.accounts ? readAuth() : {};
-  return Promise.all(Array.from(context.owners, async ([id, { spec, hooks }]) => {
+  return Promise.all(Array.from(context.owners, async ([id, { spec, hooks, manifest }]) => {
     const auth = hooks.auth;
     const keys = slots(stored, id);
     const routes = Object.hasOwn(proxies, id) ? proxies[id] : undefined;
@@ -41,6 +52,9 @@ export async function providers(context: Context, signal: AbortSignal, proxies: 
     }
     return { id, spec, name: info.name, npm: info.npm, methods: methods(auth?.methods), accounts,
       options: switches(auth?.options), models: [...merged.values()], fellBack, decide: info.decide, searches: info.searches,
+      api: endpoint(info.api), single: auth?.single === true, icon: icon(auth?.icon) || icon(manifest?.icon),
+      maxConcurrency: limit(auth?.maxConcurrency) || limit(manifest?.maxConcurrency),
+      maxAccounts: limit(auth?.maxAccounts) || limit(manifest?.maxAccounts),
       usage: typeof auth?.usage === "function", checkin: typeof auth?.checkin === "function" };
   }));
 }

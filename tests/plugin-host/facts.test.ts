@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { Sandbox } from "./hosts.ts";
 import { Context, type Hooks } from "../../plugin-host/src/context.ts";
 import { configured, list, project } from "../../plugin-host/src/models.ts";
 import { methods, reading, reward, switches } from "../../plugin-host/src/projection.ts";
@@ -40,6 +43,25 @@ test("models.dev, config, selected hooks and disables apply in order", async () 
   expect(provider?.models[1]).toMatchObject({ apiId: "new", image: null, inputs: null, outputs: [], temperature: null,
     rate: 0.03, rateWas: 0.5, variants: ["high"], decides: true, searches: true, serviceTiers: ["priority", "ultrafast"] });
   expect(JSON.stringify(provider)).not.toContain("fixture-private");
+});
+
+test("provider declarations prefer the hook and keep package defaults private", async () => {
+  await using box = new Sandbox();
+  writeFileSync(resolve(box.dir, "package.json"), JSON.stringify({ magpie: {
+    maxConcurrency: 4, maxAccounts: 5, icon: "https://icons.invalid/id", token: "fixture-private",
+  } }));
+  box.plugin("declarations", `export default () => ({
+    config(c) { c.provider.demo = { api: 'https://demo.invalid/?key=fixture-private' }; },
+    auth: { provider: 'demo', single: true, maxConcurrency: 2400, maxAccounts: 1.5,
+      icon: 'https://fixture-private@demo.invalid/a' },
+  })`);
+  const h = await box.host();
+  h.send({ v: "1", id: 2, method: "providers" });
+  expect((await h.until("providers")).providers[0]).toMatchObject({
+    id: "demo", single: true, api: "", icon: "https://icons.invalid/id", maxConcurrency: 1000, maxAccounts: 5,
+  });
+  h.send({ v: "1", id: 3, method: "shutdown" });
+  await h.stopped();
 });
 
 test("empty, fallback and cancellation remain distinct", async () => {

@@ -27,6 +27,7 @@ export type Fetch = {
 };
 export type Provider = {
   id: string; spec: string; name: string; npm: string; usage: boolean; checkin: boolean;
+  api: string; single: boolean; icon: string; maxConcurrency: number; maxAccounts: number;
   decide: boolean; searches: boolean; fellBack: boolean;
   accounts: { key: string; type: string; binding: string; accountId: string; models: string[] | null; fellBack: boolean }[];
   methods: ReturnType<typeof import("./projection.ts").methods>;

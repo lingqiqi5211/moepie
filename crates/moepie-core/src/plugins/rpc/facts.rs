@@ -36,13 +36,18 @@ impl Model {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Provider {
     pub id: String,
     pub spec: String,
     pub name: String,
     pub npm: String,
+    pub api: String,
+    pub single: bool,
+    pub icon: String,
+    pub max_concurrency: u32,
+    pub max_accounts: u32,
     pub accounts: Vec<Account>,
     pub methods: Vec<Method>,
     pub options: Vec<Switch>,
@@ -54,7 +59,7 @@ pub struct Provider {
     pub searches: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Account {
     pub key: String,
@@ -66,7 +71,7 @@ pub struct Account {
     pub fell_back: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Method {
     #[serde(rename = "type")]
@@ -76,7 +81,7 @@ pub struct Method {
     pub keyless: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Switch {
     pub key: String,
@@ -104,7 +109,7 @@ pub struct Cache {
     pub write: f64,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Model {
     pub id: String,

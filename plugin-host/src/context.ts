@@ -20,7 +20,7 @@ export type Hooks = {
     provider?: string; options?: unknown;
     usage?: (get: () => Promise<unknown>, info: ObjectMap) => Promise<unknown>;
     checkin?: (get: () => Promise<unknown>, info: ObjectMap) => Promise<unknown>;
-    single?: boolean;
+    single?: boolean; icon?: unknown; maxConcurrency?: unknown; maxAccounts?: unknown;
     same?: (a: ObjectMap, b: ObjectMap) => unknown;
     methods?: { type: string; keyless?: boolean; authorize?: (...args: unknown[]) => unknown;
       ask?: (inputs: Record<string,string>) => unknown; prompts?: ObjectMap[] }[];
@@ -65,7 +65,7 @@ function wrap(obj: object): object {
 export class Context {
   config: Config = { provider: {} };
   readonly plugins: { spec: string; hooks: Hooks }[] = [];
-  readonly owners = new Map<string, { spec: string; hooks: Hooks }>();
+  readonly owners = new Map<string, { spec: string; hooks: Hooks; manifest?: ObjectMap }>();
   accounts?: Accounts;
   readonly infos = new Map<string, { binding: string; info: Info }>();
   readonly loaders = new Map<string, { binding: string; proxy: string; options: Options }>();
