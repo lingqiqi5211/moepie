@@ -24,6 +24,7 @@ fn prepare(p: &mut ProviderSettings) {
 #[test]
 fn global_follows_reload_and_changes_only_final_seat() {
     let (h, rt) = setup(TWO, prepare);
+    let previous = fs::read(h.path("v2/providers.json")).unwrap();
     let t = ticket(&rt, Some(Choice::Global));
     assert!(t.route().choice().is_none());
     let saved = t
@@ -31,6 +32,9 @@ fn global_follows_reload_and_changes_only_final_seat() {
         .unwrap();
     assert_eq!(saved.key, key("a"));
     assert_eq!(saved.warning, None);
+    assert_eq!(fs::read(h.path("v2/providers.json.bak")).unwrap(), previous);
+    assert_eq!(fs::read_to_string(h.path("logins.json.bak")).unwrap(), TWO);
+    assert_eq!(rows(&h)[0]["auth"]["token"], "new");
     let f = GatewayFile::open(h.home()).unwrap();
     for port in [12122, 12123] {
         let proxy = format!("http://127.0.0.1:{port}");
@@ -267,6 +271,40 @@ fn refuses_ambiguous_targets_and_untrusted_fields_before_claim() {
         assert!(matches!(start("a", None), Err(Error::Conflict)));
         assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), text);
     }
+}
+#[test]
+fn invalid_provider_edit_is_rejected_before_claim() {
+    let (h, rt) = setup(TWO, prepare);
+    let path = h.path("v2/providers.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    file["providers"][0]["transport"] = json!({"insecureTLS":true});
+    let before = serde_json::to_vec(&file).unwrap();
+    fs::write(&path, &before).unwrap();
+    rt.reload().unwrap();
+    let backup = h.path("v2/providers.json.bak");
+    let prior = fs::read(&backup).unwrap();
+    let old = h.path("logins.json.bak");
+    fs::write(&old, b"[]").unwrap();
+    let mut claimed = false;
+    let result =
+        ticket(&rt, Some(Choice::Global)).commit(connection("alpha", "Test"), NOW, seat, || {
+            claimed = true;
+            true
+        });
+    assert!(!claimed);
+    assert!(matches!(result, Err(Error::Revision)));
+    assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), TWO);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&backup).unwrap(), prior);
+    assert_eq!(fs::read(&old).unwrap(), b"[]");
+    // Keeping the existing route does not attempt a provider edit.
+    let saved = ticket(&rt, None)
+        .commit(connection("alpha", "Test"), NOW, seat, || true)
+        .unwrap();
+    assert_eq!(saved.warning, None);
+    assert_eq!(rows(&h)[0]["auth"]["token"], "new");
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(fs::read(backup).unwrap(), prior);
 }
 #[test]
 fn failed_login_never_publishes_and_failed_proxy_returns_warning() {

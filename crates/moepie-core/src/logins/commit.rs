@@ -125,7 +125,12 @@ impl Ticket {
         let path = self.library.sign_in_root().join("v2/providers.json");
         let file = ProviderFile::open(&path).map_err(problem)?;
         let set = file.snapshot();
-        let p = set.get(id).ok_or(Error::Revision)?;
+        let (index, p) = set
+            .providers
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.id == *id)
+            .ok_or(Error::Revision)?;
         if p.revision() != self.revision {
             return Err(Error::Revision);
         }
@@ -163,6 +168,9 @@ impl Ticket {
                 warning: None,
             });
         }
+        // The update closure saves the login before ProviderFile validates its
+        // candidate. Reject known configuration errors before entering it.
+        next.validate_update(index).map_err(|_| Error::Revision)?;
         let mut result = None;
         let saved = file.update(id, &self.revision, |p| {
             p.accounts = next.accounts;

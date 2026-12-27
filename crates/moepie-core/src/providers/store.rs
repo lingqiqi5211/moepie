@@ -85,6 +85,15 @@ impl ProviderFile {
     }
 }
 
+impl ProviderSettings {
+    pub(crate) fn validate_update(&mut self, index: usize) -> Result<(), ProviderError> {
+        self.validate()
+            .map_err(|e| e.at(format!("providers[{index}]")))?;
+        self.check_project_save()?;
+        self.check_tls_save()
+    }
+}
+
 impl ProviderStore for ProviderFile {
     fn snapshot(&self) -> Arc<ProviderSet> {
         Arc::clone(&self.current.lock().unwrap_or_else(PoisonError::into_inner))
@@ -125,10 +134,7 @@ impl ProviderStore for ProviderFile {
             if p.id != id {
                 return Err(ProviderError::Id.at(format!("providers[{index}].id")));
             }
-            p.validate()
-                .map_err(|e| e.at(format!("providers[{index}]")))?;
-            p.check_project_save()?;
-            p.check_tls_save()?;
+            p.validate_update(index)?;
             if p.revision() == revision {
                 return Ok(false);
             }
