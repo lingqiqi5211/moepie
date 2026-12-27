@@ -1,4 +1,52 @@
-// The Bun process that runs provider plugins, tool plugins and asynchronous
-// hooks, speaking NDJSON-RPC over stdio. Synchronous middleware does not run
-// here: the gateway runs it in its own process.
-export {};
+import { Renewals, watchMemory } from "./lifetime.ts";
+import { Loader } from "./loader.ts";
+import { protectPipes, readFrames, send } from "./pipes.ts";
+import type { ToHost } from "./wire.ts";
+
+protectPipes();
+let loader: Loader | undefined;
+let ready = false;
+let closing = false;
+let latest = 0;
+
+export const renewals = new Renewals((count) => send({ v: "1", type: "renewing", count }));
+
+async function stop(id?: number) {
+  if (closing) return;
+  closing = true;
+  await renewals.close();
+  if (id) await send({ v: "1", type: "stopped", id });
+  process.exit(0);
+}
+
+async function dispatch(frame: ToHost) {
+  const { id, v } = frame;
+  if (closing) return;
+  if (frame.method === "expire") {
+    if (loader?.id === id && !ready) loader.expire(frame.index, frame.phase);
+    return;
+  }
+  if (frame.method === "abort") {
+    if (loader?.id === id && !ready) await stop();
+    return;
+  }
+  if (id <= latest) process.exit(1);
+  latest = id;
+  if (frame.method === "shutdown") return stop(id);
+  if (frame.method === "init" && !loader) {
+    loader = new Loader(id, frame.params);
+    watchMemory(frame.params.heavyMb);
+    const plugins = await loader.start();
+    ready = true;
+    return send({ v, id, type: "initialized", plugins });
+  }
+  if (frame.method === "ping" && loader) return send({ v, id, type: "pong" });
+  if (frame.method === "setProviderOptions" && ready && loader) {
+    loader.context.switches = frame.options;
+    return send({ v, id, type: "optionsSet" });
+  }
+  return send({ v, id, type: "error", code: "invalid_state", reason: null });
+}
+
+const fail = () => process.exit(1);
+void readFrames((frame) => { void dispatch(frame).catch(fail); }).then(() => stop(), fail);

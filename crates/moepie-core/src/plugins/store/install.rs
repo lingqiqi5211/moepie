@@ -1,0 +1,278 @@
+use super::*;
+use crate::fs_store::Access;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha512};
+use std::fs;
+use tokio::sync::Semaphore;
+
+// Bun edits one shared package.json and lockfile. Serialize the whole edit,
+// including the first manifest and the saved spec, across Store instances.
+static INSTALL: Semaphore = Semaphore::const_new(1);
+const FILES: [&str; 5] = [
+    "index.ts",
+    "index.tsx",
+    "index.js",
+    "index.mjs",
+    "index.cjs",
+];
+
+impl Store {
+    pub fn installed(&self, spec: &str) -> Option<String> {
+        let file = self.target(spec).ok()?.join("package.json");
+        json(&file)?["version"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    }
+    fn manifest(&self) -> io::Result<()> {
+        let file = self.dir.join("package.json");
+        let Some(data) = fs_store::read(&file)? else {
+            return fs_store::write_atomic(
+                &file,
+                br#"{"name":"magpie-plugins","private":true}"#,
+                Access::Private,
+            );
+        };
+        let mut stream = serde_json::Deserializer::from_slice(&data).into_iter::<Config>();
+        if !matches!(stream.next(), Some(Ok(_))) {
+            return Err(io::Error::other("unreadable plugin manifest"));
+        }
+        let end = stream.byte_offset();
+        if !data[end..].iter().all(u8::is_ascii_whitespace) {
+            fs_store::write_atomic(&file.with_extension("json.broken"), &data, Access::Private)?;
+            fs_store::write_atomic(&file, &data[..end], Access::Private)?;
+        }
+        Ok(())
+    }
+    async fn command(&self, bun: &Path, op: &str, spec: &str, registry: &str) -> io::Result<()> {
+        self.manifest()?;
+        let base = format!("{}/", registry.trim_end_matches('/'));
+        let result = self
+            .runtime
+            .env
+            .command(bun, &self.dir)
+            .env("BUN_CONFIG_REGISTRY", &base)
+            .env("NPM_CONFIG_REGISTRY", base)
+            .args([op, "--ignore-scripts", spec])
+            .output(Duration::from_secs(120))
+            .await;
+        self.manifest()?;
+        let output = result?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let why = stderr
+            .lines()
+            .rev()
+            .take(6)
+            .map(diagnostic)
+            .collect::<Vec<_>>()
+            .join(" ");
+        Err(io::Error::other(format!("Bun {op} failed: {why}")))
+    }
+    async fn install(&self, spec: &str) -> io::Result<()> {
+        let name = package(spec);
+        if !git(spec) && (!valid_name(name) || spec[name.len()..].contains(['/', ':', '\\'])) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let exe = self.runtime.ready().await?;
+        let reg = self.registry_for(name)?;
+        let mut result = self.command(&exe, "add", spec, &reg.base).await;
+        if reg.mirror
+            && result
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("No version matching"))
+        {
+            result = self
+                .command(&exe, "add", spec, &self.runtime.sources.npm)
+                .await;
+        }
+        if let Err(error) = result {
+            let reason = error.to_string();
+            if !name.starts_with("@magpie-community/")
+                || reason.contains("minimumReleaseAge")
+                || reason.contains("minimum release age")
+                || self.runtime.sources.dist.is_empty()
+                || error.kind() != io::ErrorKind::Other
+            {
+                return Err(error);
+            }
+            let path = self
+                .dist(spec)
+                .await
+                .map_err(|e| io::Error::other(format!("{error}. Community package: {e}")))?;
+            self.command(&exe, "add", &path, &reg.base).await?;
+        }
+        self.prune_cache();
+        Ok(())
+    }
+    async fn dist(&self, spec: &str) -> io::Result<String> {
+        let name = package(spec);
+        let base = &self.runtime.sources.dist;
+        let index = self
+            .runtime
+            .bytes(&format!("{base}/index.json"), 16 << 20)
+            .await?;
+        let data: Value = serde_json::from_slice(&index).map_err(|_| io::ErrorKind::InvalidData)?;
+        let pkg = &data["packages"][name];
+        let v = match &spec[name.len()..] {
+            "" | "@latest" => pkg["latest"].as_str().unwrap_or_default(),
+            v => v.trim_start_matches('@'),
+        };
+        let item = &pkg["versions"][v];
+        let file = item["file"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("tgz/"))
+            .filter(|s| {
+                s.ends_with(".tgz")
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            })
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let bytes = self
+            .runtime
+            .bytes(&format!("{base}/tgz/{file}"), 64 << 20)
+            .await?;
+        if item["integrity"] != format!("sha512-{}", STANDARD.encode(Sha512::digest(&bytes))) {
+            return Err(io::Error::other("tarball integrity mismatch"));
+        }
+        fs_store::write_atomic(&self.dir.join("dist").join(file), &bytes, Access::Private)?;
+        Ok(format!("./dist/{file}"))
+    }
+    pub async fn add(&self, raw: &str, list: Option<&[Listing]>) -> io::Result<Entry> {
+        self.add_exact(&resolve(raw, list)?).await
+    }
+    pub async fn add_exact(&self, raw: &str) -> io::Result<Entry> {
+        let _permit = INSTALL.acquire().await.map_err(io::Error::other)?;
+        let mut spec = clean_spec(raw)?;
+        let before = self
+            .read()?
+            .plugins
+            .into_iter()
+            .map(|e| (self.name(&e.spec), e.spec))
+            .collect::<BTreeMap<_, _>>();
+        if local(&spec) {
+            spec = self.target(&spec)?.to_string_lossy().into_owned();
+        } else {
+            if !git(&spec) && package(&spec) == spec {
+                spec.push_str("@latest");
+            }
+            self.install(&spec).await?;
+        }
+        let target = self.target(&spec)?;
+        let name = self.name(&spec);
+        if !loadable(&target) {
+            if !local(&spec)
+                && !before.contains_key(&name)
+                && let Ok(exe) = self.runtime.ready().await
+            {
+                let _ = self
+                    .command(&exe, "remove", &name, &self.registry_for(&name)?.base)
+                    .await;
+            }
+            return Err(io::Error::other("package has no plugin entry"));
+        }
+        self.change(|list| {
+            if let Some(old) = list
+                .plugins
+                .iter_mut()
+                .find(|e| e.spec == spec || before.get(&name) == Some(&e.spec))
+            {
+                for chosen in list.prefer.values_mut().filter(|s| **s == old.spec) {
+                    *chosen = spec.clone();
+                }
+                old.spec = spec;
+                old.clone()
+            } else {
+                let added = Entry {
+                    spec,
+                    ..Entry::default()
+                };
+                list.plugins.push(added.clone());
+                added
+            }
+        })
+    }
+    pub async fn remove(&self, spec: &str) -> io::Result<()> {
+        let _permit = INSTALL.acquire().await.map_err(io::Error::other)?;
+        let spec = self
+            .read()?
+            .plugins
+            .into_iter()
+            .find(|e| e.spec == spec || self.name(&e.spec) == spec)
+            .ok_or(io::ErrorKind::NotFound)?
+            .spec;
+        if !local(&spec) && self.installed(&spec).is_some() {
+            let name = self.name(&spec);
+            self.command(
+                &self.runtime.ready().await?,
+                "remove",
+                &name,
+                &self.registry_for(&name)?.base,
+            )
+            .await?;
+        }
+        self.change(|list| {
+            list.plugins.retain(|e| e.spec != spec);
+            list.prefer.retain(|_, s| s != &spec);
+        })
+    }
+    pub(super) async fn reinstall(&self, spec: &str, version: Option<&str>) -> io::Result<()> {
+        let _permit = INSTALL.acquire().await.map_err(io::Error::other)?;
+        if !self.read()?.plugins.iter().any(|e| e.spec == spec) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let requested =
+            version.map_or_else(|| spec.to_owned(), |v| format!("{}@{v}", package(spec)));
+        self.install(&requested).await?;
+        if let Some(v) = version
+            && self.installed(spec).as_deref() != Some(v)
+        {
+            return Err(io::Error::other("requested version was not installed"));
+        }
+        Ok(())
+    }
+    fn prune_cache(&self) {
+        let root = self.runtime.env.cache.join("bun/install-cache");
+        let mut dirs = vec![(root, String::new())];
+        while let Some((dir, scope)) = dirs.pop() {
+            let Ok(items) = fs::read_dir(dir) else {
+                continue;
+            };
+            for item in items.take(4096).flatten() {
+                if !item.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let name = item.file_name().to_string_lossy().into_owned();
+                if scope.is_empty() && name.starts_with('@') && !name.contains("@@") {
+                    dirs.push((item.path(), format!("{name}/")));
+                    continue;
+                }
+                let Some((pkg, rest)) = name.split_once('@') else {
+                    continue;
+                };
+                let Some((version, _)) = rest.split_once("@@") else {
+                    continue;
+                };
+                let pkg = format!("{scope}{pkg}");
+                if valid_name(&pkg) && self.installed(&pkg).is_some_and(|v| v != version) {
+                    let _ = fs::remove_dir_all(item.path());
+                }
+            }
+        }
+    }
+}
+fn loadable(dir: &Path) -> bool {
+    if dir.is_file() {
+        return true;
+    }
+    if FILES.iter().any(|file| dir.join(file).is_file()) {
+        return true;
+    }
+    json(&dir.join("package.json")).is_some_and(|p| {
+        ["main", "exports", "pi", "magpie"]
+            .iter()
+            .any(|k| !p[*k].is_null())
+    })
+}

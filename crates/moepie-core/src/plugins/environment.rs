@@ -1,0 +1,172 @@
+//! Environment shared by bun add and the host. The caller supplies its
+//! proxy-adjusted environment, or a sandbox environment in tests.
+use super::{Launch, Limits, Logger};
+use crate::{
+    fs_store::{self, Access},
+    proc::Command as ChildCommand,
+};
+use std::{
+    ffi::{OsStr, OsString},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Clone)]
+pub struct Environment {
+    pub root: PathBuf,
+    pub cache: PathBuf,
+    pub vars: Vec<(OsString, OsString)>,
+}
+
+impl Environment {
+    pub fn get(&self, key: &str) -> Option<&OsStr> {
+        self.vars
+            .iter()
+            .rev()
+            .find(|(k, v)| {
+                k.eq_ignore_ascii_case(OsStr::new(key)) && !v.to_string_lossy().trim().is_empty()
+            })
+            .map(|(_, v)| v.as_os_str())
+    }
+    pub fn command(&self, exe: &Path, dir: &Path) -> ChildCommand {
+        let mut cmd = ChildCommand::new(exe).current_dir(dir).env_clear();
+        for (key, value) in &self.vars {
+            cmd = cmd.env(key, value);
+        }
+        // Bun >=1.4.2 reads Windows machine and user stores, macOS trust
+        // settings, or OpenSSL's bundle and certificate directory itself.
+        if self.get("NODE_USE_SYSTEM_CA").is_none() {
+            cmd = cmd.env("NODE_USE_SYSTEM_CA", "1");
+        }
+        if self.get("NODE_EXTRA_CA_CERTS").is_none()
+            && let Some(bundle) = self.bundle()
+        {
+            cmd = cmd.env("NODE_EXTRA_CA_CERTS", bundle);
+        }
+        cmd.env(
+            "BUN_INSTALL_CACHE_DIR",
+            self.cache.join("bun/install-cache"),
+        )
+        .env("BUN_DISABLE_TELEMETRY", "1")
+    }
+    fn bundle(&self) -> Option<PathBuf> {
+        if let Some(file) = self.get("SSL_CERT_FILE") {
+            return Some(file.into());
+        }
+        if cfg!(any(windows, target_os = "macos")) || self.get("SSL_CERT_DIR").is_some() {
+            return None;
+        }
+        [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/ssl/ca-bundle.pem",
+            "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+            "/etc/pki/tls/cacert.pem",
+            "/etc/ssl/cert.pem",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    }
+    pub fn launch(&self, exe: PathBuf, log: Logger) -> io::Result<Launch> {
+        let env = self.clone();
+        let directory = env.cache.join("plugin-host/v1");
+        fs::create_dir_all(&env.root)?;
+        macro_rules! embed {
+            ($($file:literal),+) => {$(fs_store::write_atomic(&directory.join($file), include_bytes!(concat!("../../../../plugin-host/src/",$file)),Access::Private)?;)+};
+        }
+        embed!(
+            "main.ts",
+            "loader.ts",
+            "lifetime.ts",
+            "context.ts",
+            "auth.ts",
+            "pipes.ts",
+            "wire.ts"
+        );
+        let command = Arc::new(move || {
+            env.command(&exe, &env.root)
+                .arg("--no-install")
+                .arg(directory.join("main.ts"))
+        });
+        Ok(Launch {
+            command,
+            log,
+            limits: Limits::default(),
+        })
+    }
+}
+
+pub fn heavy_bound(bytes: Option<u64>) -> u32 {
+    bytes
+        .filter(|v| *v > 0)
+        .map_or(512, |v| (v >> 21).clamp(128, 512) as u32)
+}
+
+pub fn memory_limit(root: &Path) -> Option<u64> {
+    let mut limit = fs::read_to_string(root.join("proc/meminfo"))
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|l| {
+                l.strip_prefix("MemTotal:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()?
+                    .checked_mul(1024)
+            })
+        })
+        .filter(|n| *n > 0);
+    let base = root.join("sys/fs/cgroup");
+    let groups = fs::read_to_string(root.join("proc/self/cgroup")).unwrap_or_default();
+    for line in groups.lines().take(256) {
+        let mut parts = line.splitn(3, ':');
+        let (Some(hierarchy), Some(names), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let v2 = hierarchy == "0" && names.is_empty();
+        if !v2 && !names.split(',').any(|name| name == "memory") {
+            continue;
+        }
+        let mut dir = if v2 {
+            base.clone()
+        } else {
+            base.join("memory")
+        };
+        let top = dir.clone();
+        for part in path.split('/').take(256) {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    if dir != top {
+                        dir.pop();
+                    }
+                }
+                p if !p.contains(['\\', ':']) => dir.push(p),
+                _ => {}
+            }
+        }
+        let files: &[_] = if v2 {
+            &["memory.max", "memory.high"]
+        } else {
+            &["memory.limit_in_bytes"]
+        };
+        loop {
+            for name in files {
+                if let Some(n) = fs::read_to_string(dir.join(name))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|n| *n > 0)
+                {
+                    limit = Some(limit.map_or(n, |l| l.min(n)));
+                }
+            }
+            if dir == top || !dir.pop() {
+                break;
+            }
+        }
+    }
+    limit
+}

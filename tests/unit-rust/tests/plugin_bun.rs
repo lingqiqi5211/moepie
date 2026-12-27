@@ -1,0 +1,323 @@
+//! Run with a local Bun on PATH. All plugin code, config and user files are fixtures.
+#[path = "../../plugin-host/npm.rs"]
+mod npm;
+use moepie_core::plugins::{bun::Runtime, environment::Environment, store::Store, *};
+use moepie_unit_tests::TestSandbox;
+use serde_json::json;
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::time::{Instant, timeout};
+
+fn env(s: &TestSandbox) -> Environment {
+    Environment {
+        root: s.path("data"),
+        cache: s.path("cache"),
+        vars: s.environment(),
+    }
+}
+fn path() -> PathBuf {
+    std::env::var_os("MOEPIE_TEST_BUN")
+        .unwrap_or_else(|| "bun".into())
+        .into()
+}
+fn host(s: &TestSandbox, bad: &str, log: Logger, limits: Limits) -> Host {
+    let env = env(s);
+    let mut launch = env.launch(path(), log).unwrap();
+    launch.limits = limits;
+    let plugins = [
+        "export default ()=>({auth:{provider:'first'}})",
+        bad,
+        "export default ()=>({auth:{provider:'last'}})",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, source)| {
+        let file = s.path(&format!("{i}.ts"));
+        fs::write(&file, source).unwrap();
+        Plugin {
+            spec: format!("fixture-{i}"),
+            target: file.to_string_lossy().into_owned(),
+            options: None,
+        }
+    })
+    .collect();
+    Host::new(
+        launch,
+        Init {
+            plugins,
+            directory: s.home().to_string_lossy().into_owned(),
+            config: Config::new(),
+            prefer: Default::default(),
+            provider_options: Default::default(),
+            serial: false,
+            heavy_mb: 512,
+        },
+    )
+}
+async fn fault(source: &str, reason: &str) {
+    let s = TestSandbox::new();
+    let h = host(
+        &s,
+        source,
+        Arc::new(|_| {}),
+        Limits {
+            plugin: Duration::from_secs(2),
+            probe: Duration::from_secs(2),
+            init: Duration::from_secs(50),
+            ..Limits::default()
+        },
+    );
+    let snap = timeout(Duration::from_secs(60), h.get())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap.plugins.len(), 3);
+    assert!(snap.plugins[0].ok && snap.plugins[2].ok);
+    assert_eq!(snap.plugins[0].provides, ["first"]);
+    assert_eq!(snap.plugins[2].provides, ["last"]);
+    let failed = &snap.plugins[1];
+    assert_eq!(failed.spec, "fixture-1");
+    assert!(!failed.ok && failed.provides.is_empty());
+    assert!(
+        failed.reason.as_deref().unwrap().contains(reason),
+        "{:?}",
+        failed.reason
+    );
+    assert_eq!(
+        h.set_provider_options(Default::default())
+            .await
+            .unwrap()
+            .pid,
+        snap.pid
+    );
+    h.shutdown().await.unwrap();
+    assert!(matches!(h.get().await, Err(Failure::Stopped)));
+}
+#[tokio::test]
+async fn synchronous_loop_is_diagnosed() {
+    fault("export default ()=>{for(;;){}}", "timed out").await;
+}
+#[tokio::test]
+async fn process_exit_is_diagnosed() {
+    fault("export default ()=>process.exit(7)", "exited").await;
+}
+#[tokio::test]
+async fn thrown_import_is_local() {
+    fault(
+        "throw new Error('fixture threw'); export default ()=>{}",
+        "fixture threw",
+    )
+    .await;
+}
+#[tokio::test]
+async fn pending_factory_expires() {
+    fault("export default ()=>new Promise(()=>{})", "timed out").await;
+}
+#[tokio::test]
+async fn malformed_output_is_diagnosed() {
+    fault("import {writeSync} from 'node:fs'; export default ()=>{writeSync(1,'bad frame\\n');for(;;){}}","invalid host reply").await;
+}
+#[tokio::test]
+async fn stuck_config_is_diagnosed() {
+    fault("export default ()=>({config(){for(;;){}}})", "Config").await;
+}
+#[tokio::test]
+async fn oversized_console_lines_are_drained_and_redacted() {
+    let s = TestSandbox::new();
+    let lines = Arc::new(Mutex::new(vec![]));
+    let sink = lines.clone();
+    let h = host(
+        &s,
+        r#"export default ()=>{
+      console.log('before token=fixture-secret');console.log('x'.repeat(4200000)+'drop-the-tail');
+      console.info('after account=fixture-account');console.error({messages:['fixture-body']});
+      throw new Error('bad module /home/fixture-user/file Bearer fixture-key');
+    }"#,
+        Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+        Limits::default(),
+    );
+    let result = h.get().await.unwrap();
+    let reason = result.plugins[1].reason.as_ref().unwrap();
+    assert!(
+        reason.contains("bad module")
+            && !reason.contains("fixture-user")
+            && !reason.contains("fixture-key"),
+        "{reason}"
+    );
+    h.shutdown().await.unwrap();
+    let logs = lines.lock().unwrap();
+    assert!(logs.iter().all(|line| line.len() <= MAX_REASON));
+    let text = logs.join("\n");
+    assert!(
+        text.contains("before") && text.contains("after") && text.contains("bad module"),
+        "{text}"
+    );
+    for private in [
+        "drop-the-tail",
+        "fixture-user",
+        "fixture-key",
+        "fixture-account",
+        "fixture-secret",
+        "fixture-body",
+    ] {
+        assert!(!text.contains(private), "{text}");
+    }
+}
+#[tokio::test]
+async fn cached_runtime_uses_the_proxy_process_name() {
+    let s = TestSandbox::new();
+    let mut runtime = Runtime::new(
+        env(&s),
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+    );
+    let exe = path();
+    if let Some(parent) = exe.parent().filter(|p| p.is_absolute()) {
+        runtime.env.vars.push(("PATH".into(), parent.into()));
+    }
+    // An invalid relative base forces failure before any socket can open.
+    runtime.sources.release.clear();
+    let cached = runtime.ready().await.unwrap();
+    assert_eq!(cached.file_name().unwrap(), bun::EXE);
+    assert_eq!(runtime.ensure().await.unwrap(), cached);
+    let result = runtime
+        .env
+        .command(&cached, s.home())
+        .args([
+            "--no-install",
+            "-e",
+            "console.log(require('path').basename(process.execPath))",
+        ])
+        .output(Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), bun::EXE);
+}
+
+#[tokio::test]
+async fn bun_verifies_loopback_tls_with_the_supplied_roots() {
+    let s = TestSandbox::new();
+    let mut environment = env(&s);
+    fs::write(
+        s.path("server.pem"),
+        include_bytes!("../fixtures/tls/first.pem"),
+    )
+    .unwrap();
+    fs::write(
+        s.path("server.key"),
+        include_bytes!("../fixtures/tls/first.key"),
+    )
+    .unwrap();
+    fs::write(
+        s.path("other.pem"),
+        include_bytes!("../fixtures/tls/renewed.pem"),
+    )
+    .unwrap();
+    let script = r#"
+        const server = Bun.serve({hostname: '127.0.0.1', port: 0,
+          tls: {cert: Bun.file('server.pem'), key: Bun.file('server.key')},
+          fetch: () => new Response('verified')});
+        if ([3425,3430].includes(server.port)) process.exit(2);
+        try { console.log(await (await fetch(server.url)).text()) }
+        catch { console.log('untrusted') }
+        finally { server.stop(true) }
+    "#;
+    for (file, expected) in [("other.pem", "untrusted"), ("server.pem", "verified")] {
+        environment
+            .vars
+            .push(("NODE_EXTRA_CA_CERTS".into(), file.into()));
+        let result = environment
+            .command(&path(), s.home())
+            .args(["--no-install", "-e", script])
+            .output(Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result.status);
+        assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), expected);
+    }
+}
+
+#[tokio::test]
+async fn shutdown_reaps_bun_and_its_grandchild() {
+    let s = TestSandbox::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert!(![3425, 3430].contains(&port));
+    let source = format!(
+        r#"export default ()=>{{Bun.spawn([process.execPath,'-e',`require('net').connect({port},'127.0.0.1'); setInterval(()=>{{}},1000)`],{{stdio:['ignore','ignore','ignore']}});return {{}}}}"#
+    );
+    let h = host(&s, &source, Arc::new(|_| {}), Limits::default());
+    let result = h.get().await.unwrap();
+    assert!(result.plugins[1].ok);
+    let (mut stream, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    h.shutdown().await.unwrap();
+    use tokio::io::AsyncReadExt;
+    let closed = timeout(Duration::from_secs(3), stream.read(&mut [0]))
+        .await
+        .unwrap();
+    assert!(
+        matches!(closed, Ok(0))
+            || closed.is_err_and(|e| matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ))
+    );
+}
+#[tokio::test]
+async fn upgrade_reuses_manifests_auth_and_local_install() {
+    let s = TestSandbox::new();
+    let mut env = env(&s);
+    env.vars
+        .push(("MAGPIE_BUN".into(), path().into_os_string()));
+    let dir = env.root.join("plugins/node_modules/example");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("index.ts"),"export default ({magpie},opts)=>{magpie.load('p',{model:opts.value});return {auth:{provider:'p'}}}").unwrap();
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"example","version":"1.2.3"}"#,
+    )
+    .unwrap();
+    let list=json!({"plugins":[{"spec":"example@latest","options":{"value":73}},{"spec":"other","off":true}],"prefer":{"p":"example@latest"}}).to_string();
+    let auth = r#"{"p":{"type":"api","key":"fixture"}}"#;
+    fs::write(env.root.join("plugins.json"), &list).unwrap();
+    fs::write(env.root.join("plugin-auth.json"), auth).unwrap();
+    let store = Store::new(Runtime::new(
+        env.clone(),
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+    ));
+    let init = store.init(s.home(), Default::default()).unwrap();
+    assert_eq!(init.plugins.len(), 1);
+    let mut empty = init.clone();
+    empty.plugins.clear();
+    let h = store.host(empty, Arc::new(|_| {})).await.unwrap();
+    assert_eq!(h.get().await.unwrap().pid, None);
+    assert!(!env.cache.join("plugin-host").exists());
+    let snap = h.reload(init).await.unwrap();
+    assert_eq!(snap.plugins[0].provides, ["p"]);
+    assert_eq!(
+        snap.loads
+            .read()
+            .unwrap()
+            .get("p", "", "MODEL@20", Instant::now())
+            .unwrap()
+            .0,
+        73.0
+    );
+    h.shutdown().await.unwrap();
+    assert_eq!(
+        fs::read_to_string(env.root.join("plugins.json")).unwrap(),
+        list
+    );
+    assert_eq!(
+        fs::read_to_string(env.root.join("plugin-auth.json")).unwrap(),
+        auth
+    );
+    assert!(!env.root.join("plugins/bun.lock").exists());
+}

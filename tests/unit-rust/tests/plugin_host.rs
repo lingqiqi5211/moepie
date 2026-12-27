@@ -1,3 +1,10 @@
+#[path = "../../plugin-host/download.rs"]
+mod download;
+#[path = "../../plugin-host/lifecycle.rs"]
+mod lifecycle;
+#[path = "../../plugin-host/storage.rs"]
+mod storage;
+
 use moepie_core::plugins::{FromHost, ToHost};
 use serde_json::Value;
 

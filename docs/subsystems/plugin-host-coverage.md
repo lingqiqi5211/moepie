@@ -101,10 +101,88 @@ stay bounded. Charge each frame its payload (up to 64 KiB) plus 2048 bytes
 of metadata. Grant credit as bytes drain. Wait at most one minute for a window.
 E1 does not send these frames.
 
-## Coverage
+## Integration
 
-[The Bun test](../../tests/plugin-host/wire.test.ts) type-checks the shared
-examples. [Rust tests](../../tests/unit-rust/tests/plugin_host.rs) round-trip
-them and reject invalid versions, IDs, tags and extra error fields. Runtime
-coverage is pending. E2 owns `TestStuckModelListHoldsNoOther` and the fetch
-flow tests in `host_flow_test.go`.
+Create `plugins::bun::Runtime` with a caller-provided HTTP client and
+`environment::Environment` containing the data directory, cache directory
+and environment for child processes. `Store::init` reads `plugins.json`,
+including its backup, resolves installed targets and omits disabled entries.
+It never installs or upgrades anything. Use `Store::add`, `add_exact`,
+`remove`, `repair_missing`, `update` or `check_updates` explicitly. E2 supplies
+marketplace names to `add` and the busy flag to `check_updates`. An ambiguous
+short name needs a full name. Use `npm:` to request an unscoped package
+when no marketplace list is available. Keep auto-update checks separate
+from serving requests. `Runtime::check_upgrade` considers stable Bun releases
+at least 48 hours old. Callers schedule checks and reload when idle.
+
+`Store::host` returns a cloneable `Host`. `get` starts Bun on demand and
+returns a `Snapshot` with the PID, ordered outcomes and generation-local
+load readings. `reload` replaces the input list and resets the crash counter.
+`set_provider_options` replaces the switches. Await `shutdown` before leaving
+Tokio. The bounded owner queue holds up to 64 requests. Every session gets
+new pipes, IDs and load readings. At most 4096 active load scopes are kept.
+E1 serializes ordinary control calls so they finish before retirement. E2
+must track in-flight streams through `RETIRE_TIMEOUT` and use the callback
+returned by `renewals.begin()` after saving the new credentials. No model,
+account routing, stream or gateway handlers are installed here.
+
+Use a fast, nonblocking sink for `Logger`. Treat `Outcome.spec` as the original
+configuration identifier. Only `reason` is prepared for display. Never log a
+snapshot. Structured console arguments are withheld because they can contain
+entire credentials or requests. Pattern-based filtering cannot recognize
+arbitrary secrets that a trusted plugin deliberately prints as unlabeled text.
+
+## Offline checks
+
+Run `cargo test --locked -p moepie-unit-tests --test plugin_host --test plugin_bun`
+with Python 3 and Bun 1.4.2 or newer on PATH. `MOEPIE_TEST_BUN` can point to
+an absolute Bun executable. Run `bun --no-install test tests/plugin-host`
+for the JS side. The tests use disposable homes and loopback listeners. The
+TLS test uses the repository's local test certificate. It makes no change to
+the system trust store. The test harness shortens individual deadlines and
+checks production defaults separately.
+
+## Coverage against 0.1.17
+
+The table groups related Go tests by behavior. Rust cases are under
+[plugin_host](../../tests/unit-rust/tests/plugin_host.rs) and
+[plugin_bun](../../tests/unit-rust/tests/plugin_bun.rs). Fixture modules live
+in [tests/plugin-host](../../tests/plugin-host/). The two wire tests share
+20 frames. [runtime.test.ts](../../tests/plugin-host/runtime.test.ts) runs
+the actual JavaScript host.
+
+| Original case or file | E1 checks |
+| --- | --- |
+| `StuckPluginLoadHoldsNoOther` | `pending_factory_expires`, `synchronous_loop_is_diagnosed`, `process_exit_is_diagnosed`, `thrown_import_is_local`, `stuck_config_is_diagnosed`, `malformed_output_is_diagnosed`. Each checks the failed spec, both survivors and a subsequent call. |
+| `HostFailureRejectsLateWork`, `HostShutdownWithoutAnswerEndsRead`, `FreezeWaitsForEveryHost` | `serial_confirmation_is_bounded_and_preserves_order`, `lazy_restarts_coalesce_and_stop_after_three_crashes`, `shutdown_during_init_stops_the_pending_launch`, `shutdown_reaps_bun_and_its_grandchild`, `retirement_cannot_publish_to_the_new_session` |
+| `HostBlockedWriterHonorsCtx`, `HostReadRejectsAnUnboundedLine` | `lifetime_and_log_limits_are_the_contract` checks limits. `missed_probe_replaces_only_an_unresponsive_process` and `a_late_answer_after_pong_cannot_kill_the_host` cover timeouts. Direct blocked writes and a full 32 MiB protocol overflow still need stress coverage. |
+| `StopLetsARenewalEnd`, `StopWithoutRenewalIsQuick`, `HeavyHostIsReplaced`, `LightHostIsKept`, `HeavyBoundFitsTheContainer` | `unsaved_renewals_survive_shutdown_and_replacement`, `least_cgroup_limit_including_parents_and_v1`, JS renewal and RSS tests |
+| `DrainStderrKeepsTheChildGoing`, `HostStartsPastAnOverlongStderrLine` | `oversized_console_lines_are_drained_and_redacted`, `lifetime_and_log_limits_are_the_contract` |
+| `BunTarget`, `BunTargetForMusl`, `WindowsOnArmGetsNativeBun`, `BunDefaultSums`, `MinBunIsBunVersion` | `release_targets_are_pinned_including_musl_and_android` covers the ten target names and checksum table shape. Native CPU selection still needs platform runs. |
+| `BunDownloadedAsMagpieBun`, `BunDownloadedBeforeTakesTheName`, `HostRunsAsMagpieBun`, `BunOnPathAfterDownloadFailed`, `DownloadBunDefaultSkipsOfficialSums`, `DownloadBunGoesThroughAFileLeftBehindNever` | `old_bun_cache_is_renamed_without_network`, `cached_runtime_uses_the_proxy_process_name`, `interrupted_or_corrupt_release_never_publishes_and_retry_uses_mirror` |
+| `CheckBunWaitsAndKeepsTheFloor`, `CheckBunSetsAsideOneThatFailsItsTry`, `TryBunOnRealBun` | `release_feed_waits_two_days_and_quarantines_a_failed_trial`, `cached_runtime_uses_the_proxy_process_name` |
+| `BunIsGivenTheSystemsRoots`, `BunReadsTheSystemsStore`, `BunTrustsTheSystemsStore` | `system_trust_is_passed_to_the_child_and_respects_overrides` checks the child environment. `bun_verifies_loopback_tls_with_the_supplied_roots` checks rejection and acceptance with test roots. Native store contents require separate platform validation. |
+| `PluginReportsModelLoad`, `PluginReportsAccountLoad`, `ModelLoadGoesStale`, `AccountLoadsKeptApart`, `AccountLoadsCapped` | `model_load_scopes_age_and_caps`, `upgrade_reuses_manifests_auth_and_local_install`, JS shared factory test |
+| `TwoPluginsOneProvider`, `PluginOptions`, `ZeroedPluginAuthReadFromBackup`, `ZeroedPluginListReadFromBackup` | JS shared factory and damaged auth tests, `legacy_list_backup_and_registry_precedence`, `upgrade_reuses_manifests_auth_and_local_install` |
+| `RegistryPrecedence`, `SetRegistryRefusesWhatIsntOne`, `BunTakesTheUsersRegistry`, `LookupsAskTheUsersRegistry`, `ResolveCommunityNames`, `ResolveRefusesWhatItCantName`, `ResolveListUnread`, `GitPluginLeavesTheTypedTokenOut`, `OldPluginTokensLeftOut` | `legacy_list_backup_and_registry_precedence`, `resolution_and_git_credentials_are_safe`, `legacy_null_lists_and_repository_userinfo`, `local_registry_install_update_and_remove` |
+| `DistInstallsAPackageNPMDoesntHave`, `DistRefusesATarballNotItsIndexs` | `community_fallback_requires_the_index_digest` uses a missing npm package, a corrupted archive and a valid local archive. |
+| `CheckUpdates`, `CheckUpdatesFollowsTheUsersChoice`, `AutoUpdateChoiceKept`, `Pinned`, `AutoUpdateKeepsTheHostWhileInUse`, `AutoUpdateWithNoHost` | `local_registry_install_update_and_remove` and `resolution_and_git_credentials_are_safe` cover version switches, held updates, saved options, explicit opt-in and removal. |
+
+### Remaining coverage and boundaries
+
+- The old `systemca_darwin` trust export and Windows ASCII PEM path workaround
+  applied to older Bun versions. E1 uses Bun's native system trust switch on
+  Windows and macOS, and also supplies the distribution bundle on Linux.
+  The old export fallback for an explicitly selected pre-1.4.2 Bun is absent.
+- The full `bunload` and `bunmusl` OS diagnostic matrix, a newly upgraded
+  executable failing its first host start after passing its trial, Git branch
+  refresh, mirror races, dist lockfile repair, install-cache pruning, concurrent
+  edits and filesystem fault injection are outside the exercised cases above.
+  A passed release trial and a plugin startup failure have separate handling.
+  E1 never deletes a cached version on a plugin failure.
+- E2 owns `StuckModelListHoldsNoOther`, `chunk_frame`, `host_flow`, `host_send`,
+  the streaming and admission tests in `host_test`, `providers_*`, `pi`,
+  `market_*`, `github*`, account scoping, renewal single-flight, model list
+  refresh, proxy routing and gateway notifications. They need real provider
+  calls or gateway state. T4 owns tool and middleware hook dispatch. UI and
+  terminal actions, including update prompts and page tests, need their callers.
