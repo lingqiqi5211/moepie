@@ -12,10 +12,17 @@ Bun owns plugin secrets, renewal and `plugin-auth.json` independently.
 ## Calling the hosts
 
 Pass a trusted session and the authorized `AccountKey` in `Scope`. Management
-uses `start(scope, revision, input)` with an existing ID. Only local CLI `add`
-uses an empty ID. Use the same scope and returned login ID for `status`,
-`submit`, `cancel` and `warning`. Cancel before changing method or proxy.
-The host accepts one active attempt per scope and keeps at most 256 attempts.
+uses `start(scope, revision, input)` with an existing ID. The management router
+must validate a strong parent-provider `If-Match` for `loginAccount` and
+`submitAccountCallback` before calling the host. Reject missing, wildcard and
+weak tags as invalid, and return 412 on mismatch. `submit` consumes the
+callback and has no HTTP header context. Cancellation needs no revision.
+Only local CLI `add` uses an empty ID and takes the revision after reload.
+Use the same scope and returned login ID for `status`, `submit`, `cancel`,
+`wait_done` and `warning`. Cancel before changing method or proxy. A terminal
+interrupt waits only for that attempt. The host reserves the scope before
+calling `begin`. Shutdown interrupts pending starts and drains reservations
+and saves. The limit of 256 includes starts in progress.
 A new start removes finished entries 15 minutes after their original deadline.
 
 Implement `Adapter::begin`, `exchange` and `identify` using the supplied
@@ -25,14 +32,30 @@ vendor messages, device polling responses and workspace identity. Return only
 safe challenges to the initiating session. Keep raw callback addresses,
 tokens, polling secrets, proxy URLs and vendor errors out of diagnostics.
 `Adapter::seat` decodes the stable identity from a saved row without IO.
-`Connection` carries that identity, a final disambiguated workspace name and
-private fields. The store owns the local ID. Supply matching public provider
-and storage agent names for this login path.
+`Connection` carries that identity, a proposed name and private fields. The
+store supplies the local ID and uses `Source::agent()` for the record.
 
-Browser sign-in lasts ten minutes. A busy or reserved port leaves paste
-available. The listener and paste share one sender. The callback must match
-the exact redirect and state, including the original host spelling. This is
-stricter than accepting other loopback aliases. Paste makes no HTTP request.
+By default, distinct seats with the same name conflict. To support multiple
+workspaces with the same base name, `Adapter::naming` can return a pure function
+of the current source's `(seat, user, hidden)` rows, incoming seat and proposed
+name. It runs under both writer locks after the source snapshot check. Do no
+IO and take no locks. Preserve the saved name of a returning seat. Resolve a
+new collision before the host checks the final name and applies the proxy.
+Both files use that name. CLI reauthentication can restore a hidden seat.
+An explicit management target must be visible. A successful sign-in removes
+`hidden`, `refused` and `lapsed` from that row.
+
+Browser sign-in lasts ten minutes. For a dynamic port call `Loopback::reserve()`
+inside `begin`, build the redirect with `127.0.0.1` and `listener.port()`,
+then move the listener into `Challenge::Bound`. For a fixed port return
+`Challenge::Browser`. A busy or reserved port leaves paste available.
+Cancellation closes the listener before returning. Up to eight HTTP connections
+can wait for three seconds each. A valid GET claims the one-shot sender, then
+releases the code after the response completes, fails or times out.
+The callback must match the exact redirect and state, including the original
+host spelling. Paste checks the 16 KiB limit before trimming outer whitespace
+and never fetches the address. With no listener, terminal EOF cancels the
+attempt. Invalid or oversized lines allow another try.
 Device mode opens no port, polls at least a second apart, adds five seconds
 on `SlowDown` and honors the shorter of the supplied lifetime and 15 minutes.
 
@@ -83,13 +106,16 @@ maximum) and persistence. Missing OS locking or a timeout stops renewal.
 
 Call `SavedLogins::renew` with the original row. On conflict, retry the write
 once only if both checkouts have `Discovery::Enabled`, the same runtime,
-provider, ID, agent, seat and byte-identical raw row. A confirmed backup can
-rotate only in its own generation. Never repeat the exchange or use `save`
+provider, ID, agent, seat and byte-identical raw row. Resolve the proxy only
+when starting a network exchange. A confirmed backup can rotate only in its
+own generation. Never repeat the exchange or use `save`
 as a fallback. See [account storage](accounts-coverage.md).
 
 ## Offline coverage
 
 Run `cargo test --locked --offline -p moepie-unit-tests --test signin --test signin_security`.
+Also run `cargo test --locked --offline -p moepie-server -p moepie-cli --lib -- signin::callback::transport management::accounts::terminal`.
+On GitHub-hosted macOS only, run `cargo test --locked --offline -p moepie-unit-tests --test signin_security -- --ignored --exact github_temporary_keychain --test-threads=1` and check for one passing test.
 `signin_security` uses a fake executable on Unix. Its ignored
 `github_temporary_keychain` requires a GitHub-hosted Mac and names a new
 temporary keychain explicitly. No Windows credential or Linux Secret Service
@@ -110,6 +136,16 @@ The following references use 0.1.17 and the device and proxy changes in
 | `CodexRefreshWaitsForAnotherMagpie`, `ChatGPTAPIRefreshWaitsForAnotherMagpie` | `renew::killed_owner_releases_lock_and_two_processes_spend_once`, `bounded_lock_and_identity_check_precede_network`, `twenty_callers_share_success_and_failure_and_shutdown_drains`. |
 | `renewSaved`, `RevokedCodexRefreshedFirst` | `unrelated_write_retries_persistence_only_and_caller_can_leave`, `conflicts_cannot_retarget_or_repair_a_replaced_backup`, `shutdown_drains_a_blocked_persistence_even_after_the_waiter_leaves`. B1/B2 classify vendor failures and decide when to refresh. |
 | `SecurityKeychainAnswers`, `SecurityKeychainExits`, `KeychainText` | `signin_security::fake_security_attributes_json_and_write_commands`, `fake_security_exits_and_deadlines_are_distinct_and_redacted` check hex JSON, arguments, timestamps, cancellation, locked, missing, timeout and redaction. B1 owns Codex key names, prompting policy and fallback. |
+
+### Workspace and callback regressions
+
+| Previous behavior or contract | Regression coverage |
+| --- | --- |
+| `logins.go` (`codexName`), `codex_workspaces_test.go` (`CodexWorkspacesOfOneEmail`) and `75456ba9fe` (`addLoginNamed`) | `review::second_seat_and_repeat_use_the_same_final_workspace_for_proxy_and_login` and `cli_restores_a_hidden_disambiguated_name_even_when_base_is_free` exercise the optional resolver. B1 owns Codex suffix rules. |
+| `signin.go` restores removed logins and `logins.go` omits empty history fields | `review::only_verified_cli_relogin_restores_hidden_seat_without_touching_sibling`, `fresh_login_omits_empty_history_fields`, `storage_agent_can_differ_from_provider`. |
+| `signin.go` holds the bound socket through authorization and serves callbacks concurrently | `review` covers restart, reservation, mismatched ports, idle preconnects and pasted whitespace. Server `transport` covers short writes, transient accepts and the connection limit. |
+| Management revision and lifecycle | `review` checks unchanged provider files, CLI reload, explicit stale revisions, overlapping starts and shutdown during `begin`. CLI `terminal` checks bounded line reads and `cli` covers EOF, interrupts and late input. |
+| A1 renewal retry | `renew::write_retry_survives_a_new_proxy_conflict_but_next_exchange_rejects_it` checks one exchange and byte preservation of the edited sibling. |
 
 ### Adapter and integration tests still due
 
