@@ -58,14 +58,27 @@ this generation and start the survivors. Bound diagnosis to one serial pass
 and one final launch, all inside the original 120 s. Never blame the last
 concurrent starter. Never publish a partial list from a dead session.
 
+If both the parallel and serial processes actually exit before the first
+plugin starts, a managed host may try **one** earlier Bun within the same
+120 s deadline. Use the cached `previous` or, if omitted, the cached floor
+(1.4.2). Reject versions below the floor, entries in `bad` and the version
+that just failed. A spawn error, a closed pipe with a live process, a timeout,
+plugin progress or `MAGPIE_BUN` rules out this fallback. The previous Bun
+runs the same plugin diagnosis. If it also fails, report the original exit
+and leave `state.json` untouched. Shutdown and process cleanup errors take
+precedence.
+
 During normal operation detach a cancelled ID and discard its late answer.
 On a timeout abort the call, then send one fresh probe. A `pong` keeps the host
 alive. Never use idle time as evidence of a hang. After a missed probe, broken
 pipe, protocol failure or exit, fail outstanding calls without replay and reap
 the tree. The next demand starts one shared replacement. Three consecutive
-failures without a successful ordinary call suspend restarts until reload or
-configuration change. Coalesce simultaneous starts. Gateway exit prevents
-restarts and drains active and retiring hosts.
+failures suspend restarts until reload or configuration change. Ten minutes
+of uptime after successful initialization break the streak, so a subsequent
+crash counts as one. A successful ordinary call or switch update also clears
+the count. Getting a snapshot or answering a probe does not. Coalesce
+simultaneous starts. Gateway exit prevents restarts and drains active and
+retiring hosts.
 
 ## Events, errors and diagnostics
 
@@ -91,8 +104,17 @@ redact credentials and local paths with core outage rules, then clip to 2048
 UTF-8 bytes. Plugin names may be shown after the same checks. Route console
 output to stderr. Drain it line by line, dropping excess bytes after 4 MiB
 until the next LF. Never log wire bytes, options or parser exceptions.
+At shutdown, wait up to one second for already queued stderr writes while
+renewals finish. On Windows, issue console writes asynchronously in order
+so an unread pipe cannot block the shutdown handler. On Unix, an empty line
+serves as a write barrier and the log reader discards it. Rust drains the
+reader within the original 2 s or 15 s deadline.
 
 ## E2 flow control reservation
+
+After an ordinary provider call succeeds, invoke `Snapshot::record_call_success()`
+on the snapshot that admitted it. Each session has its own success flag, so
+late completions cannot reset the next session's crash count.
 
 Reserve `fetch`, `credit`, `head` and `chunk` for E2. A 512 KiB window per
 stream shares a 64 MiB budget, with at most 128 streams. Reserve another
@@ -114,6 +136,16 @@ short name needs a full name. Use `npm:` to request an unscoped package
 when no marketplace list is available. Keep auto-update checks separate
 from serving requests. `Runtime::check_upgrade` considers stable Bun releases
 at least 48 hours old. Callers schedule checks and reload when idle.
+
+Keep the 0.1.17 `bun/state.json` fields. After the fallback host initializes,
+recheck the selected pair, append the failed version to `bad`, move `previous`
+to `current` and clear `previous`. An omitted `current` selects the floor.
+Preserve `checked` and unrelated fields. After saving a release switch or
+quarantine, prune only direct version directories under the active cache
+root (`bun/musl` for musl). Keep the current and fallback versions. Active
+and retiring hosts hold a shared `.host.lock` in their version directory.
+Cleanup skips links, busy locks and deletion errors, and retries on the next
+release change.
 
 `Store::host` returns a cloneable `Host`. `get` starts Bun on demand and
 returns a `Snapshot` with the PID, ordered outcomes and generation-local
@@ -144,6 +176,10 @@ checks production defaults separately.
 
 ## Coverage against 0.1.17
 
+Follow-ups to `92e9641ab1` cover bounded stderr drain (`1d1defe2bb`),
+Windows console writes (`c8ecfa62a4`), consecutive crashes (`80aa158273`)
+and cached Bun rollback and cleanup (`f345e69b22`).
+
 The table groups related Go tests by behavior. Rust cases are under
 [plugin_host](../../tests/unit-rust/tests/plugin_host.rs) and
 [plugin_bun](../../tests/unit-rust/tests/plugin_bun.rs). Fixture modules live
@@ -157,9 +193,12 @@ the actual JavaScript host.
 | `HostFailureRejectsLateWork`, `HostShutdownWithoutAnswerEndsRead`, `FreezeWaitsForEveryHost` | `serial_confirmation_is_bounded_and_preserves_order`, `lazy_restarts_coalesce_and_stop_after_three_crashes`, `shutdown_during_init_stops_the_pending_launch`, `shutdown_reaps_bun_and_its_grandchild`, `retirement_cannot_publish_to_the_new_session` |
 | `HostBlockedWriterHonorsCtx`, `HostReadRejectsAnUnboundedLine` | `lifetime_and_log_limits_are_the_contract` checks limits. `missed_probe_replaces_only_an_unresponsive_process` and `a_late_answer_after_pong_cannot_kill_the_host` cover timeouts. Direct blocked writes and a full 32 MiB protocol overflow still need stress coverage. |
 | `StopLetsARenewalEnd`, `StopWithoutRenewalIsQuick`, `HeavyHostIsReplaced`, `LightHostIsKept`, `HeavyBoundFitsTheContainer` | `unsaved_renewals_survive_shutdown_and_replacement`, `least_cgroup_limit_including_parents_and_v1`, JS renewal and RSS tests |
-| `DrainStderrKeepsTheChildGoing`, `HostStartsPastAnOverlongStderrLine` | `oversized_console_lines_are_drained_and_redacted`, `lifetime_and_log_limits_are_the_contract` |
+| `DrainStderrKeepsTheChildGoing`, `HostStartsPastAnOverlongStderrLine` | `oversized_console_lines_are_drained_and_redacted`, `shutdown_is_bounded_with_an_unread_stderr_pipe`, `lifetime_and_log_limits_are_the_contract` |
 | `BunTarget`, `BunTargetForMusl`, `WindowsOnArmGetsNativeBun`, `BunDefaultSums`, `MinBunIsBunVersion` | `release_targets_are_pinned_including_musl_and_android` covers the ten target names and checksum table shape. Native CPU selection still needs platform runs. |
 | `BunDownloadedAsMagpieBun`, `BunDownloadedBeforeTakesTheName`, `HostRunsAsMagpieBun`, `BunOnPathAfterDownloadFailed`, `DownloadBunDefaultSkipsOfficialSums`, `DownloadBunGoesThroughAFileLeftBehindNever` | `old_bun_cache_is_renamed_without_network`, `cached_runtime_uses_the_proxy_process_name`, `interrupted_or_corrupt_release_never_publishes_and_retry_uses_mirror` |
+| `HostFallsBackWhenTheNewBunDies`, #1877 | `startup_exit_rolls_back_only_after_success`, `passed_trial_then_died_before_the_first_plugin`, `plugin_exits_do_not_quarantine_bun`, `explicit_bun_and_spawn_errors_never_roll_back`, `unsuccessful_fallback_keeps_state_and_original_error`, `closed_stdout_with_a_live_process_is_not_a_bun_crash`, `fallback_rejects_quarantined_or_too_old_versions` |
+| `CheckBunTakesASettledRelease`, `pruneBuns` | `upgrade_prunes_only_unused_version_directories` checks active and released versions, non-version directories, files and Unix symlinks. |
+| E1 crash suspension | `stable_runs_restart_the_crash_count_at_one`, `only_success_in_the_current_generation_breaks_a_crash_streak`, `lazy_restarts_coalesce_and_stop_after_three_crashes` |
 | `CheckBunWaitsAndKeepsTheFloor`, `CheckBunSetsAsideOneThatFailsItsTry`, `TryBunOnRealBun` | `release_feed_waits_two_days_and_quarantines_a_failed_trial`, `cached_runtime_uses_the_proxy_process_name` |
 | `BunIsGivenTheSystemsRoots`, `BunReadsTheSystemsStore`, `BunTrustsTheSystemsStore` | `system_trust_is_passed_to_the_child_and_respects_overrides` checks the child environment. `bun_verifies_loopback_tls_with_the_supplied_roots` checks rejection and acceptance with test roots. Native store contents require separate platform validation. |
 | `PluginReportsModelLoad`, `PluginReportsAccountLoad`, `ModelLoadGoesStale`, `AccountLoadsKeptApart`, `AccountLoadsCapped` | `model_load_scopes_age_and_caps`, `upgrade_reuses_manifests_auth_and_local_install`, JS shared factory test |
@@ -174,12 +213,9 @@ the actual JavaScript host.
   applied to older Bun versions. E1 uses Bun's native system trust switch on
   Windows and macOS, and also supplies the distribution bundle on Linux.
   The old export fallback for an explicitly selected pre-1.4.2 Bun is absent.
-- The full `bunload` and `bunmusl` OS diagnostic matrix, a newly upgraded
-  executable failing its first host start after passing its trial, Git branch
-  refresh, mirror races, dist lockfile repair, install-cache pruning, concurrent
-  edits and filesystem fault injection are outside the exercised cases above.
-  A passed release trial and a plugin startup failure have separate handling.
-  E1 never deletes a cached version on a plugin failure.
+- The full `bunload` and `bunmusl` OS diagnostic matrix, Git branch refresh,
+  mirror races, dist lockfile repair, install-cache pruning, concurrent edits
+  and filesystem fault injection are outside the exercised cases above.
 - E2 owns `StuckModelListHoldsNoOther`, `chunk_frame`, `host_flow`, `host_send`,
   the streaming and admission tests in `host_test`, `providers_*`, `pi`,
   `market_*`, `github*`, account scoping, renewal single-flight, model list
