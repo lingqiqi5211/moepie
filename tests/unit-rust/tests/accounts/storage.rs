@@ -239,7 +239,7 @@ fn relative_file_link_survives_and_companions_keep_legacy_names() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("folder/data", &path).unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_file("folder/data", &path).unwrap();
+    std::os::windows::fs::symlink_file(r"folder\data", &path).unwrap();
     library(home.home())
         .edit(set("a", Setting::Off), NOW)
         .unwrap();
