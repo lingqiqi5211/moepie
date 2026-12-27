@@ -226,6 +226,7 @@ the actual JavaScript host.
 | `PluginReportsModelLoad`, `PluginReportsAccountLoad`, `ModelLoadGoesStale`, `AccountLoadsKeptApart`, `AccountLoadsCapped` | `model_load_scopes_age_and_caps`, `upgrade_reuses_manifests_auth_and_local_install`, JS shared factory test |
 | `TwoPluginsOneProvider`, `PluginOptions`, `ZeroedPluginAuthReadFromBackup`, `ZeroedPluginListReadFromBackup` | JS shared factory and damaged auth tests, `legacy_list_backup_and_registry_precedence`, `upgrade_reuses_manifests_auth_and_local_install` |
 | `RegistryPrecedence`, `SetRegistryRefusesWhatIsntOne`, `BunTakesTheUsersRegistry`, `LookupsAskTheUsersRegistry`, `ResolveCommunityNames`, `ResolveRefusesWhatItCantName`, `ResolveListUnread`, `GitPluginLeavesTheTypedTokenOut`, `OldPluginTokensLeftOut` | `legacy_list_backup_and_registry_precedence`, `resolution_and_git_credentials_are_safe`, `legacy_null_lists_and_repository_userinfo`, `local_registry_install_update_and_remove` |
+| `pruneDist`, `mendDist` | `dist_prunes_only_unreferenced_archives`, `dist_keeps_both_lock_and_manifest_references`, `dist_reconciles_stale_package_resolution` cover #3622, duplicate sources of references, and Unix links. |
 | `DistInstallsAPackageNPMDoesntHave`, `DistRefusesATarballNotItsIndexs` | `community_fallback_requires_the_index_digest` uses a missing npm package, a corrupted archive and a valid local archive. |
 | `CheckUpdates`, `CheckUpdatesFollowsTheUsersChoice`, `AutoUpdateChoiceKept`, `Pinned`, `AutoUpdateKeepsTheHostWhileInUse`, `AutoUpdateWithNoHost` | `local_registry_install_update_and_remove` and `resolution_and_git_credentials_are_safe` cover version switches, held updates, saved options, explicit opt-in and removal. |
 | `TestUpdateBunHoldsBackSaysWhy`, scoped npm, manual pins | `minimum_release_age_blocks_dist`, `classify_before_redaction_and_line_limits`, `auth_package_is_not_an_auth_field`, `scoped_install_keeps_public_dependencies_and_credentials_separate`, `manual_update_unpins_only_after_install_and_repairs_latest` |
@@ -241,7 +242,7 @@ the actual JavaScript host.
   Windows and macOS, and also supplies the distribution bundle on Linux.
   The old export fallback for an explicitly selected pre-1.4.2 Bun is absent.
 - The full `bunload` and `bunmusl` OS diagnostic matrix, live Git services,
-  mirror races, dist lockfile repair, install-cache pruning, concurrent edits
+  mirror races, malformed lockfile tails, install-cache pruning, concurrent edits
   and filesystem fault injection are outside the exercised cases above.
 - E2 owns `StuckModelListHoldsNoOther`, `chunk_frame`, `host_flow`, `host_send`,
   the streaming and admission tests in `host_test`, `providers_*`, `pi`,

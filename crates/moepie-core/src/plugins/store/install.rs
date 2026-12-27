@@ -98,20 +98,35 @@ impl Store {
         registry: Option<&str>,
     ) -> io::Result<()> {
         self.manifest()?;
-        let mut command = self.runtime.env.command(bun, &self.dir);
-        if let Some(registry) = registry {
-            let base = format!("{}/", registry.trim_end_matches('/'));
-            command = command
-                .env("BUN_CONFIG_REGISTRY", &base)
-                .env("NPM_CONFIG_REGISTRY", base);
+        let command = || {
+            let mut cmd = self.runtime.env.command(bun, &self.dir);
+            if let Some(registry) = registry {
+                let base = format!("{}/", registry.trim_end_matches('/'));
+                cmd = cmd
+                    .env("BUN_CONFIG_REGISTRY", &base)
+                    .env("NPM_CONFIG_REGISTRY", base);
+            }
+            cmd
+        };
+        let stale = self.stale_dist();
+        if !stale.is_empty() {
+            // Repair all stale resolutions together. The original command still
+            // reports any installation problem the repair could not resolve.
+            let _ = command()
+                .args(["update", "--ignore-scripts"])
+                .args(stale)
+                .output(Duration::from_secs(120))
+                .await;
+            self.manifest()?;
         }
-        let result = command
+        let result = command()
             .args([op, "--ignore-scripts", spec])
             .output(Duration::from_secs(120))
             .await;
         self.manifest()?;
         let output = result?;
         if output.status.success() {
+            self.prune_dist();
             return Ok(());
         }
         Err(classify(op, &output.stderr))
@@ -167,11 +182,7 @@ impl Store {
         let file = item["file"]
             .as_str()
             .and_then(|s| s.strip_prefix("tgz/"))
-            .filter(|s| {
-                s.ends_with(".tgz")
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            })
+            .filter(|s| dist::archive(s))
             .ok_or(io::ErrorKind::InvalidData)?;
         let bytes = self
             .runtime
@@ -180,7 +191,17 @@ impl Store {
         if item["integrity"] != format!("sha512-{}", STANDARD.encode(Sha512::digest(&bytes))) {
             return Err(io::Error::other("tarball integrity mismatch"));
         }
-        fs_store::write_atomic(&self.dir.join("dist").join(file), &bytes, Access::Private)?;
+        let dist = self.dir.join("dist");
+        fs::create_dir_all(&dist)?;
+        if !bun::directory(&dist)
+            || dist
+                .join(file)
+                .symlink_metadata()
+                .is_ok_and(|m| !m.is_file())
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        fs_store::write_atomic(&dist.join(file), &bytes, Access::Private)?;
         Ok(format!("./dist/{file}"))
     }
     pub async fn add(&self, raw: &str, list: Option<&[Listing]>) -> io::Result<Entry> {

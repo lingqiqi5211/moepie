@@ -135,6 +135,7 @@ impl Entry {
     }
 }
 
+mod dist;
 mod git_cache;
 mod git_user;
 mod install;

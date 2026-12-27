@@ -144,6 +144,122 @@ async fn registry(s: &TestSandbox, latest: &'static str) -> (Store, tokio::task:
     (store, server)
 }
 
+#[tokio::test]
+async fn dist_prunes_only_unreferenced_archives() {
+    let s = TestSandbox::new();
+    let (store, server) = registry(&s, "2.0.0").await;
+    let dir = s.path("data/plugins/dist");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("orphan.tgz"), b"old").unwrap();
+    fs::write(dir.join("keep.txt"), b"keep").unwrap();
+    fs::write(dir.join("keep.tgz"), tar("kept", "1.0.0")).unwrap();
+    fs::write(
+        dir.parent().unwrap().join("package.json"),
+        br#"{"dependencies":{"kept":"./dist/keep.tgz"}}"#,
+    )
+    .unwrap();
+    store.add_exact("fixture-plugin").await.unwrap();
+    server.abort();
+    let _ = server.await;
+    assert!(!dir.join("orphan.tgz").exists());
+    assert_eq!(fs::read(dir.join("keep.txt")).unwrap(), b"keep");
+    assert_eq!(
+        fs::read(dir.join("keep.tgz")).unwrap(),
+        tar("kept", "1.0.0")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dist_keeps_both_lock_and_manifest_references() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = TestSandbox::new();
+    let (mut store, server) = registry(&s, "2.0.0").await;
+    let dir = s.path("data/plugins");
+    fs::create_dir_all(dir.join("dist")).unwrap();
+    let exe = s.path("bun-keeps-lock");
+    fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    store
+        .runtime
+        .env
+        .vars
+        .push(("MAGPIE_BUN".into(), exe.into_os_string()));
+    fs::write(
+        dir.join("package.json"),
+        br#"{"dependencies":{"other":"file:dist/manifest.tgz"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("bun.lock"),
+        br#"{"packages":{"@corp/locked":["@corp/locked@./dist/locked.tgz",{}]}}"#,
+    )
+    .unwrap();
+    for name in ["manifest.tgz", "locked.tgz", "unused.tgz"] {
+        fs::write(dir.join("dist").join(name), b"fixture").unwrap();
+    }
+    std::os::unix::fs::symlink(dir.join("package.json"), dir.join("dist/link.tgz")).unwrap();
+    let plugin = store.target("fixture-plugin").unwrap();
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("index.js"), b"export default ()=>({})").unwrap();
+    store.add_exact("fixture-plugin").await.unwrap();
+    server.abort();
+    let _ = server.await;
+    assert!(dir.join("dist/locked.tgz").exists());
+    assert!(dir.join("dist/manifest.tgz").exists());
+    assert!(dir.join("dist/link.tgz").is_symlink());
+    assert!(!dir.join("dist/unused.tgz").exists());
+}
+
+#[tokio::test]
+async fn dist_reconciles_stale_package_resolution() {
+    let s = TestSandbox::new();
+    let (store, server) = registry(&s, "2.0.0").await;
+    let dir = s.path("data/plugins");
+    fs::create_dir_all(dir.join("dist")).unwrap();
+    for (file, v) in [("old", "1.0.0"), ("new", "2.0.0")] {
+        fs::write(dir.join(format!("dist/{file}.tgz")), tar("kept", v)).unwrap();
+    }
+    fs::write(
+        dir.join("package.json"),
+        br#"{"name":"magpie-plugins","dependencies":{"kept":"./dist/old.tgz"}}"#,
+    )
+    .unwrap();
+    store.add_exact("fixture-plugin@1.0.0").await.unwrap();
+    assert_eq!(store.installed("kept").as_deref(), Some("1.0.0"));
+    // Simulate #3622. Only the packages section still resolves the old tarball.
+    fs::write(dir.join("dist/new.tgz"), tar("kept", "2.0.0")).unwrap();
+    let lock = fs::read_to_string(dir.join("bun.lock")).unwrap();
+    let (head, packages) = lock.split_once("\"packages\":").unwrap();
+    assert!(packages.contains("dist/old.tgz"));
+    fs::write(
+        dir.join("bun.lock"),
+        format!(
+            "{}\"packages\":{packages}",
+            head.replace("old.tgz", "new.tgz")
+        ),
+    )
+    .unwrap();
+    let pj = dir.join("package.json");
+    fs::write(
+        &pj,
+        fs::read_to_string(&pj)
+            .unwrap()
+            .replace("old.tgz", "new.tgz"),
+    )
+    .unwrap();
+    fs::remove_dir_all(dir.join("node_modules")).unwrap();
+    store.add_exact("fixture-plugin@2.0.0").await.unwrap();
+    server.abort();
+    let _ = server.await;
+    assert_eq!(store.installed("kept").as_deref(), Some("2.0.0"));
+    assert!(
+        !fs::read_to_string(dir.join("bun.lock"))
+            .unwrap()
+            .contains("dist/old.tgz")
+    );
+}
+
 fn track_latest(store: &Store) {
     store
         .change(|list| {
