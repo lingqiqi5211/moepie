@@ -25,7 +25,9 @@ async fn read_only_before_intake_and_each_socket_turn() {
     let h = shared();
     let peer = socket().await;
     providers(&h, address(&peer));
-    let s = TestServer::start(&h, environment()).await;
+    let mut env = environment();
+    env.agents.ids.push(("cli".into(), "cli".into()));
+    let s = TestServer::start(&h, env).await;
     let keys = s.control.keys();
     let id = keys.add("reader", NewKey::Custom(KEY)).unwrap().key.id;
     let upgrade = || {
@@ -72,6 +74,7 @@ async fn read_only_before_intake_and_each_socket_turn() {
         expect(s.remote(path).bearer_auth(KEY), 200).await;
     }
     for (method, path) in [
+        (Method::GET, "/agent/unknown/v1/magpie/quotas"),
         (Method::GET, "/v1/magpie/quotas/new"),
         (Method::GET, "/v1/magpie/quotas/"),
         (Method::GET, "/v1/magpie/keys"),
