@@ -3,7 +3,7 @@
 use super::{
     Policy,
     signature::{SigningKey, Token},
-    transport::{Access, ProxyLookup},
+    transport::{Access, AsyncProxyLookup, ProxyLookup},
 };
 use serde_json::Value;
 use std::net::IpAddr;
@@ -63,6 +63,19 @@ impl Issuers {
         rules: &[Policy],
         own: &[IpAddr],
         proxy: &ProxyLookup<'_>,
+    ) -> Option<Value> {
+        self.verify_via_async(raw, rules, own, &|url| {
+            Box::pin(std::future::ready(proxy(&url)))
+        })
+        .await
+    }
+    /// Only an actual discovery or key request consults the network policy.
+    pub async fn verify_via_async<'a>(
+        &self,
+        raw: &str,
+        rules: &[Policy],
+        own: &'a [IpAddr],
+        proxy: &'a AsyncProxyLookup<'a>,
     ) -> Option<Value> {
         let token = Token::parse(raw)?;
         let issuer = &rules.iter().find(|r| r.issuer == token.issuer())?.issuer;

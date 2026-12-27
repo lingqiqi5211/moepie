@@ -11,10 +11,13 @@ use tokio::{net::lookup_host, time::timeout};
 const MAX: usize = 1 << 20;
 type Reply<'a> = std::pin::Pin<Box<dyn Future<Output = Option<reqwest::Response>> + Send + 'a>>;
 pub(super) type ProxyLookup<'a> = dyn Fn(&Url) -> Result<Option<Url>, super::Error> + Sync + 'a;
+type ProxyReply<'a> =
+    std::pin::Pin<Box<dyn Future<Output = Result<Option<Url>, super::Error>> + Send + 'a>>;
+pub(super) type AsyncProxyLookup<'a> = dyn Fn(Url) -> ProxyReply<'a> + Sync + 'a;
 pub(super) struct Access<'a> {
     pub issuer: Url,
     pub own: &'a [IpAddr],
-    pub proxy: &'a ProxyLookup<'a>,
+    pub proxy: &'a AsyncProxyLookup<'a>,
 }
 impl Access<'_> {
     fn configured(&self, url: &Url) -> bool {
@@ -24,11 +27,13 @@ impl Access<'_> {
         !addresses.is_empty() && (self.configured(url) || safe_answers(addresses, self.own))
     }
 }
-type SendRequest = dyn for<'a> Fn(Url, &'a Access<'a>) -> Reply<'a> + Send + Sync;
+type SendRequest = dyn for<'a, 'b> Fn(Url, &'a Access<'b>, Option<Url>) -> Reply<'a> + Send + Sync;
 pub(super) struct Transport(pub(super) Box<SendRequest>);
 impl Default for Transport {
     fn default() -> Self {
-        Self(Box::new(|url, access| Box::pin(Self::request(url, access))))
+        Self(Box::new(|url, access, proxy| {
+            Box::pin(Self::request(url, access, proxy))
+        }))
     }
 }
 pub(super) fn external(ip: IpAddr, own: &[IpAddr]) -> bool {
@@ -79,7 +84,8 @@ impl Transport {
                 return None;
             }
             url.set_fragment(None);
-            let mut response = (self.0)(url.clone(), access).await?;
+            let proxy = Self::proxy(&url, access).await?;
+            let mut response = (self.0)(url.clone(), access, proxy).await?;
             match response.status() {
                 StatusCode::OK => {
                     let mut bytes = Vec::new();
@@ -105,26 +111,34 @@ impl Transport {
         }
         None
     }
-    async fn request(url: Url, access: &Access<'_>) -> Option<reqwest::Response> {
-        let builder = Client::builder()
-            .redirect(redirect::Policy::none())
-            .no_proxy();
+    async fn proxy(url: &Url, access: &Access<'_>) -> Option<Option<Url>> {
         let port = url.port_or_known_default()?;
         // A proxy can resolve names, but must never receive a disallowed literal or local name.
         if let Some(domain) = url.domain() {
             let name = domain.trim_end_matches('.');
-            if !access.configured(&url)
+            if !access.configured(url)
                 && (!name.contains('.') || name.ends_with(".localhost") || name.ends_with(".local"))
             {
                 return None;
             }
         } else {
             let ip = url.host_str()?.trim_matches(['[', ']']).parse().ok()?;
-            if !access.permits(&url, &[SocketAddr::new(ip, port)]) {
+            if !access.permits(url, &[SocketAddr::new(ip, port)]) {
                 return None;
             }
         }
-        let builder = if let Some(proxy) = (access.proxy)(&url).ok()? {
+        (access.proxy)(url.clone()).await.ok()
+    }
+    async fn request(
+        url: Url,
+        access: &Access<'_>,
+        proxy: Option<Url>,
+    ) -> Option<reqwest::Response> {
+        let builder = Client::builder()
+            .redirect(redirect::Policy::none())
+            .no_proxy();
+        let port = url.port_or_known_default()?;
+        let builder = if let Some(proxy) = proxy {
             builder.proxy(reqwest::Proxy::all(proxy).ok()?)
         } else if let Some(domain) = url.domain() {
             let addresses: Vec<SocketAddr> = lookup_host((domain, port)).await.ok()?.collect();

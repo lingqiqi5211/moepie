@@ -105,7 +105,7 @@ async fn fix3_rejects_cross_origin_hosts_before_proxy_selection() {
         own: &own,
         proxy: &|_| {
             calls.fetch_add(1, Ordering::Relaxed);
-            Err(crate::access::oidc::Error::Issuer)
+            Box::pin(std::future::ready(Err(crate::access::oidc::Error::Issuer)))
         },
     };
     let transport = crate::access::oidc::transport::Transport::default();
@@ -134,11 +134,11 @@ async fn fix3_rejects_cross_origin_hosts_before_proxy_selection() {
     }
 }
 
-fn direct() -> Access<'static> {
+fn direct<'a>() -> Access<'a> {
     Access {
         issuer: ISSUER.parse().unwrap(),
         own: &[],
-        proxy: &|_| Ok(None),
+        proxy: &|_| Box::pin(std::future::ready(Ok(None))),
     }
 }
 #[test]
@@ -241,7 +241,7 @@ fn address_policy() {
 #[tokio::test(start_paused = true)]
 async fn deadline_and_redirect_scheme() {
     use crate::access::oidc::transport::Transport;
-    let transport = Transport(Box::new(|url, _| {
+    let transport = Transport(Box::new(|url, _, _| {
         Box::pin(async move {
             assert_eq!(url.scheme(), "https");
             if url.path() == "/slow" {
@@ -277,7 +277,7 @@ impl Rig {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = server.local_addr().unwrap();
         assert!(at.ip().is_loopback() && !matches!(at.port(), 3425 | 3430));
-        let transport = crate::access::oidc::transport::Transport(Box::new(move |url, _| {
+        let transport = crate::access::oidc::transport::Transport(Box::new(move |url, _, _| {
             Box::pin(async move {
                 if url.domain() != Some("fixture.invalid") {
                     return None;
@@ -309,7 +309,9 @@ impl Rig {
         let head = String::from_utf8(buf).unwrap();
         assert!(head.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
         assert!(!head.to_ascii_lowercase().contains("authorization:"));
-        let location = if path == "/downgrade" {
+        let location = if path == "/private" {
+            "https://127.0.0.1/keys"
+        } else if path == "/downgrade" {
             "http://fixture.invalid/next"
         } else {
             "/next"
@@ -337,6 +339,85 @@ impl Rig {
         s.fetched = s.tried;
     }
 }
+#[tokio::test]
+async fn proxy_lookup_is_per_permitted_hop_and_skips_cache_hits() {
+    timeout(Duration::from_secs(5), async {
+        let rig = Rig::new().await;
+        let seen = Mutex::new(Vec::new());
+        let paths = &seen;
+        let lookup: &AsyncProxyLookup<'_> = &|url| {
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                paths.lock().unwrap().push(url.path().to_owned());
+                Ok(None)
+            })
+        };
+        let p = policy();
+        let jwt = signed("one");
+        let cache = &rig.issuers;
+        let discovery = "/.well-known/openid-configuration";
+        let (result, ()) = tokio::join!(cache.verify_via_async(&jwt, &p, &[], lookup), async {
+            rig.reply(discovery, 302, String::new()).await;
+            rig.reply(
+                "/next",
+                200,
+                json!({"issuer":ISSUER,"jwks_uri":format!("{ISSUER}/keys")}).to_string(),
+            )
+            .await;
+            rig.reply("/keys", 200, json!({"keys":[jwk("one")]}).to_string())
+                .await;
+        });
+        assert!(result.is_some());
+        assert!(
+            cache
+                .verify_via_async(&jwt, &p, &[], lookup)
+                .await
+                .is_some()
+        );
+        assert!(
+            cache
+                .verify_via(&jwt, &p, &[], &|_| panic!("cache hit"))
+                .await
+                .is_some()
+        );
+        assert!(
+            cache
+                .verify_via_async(&jwt, &[], &[], lookup)
+                .await
+                .is_none()
+        );
+        assert_eq!(*seen.lock().unwrap(), [discovery, "/next", "/keys"]);
+        let access = Access {
+            issuer: ISSUER.parse().unwrap(),
+            own: &[],
+            proxy: lookup,
+        };
+        seen.lock().unwrap().clear();
+        let (result, ()) = tokio::join!(
+            cache
+                .transport
+                .get("https://fixture.invalid/private", &access),
+            rig.reply("/private", 307, String::new())
+        );
+        assert!(result.is_none());
+        assert_eq!(*seen.lock().unwrap(), ["/private"]);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn proxy_wait_counts_against_document_deadline() {
+    let transport = crate::access::oidc::transport::Transport(Box::new(|_, _, _| panic!("dial")));
+    let access = Access {
+        proxy: &|_| Box::pin(std::future::pending()),
+        ..direct()
+    };
+    let start = Instant::now();
+    assert!(transport.get(ISSUER, &access).await.is_none());
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+}
+
 #[tokio::test]
 async fn refresh_and_rotation() {
     timeout(Duration::from_secs(10), async {

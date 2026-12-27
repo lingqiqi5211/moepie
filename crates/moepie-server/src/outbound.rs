@@ -308,6 +308,13 @@ impl Clients {
         }
         self.selected(selection)
     }
+    /// OIDC owns destination DNS and validates its answers before dialing.
+    pub(super) async fn issuer_proxy(&self, url: &Url) -> Result<Option<Url>, FetchError> {
+        self.pending_proxy(url, None)
+            .await?
+            .map(checked_proxy)
+            .transpose()
+    }
     /// For callers that need to supply their own TLS trust roots. Ordinary
     /// requests should use send to reuse connections and apply redirect rules.
     pub async fn builder_for(

@@ -264,6 +264,71 @@ async fn late_waiters_share_the_pre_probe_deadline() {
     worker.await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn oidc_waits_only_for_inherited_system_routes() {
+    use moepie_gateway::live::Network;
+    let mut settings = [windows(1, "first:81", ""), windows(1, "second:82", "")].into_iter();
+    let (monitor, task) = Monitor::worker(
+        move || {
+            let setting = settings.next();
+            async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                setting
+            }
+        },
+        |_| async { panic!() },
+    );
+    let worker = tokio::spawn(task);
+    let mut clients = Clients::with_proxies(
+        "",
+        Proxies {
+            http: "env:83".into(),
+            ..Default::default()
+        },
+    );
+    clients.system = Some(monitor);
+    let lookup = async |url: &str| {
+        clients
+            .oidc_proxy_ready(&url.parse().unwrap())
+            .await
+            .ok()
+            .unwrap()
+            .and_then(|p| p.port())
+    };
+    assert_eq!(lookup("http://public.test").await, Some(83));
+    assert_eq!(lookup("https://localhost").await, None);
+    tokio::task::yield_now().await;
+    assert!(
+        clients
+            .system
+            .as_ref()
+            .unwrap()
+            .status
+            .borrow()
+            .started
+            .is_none()
+    );
+    let start = Instant::now();
+    let target = "https://issuer.test";
+    assert_eq!(
+        tokio::join!(lookup(target), lookup(target)),
+        (Some(81), Some(81))
+    );
+    assert_eq!(start.elapsed(), Duration::from_millis(50));
+    advance(SET).await;
+    assert_eq!(
+        clients
+            .proxy(&target.parse().unwrap(), None, &[])
+            .unwrap()
+            .unwrap()
+            .port(),
+        Some(81)
+    );
+    assert_eq!(lookup(target).await, Some(82));
+    drop(clients);
+    worker.await.unwrap();
+}
+
 #[test]
 fn explicit_and_inherited_choices_precede_environment_and_system() {
     use moepie_core::providers::ProviderSettings;

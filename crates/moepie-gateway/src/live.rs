@@ -35,10 +35,17 @@ pub enum NetworkError {
     Redirect(u16),
 }
 pub trait Network: Send + Sync {
-    /// Select a proxy without resolving the target locally. Direct OIDC
-    /// connections validate and pin their own DNS answers.
+    /// Snapshot only, without waiting for a system proxy refresh.
     fn oidc_proxy(&self, _url: &reqwest::Url) -> Result<Option<reqwest::Url>, NetworkError> {
         Ok(None)
+    }
+    /// Select a proxy without resolving the target locally. Direct OIDC
+    /// connections validate and pin their own DNS answers.
+    fn oidc_proxy_ready<'a>(
+        &'a self,
+        url: &'a reqwest::Url,
+    ) -> BoxFuture<'a, Result<Option<reqwest::Url>, NetworkError>> {
+        Box::pin(async move { self.oidc_proxy(url) })
     }
     /// Upgrade with this generation's HTTP policy. The global proxy also
     /// partitions the listener's idle connections across settings changes.

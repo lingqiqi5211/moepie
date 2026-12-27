@@ -30,6 +30,16 @@ impl Network for Clients {
         self.proxy(url, None, &[])
             .map_err(|_| NetworkError::Unreachable)
     }
+    fn oidc_proxy_ready<'a>(
+        &'a self,
+        url: &'a reqwest::Url,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<reqwest::Url>, NetworkError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.issuer_proxy(url)
+                .await
+                .map_err(|_| NetworkError::Unreachable)
+        })
+    }
     fn upgrades(&self) -> Option<(&dyn moepie_core::catalog::Outbound, &str)> {
         Some((self, self.global_proxy()))
     }

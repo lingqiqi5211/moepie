@@ -27,15 +27,22 @@ impl Host {
         };
         let policy = self.guard.borrow().policy.clone();
         let frame = self.gateway.pin();
+        let network = frame.network.as_deref();
         let claims = self
             .issuers
-            .verify_via(
+            .verify_via_async(
                 token,
                 &policies,
                 &policy.outbound_addresses().await,
                 &|url| {
-                    frame.network.as_ref().map_or(Ok(None), |network| {
-                        network.oidc_proxy(url).map_err(|_| config::Error::Issuer)
+                    Box::pin(async move {
+                        match network {
+                            Some(network) => network
+                                .oidc_proxy_ready(&url)
+                                .await
+                                .map_err(|_| config::Error::Issuer),
+                            None => Ok(None),
+                        }
                     })
                 },
             )
