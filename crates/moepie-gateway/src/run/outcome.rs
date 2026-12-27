@@ -57,6 +57,10 @@ impl Failure {
     pub fn transport(err: SendError, client: Protocol) -> Self {
         let proxy = matches!(err, SendError::Proxy);
         let mut failure = Self::new(match err {
+            SendError::Full => {
+                let (status, message) = crate::body::Error::Full.detail();
+                crate::failure(status, message, client)
+            }
             SendError::Timeout => {
                 crate::failure(StatusCode::GATEWAY_TIMEOUT, "provider timed out", client)
             }

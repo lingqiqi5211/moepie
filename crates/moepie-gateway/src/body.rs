@@ -259,6 +259,10 @@ pub struct Reader {
     require_browser_json: bool,
 }
 impl Reader {
+    pub(crate) fn reserve_upload(&self, bytes: usize) -> Option<moepie_core::plugins::rpc::Charge> {
+        Some(Arc::new(self.room.reserve_upload(bytes).ok()?))
+    }
+
     pub fn new(room: Arc<Room>, limit: usize) -> Self {
         Self {
             room,

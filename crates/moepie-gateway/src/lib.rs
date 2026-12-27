@@ -19,6 +19,7 @@ mod run;
 #[doc(hidden)]
 pub mod vertex;
 pub use state::{Gateway, Services};
+mod plugins;
 mod prepare;
 mod send;
 mod state;
@@ -121,11 +122,12 @@ pub fn routes(state: Gateway) -> Router {
 /// Additional services and both kinds of fallback use the same access policy.
 #[doc(hidden)]
 pub fn guarded_routes(
-    state: Gateway,
+    mut state: Gateway,
     reader: body::Reader,
     additional: Router,
     guard: tokio::sync::watch::Receiver<guard::Guard>,
 ) -> Router {
+    state.reader = Some(reader.clone());
     let management = own::wire::routes(state.clone(), reader.clone(), guard.clone());
     let app = models(reader.clone())
         .route(

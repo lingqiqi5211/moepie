@@ -185,7 +185,7 @@ pub(super) enum Count {
     Retry(Response),
 }
 pub(super) async fn count_on(
-    g: &Gateway,
+    (g, plugin): (&Gateway, Option<crate::plugins::Call>),
     ask: &chat::Ask<'_>,
     model: &moepie_core::providers::Model,
     dispatch: &crate::send::Dispatch<'_>,
@@ -225,19 +225,28 @@ pub(super) async fn count_on(
         &count,
     )
     .headers(crate::vendor::bili(url.path(), incoming))
-    .header(CONTENT_TYPE, "application/json")
-    .body(count);
-    let upstream = match g
-        .listener
-        .learned
-        .prepared(
-            &model.provider.id,
-            opts.headers(req),
-            &crate::vendor::Transport::new(rules, url.path()),
-            dispatch,
-        )
-        .await
-    {
+    .header(CONTENT_TYPE, "application/json");
+    let sent = if let Some(plugin) = plugin {
+        match opts.headers(req).build() {
+            Ok(request) => plugin.send(g, dispatch, &request, &count).await,
+            Err(_) => Err(crate::send::SendError::Transport),
+        }
+    } else {
+        g.listener
+            .learned
+            .prepared(
+                &model.provider.id,
+                opts.headers(req.body(count)),
+                &crate::vendor::Transport::new(rules, url.path()),
+                dispatch,
+            )
+            .await
+    };
+    let upstream = match sent {
+        Err(crate::send::SendError::Full) => {
+            let (status, message) = crate::body::Error::Full.detail();
+            return Count::Done(error(status, message));
+        }
         Ok(up) if dispatch.peer.is_some() && up.status().as_u16() == 508 => {
             return Count::Done(crate::run::peer::looped(Protocol::Messages));
         }

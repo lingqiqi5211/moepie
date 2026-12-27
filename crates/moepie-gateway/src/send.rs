@@ -10,11 +10,13 @@ use std::time::Duration;
 
 // The builder already owns the selected URL, fresh headers and client.
 pub(super) enum Backend {
+    Plugin(Box<crate::plugins::Attempt>),
     Account(crate::codex::dispatch::Attempt),
     Http(reqwest::RequestBuilder, crate::vendor::Transport),
 }
 #[derive(Debug)]
 pub(super) enum SendError {
+    Full,
     Blocked,
     Timeout,
     Transport,
@@ -154,6 +156,7 @@ pub(crate) fn set_betas(req: &mut reqwest::Request, lines: &[String]) -> Result<
 impl Backend {
     pub fn url(&self) -> reqwest::Url {
         let builder = match self {
+            Self::Plugin(a) => return a.request.url().clone(),
             Self::Account(a) => return a.url().clone(),
             Self::Http(builder, _) => builder,
         };
@@ -185,6 +188,7 @@ impl Backend {
         }
         let req;
         let headers = match self {
+            Self::Plugin(a) => a.request.headers(),
             Self::Account(crate::codex::dispatch::Attempt::Http(r)) => r.headers(),
             Self::Account(_) => return vec![],
             Self::Http(request, _) => {
@@ -226,6 +230,7 @@ impl Backend {
     ) -> Result<Response, SendError> {
         let (g, dispatch) = context;
         let (builder, transport) = match self {
+            Self::Plugin(a) => return a.send(g, dispatch, body, betas).await,
             Self::Account(a) => return a.send(g, dispatch, body, betas).await,
             Self::Http(builder, transport) => (builder, transport),
         };

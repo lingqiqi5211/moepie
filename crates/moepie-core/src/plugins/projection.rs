@@ -292,6 +292,7 @@ impl Projection {
             .iter()
             .find(|m| m.id == original && talks(m))?;
         Some(Route {
+            max_concurrency: provider.max_concurrency,
             host,
             target,
             model,
@@ -300,6 +301,7 @@ impl Projection {
 }
 
 pub struct Route<'a> {
+    pub max_concurrency: u32,
     pub host: &'a Arc<Snapshot>,
     pub target: rpc::Target,
     pub model: &'a rpc::Model,

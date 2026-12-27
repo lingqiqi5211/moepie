@@ -69,6 +69,7 @@ pub(super) enum ResultOf<'a> {
         Protocol,
     ),
     Failed(Box<Failure>),
+    Full,
     Looped,
     Skip(Response),
 }
@@ -212,6 +213,9 @@ impl Request {
                 .comments
                 .wait(ask.protocol, self.started, true, send)
                 .await;
+            if matches!(up, Err(crate::send::SendError::Full)) {
+                return ResultOf::Full;
+            }
             let mut f = match self
                 .accept(up, rules, alive, (&model.provider, ask.protocol))
                 .await

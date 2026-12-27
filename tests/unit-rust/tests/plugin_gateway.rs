@@ -1,3 +1,5 @@
+#[path = "../../plugin-host/gateway.rs"]
+mod gateway;
 #[path = "support/keyed.rs"]
 mod keyed;
 

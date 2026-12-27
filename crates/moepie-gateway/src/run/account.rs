@@ -71,6 +71,14 @@ impl Request {
         if self.relaying() {
             return Some(Provider::account(&c.provider, None));
         }
+        if self
+            .frame
+            .plugins
+            .as_ref()
+            .is_some_and(|p| p.owns(&c.provider.id))
+        {
+            return crate::plugins::provider(&self.frame, c);
+        }
         let host = self.g.services().accounts.as_ref()?;
         if let Some(provider) = host.provider(c) {
             return Some(provider);
@@ -259,7 +267,26 @@ impl Request {
             return self.relay_attempt(model, c, &local, pending);
         }
         if !adapter(&model.provider) {
-            return prepare::prepare(&self.g, model, &local, pending, self.wire_options(c));
+            let mut prepared =
+                prepare::prepare(&self.g, model, &local, pending, self.wire_options(c))?;
+            if self
+                .frame
+                .plugins
+                .as_ref()
+                .is_some_and(|p| p.owns(&c.provider.id))
+            {
+                prepared.backend = crate::plugins::Call::new(&self.frame, c, &self.session.id)
+                    .and_then(|call| call.prepare(prepared.backend))
+                    .ok_or_else(|| {
+                        Box::new(crate::failure(
+                            StatusCode::BAD_GATEWAY,
+                            "plugin route unavailable",
+                            ask.protocol,
+                        ))
+                    })?;
+                prepared.delta = None;
+            }
+            return Ok(prepared);
         }
         let (dest, tools, attempt) = match self.login(c).await {
             Ok(login) => self.signed(model, &local, c, login)?,

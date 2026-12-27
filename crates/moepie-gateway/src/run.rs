@@ -320,6 +320,14 @@ impl Request {
                     local.get_or_insert(reply);
                     continue;
                 }
+                ResultOf::Full => {
+                    let (status, message) = crate::body::Error::Full.detail();
+                    self.provider = None;
+                    return self.stop(
+                        crate::failure(status, message, ask.protocol),
+                        trace::Failure::Http,
+                    );
+                }
                 ResultOf::Looped => {
                     return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
                 }
