@@ -102,7 +102,7 @@ func markedSpans(s, lower string) []span {
 				ok = letterAndDigit(v) && !pathValue(v) && !versionValue(v) && !timestampValue(v) && !mathValue(v)
 			}
 			if ok {
-				found = append(found, span{a, b, l.kind, ByRule, 0, false})
+				found = append(found, span{a, b, l.kind, ByRule, 0, false, ""})
 			}
 		}
 	}
@@ -156,7 +156,7 @@ func assignedSpans(s string) []span {
 		}
 		v := s[from:to]
 		if letterAndDigit(v) && (least < 16 || scattered(v)) && at(s, from, to) {
-			found = append(found, span{from, to, "SECRET", ByRule, 0, false})
+			found = append(found, span{from, to, "SECRET", ByRule, 0, false, ""})
 			i = to - 1
 		}
 	}

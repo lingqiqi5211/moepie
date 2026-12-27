@@ -162,7 +162,7 @@ func TestCleanPartsKeepTheirPlace(t *testing.T) {
 				}
 				of := func(paths []string) (left []string) {
 					for _, path := range paths {
-						if parts := strings.SplitN(path, ".", 3); len(parts) < 2 || !known[parts[0]+"."+parts[1]] {
+						if parts := strings.SplitN(strings.TrimPrefix(path, "."), ".", 3); len(parts) < 2 || !known[parts[0]+"."+parts[1]] {
 							left = append(left, path)
 						}
 					}

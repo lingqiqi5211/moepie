@@ -124,7 +124,7 @@ var scanMarks = [][]byte{
 	[]byte(`"tools"`), []byte(`"tool_choice"`), []byte(`"functions"`), []byte(`"toolConfig"`), []byte(`"tool_config"`),
 	[]byte(`"response_format"`), []byte(`"text"`), []byte(`"reasoning"`), []byte(`"include"`),
 	[]byte(`"output_format"`), []byte(`"output_config"`), []byte(`"generationConfig"`), []byte(`"generation_config"`),
-	[]byte(`"stream_options"`), []byte(`"client_metadata"`), []byte(`\u`),
+	[]byte(`"stream_options"`), []byte(`"client_metadata"`), []byte(`"redacted_thinking"`), []byte(`\u`),
 }
 
 var defKeySet = map[string]bool{
@@ -204,12 +204,13 @@ func scanPast(body []byte, past partsPast) (signed, args, defs []string, ok bool
 }
 
 type byteScanner struct {
-	in     []byte
-	path   []byte
-	signed []string
-	args   []string
-	defs   []string
-	past   partsPast // the list elements passed over, those ahead
+	in       []byte
+	path     []byte
+	signed   []string
+	args     []string
+	defs     []string
+	redacted int       // count of redacted_thinking blocks with non-empty data seen so far
+	past     partsPast // the list elements passed over, those ahead
 }
 
 type memberSpan struct {
@@ -508,15 +509,15 @@ func (s *byteScanner) pushKey(k string) int {
 	return prev
 }
 
-// appendKey is path with the key k after it, a dot between. A dot or a
-// backslash in k goes escaped (\. and \\), so a key spelled like a path
-// (a top-level "messages.0.content.0.thinking") is never the place it
-// spells: read as that place, it took the exemption of what sits there,
-// and its value went to the vendor unmasked.
+// appendKey is path with a leading '.' and the key k after it. Every
+// segment starts with '.' so root "" is always distinct from a root
+// member named "" (".") and from nested empty keys ("..messages.0").
+// A dot or a backslash in k goes escaped (\. and \\), so a key spelled
+// like a path (a top-level "messages.0.content.0.thinking") is never the
+// place it spells: read as that place, it took the exemption of what sits
+// there, and its value went to the vendor unmasked.
 func appendKey(path []byte, k string) []byte {
-	if len(path) > 0 {
-		path = append(path, '.')
-	}
+	path = append(path, '.')
 	if strings.IndexByte(k, '.') < 0 && strings.IndexByte(k, '\\') < 0 {
 		return append(path, k...)
 	}
@@ -531,9 +532,7 @@ func appendKey(path []byte, k string) []byte {
 
 func (s *byteScanner) pushIndex(n int) int {
 	prev := len(s.path)
-	if prev > 0 {
-		s.path = append(s.path, '.')
-	}
+	s.path = append(s.path, '.')
 	s.path = strconv.AppendInt(s.path, int64(n), 10)
 	return prev
 }
@@ -551,7 +550,7 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 		var stack [16]memberSpan
 		members := stack[:0]
 		var typ, role string
-		var hasThoughtSigCamel, hasThoughtSigSnake, hasSig, hasEnc, hasOpaque, hasReasonText bool
+		var hasThoughtSigCamel, hasThoughtSigSnake, hasSig, hasEnc, hasOpaque, hasReasonText, hasData bool
 		var rootDefSeen map[string]bool
 		var rootTextIsObj bool
 		lastInput := -1
@@ -625,6 +624,12 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 					if !ok {
 						return v0, false
 					}
+				case "data":
+					val, vok := decodeTokenStr(s.in[v0:v1], vEsc)
+					if !vok {
+						return v0, false
+					}
+					hasData = val != ""
 				default:
 					if vEsc && !validStringEscapes(s.in[v0+1:v1-1]) {
 						return v0, false
@@ -646,6 +651,8 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 					hasOpaque = false
 				case "role":
 					role = ""
+				case "data":
+					hasData = false
 				}
 				ok = false
 				if depth == 0 {
@@ -697,15 +704,18 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 					for _, dk := range defKeys {
 						if dk == "text" {
 							if rootTextIsObj {
-								s.defs = append(s.defs, dk)
+								s.defs = append(s.defs, "."+dk)
 							}
 						} else if rootDefSeen[dk] {
-							s.defs = append(s.defs, dk)
+							s.defs = append(s.defs, "."+dk)
 						}
 					}
 					if lastInput >= 0 {
 						s.scanDefItems(lastInput)
 					}
+				}
+				if typ == "redacted_thinking" && hasData {
+					s.redacted++
 				}
 				isSealed := hasThoughtSigCamel || hasThoughtSigSnake || ((hasSig || hasEnc) && (typ == "thinking" || typ == "reasoning" || strings.HasPrefix(typ, "reasoning.")))
 				if isSealed {
@@ -725,7 +735,7 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 						s.path = s.path[:prev]
 						continue
 					}
-					n0 := len(s.signed)
+					n0, red0 := len(s.signed), s.redacted
 					if s.in[m.v0] == '{' || s.in[m.v0] == '[' {
 						if _, ok := s.scanValue(m.v0, k, depth+1); !ok {
 							s.path = s.path[:prev]
@@ -734,11 +744,11 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 					}
 					if s.in[m.v0] == '[' && depth == 2 {
 						switch {
-						case k == "content" && parentKey == "messages" && role == "assistant" && s.turnAt("messages."):
-							if s.signedItem(n0) || bytes.Contains(s.in[m.v0:m.v1], []byte(`"redacted_thinking"`)) {
+						case k == "content" && parentKey == "messages" && role == "assistant" && s.turnAt(".messages."):
+							if s.signedItem(n0) || s.redacted > red0 {
 								s.signTurn(m.v0, false)
 							}
-						case k == "parts" && parentKey == "contents" && role == "model" && s.turnAt("contents."):
+						case k == "parts" && parentKey == "contents" && role == "model" && s.turnAt(".contents."):
 							if s.signedItem(n0) {
 								s.signTurn(m.v0, true)
 							}
@@ -797,7 +807,7 @@ func (s *byteScanner) scanDefItems(arrStart int) {
 		} else {
 			if s.in[i] == '{' {
 				if typ := s.directType(i); defItems[typ] {
-					s.defs = append(s.defs, "input."+strconv.Itoa(n)+".tools")
+					s.defs = append(s.defs, ".input."+strconv.Itoa(n)+".tools")
 				}
 			}
 			var ok bool
@@ -1216,6 +1226,15 @@ type rootIndex struct {
 	prefix    map[string]uint8
 }
 
+// escapedDot says r[i] (a '.') is escaped by an odd run of backslashes.
+func escapedDot(r string, i int) bool {
+	bs := 0
+	for j := i - 1; j >= 0 && r[j] == '\\'; j-- {
+		bs++
+	}
+	return bs&1 == 1
+}
+
 func buildRootIndex(signed, args, defs []string) rootIndex {
 	var ri rootIndex
 	add := func(list []string, bit uint8) {
@@ -1230,8 +1249,8 @@ func buildRootIndex(signed, args, defs []string) rootIndex {
 			}
 			ri.exact[r] |= bit
 			ri.prefix[""] |= bit
-			for i := 0; i < len(r); i++ {
-				if r[i] == '.' {
+			for i := 1; i < len(r); i++ {
+				if r[i] == '.' && !escapedDot(r, i) {
 					ri.prefix[r[:i]] |= bit
 				}
 			}
@@ -1508,9 +1527,7 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 			} else {
 				prev := len(w.path)
 				if w.ri.exact != nil {
-					if prev > 0 {
-						w.path = append(w.path, '.')
-					}
+					w.path = append(w.path, '.')
 					w.path = strconv.AppendInt(w.path, int64(n), 10)
 				}
 				var ok bool
@@ -1870,25 +1887,31 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
 		if o.Secrets && flags&flagArgs != 0 && namedSecret(key, s) {
 			o.touch()
 			if o.allows("SECRET", s) {
-				return s
+				if o.allowsWhole(s) && len(o.Words) == 0 {
+					return s
+				}
+				so := o
+				so.args = true
+				t, n := maskWith(s, so, put, asJSON(key, ""), span{0, len(s), "SECRET", ByRule, 0, false, ""})
+				total += n
+				return t
 			}
 			act := o.Actions["SECRET"]
 			if act != Warn && act != Block {
 				act = ""
 			}
-			h := Hit{Kind: "SECRET", By: ByRule, Action: act}
-			h.Head, h.Len = Hint("SECRET", s)
 			if act == Warn {
-				if o.Seen != nil {
-					h.Placeholder = tag("SECRET", s)
-					o.Seen(h)
-				}
-				return s
+				so := o
+				so.args = true
+				t, n := maskWith(s, so, put, asJSON(key, ""), span{0, len(s), "SECRET", ByRule, 0, false, ""})
+				total += n
+				return t
 			}
 			p := put("SECRET", s)
 			total++
 			if o.Seen != nil {
-				h.Placeholder = p
+				h := Hit{Kind: "SECRET", By: ByRule, Action: act, Placeholder: p}
+				h.Head, h.Len = Hint("SECRET", s)
 				o.Seen(h)
 			}
 			return p

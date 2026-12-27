@@ -83,7 +83,7 @@ func knownPlainly(s string, o Options) []span {
 			best = &k
 		}
 		if best != nil && i+len(best.v) > end {
-			out = append(out, span{i, i + len(best.v), best.kind, ByKnown, 0, false})
+			out = append(out, span{i, i + len(best.v), best.kind, ByKnown, 0, false, origins[best.v]})
 			end = i + len(best.v)
 		}
 	}

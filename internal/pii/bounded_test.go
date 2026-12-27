@@ -112,13 +112,37 @@ func TestNewestTextReadFirst(t *testing.T) {
 // after its answer.
 // Before, every request read on into the whole history not read yet, on
 // every core, for as long as requests came.
+// deadlineTrigger is a deterministic DeadlineExceeded context for tests
+// simulating a request whose wait expired right after one chunk.
+type deadlineTrigger struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newDeadlineTrigger(parent context.Context) (*deadlineTrigger, func()) {
+	d := &deadlineTrigger{Context: parent, done: make(chan struct{})}
+	return d, func() { d.once.Do(func() { close(d.done) }) }
+}
+
+func (d *deadlineTrigger) Done() <-chan struct{} { return d.done }
+
+func (d *deadlineTrigger) Err() error {
+	select {
+	case <-d.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestBoundedReadsTheBacklogALittleARequest(t *testing.T) {
 	r := newReader(t, guardChunk)
 	turns := history(40, 3000) // 120 KB the model hasn't read
 	// the first request stops waiting after one chunk, as one does at
 	// its 2 s
-	ctx, cancel := context.WithCancel(Bounded(context.Background()))
-	r.during = func(int) { cancel() }
+	ctx, expire := newDeadlineTrigger(Bounded(context.Background()))
+	r.during = func(int) { expire() }
 	got, err := r.find(ctx, turns)
 	var p *Partial
 	if !errors.As(err, &p) {
@@ -192,8 +216,8 @@ func TestStrictRequestGoesBeforeTheBacklog(t *testing.T) {
 	turns := history(40, 3000) // 120 KB the model hasn't read
 	// the first request runs out of its wait after one chunk, the rest
 	// of the history sent unread
-	ctx, cancel := context.WithCancel(context.Background())
-	r.during = func(int) { cancel() }
+	ctx, expire := newDeadlineTrigger(context.Background())
+	r.during = func(int) { expire() }
 	if _, err := r.find(ctx, turns); err == nil {
 		t.Fatal("the first request read the whole history")
 	}

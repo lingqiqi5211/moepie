@@ -176,6 +176,11 @@ const ruleFound = 2
 // (ruleFound where anything else found it); guarded by mu.
 var scores = map[string]float64{}
 
+// origins records ByYours for values originally matched by a user's own
+// rule, so replaying them via ByKnown preserves user-rule precedence over
+// built-in exemptions; guarded by mu.
+var origins = map[string]string{}
+
 // noteScores keeps what found's values in s were found at.
 func noteScores(s string, found []span) {
 	if len(found) == 0 {
@@ -188,8 +193,20 @@ func noteScores(s string, found []span) {
 		// were before
 		scores = map[string]float64{}
 	}
+	if len(origins) >= maxValues {
+		origins = map[string]string{}
+	}
 	for _, f := range found {
-		if f.by == ByKnown || f.end-f.start < minKnown {
+		if f.end-f.start < minKnown {
+			continue
+		}
+		if f.yours() {
+			v := s[f.start:f.end]
+			if _, ok := origins[v]; !ok {
+				origins[strings.Clone(v)] = ByYours
+			}
+		}
+		if f.by == ByKnown {
 			continue
 		}
 		v, sc := s[f.start:f.end], float64(ruleFound)
@@ -279,7 +296,7 @@ func knownSpans(s string, o Options) []span {
 			best = &here[j]
 		}
 		if best != nil && i+len(best.v) > end {
-			out = append(out, span{i, i + len(best.v), best.kind, ByKnown, 0, false})
+			out = append(out, span{i, i + len(best.v), best.kind, ByKnown, 0, false, origins[best.v]})
 			end = i + len(best.v)
 		}
 	}
@@ -390,13 +407,13 @@ var sentMemo struct {
 // with nothing masked is held in those 16 bytes and no more (hashTable).
 type sentKey [16]byte
 
-// sentPlace is a span as the memo keeps it: 24 bytes where a span is 64,
-// its kind and finder's name an index into sentNames.
+// sentPlace is a span as the memo keeps it: 24 bytes where a span is 80,
+// its kind, finder and origin names indexes into sentNames.
 type sentPlace struct {
-	start, end uint32
-	score      float64
-	kind, by   uint16
-	bare       bool
+	start, end       uint32
+	score            float64
+	kind, by, origin uint16
+	bare             bool
 }
 
 // sentNames are the kinds and finders' names the memo's places name,
@@ -496,7 +513,11 @@ func sentPlaces(sp []span) ([]sentPlace, bool) {
 		if !ok {
 			return nil, false
 		}
-		pl[i] = sentPlace{start: uint32(s.start), end: uint32(s.end), score: s.score, kind: kind, by: by, bare: s.bare}
+		origin, ok := sentName(s.origin)
+		if !ok {
+			return nil, false
+		}
+		pl[i] = sentPlace{start: uint32(s.start), end: uint32(s.end), score: s.score, kind: kind, by: by, origin: origin, bare: s.bare}
 	}
 	return pl, true
 }
@@ -509,7 +530,7 @@ func sentSpansOf(pl []sentPlace) []span {
 	}
 	sp := make([]span, len(pl))
 	for i, p := range pl {
-		sp[i] = span{start: int(p.start), end: int(p.end), kind: sentNames.list[p.kind], by: sentNames.list[p.by], score: p.score, bare: p.bare}
+		sp[i] = span{start: int(p.start), end: int(p.end), kind: sentNames.list[p.kind], by: sentNames.list[p.by], score: p.score, bare: p.bare, origin: sentNames.list[p.origin]}
 	}
 	return sp
 }
@@ -534,6 +555,10 @@ func appendSentHeader(b []byte, what byte, o Options) []byte {
 		b = strconv.AppendFloat(b, o.MinScore, 'g', -1, 64)
 		b = append(b, 0)
 		b = strconv.AppendBool(b, o.args)
+		b = append(b, 0)
+	} else if what == sentKnown {
+		// knownSpans filters model-only known values by o.MinScore.
+		b = strconv.AppendFloat(b, o.MinScore, 'g', -1, 64)
 		b = append(b, 0)
 	}
 	if len(o.Kinds) > 0 {
@@ -582,12 +607,12 @@ func sentPeek(what byte, s string, o Options) ([]span, bool) {
 			sentAdd(sk, pl) // still in use: kept past the next turnover
 		}
 	}
-	sentMemo.Unlock()
-	if !ok {
-		return nil, false
+	var sp []span
+	if ok {
+		sp = sentSpansOf(pl)
 	}
-	sp := sentSpansOf(pl)
-	if slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end }) {
+	sentMemo.Unlock()
+	if !ok || slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end }) {
 		return nil, false
 	}
 	return sp, true

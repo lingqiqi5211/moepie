@@ -253,7 +253,7 @@ func urlTrail(c byte) bool {
 func noDocLinks(s string, found []span) []span {
 	linked := sync.OnceValue(func() map[string]bool { return larkLinkedDocs(s) })
 	return slices.DeleteFunc(found, func(f span) bool {
-		if f.by == ByWord || f.yours() || f.plugin() || f.kind != "SECRET" {
+		if f.by == ByWord || f.yours() || f.kind != "SECRET" {
 			return false
 		}
 		if docURLExempt(s, f.start, f.end) || larkDocField(s, f.start, f.end) {

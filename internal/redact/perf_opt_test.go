@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestWriteJSONEscapedMatchesEncoder(t *testing.T) {
@@ -32,8 +33,27 @@ func TestWriteJSONEscapedMatchesEncoder(t *testing.T) {
 		}
 		want := strings.TrimSuffix(encBuf.String(), "\n")
 		want = want[1 : len(want)-1]
-		if got := jsonEscape(s); got != want {
-			t.Errorf("jsonEscape(%q) = %q, want %q", s, got, want)
+		got := jsonEscape(s)
+		if utf8.ValidString(s) {
+			if got != want {
+				t.Errorf("jsonEscape(%q) = %q, want %q", s, got, want)
+			}
+			continue
+		}
+		// Go 1.27's json.Encoder writes literal U+FFFD for invalid UTF-8 while
+		// Go 1.26 and writeJSONEscaped emit \ufffd; both decode identically.
+		if got != want && got != strings.ReplaceAll(want, "\uFFFD", `\ufffd`) {
+			t.Errorf("jsonEscape(%q) = %q, want %q (or escaped \\ufffd)", s, got, want)
+		}
+		var decGot, decWant string
+		if err := json.Unmarshal([]byte(`"`+got+`"`), &decGot); err != nil {
+			t.Fatalf("unmarshal got %q: %v", got, err)
+		}
+		if err := json.Unmarshal([]byte(`"`+want+`"`), &decWant); err != nil {
+			t.Fatalf("unmarshal want %q: %v", want, err)
+		}
+		if decGot != decWant {
+			t.Errorf("decoded jsonEscape(%q) = %q, want %q", s, decGot, decWant)
 		}
 	}
 }

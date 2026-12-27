@@ -98,7 +98,7 @@ func modelSpans(s string, o Options) []span {
 			a, b = zhTrim(s, a, b)
 		}
 		if a < b && utf8.ValidString(s[a:b]) && modelTakes(kind, s[a:b]) && modelFits(s, a, b, kind, o.args) && !(kind == "PERSON" && zhWordNotName(s, a, b)) {
-			out = append(out, span{a, b, kind, ByModel, f.Score, false})
+			out = append(out, span{a, b, kind, ByModel, f.Score, false, ""})
 		} else if kind == "SECRET" && a < b {
 			// a link it took for a secret: its pieces written as keys
 			out = append(out, linkKeys(s, a, b, f.Score)...)

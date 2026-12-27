@@ -92,7 +92,7 @@ func boldPersonal(s, lower string, o Options) []span {
 					ok = false // **User:** 1200 is what the user said in a chat
 				}
 				if ok {
-					found = append(found, span{from + a, from + b, r.kind, r.by(), 0, false})
+					found = append(found, span{from + a, from + b, r.kind, r.by(), 0, false, ""})
 				}
 			}
 		}

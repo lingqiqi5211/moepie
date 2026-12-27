@@ -197,7 +197,7 @@ func (m *memo) add(k [32]byte, e scrubEntry) {
 // Scrub finds in it.
 func ScrubHeader(name, value string) string {
 	v := strings.ToLower(strings.TrimSpace(value))
-	if SecretName(name) || strings.HasPrefix(v, "bearer ") || strings.HasPrefix(v, "basic ") {
+	if SecretHeader(name) || strings.HasPrefix(v, "bearer ") || strings.HasPrefix(v, "basic ") {
 		return Scrubbed
 	}
 	return Scrub(value)

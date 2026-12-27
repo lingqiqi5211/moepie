@@ -124,7 +124,7 @@ func harArray(s string, a, b int, judge func(string) bool) []span {
 			}
 		case '}', ']':
 			if depth == 2 && va >= 0 && harSecret(s[va:vb], name, judge) {
-				found = append(found, span{va, vb, "SECRET", ByRule, 0, false})
+				found = append(found, span{va, vb, "SECRET", ByRule, 0, false, ""})
 			}
 			depth--
 		case ',':
@@ -134,7 +134,7 @@ func harArray(s string, a, b int, judge func(string) bool) []span {
 	}
 	if depth == 2 && va >= 0 && harSecret(s[va:vb], name, judge) {
 		// an entry the text was cut inside of
-		found = append(found, span{va, vb, "SECRET", ByRule, 0, false})
+		found = append(found, span{va, vb, "SECRET", ByRule, 0, false, ""})
 	}
 	return found
 }

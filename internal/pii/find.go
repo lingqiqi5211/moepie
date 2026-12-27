@@ -125,6 +125,7 @@ func SayUnread(ctx context.Context) {
 		v.Store(true)
 	}
 }
+
 // backlogCap is how much of what was sent unread before a Bounded request
 // reads: one chunk of AstrLink Guard's, so a backlog is still read, a
 // little a request.
@@ -144,6 +145,19 @@ type sentSet struct {
 }
 
 const sentMax = 50000
+
+// has says which of us are in the set already, without adding any.
+func (s *sentSet) has(us []unit) map[[32]byte]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was := make(map[[32]byte]bool, len(us)) // most of a history was sent before
+	for _, u := range us {
+		if s.cur[u.k] || s.prev[u.k] {
+			was[u.k] = true
+		}
+	}
+	return was
+}
 
 // mark adds us, and says which were in the set already.
 func (s *sentSet) mark(us []unit) map[[32]byte]bool {
@@ -232,21 +246,45 @@ func (s *sentSet) again() {
 var pf = &backend{turn: turn, waiting: &waiting, cache: cache, disk: &disk, path: cachePath,
 	classify: classify, heldBack: heldBack}
 
+// markSent records us as texts a request actually left unread, and
+// schedules a sent-file save when any of them are new.
+func (b *backend) markSent(us []unit) {
+	if len(us) == 0 {
+		return
+	}
+	if len(b.sent.mark(us)) < len(us) {
+		b.saveSentSoon()
+	}
+}
+
 func (b *backend) find(ctx context.Context, texts []string) ([][]redact.Found, error) {
 	b.loadCache()
 	out, miss := b.known(texts, nil)
 	if len(miss) == 0 {
 		return out, nil
 	}
-	// what a request goes without the model's reading, or with it, is
-	// sent now: what was sent unread before is the backlog
+	// Check caller cancellation and model holdback BEFORE mutating b.sent:
+	// a canceled request or held-back model never sent texts unread to a
+	// vendor. Only an already-expired deadline means the request is leaving
+	// unread now.
+	if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			seen := make(map[[32]byte]bool, len(miss))
+			b.markSent(b.missing(texts, miss, nil, seen, nil))
+		}
+		return b.partial(ctx, texts, miss, out)
+	}
+	if err := b.heldBack(); err != nil {
+		return nil, err
+	}
+	// Inspect what was already sent unread before without marking left yet:
+	// while this request actively runs inference on brand-new texts, another
+	// concurrent request with a deadline must wait for inference rather than
+	// skipping them as already-sent backlog.
 	lenient := IsBounded(ctx)
 	seen := make(map[[32]byte]bool, len(miss))
 	left := b.missing(texts, miss, nil, seen, nil)
-	backlog := b.sent.mark(left)
-	if len(backlog) < len(left) {
-		b.saveSentSoon() // what is new in the set is kept for after a restart
-	}
+	backlog := b.sent.has(left)
 	// A request with a bound (masking's waits) or a Bounded one is
 	// answered once all that is left is the backlog, or text of its own
 	// the model hasn't time for before the bound (skip), and the rest is
@@ -255,12 +293,6 @@ func (b *backend) find(ctx context.Context, texts []string) ([][]redact.Found, e
 	// own) waits for every text.
 	until, bounded := ctx.Deadline()
 	early := bounded || lenient
-	if ctx.Err() != nil {
-		return b.partial(ctx, texts, miss, out)
-	}
-	if err := b.heldBack(); err != nil {
-		return nil, err
-	}
 	type result struct {
 		out [][]redact.Found
 		err error
@@ -340,6 +372,9 @@ func (b *backend) find(ctx context.Context, texts []string) ([][]redact.Found, e
 					units = pick()
 				}
 				if len(units) == 0 {
+					// Record the texts actually leaving unread now as backlog
+					// for subsequent turns.
+					b.markSent(b.missing(texts, miss, got, seen, nil))
 					// before the turn: nothing it waits for is left
 					var err error = afterSent
 					if len(skip) > 0 {
@@ -465,7 +500,7 @@ func (b *backend) find(ctx context.Context, texts []string) ([][]redact.Found, e
 	select {
 	case r := <-done:
 		if r.err == errWaitEnded {
-			return b.partial(ctx, texts, miss, out)
+			return b.partialUnread(ctx, texts, miss, out)
 		}
 		return r.out, r.err
 	case <-ctx.Done():
@@ -475,8 +510,19 @@ func (b *backend) find(ctx context.Context, texts []string) ([][]redact.Found, e
 				return r.out, r.err
 			}
 		}
-		return b.partial(ctx, texts, miss, out)
+		return b.partialUnread(ctx, texts, miss, out)
 	}
+}
+
+// partialUnread is partial, also marking texts that remain unread when the
+// wait ended by deadline (not caller cancellation) as sent backlog.
+func (b *backend) partialUnread(ctx context.Context, texts []string, miss []unread, out [][]redact.Found) ([][]redact.Found, error) {
+	miss = b.still(texts, miss, nil, out)
+	if len(miss) > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		seen := make(map[[32]byte]bool, len(miss))
+		b.markSent(b.missing(texts, miss, nil, seen, nil))
+	}
+	return out, &Partial{Missing: len(miss), Of: len(texts), Err: waitErr(ctx)}
 }
 
 // classifySafely is classify(texts), with a panic in it this request's

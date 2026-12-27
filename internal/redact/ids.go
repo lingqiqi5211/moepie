@@ -33,7 +33,7 @@ import (
 // chose and the credentials named for one.
 func noIDs(s string, found []span) []span {
 	return slices.DeleteFunc(found, func(f span) bool {
-		if f.by == ByWord || f.by == ByYours {
+		if f.by == ByWord || f.yours() {
 			return false
 		}
 		l, r, ok := idAround(s, f.start, f.end)

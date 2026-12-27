@@ -35,11 +35,11 @@ func varied(head string, n int) string {
 }
 
 // sent marks texts as sent without the model's reading, as a request
-// that stopped waiting at once does: the backlog of the requests after.
+// whose wait expired at once does: the backlog of the requests after.
 func sent(t *testing.T, r *fakeReader, texts []string) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
 	if _, err := r.find(ctx, texts); err == nil {
 		t.Fatal("a request that stopped waiting at once had every text read")
 	}
@@ -447,4 +447,107 @@ func TestRequestDoesntWaitForATurnTooLate(t *testing.T) {
 		t.Fatal(res.err)
 	}
 	r.readers.Wait()
+}
+
+// A concurrent request for a brand-new text that another request is actively
+// reading must wait for that inference rather than treating the in-flight text
+// as already-sent backlog and returning empty finds.
+func TestConcurrentIdenticalTextNotTreatedAsBacklog(t *testing.T) {
+	for _, bounded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bounded=%v", bounded), func(t *testing.T) {
+			r := newReader(t, guardChunk)
+			gate := make(chan struct{})
+			var started atomic.Bool
+			r.during = func(int) {
+				if started.CompareAndSwap(false, true) {
+					<-gate
+				}
+			}
+			const text = "Alice shared a brand new secret"
+			ctxA, cancelA := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancelA()
+			a := readAsync(r, ctxA, []string{text})
+			waitUntil(t, "request A to start reading", started.Load)
+
+			ctxB := context.Background()
+			if bounded {
+				ctxB = Bounded(ctxB)
+			}
+			ctxB, cancelB := context.WithTimeout(ctxB, 10*time.Second)
+			defer cancelB()
+			b := readAsync(r, ctxB, []string{text})
+
+			select {
+			case res := <-b:
+				close(gate)
+				t.Fatalf("request B returned early while A was reading: got=%v err=%v", res.got, res.err)
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			close(gate)
+			resA, resB := <-a, <-b
+			if resA.err != nil || len(resA.got) != 1 || len(resA.got[0]) != 1 {
+				t.Fatalf("request A: got=%v err=%v", resA.got, resA.err)
+			}
+			if resB.err != nil || len(resB.got) != 1 || len(resB.got[0]) != 1 {
+				t.Fatalf("request B: got=%v err=%v", resB.got, resB.err)
+			}
+			if _, reads := r.bytes(); reads != 1 {
+				t.Fatalf("classified %d times, want 1", reads)
+			}
+		})
+	}
+}
+
+// A canceled request or a held-back model never sent texts unread to a vendor,
+// so neither may mark those texts as backlog in b.sent.
+func TestCanceledAndHeldBackDoNotMarkBacklog(t *testing.T) {
+	// 1. Pre-canceled context does not mark backlog.
+	r := newReader(t, guardChunk)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.find(canceled, []string{"Alice canceled before start"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled find err = %v, want Canceled", err)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	got, err := r.find(ctx, []string{"Alice canceled before start"})
+	if err != nil || len(got) != 1 || len(got[0]) != 1 {
+		t.Fatalf("after canceled request: got=%v err=%v, want full find", got, err)
+	}
+
+	// 2. heldBack error does not mark backlog.
+	r2 := newReader(t, guardChunk)
+	var down atomic.Bool
+	down.Store(true)
+	errDown := errors.New("model unavailable")
+	r2.heldBack = func() error {
+		if down.Load() {
+			return errDown
+		}
+		return nil
+	}
+	if _, err := r2.find(ctx, []string{"Alice while held back"}); !errors.Is(err, errDown) {
+		t.Fatalf("heldBack find err = %v, want errDown", err)
+	}
+	down.Store(false)
+	got, err = r2.find(ctx, []string{"Alice while held back"})
+	if err != nil || len(got) != 1 || len(got[0]) != 1 {
+		t.Fatalf("after heldBack recovery: got=%v err=%v, want full find", got, err)
+	}
+
+	// 3. Mid-flight cancel does not mark remaining unread chunks as backlog.
+	r3 := newReader(t, guardChunk)
+	turns := []string{filler("Alice oldest unread", 3000), filler("Alice newest chunk", 3000)}
+	midCtx, midCancel := context.WithCancel(context.Background())
+	r3.during = func(int) { midCancel() }
+	if _, err := r3.find(midCtx, turns); !errors.Is(err, context.Canceled) {
+		t.Fatalf("mid-flight cancel err = %v, want Canceled", err)
+	}
+	r3.readers.Wait()
+	r3.during = nil
+	got, err = r3.find(ctx, []string{turns[0]})
+	if err != nil || len(got) != 1 || len(got[0]) != 1 {
+		t.Fatalf("after mid-flight cancel: got=%v err=%v, want full find (not backlog)", got, err)
+	}
 }

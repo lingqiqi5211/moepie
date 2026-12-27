@@ -104,7 +104,7 @@ func (bk *backend) loadCache() {
 	}
 	disk.loaded = p
 	bk.loadSent()
-	b, err := os.ReadFile(p)
+	b, info, err := fileid.ReadFile(p)
 	if err != nil {
 		return
 	}
@@ -112,12 +112,10 @@ func (bk *backend) loadCache() {
 	if err != nil {
 		return // a file cut short or not ours: nothing is kept, the model asked again
 	}
-	if bytes.HasPrefix(b, []byte(cacheMagic)) {
-		if info, err := fileid.Stat(p); err == nil && info.Size() == int64(len(b)) {
-			disk.saving.Lock()
-			disk.file, disk.count, disk.size, disk.info = p, len(es), info.Size(), info
-			disk.saving.Unlock()
-		}
+	if bytes.HasPrefix(b, []byte(cacheMagic)) && info.Size() == int64(len(b)) {
+		disk.saving.Lock()
+		disk.file, disk.count, disk.size, disk.info = p, len(es), info.Size(), info
+		disk.saving.Unlock()
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
@@ -245,7 +243,7 @@ func (bk *backend) sentPath() string { return strings.TrimSuffix(bk.path(), ".bi
 // disk.mu held). A file cut short or not ours is read as empty.
 func (bk *backend) loadSent() {
 	p := bk.sentPath()
-	b, err := os.ReadFile(p)
+	b, info, err := fileid.ReadFile(p)
 	if err != nil || len(b) < sentHead || string(b[:len(sentMagic)]) != sentMagic {
 		return
 	}
@@ -261,7 +259,10 @@ func (bk *backend) loadSent() {
 	bk.sent.keep(ks)
 	bk.disk.saving.Lock()
 	defer bk.disk.saving.Unlock()
-	bk.disk.sent.leave(p, count, len(b))
+	bk.disk.sent = leftFile{}
+	if info.Size() == int64(len(b)) {
+		bk.disk.sent = leftFile{p, count, info.Size(), info}
+	}
 	if v > 0 && bk.speed.CompareAndSwap(0, math.Float64bits(v)) {
 		bk.disk.speed = v
 	}

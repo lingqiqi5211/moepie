@@ -404,6 +404,7 @@ func (rw *Writer) endTrails(typ string, touched bool) {
 		}
 	}
 }
+
 // waitEvents are the events a stream sends while the model is slow, which
 // say nothing of the answer: Anthropic's ping, which its API and magpie's
 // encoder send in the middle of a tool call's arguments, Responses'

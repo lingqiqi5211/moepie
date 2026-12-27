@@ -91,7 +91,9 @@ const sentCountWidth = 5
 // tests each gateway sets its own HOME's path, so a timer an earlier test
 // armed fired inside a later one and wrote redact-sent into a folder its
 // cleanup was removing (#9474, #9506). A write already under way is
-// waited for (sentSaving), so none goes to the old path after this.
+// waited for (sentSaving), so none goes to the old path after this, and a
+// timer that has fired and waits for its turn finds its path gone and
+// writes nothing (flushSentAt).
 func SetSentPath(path string) {
 	sentSaving.Lock()
 	defer sentSaving.Unlock()
@@ -121,7 +123,7 @@ func loadSent() {
 	if loaded || path == "" {
 		return
 	}
-	b, err := os.ReadFile(path)
+	b, info, err := fileid.ReadFile(path)
 	if err != nil {
 		return
 	}
@@ -129,17 +131,15 @@ func loadSent() {
 	if err != nil || g.texts.len() == 0 {
 		return
 	}
-	if n, w, ok := sentHead(b); ok && used == len(b) {
+	if n, w, ok := sentHead(b); ok && used == len(b) && info.Size() == int64(len(b)) {
 		// added to from here (FlushSent). One with more after its
 		// counted texts (an add cut off before it was counted) is
 		// written whole.
-		if info, err := fileid.Stat(path); err == nil && info.Size() == int64(len(b)) {
-			sentFile.Lock()
-			if sentFile.path == path {
-				sentFile.read = &sentDiskState{path: path, count: n, width: w, size: info.Size(), info: info}
-			}
-			sentFile.Unlock()
+		sentFile.Lock()
+		if sentFile.path == path {
+			sentFile.read = &sentDiskState{path: path, count: n, width: w, size: info.Size(), info: info}
 		}
+		sentFile.Unlock()
 	}
 	// the older generation: what is used again moves to the newer one
 	// (sentSpans), and what isn't goes at the next turnover
@@ -178,7 +178,8 @@ func sentChanged(k sentKey) {
 		}
 	}
 	if sentFile.timer == nil {
-		sentFile.timer = time.AfterFunc(sentSaveAfter, func() { FlushSent() })
+		path := sentFile.path
+		sentFile.timer = time.AfterFunc(sentSaveAfter, func() { flushSentAt(path) })
 	}
 }
 
@@ -188,6 +189,26 @@ func sentChanged(k sentKey) {
 func FlushSent() {
 	sentSaving.Lock()
 	defer sentSaving.Unlock()
+	flushSentLocked()
+}
+
+// flushSentAt is the save sentChanged set for the file at path: one set
+// for another writes nothing. Stopping its timer isn't enough: one that
+// fired as the path changed waited for sentSaving, then wrote to the new
+// path at once, 5s before a save of that path's was due.
+func flushSentAt(path string) {
+	sentSaving.Lock()
+	defer sentSaving.Unlock()
+	sentFile.Lock()
+	still := sentFile.path == path // and stays so: SetSentPath takes sentSaving
+	sentFile.Unlock()
+	if still {
+		flushSentLocked()
+	}
+}
+
+// flushSentLocked is FlushSent, with sentSaving held.
+func flushSentLocked() {
 	sentFile.Lock()
 	if sentFile.timer != nil {
 		sentFile.timer.Stop()
@@ -408,11 +429,14 @@ func appendSentEntry(b []byte, k sentKey, pl []sentPlace) []byte {
 		b = binary.AppendUvarint(b, uint64(len(by)))
 		b = append(b, by...)
 		b = binary.LittleEndian.AppendUint64(b, math.Float64bits(p.score))
+		var flags byte
 		if p.bare {
-			b = append(b, 1)
-		} else {
-			b = append(b, 0)
+			flags |= 1
 		}
+		if sentNames.list[p.origin] == ByYours {
+			flags |= 2
+		}
+		b = append(b, flags)
 	}
 	return b
 }
@@ -500,8 +524,17 @@ func decodeSentAt(whole []byte) (sentGen, int, error) {
 			if bad || end < start || end > math.MaxUint32 || len(b) < 9 {
 				return sentGen{}, 0, errSentFile
 			}
-			pl = append(pl, sentPlace{start: uint32(start), end: uint32(end), kind: kind, by: by,
-				score: math.Float64frombits(binary.LittleEndian.Uint64(b)), bare: b[8] == 1})
+			flags := b[8]
+			origName := ""
+			if flags&2 != 0 {
+				origName = ByYours
+			}
+			origin, ok := sentName(origName)
+			if !ok {
+				return sentGen{}, 0, errSentFile
+			}
+			pl = append(pl, sentPlace{start: uint32(start), end: uint32(end), kind: kind, by: by, origin: origin,
+				score: math.Float64frombits(binary.LittleEndian.Uint64(b)), bare: flags&1 != 0})
 			b = b[9:]
 		}
 		v, ok := g.keep(pl)

@@ -38,3 +38,25 @@ func TestStatTellsAReplacedFile(t *testing.T) {
 		t.Fatalf("a file that is gone: %v", err)
 	}
 }
+
+func TestReadFileIdentityMatchesHandle(t *testing.T) {
+	dir := t.TempDir()
+	p, other := filepath.Join(dir, "p"), filepath.Join(dir, "other")
+	if err := os.WriteFile(p, []byte("first-body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("other-body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, was, err := ReadFile(p)
+	if err != nil || string(b) != "first-body" {
+		t.Fatalf("ReadFile = %q, %v", b, err)
+	}
+	if err := os.Rename(other, p); err != nil {
+		t.Fatal(err)
+	}
+	now, err := Stat(p)
+	if err != nil || os.SameFile(was, now) {
+		t.Fatalf("replaced file matches prior ReadFile handle info, %v", err)
+	}
+}

@@ -240,7 +240,7 @@ func labelled(s string) []span {
 		}
 		for _, m := range r.matches(s, lower) {
 			if r.takes(s, m[2], m[3], r.ok) {
-				found = append(found, span{m[2], m[3], r.kind, r.by(), 0, false})
+				found = append(found, span{m[2], m[3], r.kind, r.by(), 0, false, ""})
 			}
 		}
 	}

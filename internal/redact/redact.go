@@ -1084,6 +1084,16 @@ type span struct {
 	// bare: a whole bare value of JSON text (inStrings), whose
 	// placeholder goes in quoted
 	bare bool
+	// origin is who originally found a value that is now replayed as ByKnown
+	// (e.g. ByYours when a user's own rule found it), so exemptions do not
+	// drop it when replayed.
+	origin string
+}
+
+// yours says f came from a rule of the user's own, whether directly or
+// replayed as a known value from an earlier hit.
+func (f span) yours() bool {
+	return f.by == ByYours || (f.by == ByKnown && f.origin == ByYours)
 }
 
 // Which finder found a value (Hit.By): magpie's rules, the user's own
@@ -1265,7 +1275,15 @@ func Preview(s string, o Options) string {
 // longer, and Ollama Cloud turned away every turn that replayed the call
 // with 400 "invalid tool call arguments" (#3022).
 func mask(raw string, o Options, put func(kind, v string) string, escaped bool) (string, int) {
-	if len(raw) < 3 {
+	return maskWith(raw, o, put, escaped)
+}
+
+// maskWith is mask with optional pre-seeded spans (such as a structured
+// tool argument field named for a secret) prepended after rule/exemption
+// filtering and before apply, so Warn and wildcard Allow still inspect
+// inner independent secrets.
+func maskWith(raw string, o Options, put func(kind, v string) string, escaped bool, extra ...span) (string, int) {
+	if len(raw) < 3 && len(extra) == 0 {
 		return raw, 0
 	}
 	s := raw // what the finders read: as long as raw, a place in one is the same in the other
@@ -1308,7 +1326,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 				i = a + max(n, 1)
 				continue
 			}
-			found = append(found, span{a, b, "TERM", ByWord, 0, false})
+			found = append(found, span{a, b, "TERM", ByWord, 0, false, ""})
 			i = max(b, a+1)
 		}
 	}
@@ -1341,6 +1359,9 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	found = noAnchors(s, noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found)))))
 	if o.sent {
 		noteScores(raw, found) // what is masked for a vendor, not a preview
+	}
+	if len(extra) > 0 {
+		found = append(extra, found...)
 	}
 	return apply(raw, found, put, o)
 }
@@ -1385,17 +1406,17 @@ func ruleSpans(s string, o Options) []span {
 					took := false
 					for g, kind := range r.groups {
 						if a, b := m[2*g+2], m[2*g+3]; a >= 0 && r.takes(s, a, b, r.groupOK[g]) {
-							found = append(found, span{a, b, kind, r.by(), 0, false})
+							found = append(found, span{a, b, kind, r.by(), 0, false, ""})
 							took = true
 						}
 					}
 					if took {
-						split = append(split, span{m[2], m[1], "", "", 0, false})
+						split = append(split, span{m[2], m[1], "", "", 0, false, ""})
 					}
 					continue
 				}
 				if a, b, ok := r.value(s, m); ok {
-					found = append(found, span{a, b, r.kind, r.by(), 0, false})
+					found = append(found, span{a, b, r.kind, r.by(), 0, false, ""})
 				}
 			}
 		}
@@ -1648,7 +1669,7 @@ func bareValue(s string, a, b int) bool {
 // theirs.
 func noCharClasses(s string, found []span) []span {
 	return slices.DeleteFunc(found, func(f span) bool {
-		return f.by != ByWord && !f.yours() && !f.plugin() && charClassValue(s[f.start:f.end])
+		return f.by != ByWord && !f.yours() && charClassValue(s[f.start:f.end])
 	})
 }
 
@@ -1666,7 +1687,7 @@ func noCharClasses(s string, found []span) []span {
 func noNumbers(s string, found []span) []span {
 	return slices.DeleteFunc(found, func(f span) bool {
 		_, personal := kindCats[f.kind]
-		return personal && f.by != ByWord && f.by != ByYours && (inDecimal(s, f.start, f.end) || jsonNumber(s, f.start, f.end))
+		return personal && f.by != ByWord && !f.yours() && (inDecimal(s, f.start, f.end) || jsonNumber(s, f.start, f.end))
 	})
 }
 
@@ -1907,7 +1928,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 	})
 	var b strings.Builder
 	last, next, n := 0, 0, 0 // next: where the next value may start
-	kept := 0 // the end of a value let go; only a word is masked before it
+	kept := 0                // the end of a value let go; only a word is masked before it
 	// the end of a value a Never mask pattern let go: a key inside it,
 	// which no pattern lets go, is masked still (keyInPattern)
 	keptWild := 0
@@ -1942,7 +1963,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 		}
 		v := s[f.start:f.end]
 		kind := f.kind
-		if f.by == ByYours {
+		if f.yours() {
 			// a rule of the user's own lets its value go only written out
 			// in full, whatever the user named its kind
 			kind = ""
@@ -2055,7 +2076,7 @@ func (o Options) allowsWhole(v string) bool {
 // GitHub key in deploy.ghp_… go as written.
 func keyInPattern(f span) bool {
 	kind := f.kind
-	if f.by == ByYours {
+	if f.yours() {
 		kind = ""
 	}
 	return !wildKind(kind)

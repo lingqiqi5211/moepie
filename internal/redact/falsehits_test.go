@@ -48,7 +48,7 @@ func TestFileModeIsNoSecret(t *testing.T) {
 		}
 		// what a magpie before this one had taken and written down
 		for _, mode := range modes {
-			noteScores(mode, []span{{0, len(mode), "SECRET", ByModel, 0.97, false}})
+			noteScores(mode, []span{{0, len(mode), "SECRET", ByModel, 0.97, false, ""}})
 			addKnown(tag("SECRET", mode), mode)
 			unmasked(t, o, mode+"  6 macos staff 192 Dec 14 14:55 Movies")
 		}

@@ -333,7 +333,7 @@ func (p *cleanPass) asScanned(ri *rootIndex) bool {
 		return false
 	}
 	for _, l := range p.lists {
-		if ri.exact[l.name] != l.flags {
+		if ri.exact["."+l.name] != l.flags {
 			return false
 		}
 	}
@@ -352,21 +352,48 @@ func (p *cleanPass) touch(at int) {
 	}
 }
 
+// cutUnescapedDot splits s at the first unescaped '.'.
+func cutUnescapedDot(s string) (before, after string, found bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == '.' {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return s, "", false
+}
+
 // keep remembers the parts nothing was found in, signed being the paths of
 // what the vendor signed.
 func (p *cleanPass) keep(signed []string) {
 	for _, path := range signed {
-		name, rest, _ := strings.Cut(path, ".")
+		rest, ok := strings.CutPrefix(path, ".")
+		if !ok {
+			// Root-level signed path ("") or malformed path: do not cache.
+			return
+		}
+		name, tail, hasTail := cutUnescapedDot(rest)
 		for _, l := range p.lists {
 			if l.name != name {
 				continue
 			}
 			at := l.from
 			if !l.one {
-				n, _, _ := strings.Cut(rest, ".")
-				i, err := strconv.Atoi(n)
-				if err != nil || l.from+i >= l.to {
+				if !hasTail {
+					for j := l.from; j < l.to; j++ {
+						p.parts[j].signed = true
+					}
 					break
+				}
+				n, _, _ := cutUnescapedDot(tail)
+				i, err := strconv.Atoi(n)
+				if err != nil || i < 0 || l.from+i >= l.to {
+					// Unexpected/malformed index (e.g. negative or out of bounds):
+					// abandon caching this request rather than risking wrong clean entries.
+					return
 				}
 				at += i
 			}

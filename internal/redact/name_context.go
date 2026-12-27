@@ -42,7 +42,7 @@ func declaredChineseNameSpans(text string) []span {
 			surnameLength = 1
 		}
 		if surnameLength > 0 && len(characters) > surnameLength && len(characters) <= surnameLength+2 && !zhWordShaped(value) {
-			found = append(found, span{start, end, "PERSON", ByRule, 0, false})
+			found = append(found, span{start, end, "PERSON", ByRule, 0, false, ""})
 		}
 	}
 	return found
@@ -84,7 +84,7 @@ func requestChineseNameSpans(text string, names map[string]bool) []span {
 				}
 			}
 			if matchedEnd > start {
-				found = append(found, span{start, matchedEnd, "PERSON", ByRule, 0, false})
+				found = append(found, span{start, matchedEnd, "PERSON", ByRule, 0, false, ""})
 				width = matchedEnd - start
 			}
 		}

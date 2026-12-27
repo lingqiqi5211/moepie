@@ -205,7 +205,7 @@ func noAnchors(s string, found []span) []span {
 	}
 	if strings.Contains(s, strTag) {
 		found = slices.DeleteFunc(found, func(f span) bool {
-			return f.by != ByWord && !f.yours() && !f.plugin() && f.end-f.start == len(strTag) && strTagAt(s, f.start)
+			return f.by != ByWord && !f.yours() && f.end-f.start == len(strTag) && strTagAt(s, f.start)
 		})
 	}
 	if strings.IndexByte(s, '&') < 0 || strings.IndexByte(s, '*') < 0 {
@@ -213,7 +213,7 @@ func noAnchors(s string, found []span) []span {
 	}
 	var anchors, aliases map[string]bool
 	return slices.DeleteFunc(found, func(f span) bool {
-		if f.by == ByWord || f.yours() || f.plugin() {
+		if f.by == ByWord || f.yours() {
 			return false
 		}
 		a := f.start
