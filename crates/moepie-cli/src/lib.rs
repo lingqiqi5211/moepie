@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsString,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use clap::{Parser, Subcommand};
@@ -114,7 +114,36 @@ pub fn xdg_home(home: &Path, xdg: Option<OsString>, fallback: &str) -> PathBuf {
         .filter(|path| path.has_root())
         // A drive-less Windows root is on the current drive, even `/c/...`.
         .map(|path| std::path::absolute(&path).unwrap_or(path))
-        .unwrap_or_else(|| home.join(fallback))
+        .map_or_else(|| followed(home.join(fallback)), followed)
+}
+
+/// A folder of the user's, past any link on the way to it. A home on another
+/// disk or a linked `~/.config` is ordinary, and 0.1.x followed both, while the
+/// data folder and all below it must hold no link. A path without one stays as
+/// written: resolving it could turn a mapped Windows drive into its share.
+pub fn followed(path: PathBuf) -> PathBuf {
+    let linked = |part: &Path| {
+        std::fs::symlink_metadata(part).is_ok_and(|meta| {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                meta.file_attributes() & 0x400 != 0
+            }
+            #[cfg(not(windows))]
+            meta.is_symlink()
+        })
+    };
+    if path.components().any(|c| c == Component::ParentDir) || !path.ancestors().any(linked) {
+        return path;
+    }
+    for part in path.ancestors() {
+        if let (Ok(real), Ok(rest)) = (part.canonicalize(), path.strip_prefix(part)) {
+            let mut out = plain(real);
+            out.extend(rest);
+            return out;
+        }
+    }
+    path
 }
 
 /// Where 0.1.x keeps portable data: beside the program, its `.app` or its
@@ -148,7 +177,7 @@ pub fn beside(exe: &Path, image: Option<&Path>, mount: Option<&Path>) -> Option<
 pub fn plain(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
-        use std::path::{Component, Prefix};
+        use std::path::Prefix;
         if let Some(Component::Prefix(prefix)) = path.components().next() {
             let start = match prefix.kind() {
                 Prefix::VerbatimDisk(letter) => format!("{}:", char::from(letter)).into(),

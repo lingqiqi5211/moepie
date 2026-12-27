@@ -13,13 +13,20 @@ pub fn paths() -> io::Result<Paths> {
             .filter(|path| path.is_absolute())
             .ok_or_else(|| io::Error::other(format!("missing or relative {key}")))
     };
-    let home = required(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    let home = crate::followed(required(if cfg!(windows) {
+        "USERPROFILE"
+    } else {
+        "HOME"
+    })?);
     let config = crate::config_home(&home, env::var_os("XDG_CONFIG_HOME"));
     let xdg = |key: &str, fallback: &str| crate::xdg_home(&home, env::var_os(key), fallback);
     let cache = xdg("XDG_CACHE_HOME", ".cache");
     let state = xdg("XDG_STATE_HOME", ".local/state");
     let (app_data, local) = if cfg!(windows) {
-        (required("APPDATA")?, required("LOCALAPPDATA")?)
+        (
+            crate::followed(required("APPDATA")?),
+            crate::followed(required("LOCALAPPDATA")?),
+        )
     } else {
         (config.clone(), cache.clone())
     };
@@ -37,7 +44,10 @@ pub fn paths() -> io::Result<Paths> {
         state,
         local,
         program,
-        image: app("APPIMAGE").map(std::path::absolute).transpose()?,
+        image: app("APPIMAGE")
+            .map(std::path::absolute)
+            .transpose()?
+            .map(crate::followed),
         mount: app("APPDIR"),
     };
     paths.environment().map_err(io::Error::other)?;

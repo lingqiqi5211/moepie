@@ -23,7 +23,7 @@ pub fn fixture(from: &Path, to: &Path) {
 }
 
 pub fn sandbox(name: &str) -> (tempfile::TempDir, Environment) {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(moepie_unit_tests::temp_dir()).unwrap();
     let root = tmp.path();
     let env = Environment {
         home: root.join("home"),

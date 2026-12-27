@@ -8,6 +8,16 @@ use std::{
 
 use tempfile::TempDir;
 
+/// Where tests keep their folders. The default one on macOS is behind a link,
+/// `/var`, and the data folder may not be.
+pub fn temp_dir() -> PathBuf {
+    let dir = std::env::temp_dir();
+    if cfg!(windows) {
+        return dir;
+    }
+    dir.canonicalize().expect("a temporary folder")
+}
+
 /// A home folder that is removed when the test ends.
 ///
 /// Tests share one process, so this doesn't touch its environment: code under
@@ -21,7 +31,7 @@ impl TestSandbox {
     pub(crate) fn create() -> Self {
         let home = tempfile::Builder::new()
             .prefix("moepie-test-")
-            .tempdir()
+            .tempdir_in(temp_dir())
             .expect("a temporary folder");
         fs::create_dir(home.path().join("tmp")).expect("a folder in it");
         Self { home: Some(home) }

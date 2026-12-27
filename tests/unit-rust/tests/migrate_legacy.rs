@@ -184,7 +184,7 @@ fn only_an_unfinished_move_blocks_the_upgrade() {
 fn program_and_configuration_folders_follow_0_1_x() {
     use moepie_cli::{beside, config_home, plain};
     use std::path::{Path, PathBuf};
-    let base = std::env::temp_dir();
+    let base = moepie_unit_tests::temp_dir();
     let home = base.join("home");
     for ignored in [None, Some(""), Some("cfg")] {
         assert_eq!(

@@ -4,7 +4,7 @@ use moepie_core::proc::Command;
 
 #[path = "../../support/home.rs"]
 mod home;
-pub use home::TestSandbox;
+pub use home::{TestSandbox, temp_dir};
 
 const ROLE: &str = "MOEPIE_TEST_ROLE";
 

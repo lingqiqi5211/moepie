@@ -98,6 +98,68 @@ async fn xdg_paths_follow_the_same_root_and_normalization_rules() {
 }
 
 #[test]
+fn links_on_the_way_to_a_folder_are_followed_and_the_data_folder_is_not() {
+    use moepie_cli::{config_home, followed};
+    let sandbox = TestSandbox::new();
+    // Windows may name the temporary folder in its short form.
+    let dir = moepie_cli::plain(sandbox.home().canonicalize().unwrap());
+    let real = dir.join("disk").join("user");
+    std::fs::create_dir_all(real.join("dotfiles").join("config")).unwrap();
+    let home = dir.join("user");
+    link(&real, &home);
+    link(&real.join("dotfiles").join("config"), &real.join(".config"));
+
+    assert_eq!(followed(home.clone()), real);
+    assert_eq!(followed(home.join("not/yet")), real.join("not/yet"));
+    // Without a link, or with nothing to resolve, a path keeps its spelling.
+    for same in [real.clone(), dir.join("none/at/all"), home.join("../user")] {
+        assert_eq!(followed(same.clone()).as_os_str(), same.as_os_str());
+    }
+    let config = config_home(&home, None);
+    assert_eq!(config, real.join("dotfiles").join("config"));
+    assert_eq!(
+        config_home(&home, Some(home.join(".config").into())),
+        config
+    );
+
+    let paths = |home: PathBuf, config: PathBuf| Paths {
+        app_data: config.clone(),
+        cache: home.join("cache"),
+        state: home.join("state"),
+        local: home.join("cache"),
+        program: dir.join("bin/moepie"),
+        home,
+        config,
+        image: None,
+        mount: None,
+    };
+    let root = config.join("moepie");
+    let user = paths(followed(home), config);
+    assert_eq!(user.data_root().unwrap(), root);
+    // The data folder itself is refused, so nothing lands behind the link.
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    link(&elsewhere, &root);
+    assert!(user.data_root().is_err());
+}
+
+fn link(target: &std::path::Path, at: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    // A junction, which needs no privilege.
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j"])
+            .args([at, target])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
 fn commands_can_return_specific_exit_codes() {
     use moepie_cli::{failure, finish};
     use std::process::ExitCode;

@@ -43,7 +43,7 @@ fn select_only_one_tree_and_honor_pointer() {
 
 #[test]
 fn missing_environment_never_reads_host_defaults() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(moepie_unit_tests::temp_dir()).unwrap();
     let path = root.path().to_owned();
     for index in 0..4 {
         for invalid in [PathBuf::new(), PathBuf::from("relative")] {
