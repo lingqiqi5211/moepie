@@ -5,6 +5,7 @@ package provider
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,30 +143,49 @@ echo 0
 }
 
 // TestSecurityInteractiveStderrAndLongCreate verifies that `security -i`
-// ignores benign runtime warnings, fails and redacts on real keychain
-// errors when exiting 0, and preserves the first item-creation error when
-// a long-secret retry still fails.
+// ignores benign runtime warnings, fails and redacts raw/escaped/truncated
+// structured JSON credentials on real keychain errors when exiting 0, and
+// preserves the first item-creation error when a long-secret retry or its
+// direct fallback still fails.
 func TestSecurityInteractiveStderrAndLongCreate(t *testing.T) {
 	bin := t.TempDir()
 	tries := filepath.Join(bin, "tries")
 	testenv.Program(t, filepath.Join(bin, "security"), `#!/bin/sh
-line=$(cat)
-case "$FAKE_SEC_MODE" in
-benign)
-	echo 'objc[123]: Class Foo is implemented in both /a and /b' >&2
+if [ "$1" = "-i" ]; then
+	line=$(cat)
+	case "$FAKE_SEC_MODE" in
+	benign)
+		echo 'objc[123]: Class Foo is implemented in both /a and /b' >&2
+		exit 0
+		;;
+	refused)
+		echo "security: SecKeychainAddGenericPassword: User canceled the operation. $line" >&2
+		exit 0
+		;;
+	refused-escaped)
+		arg=${line##* -w }
+		echo "security: SecKeychainAddGenericPassword: bad secret $arg" >&2
+		exit 0
+		;;
+	refused-truncated)
+		printf 'security: SecKeychainAddGenericPassword failed: %.70s\n' "$line" >&2
+		exit 0
+		;;
+	locked)
+		echo 'security: SecKeychainAddGenericPassword: User interaction is not allowed.' >&2
+		exit 0
+		;;
+	duplicate)
+		echo 'security: SecKeychainAddGenericPassword: The specified item already exists in the keychain.' >&2
+		exit 0
+		;;
+	esac
 	exit 0
-	;;
-refused)
-	echo "security: SecKeychainAddGenericPassword: User canceled the operation. $line" >&2
-	exit 0
-	;;
-locked)
-	echo 'security: SecKeychainAddGenericPassword: User interaction is not allowed.' >&2
-	exit 0
-	;;
-duplicate)
-	echo 'security: SecKeychainAddGenericPassword: The specified item already exists in the keychain.' >&2
-	exit 0
+fi
+case "$FAKE_SEC_DIRECT" in
+fail)
+	echo 'security: SecKeychainAddGenericPassword: direct fallback refused.' >&2
+	exit 1
 	;;
 esac
 exit 0
@@ -180,6 +200,9 @@ always-missing)
 create-then-ok)
 	if [ "$(wc -l < '`+tries+`')" -eq 1 ]; then echo -25300; else echo 0; fi
 	;;
+create-then-crash)
+	if [ "$(wc -l < '`+tries+`')" -eq 1 ]; then echo -25300; else exit 1; fi
+	;;
 *)
 	echo 0
 	;;
@@ -187,34 +210,64 @@ esac
 `)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	secret := "TOP-SECRET-VALUE-123"
+	secret := `{"claudeAiOauth":{"accessToken":"AT-SECRET-111","refreshToken":"RT-SECRET-222"}}`
 	t.Setenv("FAKE_SEC_MODE", "benign")
 	if _, err := securityAdd(keychainWait, "svc", "acct", secret); err != nil {
 		t.Fatalf("benign stderr warning failed securityAdd: %v", err)
 	}
 
-	t.Setenv("FAKE_SEC_MODE", "refused")
-	out, err := securityAdd(keychainWait, "svc", "acct", secret)
-	if err == nil {
-		t.Fatal("real keychain error on exit 0 succeeded")
+	for _, mode := range []string{"refused", "refused-escaped", "refused-truncated"} {
+		t.Setenv("FAKE_SEC_MODE", mode)
+		out, err := securityAdd(keychainWait, "svc", "acct", secret)
+		if err == nil {
+			t.Fatalf("%s: real keychain error on exit 0 succeeded", mode)
+		}
+		combined := string(out) + "\n" + err.Error()
+		for _, leak := range []string{"AT-SECRET-111", "RT-SECRET-222", "claudeAiOauth", `\"refreshToken\"`} {
+			if strings.Contains(combined, leak) {
+				t.Fatalf("%s: credential fragment %q leaked: out=%q err=%v", mode, leak, out, err)
+			}
+		}
 	}
-	if strings.Contains(string(out), secret) || strings.Contains(err.Error(), secret) {
-		t.Fatalf("secret leaked on interactive error: out=%q err=%v", out, err)
+	hexSecret := hex.EncodeToString([]byte(secret))
+	if got := redactSecurityText("err: "+hexSecret+" / "+strings.ToUpper(hexSecret), secret); strings.Contains(strings.ToLower(got), hexSecret) {
+		t.Fatalf("hex-encoded secret leaked: %q", got)
 	}
 
 	// Long entry, first creation fails (locked) and retry still returns -25300:
 	// preserve the creation error so callers can diagnose why it failed.
-	long := "LONG-" + strings.Repeat("a", 4200)
+	long := `{"token":{"refresh_token":"LONG-RT-SECRET","pad":"` + strings.Repeat("a", 4200) + `"}}`
 	os.Remove(tries)
 	t.Setenv("FAKE_OSA_MODE", "always-missing")
 	t.Setenv("FAKE_SEC_MODE", "locked")
-	out, err = securityAdd(keychainWait, "svc", "acct", long)
+	out, err := securityAdd(keychainWait, "svc", "acct", long)
 	if err == nil || !strings.Contains(err.Error(), "-25300") || !strings.Contains(err.Error(), "User interaction is not allowed") {
 		t.Fatalf("long create failure did not preserve creation error: out=%q err=%v", out, err)
 	}
 	os.Remove(tries)
 	if err := (agyMacKeychain{user: agyKeyUser}).Write(context.Background(), long); err == nil || !strings.Contains(err.Error(), "locked or disallows interaction") {
 		t.Fatalf("agyMacKeychain.Write did not surface locked creation error: %v", err)
+	}
+
+	// Long entry, first creation fails (locked), second osascript crashes, and
+	// direct argv fallback also fails: preserve the creation diagnostic.
+	os.Remove(tries)
+	t.Setenv("FAKE_OSA_MODE", "create-then-crash")
+	t.Setenv("FAKE_SEC_MODE", "locked")
+	t.Setenv("FAKE_SEC_DIRECT", "fail")
+	out, err = securityAdd(keychainWait, "svc", "acct", long)
+	if err == nil || !strings.Contains(err.Error(), "User interaction is not allowed") || !strings.Contains(string(out), "User interaction is not allowed") {
+		t.Fatalf("direct fallback failure did not preserve creation diagnostic: out=%q err=%v", out, err)
+	}
+	if strings.Contains(string(out)+err.Error(), "LONG-RT-SECRET") {
+		t.Fatalf("direct fallback failure leaked secret: out=%q err=%v", out, err)
+	}
+
+	// Same path when direct argv fallback succeeds: first creation error is ignored.
+	os.Remove(tries)
+	t.Setenv("FAKE_SEC_DIRECT", "")
+	if _, err := securityAdd(keychainWait, "svc", "acct", long); err != nil {
+		t.Fatalf("direct fallback success returned error: %v", err)
 	}
 
 	// Long entry, benign stderr warning during first creation: succeeds on retry.

@@ -153,6 +153,27 @@ func TestTidyRefusesToBreakCommandWhenItCannotMove(t *testing.T) {
 			t.Errorf("PATH changed to %q, want %q", path, want)
 		}
 	})
+
+	t.Run("quoted landing entry when command cannot move", func(t *testing.T) {
+		f := newDownloadFixture(t)
+		want := `"` + f.downloads + `";C:\tools`
+		path := want
+		tidyPath(t, f.exe, f.downloads, &path)
+		comLauncher = nil
+		if _, err := writeShim(f.exe); err != nil {
+			t.Fatal(err)
+		}
+		setUserPath = func(nv string) error { t.Errorf("PATH was written: %q", nv); return nil }
+		if v := ReadCLI(); !v.Ours || len(v.Open) != 1 {
+			t.Fatalf("before: ours=%v command=%q open=%q", v.Ours, v.Command, v.Open)
+		}
+		if _, err := TidyCLI(); err == nil {
+			t.Fatal("TidyCLI succeeded although quoted landing command could not move")
+		}
+		if path != want {
+			t.Errorf("PATH changed to %q, want %q", path, want)
+		}
+	})
 }
 
 // Downloads and the Desktop are named as PATH has them, quoted or by a

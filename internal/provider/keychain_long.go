@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,59 @@ func securityLineRun(ctx context.Context, line, secret string) ([]byte, error) {
 	return securityOutput(ctx, cmd, true, secret)
 }
 
+// securityLineEscape applies the same backslash-escaping as
+// proc.SecurityLine to a single argument, without its line-length limit.
+func securityLineEscape(a string) string {
+	var b strings.Builder
+	b.Grow(len(a))
+	for j := 0; j < len(a); j++ {
+		c := a[j]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', strings.IndexByte("_./:,@%+=-", c) >= 0:
+		default:
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// redactSecurityText removes raw, proc.SecurityLine-escaped, quoted, and
+// hex-encoded forms of secret from `security` output, and scrubs echoed
+// `add-generic-password ... -w <arg>` command lines even if truncated.
+func redactSecurityText(text, secret string) string {
+	if text == "" || secret == "" {
+		return text
+	}
+	quoted := strconv.Quote(secret)
+	innerQuoted := quoted[1 : len(quoted)-1]
+	hexLower := hex.EncodeToString([]byte(secret))
+	for _, form := range []string{
+		securityLineEscape(secret),
+		quoted,
+		innerQuoted,
+		hexLower,
+		strings.ToUpper(hexLower),
+		secret,
+	} {
+		if form != "" {
+			text = strings.ReplaceAll(text, form, "…")
+		}
+	}
+	if strings.Contains(text, "add-generic-password") && strings.Contains(text, " -w ") {
+		lines := strings.Split(text, "\n")
+		for i, l := range lines {
+			if strings.Contains(l, "add-generic-password") {
+				if idx := strings.Index(l, " -w "); idx >= 0 {
+					lines[i] = l[:idx+4] + "…"
+				}
+			}
+		}
+		text = strings.Join(lines, "\n")
+	}
+	return text
+}
+
 // securityOutput runs cmd, a `security` that ctx ends, and answers what it
 // printed without secret. `security -i` (byLine) exits 0 whatever its
 // command came to, and names a failed one on its standard error; unrelated
@@ -68,19 +122,13 @@ func securityOutput(ctx context.Context, cmd *exec.Cmd, byLine bool, secret stri
 	err := cmd.Run()
 	rawErr := errOut.String()
 	if err == nil && byLine && agyMacHasSecurityError(rawErr) {
-		msg := strings.TrimSpace(rawErr)
-		if secret != "" {
-			msg = strings.ReplaceAll(msg, secret, "…")
-		}
+		msg := strings.TrimSpace(redactSecurityText(rawErr, secret))
 		err = errors.New("security -i: " + msg)
 	}
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("%w (%w)", errKeychainNoAnswer, err)
 	}
-	printed := append(out.Bytes(), errOut.Bytes()...)
-	if secret != "" {
-		printed = bytes.ReplaceAll(printed, []byte(secret), []byte("…"))
-	}
+	printed := []byte(redactSecurityText(out.String()+rawErr, secret))
 	return printed, err
 }
 
@@ -141,7 +189,18 @@ func securityPutLong(ctx context.Context, service, account, secret string) ([]by
 	case ctx.Err() != nil:
 		return nil, fmt.Errorf("%w (%w)", errKeychainNoAnswer, err)
 	}
-	return securityOutput(ctx, proc.CommandContext(ctx, "security", securityAddArgs(true, service, account, secret)...), false, secret)
+	out, fbErr := securityOutput(ctx, proc.CommandContext(ctx, "security", securityAddArgs(true, service, account, secret)...), false, secret)
+	if fbErr != nil && addErr != nil && ctx.Err() == nil {
+		if len(addOut) > 0 {
+			safeAddOut := redactSecurityText(string(addOut), secret)
+			if len(out) > 0 && out[len(out)-1] != '\n' {
+				out = append(out, '\n')
+			}
+			out = append(out, safeAddOut...)
+		}
+		fbErr = fmt.Errorf("%w (creating item: %w)", fbErr, addErr)
+	}
+	return out, fbErr
 }
 
 // keychainReplace runs keychainLongScript and answers the framework's

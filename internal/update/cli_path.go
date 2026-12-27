@@ -264,6 +264,9 @@ func cliNames() []string {
 // findCLI is the magpie a shell with PATH dirs runs, "" none.
 func findCLI(dirs []string) string {
 	for _, d := range dirs {
+		if runtime.GOOS == "windows" {
+			d = strings.Trim(strings.TrimSpace(d), `"`)
+		}
 		if d == "" || !filepath.IsAbs(d) {
 			continue
 		}

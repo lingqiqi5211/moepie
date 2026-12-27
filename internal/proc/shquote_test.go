@@ -71,20 +71,13 @@ func TestShellQuoteInShells(t *testing.T) {
 // quoted by ShellQuote; the files here write for sh alone.
 func TestShellIsQuotedInOnePlace(t *testing.T) {
 	forSh := []string{
-		"internal/agent/agy.go",                // the function in a POSIX shell's profile; fish has its own
-		"internal/agent/plugged_launch.go",     // the same
-		"internal/agent/wslrelay.go",           // a script run by sh
-		"internal/agent/claude_statusline.go",  // a command Claude Code runs with sh
-		"internal/fasttools/plugin.go",         // a hook
-		"internal/library/plugin.go",           // a hook agy runs with sh -c
-		"internal/library/plugin_env.go",       // a hook's line, read back as it was written
-		"internal/library/plugin_hook_args.go", // a hook's own args, read back the same way
-		"internal/library/mcp_wsl.go",          // run by /bin/sh -c
-		"internal/library/rtk_wsl.go",          // the same
-		"internal/update/launcher.go",          // a #!/bin/sh script
-		"internal/desktopiso/desktopiso.go",    // a #!/bin/sh script
-		"internal/update/admin.go",             // scripts run by sh
-		"internal/sessions/sessions.go",        // what a converted session's agent ran
+		"internal/agent/agy.go",             // the function in a POSIX shell's profile; fish has its own
+		"internal/agent/wslrelay.go",        // a script run by sh
+		"internal/library/mcp_wsl.go",       // run by /bin/sh -c
+		"internal/library/rtk_wsl.go",       // the same
+		"internal/desktopiso/desktopiso.go", // a #!/bin/sh script
+		"internal/update/admin.go",          // scripts run by sh
+		"internal/sessions/sessions.go",     // what a converted session's agent ran
 		"internal/proc/shquote.go",
 	}
 	root, _ := filepath.Abs(filepath.Join("..", ".."))
