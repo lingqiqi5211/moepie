@@ -12,6 +12,9 @@ use std::{
 };
 use tokio::time::{Instant, timeout};
 
+#[path = "system_proxy.rs"]
+mod system_proxy;
+
 #[cfg(test)]
 #[path = "../../../tests/unit-rust/tests/live_outbound/policy.rs"]
 mod tests;
@@ -45,7 +48,7 @@ impl Proxies {
             ..Default::default()
         }
     }
-    fn for_url(&self, url: &Url, name: &str) -> &str {
+    fn environment(&self, url: &Url, name: &str) -> Option<&str> {
         let env = if url.scheme() == "https" {
             &self.https
         } else {
@@ -57,20 +60,12 @@ impl Proxies {
                 .any(|s| excluded(name, url.port_or_known_default(), s, all))
         };
         if !env.is_empty() && !skip(false) {
-            return env;
+            return Some(env);
         }
         if !self.all.is_empty() && !skip(true) {
-            return &self.all;
+            return Some(&self.all);
         }
-        if self.bypass.iter().any(|s| {
-            let s = s.trim().to_lowercase();
-            (s == "<local>" && !name.contains('.'))
-                || name == s
-                || (s.starts_with("*.") || s.starts_with('.')) && excluded(name, None, &s, true)
-        }) {
-            return "";
-        }
-        &self.system
+        None
     }
 }
 fn excluded(name: &str, port: Option<u16>, raw: &str, all: bool) -> bool {
@@ -138,6 +133,7 @@ pub struct Clients {
     fixed_endpoints: bool,
     global: String,
     proxies: Proxies,
+    system: Option<system_proxy::Monitor>,
     pool: Mutex<VecDeque<(Route, Arc<DirectClient>)>>,
     // Host only, no credentials. Entries expire after a minute. At 256
     // distinct names the next insertion starts a fresh cache.
@@ -221,7 +217,11 @@ impl Clients {
         &self.global
     }
     pub fn new(global: &str) -> Self {
-        Self::with_proxies(global, Proxies::from_environment())
+        let mut clients = Self::with_proxies(global, Proxies::from_environment());
+        if clients.global.is_empty() {
+            clients.system = system_proxy::Monitor::automatic();
+        }
+        clients
     }
     pub fn with_proxies(global: &str, proxies: Proxies) -> Self {
         Self {
@@ -239,9 +239,12 @@ impl Clients {
         Ok(())
     }
     fn route(&self, url: &Url, choice: Option<&str>) -> Result<Route, FetchError> {
+        self.route_for(url, self.selection(url, choice, &[])?)
+    }
+    fn route_for(&self, url: &Url, selection: Selection<'_>) -> Result<Route, FetchError> {
         Ok(Route {
             origin: url.origin().ascii_serialization(),
-            proxy: self.proxy(url, choice, &[])?,
+            proxy: self.selected(selection)?,
             health: if url.domain().is_some_and(vendor::chatgpt) && url.port().is_none() {
                 Health::Http1
             } else {
@@ -266,7 +269,11 @@ impl Clients {
     where
         I: Iterator<Item = std::net::SocketAddr>,
     {
-        let mut route = self.route(url, choice)?;
+        let selection = self.selection(url, choice, &[])?;
+        if let (Some(system), Selection::System(_)) = (&self.system, &selection) {
+            system.ready().await;
+        }
+        let mut route = self.route_for(url, selection)?;
         if choice.is_none_or(|s| s.trim().is_empty())
             && route
                 .proxy
@@ -298,6 +305,31 @@ impl Clients {
         choice: Option<&str>,
         resolved: &[IpAddr],
     ) -> Result<Option<Url>, FetchError> {
+        self.selected(self.selection(url, choice, resolved)?)
+    }
+    fn selected(&self, selection: Selection<'_>) -> Result<Option<Url>, FetchError> {
+        match selection {
+            Selection::Fixed(proxy) => Ok(proxy),
+            Selection::System(name) => {
+                if let Some(system) = &self.system {
+                    return system.current(name);
+                }
+                if self.proxies.system.is_empty()
+                    || system_proxy::bypassed(name, &self.proxies.bypass)
+                {
+                    return Ok(None);
+                }
+                parse_proxy(&self.proxies.system).map(Some)
+            }
+        }
+    }
+
+    fn selection<'a>(
+        &self,
+        url: &'a Url,
+        choice: Option<&str>,
+        resolved: &[IpAddr],
+    ) -> Result<Selection<'a>, FetchError> {
         if !matches!(url.scheme(), "http" | "https")
             || url.host().is_none()
             || !url.username().is_empty()
@@ -313,7 +345,7 @@ impl Clients {
             || hostname.ends_with(".localhost")
             || ip.is_some_and(|v| v.to_canonical().is_loopback())
         {
-            return Ok(None);
+            return Ok(Selection::Fixed(None));
         }
         let own = choice.map(str::trim).filter(|s| !s.is_empty());
         let bypass = own.is_none()
@@ -325,44 +357,52 @@ impl Clients {
         } else if !self.global.is_empty() {
             &self.global
         } else if bypass {
-            return Ok(None);
+            return Ok(Selection::Fixed(None));
+        } else if let Some(env) = self.proxies.environment(url, name) {
+            env
         } else {
-            self.proxies.for_url(url, name)
+            return Ok(Selection::System(name));
         };
-        if matches!(raw, "" | "direct") {
-            return Ok(None);
+        if raw == "direct" {
+            return Ok(Selection::Fixed(None));
         }
-        // URL parsing strips embedded tabs and newlines. An invalid saved
-        // proxy must fail instead of sending credentials to a different host.
-        if raw.chars().any(char::is_control) {
-            return Err(FetchError::Invalid);
-        }
-        let address = if raw.contains("://") {
-            raw.to_owned()
-        } else {
-            format!("http://{raw}")
-        };
-        let mut proxy = Url::parse(&address).map_err(|_| FetchError::Invalid)?;
-        // netproxy.Func checks for a LAN destination only after parsing an
-        // explicit global proxy. A parse failure must not become direct access.
-        if bypass {
-            return Ok(None);
-        }
-        // Go treats both spellings as proxy-side DNS. reqwest resolves the
-        // shorter spelling locally, even if the vendor is only visible abroad.
-        if proxy.scheme() == "socks5" {
-            proxy
-                .set_scheme("socks5h")
-                .map_err(|_| FetchError::Invalid)?;
-        }
-        if proxy.host().is_none()
-            || !matches!(proxy.scheme(), "http" | "https" | "socks5" | "socks5h")
-        {
-            return Err(FetchError::Invalid);
-        }
-        Ok(Some(proxy))
+        // Invalid global settings must fail even when a LAN bypass applies.
+        Ok(Selection::Fixed((!bypass).then_some(parse_proxy(raw)?)))
     }
+}
 
+enum Selection<'a> {
+    Fixed(Option<Url>),
+    System(&'a str),
+}
+
+fn parse_proxy(raw: &str) -> Result<Url, FetchError> {
+    // URL parsing strips embedded tabs and newlines. An invalid saved
+    // proxy must fail instead of sending credentials to a different host.
+    if raw.chars().any(char::is_control) {
+        return Err(FetchError::Invalid);
+    }
+    let address = if raw.contains("://") {
+        raw.to_owned()
+    } else {
+        format!("http://{raw}")
+    };
+    let mut proxy = Url::parse(&address).map_err(|_| FetchError::Invalid)?;
+    // Go treats both spellings as proxy-side DNS. reqwest resolves the
+    // shorter spelling locally, even if the vendor is only visible abroad.
+    if proxy.scheme() == "socks5" {
+        proxy
+            .set_scheme("socks5h")
+            .map_err(|_| FetchError::Invalid)?;
+    }
+    if proxy.host().is_none() || !matches!(proxy.scheme(), "http" | "https" | "socks5" | "socks5h")
+    {
+        return Err(FetchError::Invalid);
+    }
+    Ok(proxy)
+}
+
+impl Clients {
     /// Use for outbound calls which can inherit the system or global proxy.
     /// The synchronous getter is sufficient for explicit overrides and IPs.
     pub async fn for_target(&self, url: &Url, choice: Option<&str>) -> Result<Client, FetchError> {

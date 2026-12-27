@@ -156,12 +156,32 @@ This fits 64 active origin/proxy pairs using both normal and upload clients.
 A hit moves the entry to the back. Eviction drops the least recently used
 handle. Each client allows eight idle connections per host for
 90 seconds. LAN decisions expire in a minute and clear at 256 names. Explicit
-provider choices override LAN bypass except for loopback. The application can
-supply system settings through `Proxies`. The default reads the environment.
-Platform integration must refresh the connection generation on a system proxy
-change even when the global proxy string stays empty. The environment is read
-only when constructing clients. As in 0.1.17, bypassing the scheme proxy via
-`NO_PROXY` can still select `ALL_PROXY` or the system proxy.
+provider choices override LAN bypass except for loopback. A key's nonempty
+choice overrides the provider. `direct` stops inheritance at any explicit
+level. Next come the global choice, scheme environment variable, `ALL_PROXY`,
+the system manual proxy, then direct. `NO_PROXY` can skip the scheme proxy
+and still select `ALL_PROXY` or the system proxy. `Clients::with_proxies`
+uses only the supplied values. `Clients::new` captures the environment once.
+
+Windows reads only HKCU Internet Settings with `KEY_QUERY_VALUE`. Missing
+keys or required values clear the setting. Wrong types and denied reads keep
+the previous setting. An unreadable optional `ProxyOverride` means no
+exceptions. macOS runs `/usr/sbin/scutil --proxy` through the process layer.
+Both prefer HTTPS, HTTP then SOCKS for all vendor traffic. Windows splits
+exceptions at semicolons, macOS reads `ExceptionsList`. Exact names, dotless
+`<local>` and `.domain` or `*.domain` including the apex bypass the proxy.
+Neither evaluates or downloads PAC. Linux follows 0.1.17 `system_other.go`
+and only uses environment variables for desktop proxy settings.
+
+One demand-driven worker per automatic pool holds one setting and one local
+port check. The last receiver dropping ends the worker. Reads expire after
+15 seconds when configured or two otherwise. On failure the old result stays,
+initially direct. Async callers share a two-second wait from read start and
+skip the wait after a failure. The tool deadline is ten seconds. Synchronous
+lookups take the last result and signal a refresh. Only loopback system
+proxies get a 300 ms TCP check. While down they are bypassed and rechecked
+after two seconds. A changed effective proxy selects a different pool entry
+without interrupting in-flight responses.
 Single-exchange clients never follow a redirect. They are restricted to configured destinations.
 User-supplied download URLs require their separate address policy.
 
@@ -210,6 +230,10 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 | `RestProbeOnlyByARunningLoop` | `only_a_running_listener_probes_and_shutdown_joins_pending_io` |
 | `RestProbeServingLifecycle` | Same worker shutdown test. Listener ownership needs 7-4. |
 | `ProviderProxy`, `KeyProxy`, `LANGoesAroundTheProxy`, `For`, `With`, `AllProxyFromTheEnvironment`, `NoProxyList` | `live_outbound::precedence_loopback_lan_and_bypass`, `compare_legacy_transport_decisions`, `changing_proxy_keeps_an_inflight_response_and_the_cache_is_bounded` |
+| `ParseWindows`, `WindowsDeadSystemProxyGoesDirect`, `ParseScutil` | `internet_options_manual_servers_ignore_pac_and_split_exceptions`, `windows_read_only_internet_settings_smoke`, `missing_registry_settings_clear_the_cache_but_errors_keep_it`, `scutil_uses_enabled_entries_only_and_never_fetches_pac`, `linux_uses_only_environment` |
+| `SystemProxySetAfterStartIsTakenSoon`, `StuckSystemProxyReadHoldsNoRequest`, `FailedSystemProxyReadKeepsTheProxy`, `QuickSystemProxyReadIsWaitedFor`, `SystemProxyToolThatHangsIsEnded` | `read_deadlines_are_shared_and_previous_success_survives_failure`, `inherited_proxy_tracks_changes_and_credentials_stay_private` use paused time and injected reads. Process termination is owned by `core::proc`. |
+| `DeadLoopbackSystemProxyGoesDirect`, `RemoteSystemProxyIsNotProbed`, `DeadEnvProxyIsKept`, `DeadProxySetInMagpieStillFails` | `only_local_system_ports_are_probed`, `dead_loopback_is_rechecked_without_rereading_the_registry`, `explicit_and_inherited_choices_precede_environment_and_system` |
+| `DescribeHidesProxyCredentials`, `DescribeHidesMalformedSystemProxy`, `RedactLeavesOutUserAndPassword` | `inherited_proxy_tracks_changes_and_credentials_stay_private` checks errors and client Debug. Settings display belongs to T3. `Env`, `EnvWith` and login subprocesses belong to A2a. |
 | `AccountProxy`, `ClaudeAccountProxyEnv` | 3c account selection and agent environment export supply the effective account choice. |
 | `RegionRefusalDropsItsConnection` | `remote_calls_reuse_tcp_do_not_follow_and_retire_after_region_failure`. 5d-5 must call `retire` on a classified region refusal. |
 | `AntigravityRegionRefusalAsksTheNextOnANewConnection`, `AntigravityRegionRefusalAsksTheLastAgain`, `RegionRefusalRestsNoAccount`, `RegionRefusalOfTheModelEndsAfterOneMoreAsk`, `RegionNote` | 5d-5 needs the attempt result, next candidate and rest table. |
