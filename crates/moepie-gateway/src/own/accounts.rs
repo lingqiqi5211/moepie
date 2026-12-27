@@ -124,7 +124,11 @@ impl<'a> Scope<'a> {
 pub(crate) fn pin(provider: &str, id: &str) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(provider.len() + 1 + id.len());
-    for b in provider.bytes().chain([b'/']).chain(id.bytes()) {
+    for b in provider
+        .bytes()
+        .chain(std::iter::once(b'/'))
+        .chain(id.bytes())
+    {
         if b.is_ascii_graphic() && b != b'%' {
             out.push(char::from(b));
         } else {
