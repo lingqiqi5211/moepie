@@ -23,6 +23,7 @@ pub type Naming = fn(&[Workspace<'_>], &str, &str) -> Result<String, Error>;
 
 /// The adapter supplies the stable seat and proposed workspace name.
 /// The account store supplies the local ID. Never take one from the OAuth reply.
+#[derive(Clone)]
 pub struct Connection {
     pub seat: String,
     pub user: String,
@@ -47,6 +48,8 @@ pub struct Ticket {
     original: [u8; 32],
     route: Route,
     naming: Option<Naming>,
+    pending: Option<ProviderSettings>,
+    initially_on: bool,
 }
 
 fn digest(rows: &[SavedLogin]) -> [u8; 32] {
@@ -93,10 +96,37 @@ impl Ticket {
         revision: String,
         choice: Option<Choice>,
     ) -> Result<Self, Error> {
+        Self::open(library, target, revision, choice, None)
+    }
+    /// Only an explicit local addition can create an absent provider.
+    pub fn add_codex(library: Arc<Library>) -> Result<Self, Error> {
+        let draft = crate::accounts::codex::provider();
+        let target = AccountKey {
+            provider: draft.id.clone(),
+            id: String::new(),
+        };
+        Self::open(library, target, draft.revision(), None, Some(draft))
+    }
+    fn open(
+        library: Arc<Library>,
+        target: AccountKey,
+        revision: String,
+        choice: Option<Choice>,
+        pending: Option<ProviderSettings>,
+    ) -> Result<Self, Error> {
         let file = ProviderFile::open(&library.sign_in_root().join("v2/providers.json"))
             .map_err(problem)?;
         let set = file.snapshot();
-        let p = set.get(&target.provider).ok_or(Error::Missing)?;
+        if target.provider == crate::accounts::codex::ID
+            && (!crate::accounts::codex::eligible(&set)
+                || (pending.is_some() && set.get(&target.provider).is_some()))
+        {
+            return Err(Error::Revision);
+        }
+        let p = set
+            .get(&target.provider)
+            .or(pending.as_ref())
+            .ok_or(Error::Missing)?;
         if !p.account_only || p.revision() != revision {
             return Err(Error::Revision);
         }
@@ -116,6 +146,8 @@ impl Ticket {
             original: digest(&rows),
             route,
             naming: None,
+            pending,
+            initially_on: true,
         })
     }
 
@@ -132,6 +164,46 @@ impl Ticket {
     /// and a nonblocking atomic claim. No user interaction, locks or IO.
     pub fn commit(
         self,
+        connection: Connection,
+        now: Timestamp,
+        seat: impl Fn(&SavedLogin) -> Result<String, Error>,
+        claim: impl FnOnce() -> bool,
+    ) -> Result<Receipt, Error> {
+        self.apply(connection, now, seat, claim)
+    }
+
+    /// Run the same locked checks on both sides of the unlocked local write.
+    /// The first pass deliberately stops at the last precondition, before disk commit.
+    pub(crate) fn claim_codex(
+        &mut self,
+        connection: &Connection,
+        now: Timestamp,
+        primary: bool,
+        claim: impl FnOnce() -> bool,
+    ) -> Result<(), Error> {
+        if self.target.provider != crate::accounts::codex::ID {
+            return Err(Error::Conflict);
+        }
+        self.initially_on = !primary;
+        self.naming = Some(crate::accounts::codex::naming);
+        let mut won = None;
+        let check = self.apply(
+            connection.clone(),
+            now,
+            crate::accounts::codex::saved_seat,
+            || {
+                won = Some(claim());
+                false
+            },
+        );
+        match won {
+            Some(true) => Ok(()),
+            Some(false) => Err(Error::Canceled),
+            None => Err(check.err().unwrap_or(Error::Storage)),
+        }
+    }
+    fn apply(
+        &self,
         mut connection: Connection,
         now: Timestamp,
         seat: impl Fn(&SavedLogin) -> Result<String, Error>,
@@ -141,7 +213,7 @@ impl Ticket {
         let path = self.library.sign_in_root().join("v2/providers.json");
         let file = ProviderFile::open(&path).map_err(problem)?;
         let mut result = None;
-        let saved = file.update_if_changed(id, &self.revision, |p, index| {
+        let saved = file.update_if_changed(id, &self.revision, self.pending.clone(), |p, index| {
             let mut issue = None;
             let row = self.library.sign_in(
                 id,
@@ -235,6 +307,9 @@ impl Ticket {
                 return Err(Error::Conflict);
             }
         }
+        if !self.target.id.is_empty() && index.is_none() && agent == crate::accounts::codex::ID {
+            return Err(Error::Conflict);
+        }
         let fields = &mut new.fields;
         for (key, value) in [("agent", agent), ("user", new.user.as_str())] {
             fields.insert(key.into(), to_raw_value(value).map_err(|_| Error::Storage)?);
@@ -242,7 +317,7 @@ impl Ticket {
         if index.is_none() {
             fields.insert(
                 "on".into(),
-                to_raw_value(&true).map_err(|_| Error::Storage)?,
+                to_raw_value(&self.initially_on).map_err(|_| Error::Storage)?,
             );
         }
         Ok((index, to_raw_value(fields).map_err(|_| Error::Storage)?))

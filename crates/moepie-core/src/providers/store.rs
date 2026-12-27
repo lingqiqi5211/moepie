@@ -96,8 +96,28 @@ impl ProviderFile {
         &self,
         id: &str,
         revision: &str,
+        pending: Option<ProviderSettings>,
         edit: impl FnOnce(&mut ProviderSettings, usize) -> Result<(), ProviderError>,
     ) -> Result<(), ProviderError> {
+        if let Some(mut draft) = pending {
+            self.change(|set| {
+                if draft.id != id
+                    || !draft.account_only
+                    || !draft.enabled
+                    || draft.revision() != revision
+                    || set.providers.iter().any(|p| p.id.eq_ignore_ascii_case(id))
+                {
+                    return Err(ProviderError::Conflict);
+                }
+                let index = set.providers.len();
+                draft.validate_update(index)?;
+                draft.generation = fresh_id()?;
+                edit(&mut draft, index)?;
+                set.providers.push(draft);
+                Ok(Write::Changed)
+            })?;
+            return Ok(());
+        }
         self.update_inner(id, revision, Write::Unchanged, edit)?;
         Ok(())
     }
