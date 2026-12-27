@@ -87,6 +87,8 @@ impl Environment {
             "renew-lock.ts",
             "pipes.ts",
             "calls.ts",
+            "login.ts",
+            "settle.ts",
             "provider.ts",
             "projection.ts",
             "models.ts",

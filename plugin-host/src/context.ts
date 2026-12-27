@@ -13,7 +13,10 @@ export type Hooks = {
     provider?: string; options?: unknown;
     usage?: (get: () => Promise<unknown>, info: ObjectMap) => Promise<unknown>;
     checkin?: (get: () => Promise<unknown>, info: ObjectMap) => Promise<unknown>;
-    methods?: { type: string; keyless?: boolean; authorize?: (...args: unknown[]) => unknown }[];
+    single?: boolean;
+    same?: (a: ObjectMap, b: ObjectMap) => unknown;
+    methods?: { type: string; keyless?: boolean; authorize?: (...args: unknown[]) => unknown;
+      ask?: (inputs: Record<string,string>) => unknown; prompts?: ObjectMap[] }[];
     loader?: (get: () => Promise<unknown>, info: unknown) => Promise<{
       baseURL?: string; headers?: Record<string,string>; fetch?: (url: string, init: RequestInit) => Promise<Response>;
     }>;

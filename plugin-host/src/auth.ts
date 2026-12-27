@@ -90,7 +90,7 @@ function state() {
 // Trusted host code only. Each read parses a new snapshot. Hooks see one slot.
 export function readAuth() { return state().all; }
 
-type Decision<T> = { result: T } | { result: T; id: string; body?: object };
+type Decision<T> = { result: T } | { result: T; id: string; body?: object; duplicates?: string[] };
 
 // A decision without an id is a pure refusal, even for a damaged primary.
 // A decision with an id and no body deletes the slot. No hooks run under lock.
@@ -102,9 +102,10 @@ export function editAuth<T>(decide: (snapshot: Readonly<Record<string, unknown>>
     const { current, healthy, all } = state();
     const edit = decide(structuredClone(all));
     if (!("id" in edit)) return edit.result;
-    const { id, body } = edit;
+    const { id, body, duplicates = [] } = edit;
     const previous = Object.hasOwn(all, id) ? all[id] : undefined;
-    if (healthy && JSON.stringify(previous) === JSON.stringify(body)) return edit.result;
+    if (healthy && !duplicates.length && JSON.stringify(previous) === JSON.stringify(body)) return edit.result;
+    for (const key of duplicates) delete all[key];
     if (body) Object.defineProperty(all, id, { value: body, enumerable: true, configurable: true });
     else delete all[id];
     const bytes = JSON.stringify(all, null, 2) + "\n";

@@ -3,6 +3,7 @@
 mod dispatch;
 mod facts;
 pub use facts::{Account, Method, Model, Provider, Switch};
+pub mod login;
 mod readings;
 pub use readings::{Card, Outcome as CheckinOutcome, Reading, Resets, Reward, Target, Window};
 mod upload;

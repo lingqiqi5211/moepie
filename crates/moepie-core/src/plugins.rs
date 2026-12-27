@@ -82,6 +82,54 @@ pub struct Outcome {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ToHost {
+    Prompt {
+        v: Version,
+        id: Id,
+        params: rpc::login::Form,
+    },
+    Validate {
+        v: Version,
+        id: Id,
+        params: rpc::login::Form,
+        field: String,
+        value: String,
+    },
+    Authorize {
+        v: Version,
+        id: Id,
+        params: rpc::login::Form,
+    },
+    ApiKey {
+        v: Version,
+        id: Id,
+        params: rpc::login::Form,
+        key: String,
+    },
+    Callback {
+        v: Version,
+        id: Id,
+        handle: String,
+        reply: rpc::login::Callback,
+    },
+    CommitLogin {
+        v: Version,
+        id: Id,
+        handle: String,
+    },
+    CancelLogin {
+        v: Version,
+        id: Id,
+        handle: String,
+    },
+    SignOut {
+        v: Version,
+        id: Id,
+        params: rpc::Target,
+    },
+    RetireLogins {
+        v: Version,
+        id: Id,
+    },
     Providers {
         v: Version,
         id: Id,
@@ -175,6 +223,42 @@ pub enum SignIn {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FromHost {
+    Prompt {
+        v: Version,
+        id: Id,
+        question: Option<rpc::login::Question>,
+    },
+    Validated {
+        v: Version,
+        id: Id,
+        valid: bool,
+    },
+    Challenge {
+        v: Version,
+        id: Id,
+        handle: String,
+        method: rpc::login::Method,
+        url: String,
+        opened: bool,
+        paste: bool,
+        expires: u64,
+        instructions: String,
+    },
+    Prepared {
+        v: Version,
+        id: Id,
+        handle: String,
+        account: String,
+    },
+    Saved {
+        v: Version,
+        id: Id,
+        account: String,
+    },
+    Ack {
+        v: Version,
+        id: Id,
+    },
     Auth {
         v: Version,
         provider: String,

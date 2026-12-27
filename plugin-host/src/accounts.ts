@@ -26,13 +26,19 @@ export function identity(value: unknown) {
     accountId: [row.key, row.access, row.refresh].includes(name) ? "" : name.slice(0, 200) };
 }
 
-type Scope = { key: string; seen: string; refreshing?: boolean };
+type Scope = { key: string; seen: string; readonly?: boolean };
 type Binding = { seen: string; id: string };
 const scope = new AsyncLocalStorage<Scope>();
 
 export function account(id: string) {
   const current = scope.getStore();
   return current && provider(current.key) === id ? current.key : id;
+}
+
+export function signingIn<T>(key: string, hook: () => T) {
+  // The successful return value is staged. Neither a hook nor one of its
+  // detached timers can save anything before the revision check.
+  return scope.run({ key, seen: "", readonly: true }, hook);
 }
 
 export class Accounts {
@@ -60,7 +66,12 @@ export class Accounts {
     return id;
   }
 
-  private changed(key: string, seen: string) {
+  check(key: string, binding: string, value: unknown) {
+    const prior = this.bindings.get(key);
+    if (!value || !binding || prior?.id !== binding || prior.seen !== revision(value)) throw new Refusal("account_changed");
+  }
+
+  changed(key: string, seen: string) {
     const binding = this.bind(key, seen);
     void send({ v: "1", type: "auth", provider: provider(key), account: key, binding });
   }
@@ -69,7 +80,7 @@ export class Accounts {
     const active = scope.getStore();
     if (!active) return changeAuth(id, body);
     const { key, seen } = active;
-    if (active.refreshing || (id !== key && id !== provider(key))) throw new Refusal("account_changed");
+    if (active.readonly || (id !== key && id !== provider(key))) throw new Refusal("account_changed");
     const copy = body && JSON.parse(JSON.stringify(body));
     if (body && (!copy || typeof copy !== "object")) throw new Refusal("invalid_request");
     const next = revision(copy);
@@ -84,7 +95,7 @@ export class Accounts {
     const seen = revision(before);
     const prior = this.bindings.get(key);
     if (!before || (expected !== undefined && (prior?.id !== expected || prior.seen !== seen))) throw new Refusal("account_changed");
-    const status = await scope.run({ key, seen, refreshing: true }, () => this.refreshes.fresh(key, hook, signal));
+    const status = await scope.run({ key, seen, readonly: true }, () => this.refreshes.fresh(key, hook, signal));
     signal.throwIfAborted();
     if (status === "failed") throw new Refusal("interrupted");
     const current = read(key), after = revision(current);

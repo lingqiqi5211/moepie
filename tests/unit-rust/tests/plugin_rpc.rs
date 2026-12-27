@@ -158,6 +158,104 @@ async fn real_bun_survives_a_stalled_consumer_and_drains_the_original_generation
 }
 
 #[tokio::test]
+async fn login_stages_one_use_results_and_cannot_cross_host_generations() {
+    use rpc::login::{Callback, Form};
+    let sandbox = TestSandbox::new();
+    let host = host(&sandbox);
+    let mut init = init(&sandbox);
+    let target = sandbox.path("signin.ts");
+    fs::write(&target, r#"export default () => ({auth:{provider:'local',methods:[
+      {type:'oauth',prompts:[{type:'text',key:'field',message:'Name',validate:v=>!v?'fixture-private':null}],
+       authorize:()=>({method:'code',url:'https://test.invalid/?redirect_uri=https%3A%2F%2Ftest.invalid%2Fdone&state=ok',
+       callback:code=>({type:'success',accountId:'first',refresh:'fixture-private-'+code})})},
+      {type:'api'}]}})"#).unwrap();
+    init.plugins[0].target = target.to_string_lossy().into_owned();
+    let snapshot = host.reload(init.clone()).await.unwrap();
+    let form = Form {
+        provider: "local".into(),
+        proxy: "direct".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        snapshot
+            .prompt(form.clone(), deadline())
+            .await
+            .unwrap()
+            .unwrap()
+            .key,
+        "field"
+    );
+    assert!(
+        !snapshot
+            .validate(form.clone(), "field".into(), String::new(), deadline())
+            .await
+            .unwrap()
+    );
+    let page = snapshot.authorize(form.clone(), deadline()).await.unwrap();
+    assert!(page.paste);
+    let callback = Callback::CallbackUrl("https://test.invalid/done?code=good&state=ok".into());
+    let pending = snapshot
+        .callback(page.handle, callback, deadline())
+        .await
+        .unwrap();
+    assert_eq!(pending.account, "local");
+    assert!(!sandbox.path("data/plugin-auth.json").exists());
+    assert_eq!(
+        snapshot
+            .commit_login(pending.handle.clone(), deadline())
+            .await
+            .unwrap(),
+        "local"
+    );
+    assert!(matches!(
+        snapshot.commit_login(pending.handle, deadline()).await,
+        Err(rpc::Error::Operation(ErrorCode::InvalidState))
+    ));
+    let accounts = snapshot.providers(deadline()).await.unwrap();
+    let binding = accounts[0].accounts[0].binding.clone();
+    snapshot
+        .sign_out(
+            rpc::Target {
+                provider: "local".into(),
+                account: "local".into(),
+                binding,
+                proxy: "direct".into(),
+            },
+            deadline(),
+        )
+        .await
+        .unwrap();
+    let api = snapshot
+        .api_key(
+            Form {
+                index: 1,
+                ..form.clone()
+            },
+            "fixture-private-key".into(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    snapshot.cancel_login(api.handle, deadline()).await.unwrap();
+    let old = snapshot.authorize(form, deadline()).await.unwrap();
+    let new = host.reload(init).await.unwrap();
+    assert!(matches!(
+        snapshot.cancel_login(old.handle.clone(), deadline()).await,
+        Err(rpc::Error::Host(Failure::Stopped))
+    ));
+    assert!(matches!(
+        new.cancel_login(old.handle, deadline()).await,
+        Err(rpc::Error::Operation(ErrorCode::InvalidState))
+    ));
+    assert!(
+        new.providers(deadline()).await.unwrap()[0]
+            .accounts
+            .is_empty()
+    );
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn account_readings_and_fetch_use_the_same_private_binding() {
     let sandbox = TestSandbox::new();
     let host = host(&sandbox);

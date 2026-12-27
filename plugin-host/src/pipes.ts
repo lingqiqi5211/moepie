@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { format } from "node:util";
@@ -61,8 +62,12 @@ export function drainLogs(): Promise<void> {
   });
 }
 
+const privateHook = new AsyncLocalStorage<boolean>();
+export function confidential<T>(fn: () => T) { return privateHook.run(true, fn); }
+
 export function protectPipes() {
   const log = (...args: unknown[]) => {
+    if (privateHook.getStore()) return;
     // A structured value may be a request, an account or the plugin's entire environment.
     const safe = args.map((x) => x instanceof Error ? x.message : x && typeof x === "object" ? "[redacted]" : x);
     writeLog(format(...safe) + "\n");
@@ -97,7 +102,21 @@ export function valid(x: unknown): x is ToHost {
     case "setProviderOptions": return only("options") && switches(x.options);
     case "credit": return only("n") && uint(x.n) && x.n > 0 && x.n <= 524288;
     case "upload": return only("offset", "data") && uint(x.offset) && typeof x.data === "string" && x.data.length <= 87384;
-    case "usage": case "checkin": {
+    case "commitLogin": case "cancelLogin": return only("handle") && typeof x.handle === "string";
+    case "callback": {
+      const r = x.reply;
+      return only("handle", "reply") && typeof x.handle === "string" && (r === "auto" ||
+        (object(r) && Object.keys(r).length === 1 && (typeof r.callbackUrl === "string" || typeof r.code === "string")));
+    }
+    case "prompt": case "validate": case "apiKey": case "authorize": {
+      const p = x.params;
+      const shape = x.method === "validate" ? only("params", "field", "value") && typeof x.field === "string" && typeof x.value === "string"
+        : x.method === "apiKey" ? only("params", "key") && typeof x.key === "string" : only("params");
+      return shape && object(p) && fields(p, ["provider", "account", "binding", "proxy", "index", "inputs"])
+        && [p.provider, p.account, p.binding, p.proxy].every(v => typeof v === "string") && uint(p.index)
+        && object(p.inputs) && Object.values(p.inputs).every(v => typeof v === "string");
+    }
+    case "signOut": case "usage": case "checkin": {
       const p = x.params;
       return only("params") && object(p) && fields(p, ["provider", "account", "binding", "proxy"])
         && [p.provider, p.account, p.binding, p.proxy].every(v => typeof v === "string");
@@ -112,7 +131,7 @@ export function valid(x: unknown): x is ToHost {
         && (x.body === undefined || typeof x.body === "string")
         && (x.bodyBytes === undefined || (x.body === undefined && uint(x.bodyBytes) && x.bodyBytes > 0));
     }
-    case "providers": case "ping": case "abort": case "shutdown": return only();
+    case "retireLogins": case "providers": case "ping": case "abort": case "shutdown": return only();
     default: return false;
   }
 }

@@ -249,7 +249,13 @@ impl Session {
                 loads,
                 Instant::now(),
             ),
-            FromHost::Providers { id, .. }
+            FromHost::Prompt { id, .. }
+            | FromHost::Validated { id, .. }
+            | FromHost::Challenge { id, .. }
+            | FromHost::Prepared { id, .. }
+            | FromHost::Saved { id, .. }
+            | FromHost::Ack { id, .. }
+            | FromHost::Providers { id, .. }
             | FromHost::Usage { id, .. }
             | FromHost::Checkin { id, .. }
             | FromHost::Head { id, .. }

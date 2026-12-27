@@ -33,9 +33,31 @@ export type Provider = {
   models: ReturnType<typeof import("./models.ts").project>;
 };
 
+export type Form = Target & { index: number; inputs: Record<string, string> };
+export type LoginRequest =
+  | { method: "prompt" | "authorize"; params: Form }
+  | { method: "validate"; params: Form; field: string; value: string }
+  | { method: "apiKey"; params: Form; key: string }
+  | { method: "callback"; handle: string; reply: { code: string } | { callbackUrl: string } | "auto" }
+  | { method: "commitLogin" | "cancelLogin"; handle: string }
+  | { method: "signOut"; params: Target };
+export type Question = { type: "select" | "text"; key: string; message: string; placeholder: string;
+  options: { label: string; value: string; hint: string }[] };
+export type LoginReply =
+  | { type: "prompt"; question: Question | null }
+  | { type: "validated"; valid: boolean }
+  | { type: "challenge"; handle: string; method: "auto" | "code"; url: string; opened: boolean;
+      paste: boolean; expires: number; instructions: string }
+  | { type: "prepared"; handle: string; account: string }
+  | { type: "saved"; account: string }
+  | { type: "ack" };
+
 export type ToHost = Call & (
+  | LoginRequest
+  | { method: "retireLogins" }
   | { method: "providers" }
-  | { method: "usage" | "checkin"; params: Target }
+  | { method: "usage"; params: Target }
+  | { method: "checkin"; params: Target }
   | { method: "fetch"; params: Fetch; window: number; body?: string; bodyBytes?: number }
   | { method: "upload"; offset: number; data: string }
   | { method: "credit"; n: number }
@@ -57,6 +79,7 @@ export type ErrorCode =
 
 export type FromHost =
   | (Call & (
+      | LoginReply
       | { type: "usage"; reading: ReturnType<typeof import("./projection.ts").reading> }
       | { type: "checkin"; reward: ReturnType<typeof import("./projection.ts").reward> }
       | { type: "providers"; providers: Provider[] }

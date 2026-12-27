@@ -1,10 +1,11 @@
 import type { Context } from "./context.ts";
+import { Logins } from "./login.ts";
 import { send } from "./pipes.ts";
 import { providers, quota, Refusal, request } from "./provider.ts";
 import { reading, reward } from "./projection.ts";
-import type { ErrorCode, ToHost } from "./wire.ts";
+import type { ErrorCode, LoginRequest, ToHost } from "./wire.ts";
 
-type Open = Extract<ToHost, { method: "fetch" | "providers" | "usage" | "checkin" }>;
+type Open = Extract<ToHost, { method: "fetch" | "providers" | "usage" | "checkin" | LoginRequest["method"] }>;
 type Control = Extract<ToHost, { method: "credit" | "upload" | "abort" }>;
 const maximum = 65536;
 const overhead = 2048;
@@ -115,9 +116,11 @@ class Call {
 
 export class Calls {
   private readonly active = new Map<number, Call>();
-  constructor(private readonly context: Context) {}
+  readonly logins: Logins;
+  constructor(private readonly context: Context) { this.logins = new Logins(context); }
 
   close() {
+    this.logins.close();
     for (const call of this.active.values()) call.abort();
     this.active.clear();
   }
@@ -150,11 +153,16 @@ export class Calls {
         if (this.active.delete(id)) await send({ v, id, type: "providers", providers: result });
         return;
       }
-      if (frame.method !== "fetch") {
+      if (frame.method === "usage" || frame.method === "checkin") {
         const value = await quota(this.context, frame.method, frame.params, call.controller.signal);
         const result = frame.method === "usage" ? { v, id, type: "usage" as const, reading: reading(value) }
           : { v, id, type: "checkin" as const, reward: reward(value) };
         if (this.active.delete(id)) await send(result);
+        return;
+      }
+      if (frame.method !== "fetch") {
+        const reply = await this.logins.run(frame, call.controller.signal);
+        if (this.active.delete(id)) await send({ v, id, ...reply });
         return;
       }
       const body = frame.bodyBytes ? await call.input(frame.bodyBytes) : frame.body ? decode(frame.body) : undefined;

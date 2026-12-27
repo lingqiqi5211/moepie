@@ -2,7 +2,7 @@ import { Accounts } from "./accounts.ts";
 import { Calls } from "./calls.ts";
 import { Renewals, watchMemory } from "./lifetime.ts";
 import { Loader } from "./loader.ts";
-import { drainLogs, protectPipes, readFrames, send } from "./pipes.ts";
+import { confidential, drainLogs, protectPipes, readFrames, send } from "./pipes.ts";
 import type { ToHost } from "./wire.ts";
 
 protectPipes();
@@ -48,7 +48,10 @@ async function dispatch(frame: ToHost) {
     ready = true;
     return send({ v, id, type: "initialized", plugins });
   }
-  if (calls && (frame.method === "providers" || frame.method === "usage" || frame.method === "checkin" || frame.method === "fetch")) return calls.start(frame);
+  if (frame.method === "retireLogins") return calls?.logins.close();
+  if (calls && frame.method !== "ping" && frame.method !== "setProviderOptions" && frame.method !== "init") {
+    return confidential(() => calls!.start(frame));
+  }
   if (frame.method === "ping" && loader) return send({ v, id, type: "pong" });
   if (frame.method === "setProviderOptions" && ready && loader) {
     loader.context.switches = frame.options;

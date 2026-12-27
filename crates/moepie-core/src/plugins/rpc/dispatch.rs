@@ -49,7 +49,13 @@ impl Pending {
             (_, FromHost::Error { code, .. }) => Err(Error::Operation(code)),
             (
                 Phase::Unary,
-                reply @ (FromHost::Providers { .. }
+                reply @ (FromHost::Prompt { .. }
+                | FromHost::Validated { .. }
+                | FromHost::Challenge { .. }
+                | FromHost::Prepared { .. }
+                | FromHost::Saved { .. }
+                | FromHost::Ack { .. }
+                | FromHost::Providers { .. }
                 | FromHost::Usage { .. }
                 | FromHost::Checkin { .. }),
             ) => {
@@ -204,6 +210,7 @@ pub(in crate::plugins) struct Channel {
     pub(in crate::plugins) changes: std::sync::OnceLock<tokio::sync::broadcast::Sender<Change>>,
     state: Mutex<State>,
     ready: Notify,
+    pub(super) logins: AtomicBool,
     closing: watch::Sender<bool>,
     pub drained: Notify,
 }
@@ -367,8 +374,17 @@ impl Channel {
         Ok(())
     }
     pub(in crate::plugins) fn retire(&self) {
-        let _guard = self.lock();
-        self.closing.send_replace(true);
+        let mut state = self.lock();
+        if !self.closing.send_replace(true)
+            && self.logins.load(Ordering::Acquire)
+            && !state.dead
+            && !state.pending.is_empty()
+            && let Ok(id) = state.allocate()
+        {
+            let packet = Packet::new(ToHost::RetireLogins { v: Version::V1, id }).expect("retire");
+            state.openings.insert(id, Some(packet));
+            self.ready.notify_one();
+        }
     }
     pub(super) async fn closed(&self) {
         let _ = self.closing.subscribe().wait_for(|closed| *closed).await;
