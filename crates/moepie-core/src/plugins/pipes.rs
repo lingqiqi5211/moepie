@@ -1,7 +1,7 @@
 //! Only the reader of this pipe pair can complete calls made on it. A cancelled
 //! write never leaves a partial frame in front of the next one.
 use super::{host::Failure, loads::Loads, *};
-use crate::proc::{Child, Command};
+use crate::proc::Child;
 use std::{
     process::Stdio,
     sync::{Arc, LazyLock, RwLock},
@@ -81,6 +81,8 @@ pub(super) async fn logs(stream: impl AsyncRead + Unpin, log: Logger) {
 
 pub(super) struct Session {
     pub child: Child,
+    // Retain the executable's cache lock until the child has exited.
+    _launch: Launch,
     frames: mpsc::Receiver<Result<FromHost, Failure>>,
     writer: mpsc::Sender<Vec<u8>>,
     stderr: JoinHandle<()>,
@@ -94,8 +96,9 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub fn spawn(cmd: Command, log: Logger) -> Result<Self, Failure> {
-        let mut child = cmd
+    pub fn spawn(launch: &Launch) -> Result<Self, Failure> {
+        let log = launch.log.clone();
+        let mut child = (launch.command)()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -133,6 +136,7 @@ impl Session {
         });
         Ok(Self {
             child,
+            _launch: launch.clone(),
             frames,
             writer,
             stderr,

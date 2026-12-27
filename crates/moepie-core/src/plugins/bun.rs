@@ -1,6 +1,9 @@
 //! Verified, file-backed Bun releases. Only a complete executable is published.
+mod cache;
 use super::environment::Environment;
 use crate::fs_store::{self, Access, AppendFile};
+pub(super) use cache::pin;
+use cache::prune;
 use reqwest::Client;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -105,13 +108,13 @@ impl Runtime {
             return Ok(path.into());
         }
         let _permit = DOWNLOAD.acquire().await.map_err(io::Error::other)?;
+        self.ensure_locked().await
+    }
+    async fn ensure_locked(&self) -> io::Result<PathBuf> {
         let root = self.root();
         let state = read_state(&root);
         if let Some(current) = state["current"].as_str()
-            && version(current) >= version(VERSION)
-            && !state["bad"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|n| n == current))
+            && usable(&state, current)
             && let Some(path) = cached(&root, current)
         {
             return Ok(path);
@@ -275,6 +278,41 @@ impl Runtime {
         Ok((tmp, format!("{:x}", sha.finalize())))
     }
 
+    // Re-read under the release semaphore on both sides of the trial. Never
+    // overwrite a newer selection or a concurrent update of `checked`.
+    pub(super) async fn fallback(&self, failed: &Path) -> Option<PathBuf> {
+        if self.env.get("MAGPIE_BUN").is_some() {
+            return None;
+        }
+        let _permit = DOWNLOAD.acquire().await.ok()?;
+        let root = self.root();
+        let state = read_state(&root);
+        let (_, previous) = rollback_pair(&root, &state, failed)?;
+        cached(&root, previous)
+    }
+
+    pub(super) async fn rollback(&self, failed: &Path, restored: &Path) -> io::Result<()> {
+        let _permit = DOWNLOAD.acquire().await.map_err(io::Error::other)?;
+        let root = self.root();
+        let mut state = read_state(&root);
+        let Some((current, previous)) = rollback_pair(&root, &state, failed) else {
+            return Ok(());
+        };
+        if root.join(previous).join(EXE) != restored {
+            return Ok(());
+        }
+        let current = current.to_owned();
+        let fields = state.as_object_mut().expect("state object");
+        fields.remove("current");
+        if let Some(prev) = fields.remove("previous").filter(|v| v != "") {
+            fields.insert("current".into(), prev);
+        }
+        quarantine(&mut state, &current);
+        save_state(&root, &state)?;
+        prune(&root, &state);
+        Ok(())
+    }
+
     /// A running host stays on its current executable until its owner reloads it.
     pub async fn check_upgrade(&self, now: jiff::Timestamp) -> io::Result<Option<String>> {
         if self.env.get("MAGPIE_BUN").is_some() {
@@ -328,13 +366,20 @@ impl Runtime {
     /// The release feed supplies its own publication time. Never use a mirror
     /// to obtain the checksum for a version outside the built-in table.
     pub async fn upgrade(&self, candidate: &str, age: Duration) -> io::Result<PathBuf> {
-        let current = self.ensure().await?;
+        if let Some(path) = self.env.get("MAGPIE_BUN") {
+            return Ok(path.into());
+        }
         let _permit = DOWNLOAD.acquire().await.map_err(io::Error::other)?;
+        let current = self.ensure_locked().await?;
         let root = self.root();
         let mut state = read_state(&root);
-        let old = state["current"].as_str().unwrap_or(VERSION).to_owned();
-        if self.env.get("MAGPIE_BUN").is_some()
-            || age < Duration::from_secs(48 * 3600)
+        let old = current
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .unwrap_or(VERSION)
+            .to_owned();
+        if age < Duration::from_secs(48 * 3600)
             || version(candidate) <= version(&old).max(version(VERSION))
             || state["bad"]
                 .as_array()
@@ -347,21 +392,48 @@ impl Runtime {
             None => self.fetch(candidate).await?,
         };
         if self.trial(&path).await.as_deref() != Some(candidate) {
-            if !state["bad"].is_array() {
-                state["bad"] = serde_json::json!([]);
-            }
-            state["bad"]
-                .as_array_mut()
-                .expect("array")
-                .push(candidate.into());
+            quarantine(&mut state, candidate);
             save_state(&root, &state)?;
+            prune(&root, &state);
             return Ok(current);
         }
         state["previous"] = old.into();
         state["current"] = candidate.into();
         save_state(&root, &state)?;
+        prune(&root, &state);
         Ok(path)
     }
+}
+
+fn rollback_pair<'a>(
+    root: &Path,
+    state: &'a serde_json::Value,
+    failed: &Path,
+) -> Option<(&'a str, &'a str)> {
+    let current = state["current"].as_str()?;
+    let previous = state["previous"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(VERSION);
+    (usable(state, current)
+        && usable(state, previous)
+        && current != previous
+        && root.join(current).join(EXE) == failed)
+        .then_some((current, previous))
+}
+
+fn usable(state: &serde_json::Value, v: &str) -> bool {
+    version(v) >= version(VERSION)
+        && !state["bad"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|n| n == v))
+}
+
+fn quarantine(state: &mut serde_json::Value, v: &str) {
+    if !state["bad"].is_array() {
+        state["bad"] = serde_json::json!([]);
+    }
+    state["bad"].as_array_mut().expect("array").push(v.into());
 }
 
 fn read_state(root: &Path) -> serde_json::Value {

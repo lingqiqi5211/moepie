@@ -104,25 +104,23 @@ pub struct Host {
 impl Host {
     pub fn new(launch: Launch, init: Init) -> Self {
         let limits = launch.limits;
-        Self::build(init, limits, move || std::future::ready(Ok(launch.clone())))
+        Self::build(init, limits, startup::Source::Fixed(launch))
     }
-    pub(super) fn managed<F>(init: Init, prepare: impl Fn() -> F + Send + Sync + 'static) -> Self
-    where
-        F: Future<Output = std::io::Result<Launch>> + Send + 'static,
-    {
-        Self::build(init, Limits::default(), prepare)
+    pub(super) fn managed(init: Init, runtime: bun::Runtime, log: Logger) -> Self {
+        Self::build(
+            init,
+            Limits::default(),
+            startup::Source::Managed(Box::new(runtime), log),
+        )
     }
-    fn build<F>(init: Init, limits: Limits, prepare: impl Fn() -> F + Send + Sync + 'static) -> Self
-    where
-        F: Future<Output = std::io::Result<Launch>> + Send + 'static,
-    {
+    fn build(init: Init, limits: Limits, source: startup::Source) -> Self {
         let (requests, rx) = mpsc::channel(64);
         let (stop, closing) = watch::channel(false);
         let (finished, stopped) = watch::channel(None);
         let options = limits.options;
         tokio::spawn(async move {
             let mut owner = Owner {
-                prepare: Box::new(move || Box::pin(prepare())),
+                source,
                 limits,
                 init,
                 running: None,
@@ -185,9 +183,8 @@ impl Host {
     }
 }
 
-type Preparation = std::pin::Pin<Box<dyn Future<Output = std::io::Result<Launch>> + Send>>;
 struct Owner {
-    prepare: Box<dyn Fn() -> Preparation + Send + Sync>,
+    source: startup::Source,
     limits: Limits,
     init: Init,
     running: Option<Running>,
@@ -266,11 +263,11 @@ impl Owner {
             return Err(Failure::Suspended);
         }
         if self.running.is_none() {
-            let launch = tokio::select! {
+            let prepared = tokio::select! {
                 _ = closing.changed() => return Err(Failure::Stopped),
-                result = (self.prepare)() => result.map_err(|_| Failure::Start)?,
+                result = self.source.prepare() => result?,
             };
-            match startup::start(&launch, &self.init, &mut self.skipped, closing).await {
+            match prepared.start(&self.init, &mut self.skipped, closing).await {
                 Ok(host) => self.running = Some(host),
                 Err(error) => {
                     self.failed = error == Failure::Sweep;

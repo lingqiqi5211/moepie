@@ -231,21 +231,7 @@ impl Store {
         })
     }
     pub async fn host(&self, init: Init, log: Logger) -> io::Result<Host> {
-        let runtime = self.runtime.clone();
-        let prepare = move || {
-            let runtime = runtime.clone();
-            let log = log.clone();
-            async move {
-                let exe = runtime
-                    .ready()
-                    .await
-                    .inspect_err(|error| log(&diagnostic(&error.to_string())))?;
-                tokio::task::spawn_blocking(move || runtime.env.launch(exe, log))
-                    .await
-                    .map_err(io::Error::other)?
-            }
-        };
-        Ok(Host::managed(init, prepare))
+        Ok(Host::managed(init, self.runtime.clone(), log))
     }
 }
 fn valid_name(name: &str) -> bool {

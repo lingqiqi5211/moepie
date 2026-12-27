@@ -1,6 +1,8 @@
 //! Run with a local Bun on PATH. All plugin code, config and user files are fixtures.
 #[path = "../../plugin-host/npm.rs"]
 mod npm;
+#[path = "../../plugin-host/recovery.rs"]
+mod recovery;
 use moepie_core::plugins::{bun::Runtime, environment::Environment, store::Store, *};
 use moepie_unit_tests::TestSandbox;
 use serde_json::json;

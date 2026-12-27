@@ -85,7 +85,9 @@ impl Environment {
             "pipes.ts",
             "wire.ts"
         );
+        let pin = super::bun::pin(&env.cache, &exe)?;
         let command = Arc::new(move || {
+            let _keep_version = &pin;
             env.command(&exe, &env.root)
                 .arg("--no-install")
                 .arg(directory.join("main.ts"))

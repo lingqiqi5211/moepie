@@ -5,7 +5,95 @@ use super::{
     pipes::Session,
     *,
 };
-use tokio::time::{Instant, timeout_at};
+use std::path::PathBuf;
+use tokio::{
+    sync::watch,
+    time::{Instant, timeout_at},
+};
+
+pub(super) enum Source {
+    Fixed(Launch),
+    Managed(Box<bun::Runtime>, Logger),
+}
+
+async fn prepare(rt: &bun::Runtime, exe: PathBuf, log: Logger) -> Result<Launch, Failure> {
+    let env = rt.env.clone();
+    tokio::task::spawn_blocking(move || env.launch(exe, log))
+        .await
+        .map_err(|_| Failure::Start)?
+        .map_err(|_| Failure::Start)
+}
+
+pub(super) struct Prepared<'a> {
+    launch: Launch,
+    managed: Option<(&'a bun::Runtime, PathBuf)>,
+}
+
+impl Source {
+    pub async fn prepare(&self) -> Result<Prepared<'_>, Failure> {
+        match self {
+            Self::Fixed(launch) => Ok(Prepared {
+                launch: launch.clone(),
+                managed: None,
+            }),
+            Self::Managed(rt, log) => {
+                let exe = rt.ready().await.map_err(|error| {
+                    log(&diagnostic(&error.to_string()));
+                    Failure::Start
+                })?;
+                let launch = prepare(rt, exe.clone(), log.clone()).await?;
+                Ok(Prepared {
+                    launch,
+                    managed: Some((rt, exe)),
+                })
+            }
+        }
+    }
+}
+
+impl Prepared<'_> {
+    pub async fn start(
+        self,
+        init: &Init,
+        skip: &mut BTreeMap<usize, String>,
+        closing: &mut watch::Receiver<bool>,
+    ) -> Result<Running, Failure> {
+        let launch = self.launch;
+        let end = Instant::now() + launch.limits.init;
+        if let Some(host) = start_on(&launch, init, skip, closing, end).await? {
+            return Ok(host);
+        }
+        let (rt, exe) = self.managed.ok_or(Failure::Exit)?;
+        let log = launch.log.clone();
+        drop(launch);
+        let (previous, fallback) = tokio::select! {
+            _ = closing.changed() => return Err(Failure::Stopped),
+            result = timeout_at(end, async {
+                let previous = rt.fallback(&exe).await?;
+                let fallback = prepare(rt, previous.clone(), log.clone()).await.ok()?;
+                Some((previous, fallback))
+            }) => result.ok().flatten().ok_or(Failure::Exit)?,
+        };
+        let mut retried = skip.clone();
+        match start_on(&fallback, init, &mut retried, closing, end).await {
+            Ok(Some(host)) => {
+                *skip = retried;
+                tokio::select! {
+                    _ = closing.changed() => {
+                        host.session.stop(fallback.limits).await?;
+                        return Err(Failure::Stopped);
+                    },
+                    result = timeout_at(end, rt.rollback(&exe, &previous)) => {
+                        if !matches!(result, Ok(Ok(()))) { log("Could not save Bun rollback"); }
+                    }
+                }
+                Ok(host)
+            }
+            Err(error @ (Failure::Sweep | Failure::Stopped)) => Err(error),
+            _ => Err(Failure::Exit),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Progress {
@@ -168,13 +256,16 @@ pub(super) struct Running {
     pub successful_call: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-pub(super) async fn start(
+// None means two confirmed process exits before any plugin ran. A closed
+// pipe alone, a failed spawn (#1877) or a stuck plugin cannot imply this.
+async fn start_on(
     launch: &Launch,
     init: &Init,
     skip: &mut BTreeMap<usize, String>,
-    closing: &mut tokio::sync::watch::Receiver<bool>,
-) -> Result<Running, Failure> {
-    let end = Instant::now() + launch.limits.init;
+    closing: &mut watch::Receiver<bool>,
+    end: Instant,
+) -> Result<Option<Running>, Failure> {
+    let mut bootstrap_exit = true;
     let mut attempt = init.clone();
     let mut indices: Vec<_> = (0..init.plugins.len())
         .filter(|i| !skip.contains_key(i))
@@ -185,7 +276,7 @@ pub(super) async fn start(
         }
         attempt.serial = pass == 1;
         attempt.plugins = indices.iter().map(|&i| init.plugins[i].clone()).collect();
-        let mut session = Session::spawn((launch.command)(), launch.log.clone())?;
+        let mut session = Session::spawn(launch)?;
         let mut progress = Progress::default();
         let result = tokio::select! {
             biased;
@@ -205,19 +296,34 @@ pub(super) async fn start(
                         },
                     );
                 }
-                return Ok(Running {
+                return Ok(Some(Running {
                     session,
                     reports,
                     started: Instant::now(),
                     successful_call: Default::default(),
-                });
+                }));
             }
             Err(error) => {
                 if error == Failure::Stopped {
                     session.stop(launch.limits).await?;
                     return Err(error);
                 }
+                bootstrap_exit = bootstrap_exit
+                    && error == Failure::Exit
+                    && progress.active.is_empty()
+                    && !progress.imported.contains(&true)
+                    && matches!(
+                        timeout_at(
+                            end.min(Instant::now() + launch.limits.stop),
+                            session.child.wait()
+                        )
+                        .await,
+                        Ok(Ok(_))
+                    );
                 session.reap().await?;
+                if pass == 1 && bootstrap_exit {
+                    return Ok(None);
+                }
                 if pass == 2 || error == Failure::Rejected {
                     return Err(error);
                 }
