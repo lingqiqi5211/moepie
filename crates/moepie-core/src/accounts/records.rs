@@ -256,6 +256,23 @@ impl Records {
         Ok(Self(rows))
     }
 
+    pub(super) fn encode_targeted(&mut self, original: Option<&[u8]>) -> Result<Vec<u8>, Error> {
+        // Raw values are opaque even for registered agents. A targeted sign-in
+        // may assign an ID to its new row, never wake or migrate a sibling.
+        let original = original.unwrap_or(b"[]");
+        let data = original.strip_prefix(b"\xef\xbb\xbf").unwrap_or(original);
+        let before: Option<Vec<&RawValue>> =
+            serde_json::from_slice(data).map_err(|_| Error::InvalidData)?;
+        let unchanged: HashSet<_> = before.into_iter().flatten().map(RawValue::get).collect();
+        for row in &mut self.0 {
+            if row.data.id.is_empty() && !unchanged.contains(row.raw.get()) {
+                let id = row.id();
+                row.patch(|fields| put(fields, "id", id))?;
+            }
+        }
+        self.render()
+    }
+
     pub fn encode(
         &mut self,
         sources: &[Arc<dyn Source>],
@@ -266,6 +283,10 @@ impl Records {
                 row.prepare(now)?;
             }
         }
+        self.render()
+    }
+
+    fn render(&mut self) -> Result<Vec<u8>, Error> {
         sort(&mut self.0);
         let mut bytes =
             serde_json::to_vec_pretty(&self.0.iter().map(|r| &r.raw).collect::<Vec<_>>())
