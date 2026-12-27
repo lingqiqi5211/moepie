@@ -94,6 +94,7 @@ fn proxy(input: LoginProxy) -> Choice {
         LoginProxy::Custom { url } => Choice::Custom(url),
     }
 }
+const BROWSER_TIMEOUT: Duration = Duration::from_secs(600);
 const LIMIT: Duration = Duration::from_secs(900);
 const OPEN: u8 = 0;
 const COMMIT: u8 = 1;
@@ -404,7 +405,7 @@ impl Challenge {
                         verifier,
                         destination,
                     },
-                    LIMIT,
+                    BROWSER_TIMEOUT,
                 )
             }
             _ => return Err(Error::Unavailable),

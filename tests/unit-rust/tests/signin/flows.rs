@@ -108,7 +108,7 @@ impl Adapter for Vendor {
                     url,
                     code: "VISIBLE".into(),
                     poll: Secret(PRIVATE.as_bytes().to_vec()),
-                    interval: Duration::from_secs(1),
+                    interval: Duration::ZERO,
                     expires: self.ttl,
                 },
             })
@@ -378,6 +378,32 @@ async fn cancel_switch_to_device_and_drop_late_callback() {
         host.status(&scope(), &a.login_id).unwrap().state,
         LoginState::Canceled
     ));
+}
+#[tokio::test]
+async fn browser_and_device_keep_their_distinct_deadlines() {
+    let (h, _) = setup(TWO, |_| {});
+    let clock = Arc::new(moepie_unit_tests::ManualClock::at("2026-01-01T00:00:00Z"));
+    let rt = Arc::new(Runtime::open(h.home(), clock).unwrap());
+    let mut fake = Vendor::fake().await;
+    fake.ttl = Duration::from_secs(3600);
+    let v = Arc::new(fake);
+    let host = v.host(&rt);
+    let a = browser(&host, &rt, None).await;
+    assert_eq!(a.expires_at.as_deref(), Some("2026-01-01T00:10:00Z"));
+    host.cancel(&scope(), &a.login_id).unwrap();
+    let device = host
+        .start(
+            scope(),
+            revision(&rt),
+            LoginInput {
+                method: LoginMethod::Device,
+                proxy: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(device.expires_at.as_deref(), Some("2026-01-01T00:15:00Z"));
+    host.shutdown().await;
 }
 #[tokio::test]
 async fn device_expiration_and_callback_refusal_clear_challenges() {
