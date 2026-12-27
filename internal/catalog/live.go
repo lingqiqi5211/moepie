@@ -15,9 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/filememo"
+	"github.com/yetone/magpie/internal/redirect"
+	"github.com/yetone/magpie/internal/termsafe"
 )
 
 // A vendor's own /models endpoint is the truth about what it serves today;
@@ -648,7 +651,7 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		for k, v := range headers {
 			PutUserHeader(req.Header, k, v)
 		}
-		res, err := http.DefaultClient.Do(req)
+		res, err := redirect.Keyed(http.DefaultClient).Do(req)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -673,7 +676,7 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		}
 	}
 	if res.StatusCode != http.StatusOK {
-		if msg := errorMessage(b); msg != "" {
+		if msg := listErrorMessage(res, b); msg != "" {
 			return nil, false, "", fmt.Errorf("%s: %s (%s)", url, res.Status, msg)
 		}
 		return nil, false, "", fmt.Errorf("%s: %s", url, res.Status)
@@ -722,7 +725,9 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 				id = r.Slug // Codex's catalog names a model by its slug alone
 			}
 		}
-		if id == "" {
+		// an id with a control character in it is no model's: a terminal's
+		// sequence, or a line of its own, for wherever the list is printed
+		if id == "" || strings.ContainsFunc(id, unicode.IsControl) {
 			continue
 		}
 		// Another magpie's list is already what its user exposed. Keep
@@ -782,9 +787,24 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 			codexFacts(&m, r, codex)
 		}
 		kimiFacts(&m, r)
+		for _, s := range []*string{&m.Name, &m.Plain} {
+			*s = termsafe.Line(*s)
+		}
+		if m.Name == "" {
+			m.Name = id
+		}
 		out = append(out, m)
 	}
 	return out, v.HasMore, v.LastID, nil
+}
+
+// listErrorMessage returns a redirect-refused hint when redirect.Keep stopped
+// a cross-origin redirect, or falls back to the vendor's JSON error message.
+func listErrorMessage(res *http.Response, b []byte) string {
+	if to := redirect.Where(res); to != "" {
+		return "it redirects to " + to + ", where the key isn't sent"
+	}
+	return errorMessage(b)
 }
 
 // errorMessage is the message of a vendor's JSON error reply

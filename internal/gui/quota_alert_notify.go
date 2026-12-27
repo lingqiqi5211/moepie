@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -113,6 +115,13 @@ func (n *notifier) sendAs(kind, title, body string) {
 	}
 	if err := send(o); err != nil {
 		log.Println("notifications:", err)
+		// Windows' notification platform isn't there, or refuses it: show a
+		// balloon whose words are handed in the environment, never as code
+		if runtime.GOOS == "windows" {
+			if err := showWindowsBalloon(title, body); err != nil {
+				log.Println("notifications:", err)
+			}
+		}
 	}
 }
 
@@ -129,10 +138,55 @@ var clickCategory = notifications.NotificationCategory{
 	Actions: []notifications.NotificationAction{{ID: linuxClick, Title: "Open"}},
 }
 
+// notifyWords is what a notification says of a title and body of any
+// length: Windows refuses a toast past 5 KB.
+func notifyWords(title, body string) (string, string) {
+	return notifyText(title, 256), notifyText(body, 1024)
+}
+
+// notifyText is s as a notification says it: no NUL, which no command takes,
+// and at most n bytes of whole characters.
+func notifyText(s string, n int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\x00", ""))
+	if len(s) > n {
+		s = s[:n]
+	}
+	return strings.ToValidUTF8(s, "")
+}
+
+// The balloon's title and text, for the PowerShell that shows it.
+const (
+	notifyTitleEnv = "MAGPIE_NOTIFY_TITLE"
+	notifyBodyEnv  = "MAGPIE_NOTIFY_BODY"
+)
+
+// showWindowsBalloon shows a tray balloon on Windows when the WinRT toast
+// API refuses a notification. The words go in the environment so nothing
+// reads them as PowerShell code.
+func showWindowsBalloon(title, body string) error {
+	title, body = notifyWords(title, body)
+	if title == "" && body == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ps := `Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.BalloonTipTitle = $env:` + notifyTitleEnv + `; $n.BalloonTipText = $env:` + notifyBodyEnv + ` + ' '; $n.Visible = $true; $n.ShowBalloonTip(4000); Start-Sleep -Milliseconds 4200; $n.Dispose()`
+	cmd := proc.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps)
+	cmd.Env = append(os.Environ(), notifyTitleEnv+"="+title, notifyBodyEnv+"="+body)
+	return cmd.Run()
+}
+
+// bodyText keeps a Linux notification's body the text it is: there a body
+// is markup, links and pictures included, and an account's, a vendor's or
+// a folder's name is in it.
+var bodyText = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 // notice is the notification sent as id: on Linux under clickCategory.
 func notice(goos, id, title, body string) notifications.NotificationOptions {
+	title, body = notifyWords(title, body)
 	o := notifications.NotificationOptions{ID: id, Title: title, Body: body}
 	if goos == "linux" {
+		o.Body = bodyText.Replace(body)
 		o.CategoryID = clickCategory.ID
 	}
 	return o

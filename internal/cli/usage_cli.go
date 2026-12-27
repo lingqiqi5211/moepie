@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"math"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"github.com/yetone/magpie/internal/fx"
 	pr "github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 	stats "github.com/yetone/magpie/internal/usage"
 )
 
@@ -136,7 +136,7 @@ func usageTo(out io.Writer, args []string) error {
 	}
 	if asCSV {
 		rows, _, _ := stats.Ledger(period, f)
-		return stats.WriteCSV(out, rows)
+		return stats.WriteSheet(out, rows)
 	}
 	loadCostCurrency()
 	// s is the calls through magpie, d the calls the agents made on their

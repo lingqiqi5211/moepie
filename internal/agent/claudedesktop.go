@@ -141,8 +141,13 @@ func claudeDesktop(home string) *Agent {
 	// Desktop magpie wires
 	p := desktopUsualSets(desktopdir.OS, home, os.Getenv)[0]
 	iso := ps[0].key == desktopIsolatedKey
+	var keyed []string
+	for _, p := range append(desktopUsualSets(desktopdir.OS, home, os.Getenv), ps...) {
+		keyed = append(keyed, p.prof)
+	}
 	return &Agent{
-		ID: "claude-desktop", Name: "Claude Desktop", Icon: "claude-color", Aliases: []string{"claude-app"},
+		keyed: keyed,
+		ID:    "claude-desktop", Name: "Claude Desktop", Icon: "claude-color", Aliases: []string{"claude-app"},
 		Dir: p.dir, Path: p.config,
 		detect: func() bool {
 			// its own data (%APPDATA%\Claude on Windows, or the MSIX
@@ -639,7 +644,8 @@ func desktopOn(p desktopPaths) error {
 		} else if own := desktopOwnGatewayProfile(p); own != nil {
 			was = own
 		}
-		if err := os.WriteFile(p.prof, was, 0o600); err != nil {
+		// it may hold the user's own gateway's key
+		if err := edit.WritePrivate(p.prof, was); err != nil {
 			return err
 		}
 	}

@@ -364,19 +364,42 @@ func t3CodexBase(gw string) string {
 // t3CodexArgs is the launch arguments of magpie's Codex instance: magpie
 // as Codex's provider, as Codex's own [model_providers.magpie] is when
 // magpie is its provider (codex.go's putProvider), and its catalog.
+//
+// A key that is a secret (t3Secret) isn't among them: T3 Code gives them to
+// Codex on its command line, which every account on the computer reads with
+// ps, and the key is asked to keep those out. Codex takes it from the
+// instance's environment then (t3CodexJSON), env_key coming before an
+// experimental_bearer_token of ~/.codex/config.toml's.
 func t3CodexArgs(path, gw string) string {
 	p := "model_providers." + magpieID + "."
+	key := t3Arg(p+"experimental_bearer_token", t3TOML(keyAt(gw)))
+	if t3Secret(gw) {
+		key = t3Arg(p+"env_key", t3TOML(t3KeyVar))
+	}
 	return strings.Join([]string{
 		t3Arg("model_provider", t3TOML(magpieID)),
 		t3Arg(p+"name", t3TOML("magpie")),
 		t3CodexBase(gw),
 		t3Arg(p+"wire_api", t3TOML("responses")),
-		t3Arg(p+"experimental_bearer_token", t3TOML(keyAt(gw))),
+		key,
 		// the image tool, as on Codex's own table (putProvider)
 		t3Arg(p+"http_headers", `{"x-openai-actor-authorization"="magpie"}`),
 		t3Arg("model_catalog_json", t3TOML(t3CodexCatalog(path))),
 	}, " ")
 }
+
+// t3KeyVar is the environment variable magpie's Codex instance in T3 Code
+// has its key in while it is a secret (t3Secret). A name of its own: what an
+// agent there runs inherits it, magpie too, which takes MAGPIE_KEY for its
+// plugins' (internal/plugin).
+const t3KeyVar = "MAGPIE_T3CODE_KEY"
+
+// t3Secret says the key magpie's instances reach the gateway at gw with is
+// one it asks for (the sharing key, the WSL key), not gateway.Token, which
+// anyone may know. T3 Code hands an instance's launch arguments to the
+// agent on its command line, and any account on the computer reads that
+// with ps, but not a process' environment.
+func t3Secret(gw string) bool { return keyAt(gw) != gateway.Token }
 
 // t3CodexJSON is magpie's Codex instance in T3 Code's settings.json at
 // path, with the binary path and Codex home of T3's own Codex when the
@@ -392,11 +415,16 @@ func t3CodexJSON(path, gw string) map[string]any {
 			config[k] = v
 		}
 	}
-	return map[string]any{"driver": "codex", "displayName": "magpie · Codex", "enabled": true, "config": config}
+	v := map[string]any{"driver": "codex", "displayName": "magpie · Codex", "enabled": true, "config": config}
+	if t3Secret(gw) {
+		v["environment"] = []map[string]any{{"name": t3KeyVar, "value": keyAt(gw), "sensitive": false}}
+	}
+	return v
 }
 
 // t3CodexMerged is t3CodexJSON merged into the instance at path: the
-// user's name, whether it is on, and keys magpie doesn't write stay.
+// user's name, whether it is on, keys magpie doesn't write and environment
+// variables besides the key's (t3KeyVar) stay.
 func t3CodexMerged(path, gw string) any {
 	want := t3CodexJSON(path, gw)
 	cur, ok := edit.GetJSON(path, t3CodexInstance)
@@ -415,12 +443,22 @@ func t3CodexMerged(path, gw string) any {
 	if json.Unmarshal(have["enabled"], &on) == nil {
 		want["enabled"] = on
 	}
+	var env []map[string]any
+	_ = json.Unmarshal(have["environment"], &env)
+	theirs := slices.DeleteFunc(slices.Clone(env), func(v map[string]any) bool { return v["name"] == t3KeyVar })
+	if ours, _ := want["environment"].([]map[string]any); len(ours) > 0 {
+		want["environment"] = append(ours, theirs...)
+	} else if len(theirs) == 0 && len(env) > 0 {
+		delete(have, "environment")
+	} else if len(theirs) < len(env) {
+		want["environment"] = theirs
+	}
 	b, err := json.Marshal(want)
 	var w map[string]json.RawMessage
 	if err != nil || json.Unmarshal(b, &w) != nil {
 		return want
 	}
-	return mergeTheirs(have, w, nil)
+	return mergeTheirs(have, w, []string{"environment"})
 }
 
 // t3CodexPut writes magpie's Codex instance and its catalog into T3

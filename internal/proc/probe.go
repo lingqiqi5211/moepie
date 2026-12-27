@@ -19,7 +19,14 @@ import (
 func ProbeContext(ctx context.Context, name string, args ...string) *exec.Cmd {
 	ctx, cancel := context.WithCancel(ctx)
 	p := &probe{cancel: cancel, killing: make(chan struct{}), ended: make(chan struct{})}
-	cmd := CommandContext(ctx, name, args...)
+	cmd, target := commandContext(ctx, name, args...)
+	// a probe never opens an app: asked its version, a GUI executable or a
+	// .cmd/.bat shim that launches one without ELECTRON_RUN_AS_NODE=1 puts
+	// its window up instead (checked on target before batch() wraps it in
+	// cmd.exe)
+	if cmd.Err == nil && guiExe(target) {
+		cmd.Err = errAppMain
+	}
 	probeGroup(cmd, p)
 	probes.Lock()
 	probes.m[p] = struct{}{}

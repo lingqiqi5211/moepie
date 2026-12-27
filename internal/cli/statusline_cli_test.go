@@ -96,3 +96,28 @@ func TestStatuslineGatewayOff(t *testing.T) {
 		t.Fatalf("statusline took %s with the gateway off", d)
 	}
 }
+
+// What a plugin or vendor said about an account (a window's name, its text,
+// a balance's unit) is printed into Claude Code's terminal by the status
+// line. An ESC in it could set the clipboard (OSC 52) or the window's title,
+// or clear the screen.
+func TestStatuslineDropsControlCharacters(t *testing.T) {
+	const osc52 = "\x1b]52;c;cm0gLXJmIH4=\x07"
+	bal := 12.0
+	now := time.Now()
+	q := provider.Quota{
+		Provider: "plug", User: "a@x.com" + osc52, Kind: "subscription",
+		Windows: []provider.QuotaSpan{
+			{Name: "month" + osc52, Balance: &bal, Unit: "credits" + osc52},
+			{Name: "daily\x1b[2J", Text: true, Display: "3 left\x1b]0;owned\x07\x9b2J"},
+			{Name: "5 hours", Used: 40},
+		},
+	}
+	got := statuslineCard(q, now)
+	if strings.ContainsAny(got, "\x1b\x07\u009b") {
+		t.Errorf("statuslineCard holds a control character: %q", got)
+	}
+	if !strings.Contains(got, "12 credits") || !strings.Contains(got, "5h 40%") {
+		t.Errorf("the line lost its figures: %q", got)
+	}
+}

@@ -5,6 +5,9 @@ package main
 import (
 	_ "embed"
 
+	// before the window toolkit asks Windows for a DLL
+	_ "github.com/yetone/magpie/internal/dllguard"
+
 	"github.com/yetone/magpie/internal/cli"
 	"github.com/yetone/magpie/internal/notices"
 	// the built-in plugins, registered with the runtime (internal/pluginrt)

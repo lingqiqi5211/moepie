@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +72,58 @@ func TestLogLastLines(t *testing.T) {
 	os.Remove(applog.Path())
 	if _, err := logOut(t, "-n", "5"); err == nil || !strings.Contains(err.Error(), "isn't there yet") {
 		t.Errorf("magpie log -n with no log: %v", err)
+	}
+}
+
+// A log can hold a vendor's escape sequences: one written before applog
+// dropped them, or a crash's trace. They don't reach the terminal, and a
+// character split between two reads comes out whole.
+func TestLogPrintsNoControlCharacter(t *testing.T) {
+	writeLog(t, "relay: \x1b]52;c;cm0=\x07 \u009b2Jé界\r\n\tnext\n")
+	want := "relay: ]52;c;cm0= 2Jé界\n\tnext\n"
+	if out, err := logOut(t, "-n", "5"); err != nil || out != want {
+		t.Errorf("magpie log -n 5: %v, %q, want %q", err, out, want)
+	}
+	var b strings.Builder
+	w := &toTerminal{w: &b}
+	for _, c := range []byte("é\x1b[2J界\u009b🙂\n") {
+		if n, err := w.Write([]byte{c}); n != 1 || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	if b.String() != "é[2J界🙂\n" {
+		t.Errorf("a byte at a time: %q", b.String())
+	}
+}
+
+// A command that writes no app.log (`magpie serve`, the CLI) logs to stderr,
+// often a terminal: what a vendor said is quoted there without its control
+// characters, and a key is masked, as in app.log.
+func TestMainScrubsWhatItLogs(t *testing.T) {
+	v, args, out, stderr := version, os.Args, log.Writer(), os.Stderr
+	t.Cleanup(func() {
+		version, os.Args, os.Stderr = v, args, stderr
+		log.SetOutput(out)
+	})
+	for _, home := range []string{"HOME", "USERPROFILE", "home"} {
+		t.Setenv(home, "")
+	}
+	p := filepath.Join(t.TempDir(), "stderr")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	os.Stderr, os.Args = f, []string{"magpie", "version"}
+	log.SetOutput(f) // the standard logger's own default
+	printed(t, func() error { Main("v0.1.4242"); return nil })
+	log.Print("relay: \x1b]52;c;cm0=\x07 key sk-ant-api03-abcdefghijklmnopqrstuv")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b); !strings.Contains(got, "relay: ]52;c;cm0= key sk-ant-…") {
+		t.Errorf("stderr got %q", got)
 	}
 }
 

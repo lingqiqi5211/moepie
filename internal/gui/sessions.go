@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
@@ -1144,15 +1145,16 @@ func agentCommand(a *agent.Agent) string {
 		}
 	}
 	if bin := a.BinPath(); bin != "" {
-		return shellQuote(bin)
+		if runtime.GOOS == "windows" {
+			return "& " + proc.PowerShellQuote(bin)
+		}
+		return proc.ShellQuote(bin)
 	}
 	return ""
 }
 
 // agentTerminal is openTerminal, a var so a test opens no terminal.
 var agentTerminal = openTerminal
-
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // openTerminal runs a command in the chosen Mac terminal through a .command
 // file, as it would open from Finder: no Automation consent; in Rex,
@@ -1178,7 +1180,7 @@ func openTerminal(command, label, choice string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp("", "magpie-resume-*.command")
+	f, err := appdir.CreateTemp("", "magpie-resume-*.command")
 	if err != nil {
 		return err
 	}

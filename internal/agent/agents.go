@@ -1552,7 +1552,8 @@ func gooseIn(at place, cfg string) *Agent {
 	}
 	return &Agent{
 		ID: "goose", Name: "Goose", Icon: "goose", Bin: "goose", Dir: filepath.Dir(path), Path: path, Spelled: prefixed, NoNames: true,
-		UA: []string{"goose"},
+		keyed: []string{gooseProviderPath(path)},
+		UA:    []string{"goose"},
 		Check: func() string {
 			if p, _ := gooseActive(path); p != gooseProviderID {
 				return ""

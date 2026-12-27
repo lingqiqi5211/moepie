@@ -152,7 +152,9 @@ exit 0
 	}
 
 	// Oversized rollback payload exceeding security -i's 4095-byte line limit
-	// must fall back to direct argv mode rather than truncating silently.
+	// must fall back to direct argv mode when osascript is unavailable rather
+	// than truncating silently.
+	testenv.Program(t, filepath.Join(bin, "osascript"), "#!/bin/sh\nexit 1\n")
 	t.Setenv("FAKE_AGY_WRITE", "")
 	huge := `{"token":{"refresh_token":"r1"},"id_token":"` + strings.Repeat("a", 3400) + `"}`
 	if err := k.Write(ctx, huge); err != nil {

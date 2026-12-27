@@ -15,6 +15,7 @@ import (
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/netproxy"
+	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/wslrun"
 )
 
@@ -298,7 +299,7 @@ func wslFirewallCommand() string {
 	if err != nil || exe == "" {
 		exe = "magpie.exe"
 	}
-	return "New-NetFirewallRule -DisplayName 'magpie (WSL)' -Direction Inbound -Action Allow -Profile Any -InterfaceAlias 'vEthernet (WSL*)' -Program '" + strings.ReplaceAll(exe, "'", "''") + "'"
+	return "New-NetFirewallRule -DisplayName 'magpie (WSL)' -Direction Inbound -Action Allow -Profile Any -InterfaceAlias 'vEthernet (WSL*)' -Program " + proc.PowerShellQuote(exe)
 }
 
 // wslMovedFrom is the address a WSL distro reaches Windows at now, when

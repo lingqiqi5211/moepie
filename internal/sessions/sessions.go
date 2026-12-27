@@ -2739,11 +2739,13 @@ func resumeCommand(distro, agent, id, cwd, path string) string {
 		return run
 	}
 	if runtime.GOOS == "windows" {
-		return "Set-Location -LiteralPath '" + strings.ReplaceAll(cwd, "'", "''") + "'; " + run
+		return "Set-Location -LiteralPath " + proc.PowerShellQuote(cwd) + "; " + run
 	}
-	return "cd " + shellQuote(cwd) + " && " + run
+	return "cd " + proc.ShellQuote(cwd) + " && " + run
 }
 
+// shellQuote quotes s in a command a converted session shows its agent ran,
+// as sh reads it; a line for the user's own shell takes proc.ShellQuote.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // Find is a session by agent and id: a listed one, else one Get finds

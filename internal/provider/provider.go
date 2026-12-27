@@ -31,6 +31,7 @@ import (
 	"github.com/yetone/magpie/internal/lastgood"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/steady"
+	"github.com/yetone/magpie/internal/termsafe"
 )
 
 // Protocol is a wire API magpie can speak to an upstream.
@@ -1526,7 +1527,7 @@ func ownNetwork(hostport string) bool {
 
 func normalize(p Provider) Provider {
 	p.ID = strings.ToLower(strings.TrimSpace(p.ID))
-	p.Name = strings.TrimSpace(p.Name)
+	p.Name = termsafe.Line(p.Name)
 	if p.Patience < 0 {
 		p.Patience = PatienceOff
 	}
