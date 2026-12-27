@@ -1,4 +1,9 @@
-use super::{AccountKey, Claude, Error, SavedLogin, identity::{self, identity, record, version}, location::{self, Snapshot}, locks::{self, Locks}};
+use super::{
+    AccountKey, Claude, Error, SavedLogin,
+    identity::{self, identity, record, version},
+    location::{self, Snapshot},
+    locks::{self, Locks},
+};
 use serde_json::Value;
 
 pub struct Activation {
@@ -12,69 +17,107 @@ impl Claude {
         let other_saved = self.rows()?.iter().any(|r| !r.hidden);
         let original = self.home.snapshot().await?;
         original.current()?;
-        Ok(Activation { host:self.clone(), original, other_saved })
+        Ok(Activation {
+            host: self.clone(),
+            original,
+            other_saved,
+        })
     }
 
     pub async fn switch(&self, key: &AccountKey) -> Result<(), Error> {
         let row = self.visible(key)?;
         let before = self.home.snapshot().await?.current()?;
-        self.handover(row,Expected::Owner(before)).await
+        self.handover(row, Expected::Owner(before)).await
     }
 
-    async fn handover(&self, row:SavedLogin, expected:Expected) -> Result<(), Error> {
+    async fn handover(&self, row: SavedLogin, expected: Expected) -> Result<(), Error> {
         let data = record(&row)?;
-        if data["auth"].get("setupToken").is_some() { return Err(Error::Unavailable); }
+        if data["auth"].get("setupToken").is_some() {
+            return Err(Error::Unavailable);
+        }
         let dir = self.directory(&row)?;
         let _gate = locks::gate(&dir.dir).await?;
         let _ = self.handed_over.send(row.login.key.clone());
         locks::drain(&dir.dir).await?;
         let fresh = self.visible(&row.login.key)?;
-        if fresh.login.user != row.login.user || identity(&record(&fresh)?)? != identity(&data)? { return Err(Error::Conflict); }
-        let fresh = if matches!(expected,Expected::Exact(_)) { fresh } else { self.sync_dir(&fresh,&dir).await?.0 };
+        if fresh.login.user != row.login.user || identity(&record(&fresh)?)? != identity(&data)? {
+            return Err(Error::Conflict);
+        }
+        let fresh = if matches!(expected, Expected::Exact(_)) {
+            fresh
+        } else {
+            self.sync_dir(&fresh, &dir).await?.0
+        };
         let target = record(&fresh)?;
-        if identity::lapsed(&target) { return Err(Error::Unavailable); }
+        if identity::lapsed(&target) {
+            return Err(Error::Unavailable);
+        }
         location::create(&self.home.dir)?;
-        let _locks = Locks::acquire(&self.home.dir,&self.home.profile,self.clock.clone()).await?;
+        let locks = Locks::acquire(&self.home.dir, &self.home.profile, self.clock.clone()).await?;
         let snapshot = self.home.snapshot().await?;
+        locks.check()?;
         let current = snapshot.current()?;
-        expected.verify(&snapshot,current.as_ref())?;
+        expected.verify(&snapshot, current.as_ref())?;
         if let Some(old) = current {
             let same = identity(&old)? == identity(&target)?;
-            if !same || matches!(expected,Expected::Owner(_)) {
-                self.keep(&self.rows()?,old)?;
-                if same { return Ok(()); }
+            if !same || matches!(expected, Expected::Owner(_)) {
+                let rows = self.rows()?;
+                locks.check()?;
+                self.keep(&rows, old)?;
+                if same {
+                    return Ok(());
+                }
             }
         }
         let latest = record(&self.visible(&row.login.key)?)?;
-        if version(&latest["auth"])? != version(&target["auth"])? || identity(&latest)? != identity(&target)? || identity::lapsed(&latest) { return Err(Error::Conflict); }
-        self.home.install(&snapshot,&latest).await?;
+        if version(&latest["auth"])? != version(&target["auth"])?
+            || identity(&latest)? != identity(&target)?
+            || identity::lapsed(&latest)
+        {
+            return Err(Error::Conflict);
+        }
+        self.home.install(&snapshot, &latest, &locks).await?;
         self.invalidate(&row.login.key);
         dir.clear().await?;
         Ok(())
     }
 }
 
-enum Expected { Exact(Snapshot), Owner(Option<Value>) }
+enum Expected {
+    Exact(Snapshot),
+    Owner(Option<Value>),
+}
 
 impl Expected {
-    fn verify(&self, snapshot:&Snapshot, current:Option<&Value>) -> Result<(),Error> {
+    fn verify(&self, snapshot: &Snapshot, current: Option<&Value>) -> Result<(), Error> {
         match self {
             Self::Exact(old) if old == snapshot => Ok(()),
-            Self::Owner(old) if old.as_ref().map(identity).transpose()? == current.map(identity).transpose()? => Ok(()),
+            Self::Owner(old)
+                if old.as_ref().map(identity).transpose()?
+                    == current.map(identity).transpose()? =>
+            {
+                Ok(())
+            }
             _ => Err(Error::Conflict),
         }
     }
 }
 
 impl Activation {
-    pub async fn activate(self, key:&AccountKey) -> Result<(), Error> {
+    pub async fn activate(self, key: &AccountKey) -> Result<(), Error> {
         let row = self.host.visible(key)?;
         let target = record(&row)?;
         let current = self.original.current()?;
-        if target["auth"].get("setupToken").is_some() || match current {
-            None => self.other_saved,
-            Some(ref data) => identity(data)? != identity(&target)?,
-        } { return Ok(()); }
-        self.host.handover(row,Expected::Exact(self.original)).await
+        if target["auth"].get("setupToken").is_some()
+            || match current {
+                None => self.other_saved,
+                Some(ref data) => identity(data)? != identity(&target)?,
+            }
+        {
+            return Ok(());
+        }
+        self.host
+            .handover(row, Expected::Exact(self.original))
+            .await
     }
 }

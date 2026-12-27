@@ -3,8 +3,16 @@
 
 use super::super::Error;
 use crate::{clock::Clock, fs_store::FileLock, logins::nonce};
-use std::{fs, io, path::{Path, PathBuf}, sync::Arc, time::{Duration, SystemTime}};
-use tokio::{task::JoinHandle, time::{Instant, sleep}};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+use tokio::{
+    task::JoinHandle,
+    time::{Instant, sleep},
+};
 
 fn suffix(path: &Path, s: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -13,7 +21,9 @@ fn suffix(path: &Path, s: &str) -> PathBuf {
 }
 
 async fn pause(deadline: Instant) -> Result<(), Error> {
-    if Instant::now() >= deadline { return Err(Error::Lock); }
+    if Instant::now() >= deadline {
+        return Err(Error::Lock);
+    }
     sleep(Duration::from_millis(100)).await;
     Ok(())
 }
@@ -41,18 +51,37 @@ impl Drop for Mark {
 }
 
 pub(super) async fn gate(dir: &Path) -> Result<FileLock, Error> {
-    exclusive(&suffix(dir, ".admit.lock"), Instant::now() + Duration::from_secs(90)).await
+    exclusive(
+        &suffix(dir, ".admit.lock"),
+        Instant::now() + Duration::from_secs(90),
+    )
+    .await
 }
 
 pub(super) async fn mark(dir: &Path) -> Result<Mark, Error> {
-    let path = suffix(dir, &format!(".run-{}-{}.lock", std::process::id(), nonce().map_err(|_| Error::Lock)?));
+    let path = suffix(
+        dir,
+        &format!(
+            ".run-{}-{}.lock",
+            std::process::id(),
+            nonce().map_err(|_| Error::Lock)?
+        ),
+    );
     let lock = exclusive(&path, Instant::now()).await?;
-    Ok(Mark { path, lock:Some(lock) })
+    Ok(Mark {
+        path,
+        lock: Some(lock),
+    })
 }
 
 pub(super) async fn drain(dir: &Path) -> Result<(), Error> {
     let until = Instant::now() + Duration::from_secs(90);
-    let prefix = format!("{}.run-", dir.file_name().and_then(|p| p.to_str()).ok_or(Error::InvalidData)?);
+    let prefix = format!(
+        "{}.run-",
+        dir.file_name()
+            .and_then(|p| p.to_str())
+            .ok_or(Error::InvalidData)?
+    );
     for entry in fs::read_dir(dir.parent().ok_or(Error::Read)?).map_err(|_| Error::Read)? {
         let entry = entry.map_err(|_| Error::Read)?;
         let name = entry.file_name();
@@ -67,24 +96,105 @@ pub(super) async fn drain(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+struct Lease {
+    handle: Option<fs::File>,
+    modified: SystemTime,
+    stale: Duration,
+    clock: Arc<dyn Clock>,
+    lost: bool,
+}
+
+impl Lease {
+    fn owns(&self, path: &Path) -> io::Result<bool> {
+        let Some(file) = &self.handle else {
+            return Ok(false);
+        };
+        let current = fs::symlink_metadata(path)?;
+        if !current.is_dir() || current.modified()? != self.modified {
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let opened = file.metadata()?;
+            if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+                return Ok(false);
+            }
+        }
+        #[cfg(windows)]
+        {
+            // The handle denies delete sharing, including rename.
+            if file.metadata()?.created()? != current.created()? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    fn check(&mut self, path: &Path) -> Result<SystemTime, Error> {
+        let now = SystemTime::try_from(self.clock.now()).map_err(|_| Error::Lock)?;
+        if self.lost
+            || now
+                .duration_since(self.modified)
+                .is_ok_and(|d| d > self.stale)
+            || !self.owns(path).unwrap_or(false)
+        {
+            self.lost = true;
+            return Err(Error::Lock);
+        }
+        Ok(now)
+    }
+    fn touch(&mut self, path: &Path) -> Result<(), Error> {
+        let now = self.check(path)?;
+        let handle = self.handle.as_ref().ok_or(Error::Lock)?;
+        handle.set_modified(now).map_err(|_| Error::Lock)?;
+        self.modified = handle
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(|_| Error::Lock)?;
+        Ok(())
+    }
+}
+
 struct Guard {
     path: PathBuf,
+    lease: Arc<std::sync::Mutex<Lease>>,
     heartbeat: JoinHandle<()>,
+}
+
+impl Guard {
+    fn check(&self) -> Result<(), Error> {
+        self.lease
+            .lock()
+            .map_err(|_| Error::Lock)?
+            .check(&self.path)
+            .map(|_| ())
+    }
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
         self.heartbeat.abort();
-        let _ = fs::remove_dir(&self.path);
+        // Aborting a task is asynchronous. Take its only directory handle
+        // under the same mutex so Windows can immediately reclaim the path.
+        let mut lease = self
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owned = lease.check(&self.path).is_ok();
+        drop(lease.handle.take());
+        if owned {
+            let _ = fs::remove_dir(&self.path);
+        }
     }
 }
 
-#[cfg(unix)]
-fn directory(path: &Path) -> io::Result<fs::File> { fs::File::open(path) }
 #[cfg(windows)]
+use crate::fs_store::directory_for_heartbeat as directory;
+#[cfg(unix)]
+use fs::File as Directory;
+#[cfg(unix)]
 fn directory(path: &Path) -> io::Result<fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    fs::OpenOptions::new().access_mode(0x100).custom_flags(0x02000000).open(path)
+    Directory::open(path)
 }
 
 async fn take(path: PathBuf, stale: u64, clock: Arc<dyn Clock>) -> Result<Guard, Error> {
@@ -94,26 +204,52 @@ async fn take(path: PathBuf, stale: u64, clock: Arc<dyn Clock>) -> Result<Guard,
             Ok(()) => break,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let now = SystemTime::try_from(clock.now()).map_err(|_| Error::Lock)?;
-                if let Ok(meta) = fs::symlink_metadata(&path) && meta.is_dir()
-                    && let Ok(t) = meta.modified() && now.duration_since(t).is_ok_and(|age| age > Duration::from_secs(stale))
-                    && fs::remove_dir(&path).is_ok() { continue; }
+                if let Ok(meta) = fs::symlink_metadata(&path)
+                    && meta.is_dir()
+                    && let Ok(t) = meta.modified()
+                    && now
+                        .duration_since(t)
+                        .is_ok_and(|age| age > Duration::from_secs(stale))
+                    && fs::remove_dir(&path).is_ok()
+                {
+                    continue;
+                }
                 pause(deadline).await?;
             }
             _ => return Err(Error::Lock),
         }
     }
-    let handle = directory(&path).map_err(|_| {
-        let _ = fs::remove_dir(&path);
-        Error::Lock
-    })?;
+    let handle = directory(&path).map_err(|_| Error::Lock)?;
+    let modified = handle
+        .metadata()
+        .and_then(|m| m.modified())
+        .map_err(|_| Error::Lock)?;
+    let lease = Arc::new(std::sync::Mutex::new(Lease {
+        handle: Some(handle),
+        modified,
+        stale: Duration::from_secs(stale),
+        clock,
+        lost: false,
+    }));
+    let worker = lease.clone();
+    let name = path.clone();
     let heartbeat = tokio::spawn(async move {
         loop {
             sleep(Duration::from_secs(2)).await;
-            let Ok(now) = SystemTime::try_from(clock.now()) else { break };
-            if handle.set_modified(now).is_err() { break; }
+            let Ok(mut state) = worker.lock() else { return };
+            if state.touch(&name).is_err() {
+                state.lost = true;
+                return;
+            }
         }
     });
-    Ok(Guard { path, heartbeat })
+    let guard = Guard {
+        path,
+        heartbeat,
+        lease,
+    };
+    guard.check()?;
+    Ok(guard)
 }
 
 pub(super) struct Locks {
@@ -124,7 +260,16 @@ pub(super) struct Locks {
 }
 
 impl Locks {
-    pub(super) async fn acquire(dir: &Path, profile: &Path, clock: Arc<dyn Clock>) -> Result<Self, Error> {
+    pub(super) fn check(&self) -> Result<(), Error> {
+        self._refresh.check()?;
+        self._legacy.check()?;
+        self._profile.check()
+    }
+    pub(super) async fn acquire(
+        dir: &Path,
+        profile: &Path,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, Error> {
         let refresh = take(dir.join(".oauth_refresh.lock"), 60, clock.clone()).await?;
         let real = dir.canonicalize().map_err(|_| Error::Lock)?;
         let legacy = take(suffix(&real, ".lock"), 60, clock.clone()).await?;
@@ -134,6 +279,14 @@ impl Locks {
             _ => return Err(Error::Lock),
         };
         let profile = take(suffix(&resolved, ".lock"), 10, clock).await?;
-        Ok(Self { _profile:profile, _legacy:legacy, _refresh:refresh })
+        Ok(Self {
+            _profile: profile,
+            _legacy: legacy,
+            _refresh: refresh,
+        })
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/unit-rust/src/private/claude_locks.rs"]
+mod tests;

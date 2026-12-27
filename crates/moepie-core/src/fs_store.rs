@@ -21,3 +21,20 @@ pub use state::{Loaded, StateFile, StoreError};
 pub fn append_private(path: &std::path::Path, record: &[u8]) -> std::io::Result<()> {
     AppendFile::open(path)?.append(record)
 }
+
+/// Open an existing lock directory for timestamp updates. Refuse reparse
+/// points and deny deletion until the heartbeat owner closes the handle.
+#[cfg(windows)]
+pub(crate) fn directory_for_heartbeat(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(0x100 | 0x80) // FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES
+        .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+        .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+        .open(path)?;
+    let info = handle.metadata()?;
+    if !info.is_dir() || info.file_attributes() & 0x400 != 0 {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(handle)
+}

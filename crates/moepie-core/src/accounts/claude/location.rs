@@ -222,7 +222,12 @@ impl Location {
         write(&self.file(), None)
     }
 
-    pub(super) async fn install(&self, before: &Snapshot, data: &Value) -> Result<(), Error> {
+    pub(super) async fn install(
+        &self,
+        before: &Snapshot,
+        data: &Value,
+        locks: &super::locks::Locks,
+    ) -> Result<(), Error> {
         let mut profile = before.profile.clone().unwrap_or_else(|| json!({}));
         profile["oauthAccount"] = data["profile"].clone();
         profile["hasCompletedOnboarding"] = true.into();
@@ -231,8 +236,14 @@ impl Location {
         }
         // A rejected keychain write leaves the profile untouched. Restore the
         // original credential if the second atomic replacement fails.
+        locks.check()?;
         self.set(before, Some(&data["auth"])).await?;
+        locks.check()?;
+        if read(&self.profile)? != before.profile {
+            return Err(Error::Conflict);
+        }
         if let Err(e) = write(&self.profile, Some(&profile)) {
+            locks.check()?;
             self.set(before, before.auth.as_ref()).await?;
             return Err(e);
         }

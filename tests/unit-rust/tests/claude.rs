@@ -1,6 +1,11 @@
 use moepie_core::accounts::claude::{account_dir, directory_service};
 #[path = "claude/accounts.rs"]
 mod accounts;
+#[path = "claude/concurrent.rs"]
+mod concurrent;
+#[cfg(unix)]
+#[path = "claude/locking.rs"]
+mod locking;
 #[cfg(unix)]
 #[path = "claude/login.rs"]
 mod login;
