@@ -1,7 +1,22 @@
 use super::*;
+#[cfg(not(windows))]
+#[path = "../../../../crates/moepie-server/src/system_proxy_windows.rs"]
+mod internet_options;
+#[cfg(not(windows))]
+use internet_options::{manual_settings, registry_value};
+#[cfg(not(target_os = "macos"))]
+#[path = "../../../../crates/moepie-server/src/system_proxy_scutil.rs"]
+mod network_settings;
+#[cfg(not(target_os = "macos"))]
+use network_settings::scutil;
+
 use crate::outbound::{Clients, Proxies};
 use std::{future::ready, net::SocketAddr, sync::Arc};
 use tokio::time::advance;
+
+fn windows(enabled: u64, server: &str, exceptions: &str) -> Setting {
+    manual_settings(enabled, Ok(server.into()), Ok(exceptions.into())).unwrap()
+}
 
 #[test]
 fn missing_registry_settings_clear_the_cache_but_errors_keep_it() {
@@ -13,6 +28,16 @@ fn missing_registry_settings_clear_the_cache_but_errors_keep_it() {
     );
     assert_eq!(registry_value::<String>(Err(0x8007_0005)), None);
     assert_eq!(registry_value::<u64>(Err(0x8007_000d)), None);
+    for code in [0x8007_0005, 0x8007_000d, 0x8000_4005] {
+        assert!(manual_settings(1, Ok("relay:88".into()), Err(code)).is_none());
+        assert!(manual_settings(1, Err(code), Ok(String::new())).is_none());
+    }
+    let missing = Err(0x8007_0002);
+    let no_proxy = manual_settings(1, missing.clone(), missing.clone()).unwrap();
+    assert!(no_proxy.address.is_empty());
+    let proxy = manual_settings(1, Ok("relay:88".into()), missing).unwrap();
+    assert_eq!(proxy.address, "http://relay:88");
+    assert!(!bypassed("public.test", &proxy.bypass));
 }
 
 #[cfg(windows)]
@@ -224,7 +249,14 @@ async fn dead_loopback_is_rechecked_without_rereading_the_registry() {
     );
     let worker = tokio::spawn(task);
     let start = Instant::now();
-    monitor.ready().await;
+    // The synchronous caller queues another wake while the port probe is
+    // outstanding. A queued wake may not trigger a second, early probe.
+    tokio::join!(monitor.ready(), async {
+        tokio::task::yield_now().await;
+        assert!(monitor.status.borrow().started.is_some());
+        assert_eq!(port(&monitor), None);
+    });
+    tokio::task::yield_now().await;
     assert_eq!(start.elapsed(), Duration::from_millis(300));
     assert_eq!(port(&monitor), None);
     advance(Duration::from_millis(1999)).await;

@@ -38,93 +38,16 @@ pub(super) fn bypassed(name: &str, list: &[String]) -> bool {
     })
 }
 
-#[cfg(any(test, windows))]
-fn windows(enabled: u64, server: &str, exceptions: &str) -> Setting {
-    let server = server.trim();
-    if enabled == 0 || server.is_empty() {
-        return Setting::default();
-    }
-    let mut address = server;
-    let mut scheme = "http";
-    if server.contains('=') {
-        let mut entries = [""; 3];
-        for (name, value) in server.split(';').filter_map(|s| s.split_once('=')) {
-            let index = match name.trim().to_ascii_lowercase().as_str() {
-                "https" => 0,
-                "http" => 1,
-                "socks" => 2,
-                _ => continue,
-            };
-            entries[index] = value.trim();
-        }
-        let Some(index) = entries.iter().position(|s| !s.is_empty()) else {
-            return Setting::default();
-        };
-        address = entries[index];
-        if index == 2 {
-            scheme = "socks5";
-        }
-    }
-    Setting {
-        address: if address.contains("://") {
-            address.to_owned()
-        } else {
-            format!("{scheme}://{address}")
-        },
-        bypass: exceptions.split(';').map(str::to_owned).collect(),
-    }
-}
-
-#[cfg(any(test, target_os = "macos"))]
-fn scutil(output: &str) -> Setting {
-    let mut fields = std::collections::HashMap::new();
-    let mut bypass = Vec::new();
-    let mut in_list = false;
-    for line in output.lines().map(str::trim) {
-        if line == "}" {
-            in_list = false;
-        } else if let Some((key, value)) = line.split_once(" : ") {
-            if in_list {
-                bypass.push(value.to_owned());
-            } else if key == "ExceptionsList" {
-                in_list = true;
-            } else {
-                fields.insert(key, value);
-            }
-        }
-    }
-    let field = |key: &str| fields.get(key).copied().unwrap_or_default();
-    for (key, scheme) in [("HTTPS", "http"), ("HTTP", "http"), ("SOCKS", "socks5")] {
-        let host = field(&format!("{key}Proxy"));
-        if field(&format!("{key}Enable")) != "1" || host.is_empty() {
-            continue;
-        }
-        let port = field(&format!("{key}Port"));
-        let authority = if port.is_empty() {
-            host.to_owned()
-        } else if host.contains(':') {
-            format!("[{host}]:{port}")
-        } else {
-            format!("{host}:{port}")
-        };
-        return Setting {
-            address: format!("{scheme}://{authority}"),
-            bypass,
-        };
-    }
-    Setting::default()
-}
-
-#[cfg(any(windows, test))]
-fn registry_value<T: Default>(result: Result<T, u32>) -> Option<T> {
-    match result {
-        Ok(value) => Some(value),
-        // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND).
-        Err(0x8007_0002 | 0x8007_0003) => Some(T::default()),
-        // Permission, data type, decoding and other IO errors keep the cache.
-        Err(_) => None,
-    }
-}
+#[cfg(windows)]
+#[path = "system_proxy_windows.rs"]
+mod internet_options;
+#[cfg(windows)]
+use internet_options::{manual_settings, registry_value};
+#[cfg(target_os = "macos")]
+#[path = "system_proxy_scutil.rs"]
+mod network_settings;
+#[cfg(target_os = "macos")]
+use network_settings::scutil;
 
 #[cfg(windows)]
 fn registry() -> Option<Setting> {
@@ -140,10 +63,12 @@ fn registry() -> Option<Setting> {
     if enabled == 0 {
         return Some(Setting::default());
     }
-    let server = registry_value(key.get_string("ProxyServer").map_err(|e| e.code().0 as u32))?;
-    // As in 0.1.17 an unreadable optional override means no exceptions.
-    let exceptions = key.get_string("ProxyOverride").unwrap_or_default();
-    Some(windows(enabled, &server, &exceptions))
+    manual_settings(
+        enabled,
+        key.get_string("ProxyServer").map_err(|e| e.code().0 as u32),
+        key.get_string("ProxyOverride")
+            .map_err(|e| e.code().0 as u32),
+    )
 }
 
 #[cfg(windows)]

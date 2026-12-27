@@ -165,8 +165,9 @@ uses only the supplied values. `Clients::new` captures the environment once.
 
 Windows reads only HKCU Internet Settings with `KEY_QUERY_VALUE`. Missing
 keys or required values clear the setting. Wrong types and denied reads keep
-the previous setting. An unreadable optional `ProxyOverride` means no
-exceptions. macOS runs `/usr/sbin/scutil --proxy` through the process layer.
+the previous setting. A missing `ProxyOverride` means no exceptions.
+Unlike 0.1.17, an unreadable override keeps the last snapshot to avoid
+silently losing bypass rules. macOS runs `/usr/sbin/scutil --proxy` through the process layer.
 Both prefer HTTPS, HTTP then SOCKS for all vendor traffic. Windows splits
 exceptions at semicolons, macOS reads `ExceptionsList`. Exact names, dotless
 `<local>` and `.domain` or `*.domain` including the apex bypass the proxy.
