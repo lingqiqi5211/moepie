@@ -1,4 +1,4 @@
-//! The macOS generic-password interface. Other Unix targets can only supply
+//! The macOS generic-password interface. Other platforms can only supply
 //! a test executable. Never expose a command, argument or process output.
 use crate::{logins::Secret, proc::Command as Tool};
 use std::{
