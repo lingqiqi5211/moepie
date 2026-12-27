@@ -1,4 +1,5 @@
 //! Subscription account contracts. See `docs/subsystems/accounts-coverage.md`.
+pub mod codex;
 mod disk;
 mod library;
 mod preferences;

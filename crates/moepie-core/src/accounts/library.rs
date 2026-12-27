@@ -134,11 +134,32 @@ impl Library {
         now: Timestamp,
         previous: Option<&Self>,
     ) -> Option<Self> {
+        Self::with_views(root, clock, providers, now, (previous, None))
+    }
+
+    pub fn with_views(
+        root: &Path,
+        clock: Arc<dyn Clock>,
+        providers: &ProviderSet,
+        now: Timestamp,
+        (previous, codex): (Option<&Self>, Option<Arc<codex::View>>),
+    ) -> Option<Self> {
         let sources: Vec<Arc<dyn Source>> = providers
             .providers
             .iter()
-            .filter(|p| p.account_only && p.id != "dimagent")
-            .map(|p| Arc::new(StoredSource(p.id.clone())) as Arc<dyn Source>)
+            .filter(|p| {
+                p.account_only
+                    && p.id != "dimagent"
+                    && (p.id != codex::ID || codex::eligible(providers))
+            })
+            .map(|p| -> Arc<dyn Source> {
+                if p.id == codex::ID
+                    && let Some(view) = &codex
+                {
+                    return view.clone();
+                }
+                Arc::new(StoredSource(p.id.clone()))
+            })
             .collect();
         if sources.is_empty() {
             return None;
