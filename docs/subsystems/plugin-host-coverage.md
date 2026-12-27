@@ -137,6 +137,17 @@ when no marketplace list is available. Keep auto-update checks separate
 from serving requests. `Runtime::check_upgrade` considers stable Bun releases
 at least 48 hours old. Callers schedule checks and reload when idle.
 
+Git plugins wait for manual approval by default. Explicit opt-in allows
+updates while idle. A commit pin never follows a branch. `Store::update`
+uses `bun update --ignore-scripts <package>` with the name from the current
+manifest. Repeating `bun add` can keep the old revision in `bun.lock`.
+Read the installed SHA from `.bun-tag` or the package's own lock entry.
+If it differs from the check, ask the remote again and accept a newer match.
+Automatic history records the confirmed revision. If the installation is
+still stale, refresh at most one matching bare clone in Bun's install cache
+and retry once. Skip links, ambiguous configs and credential-bearing origins.
+An unconfirmed revision returns an error even when Bun exits successfully.
+
 Keep the 0.1.17 `bun/state.json` fields. After the fallback host initializes,
 recheck the selected pair, append the failed version to `bad`, move `previous`
 to `current` and clear `previous`. An omitted `current` selects the floor.
@@ -206,6 +217,8 @@ the actual JavaScript host.
 | `RegistryPrecedence`, `SetRegistryRefusesWhatIsntOne`, `BunTakesTheUsersRegistry`, `LookupsAskTheUsersRegistry`, `ResolveCommunityNames`, `ResolveRefusesWhatItCantName`, `ResolveListUnread`, `GitPluginLeavesTheTypedTokenOut`, `OldPluginTokensLeftOut` | `legacy_list_backup_and_registry_precedence`, `resolution_and_git_credentials_are_safe`, `legacy_null_lists_and_repository_userinfo`, `local_registry_install_update_and_remove` |
 | `DistInstallsAPackageNPMDoesntHave`, `DistRefusesATarballNotItsIndexs` | `community_fallback_requires_the_index_digest` uses a missing npm package, a corrupted archive and a valid local archive. |
 | `CheckUpdates`, `CheckUpdatesFollowsTheUsersChoice`, `AutoUpdateChoiceKept`, `Pinned`, `AutoUpdateKeepsTheHostWhileInUse`, `AutoUpdateWithNoHost` | `local_registry_install_update_and_remove` and `resolution_and_git_credentials_are_safe` cover version switches, held updates, saved options, explicit opt-in and removal. |
+| `GitUpdateInstallsTheBranchsCommitNow`, `GitUpdateKeepsACommitPin`, `GitPluginUpdateOnlyWhenItsRepositoryMoved` | `branch_updates_follow_the_installed_revision`, `fixed_commit_never_tracks_main` use a real `git+file` repository and Bun. `automatic_history_records_the_commit_installed_after_check` advances the default branch during the update on Unix. |
+| `GitCommitAsBunWritesIt`, `GitUpdateSaysWhenItDidnt` | `git_metadata_uses_only_the_packages_own_revision` covers short GitHub SHAs. `stale_clone_is_refreshed_once_and_only_for_this_origin` simulates stale successful exits on Unix and checks real Git refs, isolation, retry and failure. |
 
 ### Remaining coverage and boundaries
 
@@ -213,7 +226,7 @@ the actual JavaScript host.
   applied to older Bun versions. E1 uses Bun's native system trust switch on
   Windows and macOS, and also supplies the distribution bundle on Linux.
   The old export fallback for an explicitly selected pre-1.4.2 Bun is absent.
-- The full `bunload` and `bunmusl` OS diagnostic matrix, Git branch refresh,
+- The full `bunload` and `bunmusl` OS diagnostic matrix, live Git services,
   mirror races, dist lockfile repair, install-cache pruning, concurrent edits
   and filesystem fault injection are outside the exercised cases above.
 - E2 owns `StuckModelListHoldsNoOther`, `chunk_frame`, `host_flow`, `host_send`,

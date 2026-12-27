@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-fn directory(path: &Path) -> bool {
+pub(in crate::plugins) fn directory(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };

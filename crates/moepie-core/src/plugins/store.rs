@@ -135,6 +135,7 @@ impl Entry {
     }
 }
 
+mod git_cache;
 mod install;
 mod registry;
 mod updates;

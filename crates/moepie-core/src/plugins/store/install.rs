@@ -44,7 +44,13 @@ impl Store {
         }
         Ok(())
     }
-    async fn command(&self, bun: &Path, op: &str, spec: &str, registry: &str) -> io::Result<()> {
+    pub(super) async fn command(
+        &self,
+        bun: &Path,
+        op: &str,
+        spec: &str,
+        registry: &str,
+    ) -> io::Result<()> {
         self.manifest()?;
         let base = format!("{}/", registry.trim_end_matches('/'));
         let result = self
@@ -218,11 +224,18 @@ impl Store {
             list.prefer.retain(|_, s| s != &spec);
         })
     }
-    pub(super) async fn reinstall(&self, spec: &str, version: Option<&str>) -> io::Result<()> {
-        let _permit = INSTALL.acquire().await.map_err(io::Error::other)?;
+    pub(super) async fn lock_entry(
+        &self,
+        spec: &str,
+    ) -> io::Result<tokio::sync::SemaphorePermit<'static>> {
+        let permit = INSTALL.acquire().await.map_err(io::Error::other)?;
         if !self.read()?.plugins.iter().any(|e| e.spec == spec) {
             return Err(io::ErrorKind::NotFound.into());
         }
+        Ok(permit)
+    }
+    pub(super) async fn reinstall(&self, spec: &str, version: Option<&str>) -> io::Result<()> {
+        let _permit = self.lock_entry(spec).await?;
         let requested =
             version.map_or_else(|| spec.to_owned(), |v| format!("{}@{v}", package(spec)));
         self.install(&requested).await?;

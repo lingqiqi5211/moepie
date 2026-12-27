@@ -31,29 +31,57 @@ pub struct Updated {
 fn commit(s: &str) -> bool {
     (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
+fn same_commit(a: &str, b: &str) -> bool {
+    commit(a) && commit(b) && (a.starts_with(b) || b.starts_with(a))
+}
+
 impl Store {
     pub fn git_commit(&self, spec: &str) -> Option<String> {
+        if !git(spec) {
+            return None;
+        }
         let dir = self.target(spec).ok()?;
+        if !dir.is_dir() {
+            return None;
+        }
         let tag = std::fs::read_to_string(dir.join(".bun-tag")).unwrap_or_default();
-        if let Some(sha) = tag
-            .split(|c: char| !c.is_ascii_hexdigit())
-            .rfind(|s| commit(s))
-        {
-            return Some(sha.into());
+        // Git clones use the full SHA, GitHub archives use owner-project-<short SHA>.
+        let sha = tag.trim().rsplit('-').next()?;
+        if commit(sha) {
+            return Some(sha.to_ascii_lowercase());
         }
         let lock = std::fs::read_to_string(self.dir.join("bun.lock")).ok()?;
         let name = self.name(spec);
-        let line = lock
-            .lines()
-            .find(|l| l.trim_start().starts_with(&format!("\"{name}\": [")))?;
-        line.split('#')
-            .skip(1)
-            .filter_map(|s| s.split('"').next())
-            .find(|s| commit(s))
-            .map(String::from)
+        let key = format!("\"{name}\"");
+        let package = format!("\"{name}@");
+        // Only the first element of this package's resolution array identifies
+        // the installed commit. Later fields can include other Git dependencies.
+        lock.lines().find_map(|line| {
+            let value = line
+                .trim_start()
+                .strip_prefix(&key)?
+                .trim_start()
+                .strip_prefix(':')?;
+            let resolved = value
+                .trim_start()
+                .strip_prefix('[')?
+                .trim_start()
+                .strip_prefix(&package)?;
+            let (_, sha) = resolved.split_once('"')?.0.rsplit_once('#')?;
+            commit(sha).then(|| sha.to_ascii_lowercase())
+        })
+    }
+    pub(super) fn remote_url(&self, spec: &str) -> Option<String> {
+        let repo = spec.split('#').next()?;
+        if repo.contains("://") {
+            return Some(repo.trim_start_matches("git+").to_owned());
+        }
+        let (service, repo) = repo.split_once(':').unwrap_or(("github", repo));
+        let base = self.runtime.sources.repositories.get(service)?;
+        Some(format!("{base}/{repo}"))
     }
     async fn head(&self, spec: &str) -> Option<String> {
-        let (repo, branch) = spec.split_once('#').unwrap_or((spec, ""));
+        let branch = spec.split_once('#').map_or("", |(_, r)| r);
         if commit(branch) {
             return Some(branch.to_lowercase());
         }
@@ -61,12 +89,7 @@ impl Store {
             return None;
         }
         let sources = &self.runtime.sources;
-        let remote = if repo.contains("://") {
-            repo.trim_start_matches("git+").to_owned()
-        } else {
-            let (service, repo) = repo.split_once(':').unwrap_or(("github", repo));
-            format!("{}/{repo}", sources.repositories.get(service)?)
-        };
+        let remote = self.remote_url(spec)?;
         if let Some(project) = remote
             .strip_prefix(sources.repositories.get("github")?)
             .and_then(|s| s.strip_prefix('/'))
@@ -184,7 +207,7 @@ impl Store {
         let (have, latest) = if git(spec) {
             let have = self.git_commit(spec)?;
             let latest = self.head(spec).await?;
-            if have.starts_with(&latest) || latest.starts_with(&have) {
+            if same_commit(&have, &latest) {
                 return None;
             }
             (have, latest)
@@ -205,21 +228,54 @@ impl Store {
         })
     }
     pub async fn update(&self, item: &Waiting) -> io::Result<()> {
-        if item.git {
-            self.reinstall(&item.spec, None).await?;
-            if !self
-                .git_commit(&item.spec)
-                .is_some_and(|v| v.starts_with(&item.latest) || item.latest.starts_with(&v))
-            {
-                return Err(io::Error::other("Git revision did not advance"));
-            }
-            Ok(())
-        } else {
+        self.apply_update(item).await.map(|_| ())
+    }
+    async fn apply_update(&self, item: &Waiting) -> io::Result<String> {
+        if item.git != git(&item.spec) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if !item.git {
             if version(&item.latest).is_none() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
-            self.reinstall(&item.spec, Some(&item.latest)).await
+            self.reinstall(&item.spec, Some(&item.latest)).await?;
+            return Ok(item.latest.clone());
         }
+        let spec = &item.spec;
+        if !commit(&item.latest) || spec.split_once('#').is_some_and(|(_, r)| commit(r)) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let _permit = self.lock_entry(spec).await?;
+        // Resolve the dependency from the current manifest, never a stale UI name.
+        let name = self.name(spec);
+        if !valid_name(&name) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let exe = self.runtime.ready().await?;
+        let registry = self.registry_for(&name)?;
+        let mut expected = item.latest.clone();
+        for attempt in 0..2 {
+            // Repeating `add` keeps the locked SHA even when the branch moves.
+            self.command(&exe, "update", &name, &registry.base).await?;
+            let installed = self
+                .git_commit(spec)
+                .ok_or_else(|| io::Error::other("missing Git revision"))?;
+            if same_commit(&installed, &expected) {
+                return Ok(expected);
+            }
+            // The branch may have moved again between the check and the click.
+            expected = self
+                .head(spec)
+                .await
+                .ok_or_else(|| io::Error::other("cannot confirm Git revision"))?;
+            if same_commit(&installed, &expected) {
+                return Ok(expected);
+            }
+            if attempt != 0 || !self.refresh_git_cache(spec).await? {
+                break;
+            }
+        }
+        Err(io::Error::other("Git revision did not advance"))
     }
     /// Called hourly. E2 supplies whether the current generation has active calls.
     pub async fn check_updates(&self, now: Timestamp, busy: bool) -> io::Result<Updates> {
@@ -238,15 +294,18 @@ impl Store {
                 waiting.push(item);
                 continue;
             }
-            if let Err(error) = self.update(&item).await {
-                first.get_or_insert(error);
-                waiting.push(item);
-                continue;
-            }
+            let to = match self.apply_update(&item).await {
+                Ok(to) => to,
+                Err(error) => {
+                    first.get_or_insert(error);
+                    waiting.push(item);
+                    continue;
+                }
+            };
             made.push(Updated {
                 package: item.package,
                 from: item.version,
-                to: item.latest,
+                to,
                 at: now.to_string(),
             });
         }

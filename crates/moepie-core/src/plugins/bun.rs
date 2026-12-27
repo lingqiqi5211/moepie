@@ -2,8 +2,8 @@
 mod cache;
 use super::environment::Environment;
 use crate::fs_store::{self, Access, AppendFile};
-pub(super) use cache::pin;
 use cache::prune;
+pub(super) use cache::{directory, pin};
 use reqwest::Client;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

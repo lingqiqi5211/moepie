@@ -1,4 +1,6 @@
 //! Run with a local Bun on PATH. All plugin code, config and user files are fixtures.
+#[path = "../../plugin-host/git.rs"]
+mod git;
 #[path = "../../plugin-host/npm.rs"]
 mod npm;
 #[path = "../../plugin-host/recovery.rs"]
