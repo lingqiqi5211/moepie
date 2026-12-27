@@ -11,7 +11,7 @@ use axum::{
 };
 use moepie_core::{
     access::Identity,
-    catalog::{Entry, tariff::openrouter_pricing},
+    catalog::{Discovery, Entry, Kind, tariff::openrouter_pricing},
     clock::Timestamp,
     providers::{ProviderKey, ProviderSettings},
 };
@@ -38,7 +38,18 @@ impl<'a> Scope<'a> {
             grants: HashMap::new(),
         };
         let Some(w) = who else { return scope };
-        for e in g.catalog.models() {
+        // The key catalog omits subscriptions. Only add signed-in models
+        // published directly by the routing directory, never its hidden index.
+        let subscriptions = g.groups.catalog_of("").filter_map(|row| {
+            (row.group.is_none() && g.catalog.lookup(&row.entry.id).is_none()).then_some(row.entry)
+        });
+        for e in g
+            .catalog
+            .models()
+            .iter()
+            .map(AsRef::as_ref)
+            .chain(subscriptions)
+        {
             let grant = scope.grants.entry(&e.provider).or_default();
             grant.direct = true;
             if w.allows_model(&g.groups, &e.provider, &e.model.id) {
@@ -66,21 +77,35 @@ impl<'a> Scope<'a> {
     }
     // A failed source has no rows to check. Use only the caller's grants,
     // never the existence of an individual login, to decide whether to report it.
-    fn includes_source(&self, provider: &str) -> bool {
+    fn includes_source(&self, g: &Generation, p: &ProviderSettings) -> bool {
         let Some(w) = self.who else { return true };
-        w.quotas
-            && self
-                .grants
-                .get(provider)
-                .is_some_and(|g| !g.models.is_empty())
-            && (w.allows_account(provider, "")
-                || w.accounts
-                    .iter()
-                    .filter_map(|s| s.split_once('/'))
-                    .any(|(p, id)| {
-                        p.to_lowercase() == provider.to_lowercase()
-                            && w.allows_account(provider, id)
-                    }))
+        let provider = &p.id;
+        let account = w.allows_account(provider, "")
+            || w.accounts
+                .iter()
+                .filter_map(|s| s.split_once('/'))
+                .any(|(name, id)| {
+                    name.to_lowercase() == provider.to_lowercase() && w.allows_account(provider, id)
+                });
+        if !w.quotas || !account {
+            return false;
+        }
+        if let Some(grant) = self.grants.get(provider.as_str()) {
+            return !grant.models.is_empty();
+        }
+        // At cold start the failed source cannot publish a signed-in model.
+        // This check may report a failure, never grant a row or a pin hint.
+        p.account_only
+            && p.enabled
+            && !(p.decide.is_some() && p.endpoints == Default::default())
+            && Discovery::read(p).is_ok_and(|d| !d.unlisted)
+            && g.catalog.listing(provider).is_some_and(|list| {
+                list.exposed.iter().any(|e| {
+                    e.model.kind != Kind::Decision
+                        && !g.groups.model_disabled(provider, &e.model.id)
+                        && w.allows_model(&g.groups, provider, &e.model.id)
+                })
+            })
     }
     pub(crate) fn tells(&self, provider: &str, item: Item<'_>) -> bool {
         let Some(w) = self.who else { return true };
@@ -176,7 +201,7 @@ pub(super) fn list(
             continue;
         }
         let Some(readings) = readings.filter(|r| !r.unavailable_accounts.contains(&p.id)) else {
-            if scope.includes_source(&p.id) {
+            if scope.includes_source(g, p) {
                 return unavailable();
             }
             continue;

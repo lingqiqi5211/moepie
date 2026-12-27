@@ -116,6 +116,11 @@ pub(super) fn providers(case: &str, ps: &mut [ProviderSettings]) {
     if case == "list-live" {
         ps[1].add_key("b2", None).unwrap();
     }
+    if case == "pin-source" {
+        ps[0].keys.clear();
+        ps[0].account_only = true;
+        ps[1].enabled = false;
+    }
     if case == "list-missing" {
         ps[1].keys.clear();
         ps[1].account_only = true;
@@ -131,7 +136,7 @@ pub(super) fn providers(case: &str, ps: &mut [ProviderSettings]) {
 }
 pub(super) fn listing_frame(case: &str, frame: &mut Arc<Frame>) {
     use moepie_core::catalog::{Live, Metadata, Model, Snapshot};
-    if !matches!(case, "list-live" | "list-missing") {
+    if !matches!(case, "list-live" | "list-missing" | "pin-source") {
         return;
     }
     let g = Arc::get_mut(&mut Arc::get_mut(frame).unwrap().generation).unwrap();
@@ -169,14 +174,19 @@ pub(super) fn listing_frame(case: &str, frame: &mut Arc<Frame>) {
         now,
         defaults: Default::default(),
     };
-    let signed = if case == "list-missing" {
+    let signed = if case == "pin-source" {
+        ["a".into()].into()
+    } else if case == "list-missing" {
         ["b".into()].into()
     } else {
         Default::default()
     };
     g.groups = Arc::new(groups::Snapshot::build_with_accounts(
         inputs,
-        Default::default(),
+        groups::Config {
+            no_auto_groups: case == "pin-source",
+            ..Default::default()
+        },
         &signed,
     ));
 }

@@ -140,6 +140,167 @@ async fn accounts_review_unavailable_is_scoped_and_last_good_survives() {
     s.end().await;
 }
 
+const POOL: &str = r#"[{"agent":"pool","user":"visible-user","id":"one","on":true},{"agent":"pool","user":"hidden-user","id":"two","on":true}]"#;
+
+fn pool(unlisted: bool, broken: bool) -> TestSandbox {
+    let h = shared();
+    let mut p = ProviderSettings::new("pool");
+    p.account_only = true;
+    p.models.push("m".into());
+    if unlisted {
+        p.discovery
+            .insert("unlisted".into(), to_raw_value(&true).unwrap());
+    }
+    ProviderFile::open(&h.path("v2/providers.json"))
+        .unwrap()
+        .insert(p)
+        .unwrap();
+    LiveCache::new(&h.path("v2"), "pool")
+        .store(Live {
+            models: ["m", "unpublished"]
+                .map(|id| Model {
+                    id: id.into(),
+                    ..Default::default()
+                })
+                .into(),
+            fetched_at: Some(SystemClock.now().to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    std::fs::write(h.path("logins.json"), if broken { "broken" } else { POOL }).unwrap();
+    h
+}
+
+#[tokio::test]
+async fn accounts_subscription_scope_is_limited_to_published_grants() {
+    for broken in [false, true] {
+        let h = pool(false, broken);
+        let s = TestServer::start(&h, environment()).await;
+        let keys = s.control.keys();
+        let id = keys.add("reader", NewKey::Custom(KEY)).unwrap().key.id;
+        let edit = |e| {
+            keys.edit(&id, &keys.list().unwrap().revision, e, SystemClock.now())
+                .unwrap()
+        };
+        let get = || {
+            s.remote("/v1/magpie/accounts?provider=pool&models=1")
+                .bearer_auth(KEY)
+        };
+        edit(Edit::Limit(
+            None,
+            moepie_core::budget::Limit {
+                tokens: 100,
+                ..Default::default()
+            },
+        ));
+        expect(get(), 403).await;
+        edit(Edit::Quotas(true));
+        let status = if broken { 503 } else { 200 };
+        for grant in [None, Some("pool/m"), Some("pool/*")] {
+            if let Some(model) = grant {
+                edit(Edit::Models(vec![model.into()]));
+            }
+            let v = reply(get(), status).await;
+            if broken {
+                assert_eq!(v["error"]["message"], "gateway storage unavailable");
+            } else {
+                assert_eq!(v["data"].as_array().unwrap().len(), 2, "{grant:?} {v}");
+            }
+        }
+        for model in ["other/*", "pool/unpublished", "group/missing"] {
+            edit(Edit::Models(vec![model.into()]));
+            assert_eq!(reply(get(), 200).await["data"], json!([]), "{model}");
+        }
+        edit(Edit::Models(vec![]));
+        edit(Edit::Accounts(
+            access::Accounts::resolve(
+                &["pool/one".into()],
+                &[access::AccountRef {
+                    provider: "pool",
+                    id: "one",
+                    label: "visible-user",
+                }],
+            )
+            .unwrap(),
+        ));
+        if broken {
+            expect(get(), 503).await;
+            std::fs::write(h.path("logins.json"), POOL).unwrap();
+            timeout(Duration::from_secs(15), async {
+                while s.runtime.pin().generation.groups.lookup("pool/m").is_none() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("recovered subscription was not published");
+        }
+        let v = reply(get(), 200).await;
+        assert_eq!(v["data"].as_array().unwrap().len(), 1);
+        assert_eq!(v["data"][0]["pin"], "pool/one");
+        assert!(!v.to_string().contains("hidden-user"));
+        s.end().await;
+    }
+}
+
+#[tokio::test]
+async fn accounts_subscription_cold_failure_requires_a_grant() {
+    let h = pool(false, true);
+    let s = TestServer::start(&h, environment()).await;
+    let id = restricted(&s);
+    let keys = s.control.keys();
+    let edit = |e| {
+        keys.edit(&id, &keys.list().unwrap().revision, e, SystemClock.now())
+            .unwrap()
+    };
+    let get = || s.remote(PATH).bearer_auth(KEY);
+    edit(Edit::Quotas(true));
+    assert_eq!(reply(get(), 200).await["data"], json!([]));
+    edit(Edit::Models(vec!["pool/m".into()]));
+    let error = reply(get(), 503).await;
+    assert_eq!(error["error"]["message"], "gateway storage unavailable");
+    assert!(!error.to_string().contains("pool"));
+    s.end().await;
+}
+
+#[tokio::test]
+async fn accounts_subscription_unlisted_requires_a_group() {
+    for broken in [true, false] {
+        let h = pool(true, broken);
+        if !broken {
+            let groups =
+                moepie_core::routes::groups::GroupFile::open(&h.path("v2/groups.json")).unwrap();
+            groups
+                .replace(
+                    &groups.snapshot().revision(),
+                    serde_json::from_value(json!({"groups":[{"id":"team","members":["pool/m"]}]}))
+                        .unwrap(),
+                )
+                .unwrap();
+        }
+        let s = TestServer::start(&h, environment()).await;
+        let id = restricted(&s);
+        let keys = s.control.keys();
+        let edit = |e| {
+            keys.edit(&id, &keys.list().unwrap().revision, e, SystemClock.now())
+                .unwrap()
+        };
+        let get = || s.remote("/v1/magpie/accounts?models=1").bearer_auth(KEY);
+        edit(Edit::Quotas(true));
+        edit(Edit::Models(vec!["other/*".into()]));
+        assert_eq!(reply(get(), 200).await["data"], json!([]));
+        if broken {
+            edit(Edit::Models(vec!["pool/*".into()]));
+            assert_eq!(reply(get(), 200).await["data"], json!([]));
+        } else {
+            edit(Edit::Models(vec!["group/team".into()]));
+            let v = reply(get(), 200).await;
+            assert_eq!(v["data"].as_array().unwrap().len(), 2);
+            assert!(v["data"][0].get("models").is_none());
+        }
+        s.end().await;
+    }
+}
+
 #[tokio::test]
 async fn accounts_review_empty_disabled_unicode_and_head() {
     let h = shared();
