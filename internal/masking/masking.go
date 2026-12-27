@@ -50,6 +50,8 @@ func optionsCtx(ctx context.Context) redact.Options {
 	o := redact.Options{Secrets: st.Redact, Personal: st.RedactPersonal, Kinds: st.RedactKinds, Words: st.RedactWords, WordsAnyCase: st.RedactWordsAnyCase, WordsWhole: st.RedactWordsWhole, Rules: st.RedactRules,
 		Actions: st.RedactActions, Allow: st.RedactAllow, Shape: st.RedactShape}
 	o.Route, _ = ctx.Value(routeKey{}).(string)
+	o.Unread = new(atomic.Bool)
+	ctx = pii.TellUnread(ctx, o.Unread)
 	if (st.Redact || st.RedactPersonal) && ModelWanted(st) {
 		// until the model is on disk the rules mask alone, and nothing is
 		// held back for a download (it is started here)
@@ -157,9 +159,10 @@ func toGuard() {
 // defaultWait is how long a request waits for the local model on by
 // default (not turned on by the user): its turn, its loading, its reading.
 // Past it the rules mask alone. AstrLink Guard reads on the CPU, a long
-// history it hasn't seen takes minutes there, and one request at a time
-// is read: unbounded, every request queued behind the first (shensmart
-// on Discord, 10-28: Codex's requests sat masking once the default's
+// history it hasn't seen takes minutes there, and a few requests at a
+// time are read, on 4 cores at most between them (pii's guardTurn):
+// unbounded, every request queued behind the first (shensmart on
+// Discord, 10-28: Codex's requests sat masking once the default's
 // download finished). What the model read meanwhile is kept, so the next
 // request finds it. A var for tests.
 var defaultWait = 2 * time.Second
@@ -227,6 +230,9 @@ func model(ctx context.Context, m pii.Model, min float64, strict bool) redact.Mo
 		ctx, cancel := context.WithDeadline(ctx, by)
 		defer cancel()
 		got, err := find(ctx, m, texts)
+		if err != nil {
+			pii.SayUnread(ctx)
+		}
 		var p *pii.Partial
 		switch {
 		case errors.As(err, &p):

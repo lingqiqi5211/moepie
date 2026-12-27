@@ -14,6 +14,7 @@ func Forget() {
 	shapes = map[string]string{}
 	scores = map[string]float64{}
 	reindexKnown()
+	reindexShapes()
 	mu.Unlock()
 	resetSent()
 }

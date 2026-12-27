@@ -17,9 +17,7 @@
 package redact
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
 	"os"
@@ -29,6 +27,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -57,6 +56,11 @@ type Options struct {
 	Kinds map[string]bool
 	// Model, where set, finds more in the texts to mask (model.go)
 	Model Model
+	// Unread is set by Model, before it answers, where it answers without
+	// having read every text it was asked about: what it says of those is
+	// nothing yet, not that nothing is in them. Without it no message is
+	// remembered as having nothing in it while there is a model (cleanmemo.go).
+	Unread *atomic.Bool
 	// Route names where a request masked for a vendor may go (the gateway
 	// sets it: the providers a model, its fallbacks or a routing group's
 	// members are served by). A text sent on it before goes on it again
@@ -100,6 +104,11 @@ type Options struct {
 	// before on Route has the model's finds and the known values it had
 	// then (sentSpans)
 	sent bool
+	// keys makes the keys of this request's texts (keystate.go)
+	keys *textKeys
+	// touched, where set, is set where something is found in a text,
+	// whatever becomes of it (cleanmemo.go)
+	touched *bool
 }
 
 // covers says o masks what a rule of category cat finds: "" are the
@@ -159,6 +168,9 @@ type rule struct {
 	// checks each
 	groups  []string
 	groupOK []func(string) bool
+	// may, where set, is a cheap scan that is true of any text the
+	// pattern can match, for a rule with no marker to look for
+	may func(string) bool
 }
 
 const (
@@ -208,7 +220,7 @@ var rules = append([]rule{
 	{kind: "PASSWORD", re: lazyre.New(`[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s/?#"'<>]{3,})@`), markers: []string{"://"}, ok: notVariableLike, at: hiddenInURL},
 	// password = …, API_KEY: "…", as .env files and configs have them
 	{kind: "SECRET", re: lazyre.New(`(?i)[A-Za-z0-9_.-]*(?:` + secretNames.pattern() + `)[A-Za-z0-9_.-]*` + quote + `[ \t]*[:=][ \t]*` + quote + `(` + secretCh + `{8,})`),
-		markers: secretNames.markers(), ok: secretValue, at: fieldAt, field: true},
+		markers: secretNames.markers(), may: hasAssign, ok: secretValue, at: fieldAt, field: true},
 	// an env var's name says what it holds in the upper case: a
 	// SERVICE_X_KEY, a DB_PASS (#2946). The names above have a word for the
 	// secret in them; these only end in one, and only in the upper case is
@@ -216,7 +228,7 @@ var rules = append([]rule{
 	// code's: a sort key, a cache key, a public key (notAPlainKey turns the
 	// upper-case ones of those away too).
 	{kind: "SECRET", re: lazyre.New(`(?:^|[^A-Za-z0-9_.-])[A-Za-z0-9_.-]*_(?:KEY|PASS)` + quote + `[ \t]*[:=][ \t]*` + quote + `(` + secretCh + `{8,})`),
-		markers: fieldNames{{"key", "key"}, {"pass", "pass"}}.markers(), ok: secretValue, at: namedSecretAt, field: true},
+		markers: fieldNames{{"key", "key"}, {"pass", "pass"}}.markers(), may: hasAssign, ok: secretValue, at: namedSecretAt, field: true},
 	// an Authorization or Cookie header's value is a secret whatever it
 	// looks like: an opaque bearer token, a session value (#2946). The
 	// header is written at a line's start, as an HTTP dump has it, or
@@ -240,7 +252,7 @@ var rules = append([]rule{
 	// "oc_sk_…" (#195). Only a long value of letters and digits both, since
 	// code calls anything a key: a map's "key": "value", sort_key, keyboard.
 	{kind: "SECRET", re: lazyre.New(`(?i)(?:^|[^A-Za-z0-9_.-])` + quote + `key` + quote + `[ \t]*[:=][ \t]*` + quote + `(` + secretCh + `{16,})`),
-		markers: fieldNames{{"key", "key"}}.markers(), ok: secretValue, at: fieldAt, field: true},
+		markers: fieldNames{{"key", "key"}}.markers(), may: hasAssign, ok: secretValue, at: fieldAt, field: true},
 	// a password after its name in Chinese, Japanese or Korean, as people
 	// write one into a message: 密码：786kih, 密碼是 hunter2, パスワード: … .
 	// Unlike password = in a config, nothing in code is called 密码, so
@@ -260,12 +272,59 @@ var rules = append([]rule{
 		fold: cjkCopulas, back: 24, ahead: 260, at: keyAt, field: true},
 
 	{kind: "EMAIL", re: lazyre.New(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`), markers: []string{"@"}, bound: alnum + "_%+-", ok: realEmail, at: emailAt, cat: catPersonal},
-	{kind: "ID_CARD", re: lazyre.New(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, ok: chineseID, at: orderIDAt, cat: catPersonal},
-	{kind: "PHONE", re: lazyre.New(`(?:\+?86[- ]?)?1[3-9]\d{9}`), bound: alnum, at: phoneAt, cat: catPersonal},
-	{kind: "BANK_CARD", re: lazyre.New(`[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?`), bound: alnum, ok: luhn, at: orderIDAt, cat: catPersonal},
+	{kind: "ID_CARD", re: lazyre.New(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, may: digitRun(17), ok: chineseID, at: orderIDAt, cat: catPersonal},
+	{kind: "PHONE", re: lazyre.New(`(?:\+?86[- ]?)?1[3-9]\d{9}`), bound: alnum, may: digitRun(11), at: phoneAt, cat: catPersonal},
+	{kind: "BANK_CARD", re: lazyre.New(`[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?`), bound: alnum, may: spacedDigits(12), ok: luhn, at: orderIDAt, cat: catPersonal},
 }, moreRules...)
 
-// hasAssign says s has a : or = that can separate a field's name from its value.
+// The rules below have no word to look for, so each ran its pattern
+// over every text a request has: on a Claude Code turn, 1,307 strings too
+// short to be remembered (memoRules), each read by the phone, card, ID,
+// MAC and IBAN patterns, and by the password = … patterns wherever a
+// "token" or a "key" was in it. These scans are true of every text their
+// rule can match, so a text they are false of is skipped, and what is
+// found is the same.
+
+// digitRun is true of a text with n digits in a row: a phone number, a
+// Chinese ID.
+func digitRun(n int) func(string) bool {
+	return func(s string) bool {
+		run := 0
+		for i := 0; i < len(s); i++ {
+			if s[i] >= '0' && s[i] <= '9' {
+				if run++; run >= n {
+					return true
+				}
+			} else {
+				run = 0
+			}
+		}
+		return false
+	}
+}
+
+// spacedDigits is digitRun with a space or a dash allowed between two
+// digits, as a card number is printed.
+func spacedDigits(n int) func(string) bool {
+	return func(s string) bool {
+		run := 0
+		for i := 0; i < len(s); i++ {
+			switch c := s[i]; {
+			case c >= '0' && c <= '9':
+				if run++; run >= n {
+					return true
+				}
+			case (c == ' ' || c == '-') && i > 0 && s[i-1] >= '0' && s[i-1] <= '9':
+			default:
+				run = 0
+			}
+		}
+		return false
+	}
+}
+
+// hasAssign is true of a text with a : or an =, which a value after its
+// name needs.
 func hasAssign(s string) bool { return strings.ContainsAny(s, ":=") }
 
 // cjkPasswordNames are what a password is called in Chinese, Japanese and
@@ -938,9 +997,16 @@ var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 // value sent as written (Warn) is named by it in the record of what was
 // found, and a preview names each value by it.
 func tag(kind, v string) string {
-	h := hmac.New(sha256.New, key())
-	h.Write([]byte(kind + "\x00" + v))
-	return "{{" + kind + "_" + strings.ToLower(b32.EncodeToString(h.Sum(nil))[:8]) + "}}"
+	k := takeKeys()
+	defer giveKeys(k)
+	var name [8]byte
+	b32.Encode(name[:], k.tag(key(), kind, v)[:5])
+	for i, c := range name {
+		if 'A' <= c && c <= 'Z' {
+			name[i] = c + 'a' - 'A'
+		}
+	}
+	return "{{" + kind + "_" + string(name[:]) + "}}"
 }
 
 func placeholder(kind, v string) string {
@@ -987,6 +1053,7 @@ func makeRoom() {
 		delete(used, p)
 	}
 	reindexKnown()
+	reindexShapes()
 }
 
 // put is how o sends a value: as its placeholder, or as a made-up key of
@@ -1138,6 +1205,8 @@ func wholeWord(s string, a, b int) bool {
 // Mask swaps what o covers in s for placeholders, and says how many.
 func Mask(s string, o Options) (string, int) {
 	o.sent = true
+	o.keys = takeKeys()
+	defer giveKeys(o.keys)
 	return mask(s, withModel(o, []string{s}), o.put(), false)
 }
 
@@ -1240,6 +1309,9 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	if o.sent {
 		// the model was asked about raw
 		now := modelSpans(raw, o)
+		if len(now) > 0 {
+			o.touch()
+		}
 		kept := sentSpans(sentModel, raw, o, func() []span { return now })
 		learnLate(raw, now, kept, o, escaped)
 		found = append(found, kept...)
@@ -1247,6 +1319,9 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	} else {
 		found = append(found, modelSpans(raw, o)...) // the model was asked about raw
 		found = append(found, knownSpans(s, o)...)
+	}
+	if len(found) > 0 {
+		o.touch()
 	}
 	if escaped {
 		found = inStrings(raw, outsideEscapes(raw, found))
@@ -1265,9 +1340,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 // the text the finders read.
 func ruleSpans(s string, o Options) []span {
 	return memoRules(s, o, func() []span {
-		if len(s) >= ruleMemoMin {
-			ruleRuns.Add(1)
-		}
+		ruleRuns.Add(1)
 		var found []span
 		all := rules
 		if o.Secrets && len(o.Rules) > 0 {
@@ -1285,6 +1358,9 @@ func ruleSpans(s string, o Options) []span {
 				continue
 			}
 			if len(r.markers) > 0 && !containsAny(s, r.markers) {
+				continue
+			}
+			if r.may != nil && !r.may(s) {
 				continue
 			}
 			if len(r.fold) > 0 {
@@ -2026,7 +2102,7 @@ func restoreNoting(s string, escaped bool, put map[string]int, note bool) (strin
 	} else {
 		s = restoreShapes(s, put)
 	}
-	if !strings.Contains(s, "_") {
+	if !mayPlace(s) {
 		return s, shaped
 	}
 	var backs []putBack

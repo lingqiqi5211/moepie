@@ -3,9 +3,12 @@ package redact
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -132,25 +135,72 @@ var defKeySet = map[string]bool{
 	"client_metadata": true,
 }
 
-func hasScanMark(body []byte) bool {
+// The scanMarks by where a quote sits in them, so hasScanMark reads the
+// body once instead of once a mark (27 passes over a 4 MB body of
+// screenshots that has none of them): markAt are those starting with a
+// quote, by the byte after it; markEnd those ending at one without
+// starting there; markElse the rest, looked for whole.
+var markAt, markEnd, markElse = func() (at [256][][]byte, end, rest [][]byte) {
 	for _, m := range scanMarks {
+		switch {
+		case len(m) > 1 && m[0] == '"':
+			at[m[1]] = append(at[m[1]], m)
+		case m[len(m)-1] == '"':
+			end = append(end, m)
+		default:
+			rest = append(rest, m)
+		}
+	}
+	return
+}()
+
+// hasScanMark reports whether body holds any of scanMarks: every mark
+// with a quote in it is looked for at each quote, the others whole.
+func hasScanMark(body []byte) bool {
+	for _, m := range markElse {
 		if bytes.Contains(body, m) {
 			return true
 		}
+	}
+	for i := bytes.IndexByte(body, '"'); i >= 0; {
+		if i+1 < len(body) {
+			for _, m := range markAt[body[i+1]] {
+				if bytes.HasPrefix(body[i:], m) {
+					return true
+				}
+			}
+		}
+		for _, m := range markEnd {
+			if bytes.HasSuffix(body[:i+1], m) {
+				return true
+			}
+		}
+		j := bytes.IndexByte(body[i+1:], '"')
+		if j < 0 {
+			break
+		}
+		i += 1 + j
 	}
 	return false
 }
 
 func scan(body []byte) (signed, args, defs []string) {
+	signed, args, defs, _ = scanPast(body, partsPast{})
+	return signed, args, defs
+}
+
+// scanPast is scan, passing over the list elements at past, and whether it
+// read all of body: where it didn't, it has nothing of any of it.
+func scanPast(body []byte, past partsPast) (signed, args, defs []string, ok bool) {
 	if !hasScanMark(body) {
-		return nil, nil, nil
+		return nil, nil, nil, true
 	}
-	sc := byteScanner{in: body}
+	sc := byteScanner{in: body, past: past}
 	end, ok := sc.scanValue(sc.ws(0), "", 0)
 	if !ok || sc.ws(end) != len(body) {
-		return nil, nil, nil
+		return nil, nil, nil, false
 	}
-	return sc.signed, sc.args, sc.defs
+	return sc.signed, sc.args, sc.defs, true
 }
 
 type byteScanner struct {
@@ -159,6 +209,7 @@ type byteScanner struct {
 	signed []string
 	args   []string
 	defs   []string
+	past   partsPast // the list elements passed over, those ahead
 }
 
 type memberSpan struct {
@@ -200,15 +251,125 @@ func scanStr(in []byte, i int) (end int, escaped, ok bool) {
 	return 0, false, false
 }
 
+func hex4(b []byte) rune {
+	if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+		return -1
+	}
+	var r rune
+	for _, c := range b[2:6] {
+		r <<= 4
+		switch {
+		case '0' <= c && c <= '9':
+			r |= rune(c - '0')
+		case 'a' <= c && c <= 'f':
+			r |= rune(c - 'a' + 10)
+		case 'A' <= c && c <= 'F':
+			r |= rune(c - 'A' + 10)
+		default:
+			return -1
+		}
+	}
+	return r
+}
+
+// unquoteJSONString decodes a JSON string token raw (including surrounding quotes)
+// with the same validity, surrogate-pair, and invalid-UTF-8 replacement behavior
+// as encoding/json.Unmarshal into a string, without checkValid or extra copies.
+func unquoteJSONString(raw []byte) (string, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", false
+	}
+	buf, ok := appendUnquoted(make([]byte, 0, len(raw)-2), raw[1:len(raw)-1])
+	if !ok || len(buf) == 0 {
+		return "", ok
+	}
+	return unsafe.String(unsafe.SliceData(buf), len(buf)), true
+}
+
+// appendUnquoted adds to buf what s, a string literal without its quotes,
+// says.
+func appendUnquoted(buf, s []byte) ([]byte, bool) {
+	for r := 0; r < len(s); {
+		start := r
+		r = plainTo(s, r)
+		if r > start {
+			buf = append(buf, s[start:r]...)
+			if r >= len(s) {
+				break
+			}
+		}
+		switch c := s[r]; {
+		case c == '\\':
+			r++
+			if r >= len(s) {
+				return buf, false
+			}
+			switch s[r] {
+			case '"', '\\', '/':
+				buf = append(buf, s[r])
+				r++
+			case 'b':
+				buf = append(buf, '\b')
+				r++
+			case 'f':
+				buf = append(buf, '\f')
+				r++
+			case 'n':
+				buf = append(buf, '\n')
+				r++
+			case 'r':
+				buf = append(buf, '\r')
+				r++
+			case 't':
+				buf = append(buf, '\t')
+				r++
+			case 'u':
+				rr := hex4(s[r-1:])
+				if rr < 0 {
+					return buf, false
+				}
+				r += 5
+				if utf16.IsSurrogate(rr) {
+					if dec := utf16.DecodeRune(rr, hex4(s[r:])); dec != unicode.ReplacementChar {
+						r += 6
+						buf = utf8.AppendRune(buf, dec)
+						break
+					}
+					rr = unicode.ReplacementChar
+				}
+				buf = utf8.AppendRune(buf, rr)
+			default:
+				return buf, false
+			}
+		case c == '"', c < ' ':
+			return buf, false
+		default:
+			rr, size := utf8.DecodeRune(s[r:])
+			if rr == utf8.RuneError && size == 1 {
+				buf = utf8.AppendRune(buf, unicode.ReplacementChar)
+			} else {
+				buf = append(buf, s[r:r+size]...)
+			}
+			r += size
+		}
+	}
+	return buf, true
+}
+
+func validJSONStrBody(s []byte) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' {
+			return false
+		}
+	}
+	return validStringEscapes(s)
+}
+
 func decodeTokenStr(raw []byte, esc bool) (string, bool) {
 	if !esc {
 		return unsafe.String(unsafe.SliceData(raw[1:len(raw)-1]), len(raw)-2), true
 	}
-	var out string
-	if json.Unmarshal(raw, &out) != nil {
-		return "", false
-	}
-	return out, true
+	return unquoteJSONString(raw)
 }
 
 const maxScanDepth = 10000
@@ -486,7 +647,14 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 				case "role":
 					role = ""
 				}
-				v1, ok = s.skipValueFast(v0, depth+1)
+				ok = false
+				if depth == 0 {
+					// what is in it is walked below
+					v1, ok = s.past.valueEnd(v0)
+				}
+				if !ok {
+					v1, ok = s.skipValueFast(v0, depth+1)
+				}
 				if !ok {
 					return v0, false
 				}
@@ -589,7 +757,10 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 		}
 		for n := 0; ; n++ {
 			var ok bool
-			if i < len(s.in) && (s.in[i] == '{' || s.in[i] == '[') {
+			if end, known := s.past.over(i); known > 0 {
+				// known, with nothing of the scan's in them
+				i, n, ok = end, n+known-1, true
+			} else if i < len(s.in) && (s.in[i] == '{' || s.in[i] == '[') {
 				prev := s.pushIndex(n)
 				i, ok = s.scanValue(i, parentKey, depth+1)
 				s.path = s.path[:prev]
@@ -619,16 +790,21 @@ func (s *byteScanner) scanDefItems(arrStart int) {
 	if i < len(s.in) && s.in[i] == ']' {
 		return
 	}
+	past := s.past // the scan passes over them again
 	for n := 0; i < len(s.in); n++ {
-		if s.in[i] == '{' {
-			if typ := s.directType(i); defItems[typ] {
-				s.defs = append(s.defs, "input."+strconv.Itoa(n)+".tools")
+		if end, known := past.over(i); known > 0 {
+			i, n = end, n+known-1
+		} else {
+			if s.in[i] == '{' {
+				if typ := s.directType(i); defItems[typ] {
+					s.defs = append(s.defs, "input."+strconv.Itoa(n)+".tools")
+				}
 			}
-		}
-		var ok bool
-		i, ok = s.skipValue(i)
-		if !ok {
-			return
+			var ok bool
+			i, ok = s.skipValue(i)
+			if !ok {
+				return
+			}
 		}
 		i = s.ws(i)
 		if i < len(s.in) && s.in[i] == ',' {
@@ -1139,27 +1315,96 @@ func (w *walker) str(i int) (end int, escaped, ok bool) {
 	return scanStr(w.in, i)
 }
 
-func walkFlags(b []byte, ri *rootIndex, onlyMask, excludeMask uint8, fn func(flags uint8, key, s string) string) (out []byte, ok bool) {
-	w := flagWalker{in: b, ri: ri, onlyMask: onlyMask, excludeMask: excludeMask, fn: fn}
+// walkFlags walks b's strings, giving fn each one the masks let through,
+// and adds to edits each string fn changed, in b's order. It writes
+// nothing: MaskJSON's walks are all walked over the body as it came and
+// written once, at the end, by withEdits. Each walk wrote a copy of the
+// whole body before, regrown when placeholders made it longer, and the
+// next walk walked that copy and wrote it again. A string an earlier walk
+// changed is in prior (in b's order): fn is given its text as that walk
+// left it, and what fn makes of it is put in place of that edit, as when
+// the walk read the earlier one's copy.
+func walkFlags(b []byte, ri *rootIndex, onlyMask, excludeMask uint8, log walkLog, fn func(flags uint8, key, s string) string) bool {
+	w := flagWalker{in: b, ri: ri, onlyMask: onlyMask, excludeMask: excludeMask, fn: fn, walkLog: log}
 	i, good := w.value(w.ws(0), "", ri.rootFlags)
-	if !good || w.ws(i) != len(b) {
-		return b, false
+	return good && w.ws(i) == len(b)
+}
+
+// strEdit is the string literal at b[start:end] to be written as t.
+type strEdit struct {
+	start, end int
+	t          string
+}
+
+// withEdits is b with each edit's string literal written as its text, in
+// one buffer of the length that takes. With no edits it is b.
+func withEdits(b []byte, edits []strEdit) []byte {
+	if len(edits) == 0 {
+		return b
 	}
-	if w.last == 0 {
-		return b, true
+	slices.SortFunc(edits, func(x, y strEdit) int { return x.start - y.start })
+	n := len(b)
+	for _, e := range edits {
+		n += 2 + jsonEscapedLen(e.t) - (e.end - e.start)
 	}
-	w.out.Write(b[w.last:])
-	out = w.out.Bytes()
-	if cap(out)-len(out) > len(out)/8 {
-		out = bytes.Clone(out)
+	out := bytes.NewBuffer(make([]byte, 0, n))
+	last := 0
+	for _, e := range edits {
+		out.Write(b[last:e.start])
+		out.WriteByte('"')
+		writeJSONEscaped(out, e.t)
+		out.WriteByte('"')
+		last = e.end
 	}
-	return out, true
+	out.Write(b[last:])
+	return out.Bytes()
+}
+
+// jsonEscapedLen is how long writeJSONEscaped writes s.
+func jsonEscapedLen(s string) int {
+	n := len(s)
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	for i := plainTo(b, 0); i < len(s); i = plainTo(b, i) {
+		if c := s[i]; c < utf8.RuneSelf {
+			switch c {
+			case '\\', '"', '\b', '\f', '\n', '\r', '\t':
+				n++
+			default:
+				n += 5 // \u00XX
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			n += 5 // \ufffd for 1 byte
+		} else if r == '\u2028' || r == '\u2029' {
+			n += 6 - size
+		}
+		i += size
+	}
+	return n
+}
+
+// walkLog is what a walk is given of the walks before it, and keeps for
+// the walks after.
+type walkLog struct {
+	prior []strEdit  // strings an earlier walk changed, ahead of this one
+	edits *[]strEdit // the strings this walk changes
+	// read: every string the walk gives fn, as fn is given it; texts: those
+	// of a walk before over the same strings (the same masks), given fn
+	// again in place of unescaping each a second time
+	read  *[]string
+	texts []string
+	// past: the messages nothing was found in before, passed over; pass is
+	// told of what is found in the others
+	past partsPast
+	pass *cleanPass
 }
 
 type flagWalker struct {
-	in          []byte
-	out         bytes.Buffer
-	last        int
+	in []byte
+	walkLog
 	path        []byte
 	ri          *rootIndex
 	onlyMask    uint8
@@ -1188,6 +1433,9 @@ func (w *flagWalker) ws(i int) int {
 }
 
 func (w *flagWalker) skip(i int) (int, bool) {
+	if end, ok := w.past.valueEnd(i); ok {
+		return end, true
+	}
 	sc := byteScanner{in: w.in}
 	return sc.skipValue(i)
 }
@@ -1195,6 +1443,9 @@ func (w *flagWalker) skip(i int) (int, bool) {
 func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 	if i >= len(w.in) {
 		return i, false
+	}
+	if end, known := w.past.over(i); known > 0 {
+		return end, true // the whole of a member: a list's are passed there
 	}
 	if w.ri.exact != nil && len(w.path) > 0 {
 		flags |= w.ri.exact[string(w.path)]
@@ -1252,18 +1503,22 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 			return i + 1, true
 		}
 		for n := 0; ; n++ {
-			prev := len(w.path)
-			if w.ri.exact != nil {
-				if prev > 0 {
-					w.path = append(w.path, '.')
+			if end, known := w.past.over(i); known > 0 {
+				i, n = end, n+known-1
+			} else {
+				prev := len(w.path)
+				if w.ri.exact != nil {
+					if prev > 0 {
+						w.path = append(w.path, '.')
+					}
+					w.path = strconv.AppendInt(w.path, int64(n), 10)
 				}
-				w.path = strconv.AppendInt(w.path, int64(n), 10)
-			}
-			var ok bool
-			i, ok = w.value(i, key, flags)
-			w.path = w.path[:prev]
-			if !ok {
-				return i, false
+				var ok bool
+				i, ok = w.value(i, key, flags)
+				w.path = w.path[:prev]
+				if !ok {
+					return i, false
+				}
 			}
 			i = w.ws(i)
 			if i < len(w.in) && w.in[i] == ',' {
@@ -1280,31 +1535,47 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 		if !ok {
 			return i, false
 		}
-		if !esc && ((w.onlyMask != 0 && flags&w.onlyMask == 0) ||
+		skip := (w.onlyMask != 0 && flags&w.onlyMask == 0) ||
 			(w.excludeMask&flagSigned != 0 && flags&flagSigned != 0) ||
 			(w.excludeMask&flagDefs != 0 && flags&flagDefs != 0 && flags&flagArgs == 0) ||
 			skipKeyEarly(flags, key) ||
-			dataURL(w.in[i+1:end-1])) {
+			dataURL(w.in[i+1:end-1])
+		if skip {
+			if esc && !validJSONStrBody(w.in[i+1:end-1]) {
+				return i, false
+			}
 			return end, true
 		}
-		s := ""
-		if !esc {
+		for len(w.prior) > 0 && w.prior[0].start < i {
+			w.prior = w.prior[1:]
+		}
+		if len(w.prior) > 0 && w.prior[0].start == i {
+			// changed by an earlier walk, which read it whole: as it
+			// left it
+			e := &w.prior[0]
+			e.t = w.fn(flags, key, e.t)
+			if w.pass != nil {
+				w.pass.touch(i)
+			}
+			return end, true
+		}
+		var s string
+		if len(w.texts) > 0 {
+			s, w.texts = w.texts[0], w.texts[1:]
+		} else if !esc {
 			s = string(w.in[i+1 : end-1])
-		} else if json.Unmarshal(w.in[i:end], &s) != nil {
+		} else if s, ok = unquoteJSONString(w.in[i:end]); !ok {
 			return i, false
 		}
-		if w.onlyMask != 0 && flags&w.onlyMask == 0 {
-			return end, true
+		if w.read != nil {
+			*w.read = append(*w.read, s)
 		}
-		if t := w.fn(flags, key, s); t != s {
-			if w.out.Cap() == 0 {
-				w.out.Grow(len(w.in) + len(w.in)/16 + 64)
-			}
-			w.out.Write(w.in[w.last:i])
-			w.out.WriteByte('"')
-			writeJSONEscaped(&w.out, t)
-			w.out.WriteByte('"')
-			w.last = end
+		t := w.fn(flags, key, s)
+		if t != s && w.edits != nil {
+			*w.edits = append(*w.edits, strEdit{i, end, t})
+		}
+		if w.pass != nil && (w.pass.found || t != s) {
+			w.pass.touch(i)
 		}
 		return end, true
 	default:
@@ -1425,12 +1696,9 @@ func (w *walker) value(i int, path, key string) (int, bool) {
 func writeJSONEscaped(b *bytes.Buffer, s string) {
 	const hex = "0123456789abcdef"
 	start := 0
-	for i := 0; i < len(s); {
+	sb := unsafe.Slice(unsafe.StringData(s), len(s))
+	for i := plainTo(sb, 0); i < len(s); i = plainTo(sb, i) {
 		if c := s[i]; c < utf8.RuneSelf {
-			if c >= 0x20 && c != '\\' && c != '"' {
-				i++
-				continue
-			}
 			b.WriteString(s[start:i])
 			switch c {
 			case '\\', '"':
@@ -1521,8 +1789,34 @@ func namedSecret(key, s string) bool {
 // Anthropic answers 400 "Invalid `signature` in `thinking` block".
 func MaskJSON(body []byte, o Options) ([]byte, int) {
 	o.sent = true
-	signed, args, defs := scan(body)
+	o.keys = takeKeys()
+	defer giveKeys(o.keys)
+	if pass := cleanOf(body, &o); pass != nil {
+		if out, n, ok := maskJSON(body, o, pass); ok {
+			return out, n
+		}
+	}
+	out, n, _ := maskJSON(body, o, nil)
+	return out, n
+}
+
+// maskJSON is MaskJSON, passing over the messages pass knows nothing is in
+// and remembering those it finds nothing in (cleanmemo.go). It says no,
+// with nothing masked yet, where what it passes over may be masked by what
+// is in the rest; pass may be nil, and then it always masks.
+func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
+	var past, plain partsPast
+	if pass != nil {
+		past, plain = pass.past, pass.plain
+	}
+	signed, args, defs, whole := scanPast(body, plain)
 	ri := buildRootIndex(signed, args, defs)
+	if pass != nil {
+		if !whole || !pass.asScanned(&ri) {
+			return nil, 0, false
+		}
+		o.touched = &pass.found
+	}
 	masked := func(flags uint8, key, s string) bool {
 		return !keepFlags(flags, key, s) && flags&flagSigned == 0
 	}
@@ -1536,16 +1830,27 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	// requests the model masked nothing there the rules didn't.
 	defsO := o
 	defsO.Model = nil
+	// the strings the model's walk read, for the walk that masks them
+	var read []string
 	if o.Model != nil {
 		// the model is asked once, for all of the request's texts
 		var texts []string
-		if _, ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, func(flags uint8, key, s string) string {
+		if ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{read: &read, past: past}, func(flags uint8, key, s string) string {
 			if masked(flags, key, s) && flags&flagDefs == 0 {
 				texts = append(texts, s)
 			}
 			return s
 		}); ok {
+			if pass != nil && o.Personal && o.NamesByModel && len(declaredChineseNames(texts)) > 0 {
+				// a name one of them declares is masked in all of them
+				if len(past.runs) > 0 {
+					return nil, 0, false
+				}
+				pass = nil
+			}
 			o = withModel(o, texts)
+		} else {
+			read = nil
 		}
 	}
 	total := 0
@@ -1557,11 +1862,13 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	}
 	// the definitions after the rest, so a value the model found in what
 	// is said is masked in them too, as known
-	out, ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, func(flags uint8, key, s string) string {
+	var edits, defEdits []strEdit
+	ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{edits: &edits, texts: read, past: past, pass: pass}, func(flags uint8, key, s string) string {
 		if dataURL(s) || flags&flagSigned != 0 {
 			return s
 		}
 		if o.Secrets && flags&flagArgs != 0 && namedSecret(key, s) {
+			o.touch()
 			if o.allows("SECRET", s) {
 				return s
 			}
@@ -1596,7 +1903,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		return t
 	})
 	if ok && len(defs) > 0 {
-		out, ok = walkFlags(out, &ri, flagDefs, flagSigned, func(flags uint8, key, s string) string {
+		ok = walkFlags(body, &ri, flagDefs, flagSigned, walkLog{prior: edits, edits: &defEdits, past: past, pass: pass}, func(flags uint8, key, s string) string {
 			if !masked(flags, key, s) || flags&flagDefs == 0 {
 				return s
 			}
@@ -1607,25 +1914,32 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	}
 	if !ok {
 		t, n := Mask(string(body), o)
-		return []byte(t), n
+		return []byte(t), n, true
 	}
+	if pass != nil && !o.unread() {
+		pass.keep(signed)
+	}
+	edits = append(edits, defEdits...)
 	if len(signed) == 0 {
-		return out, total
+		return withEdits(body, edits), total, true
 	}
 	var remask *remasker
 	if len(seen) > 0 {
 		remask = remaskerOf(seen)
 	}
 	curKey := key()
-	out, _ = walkFlags(out, &ri, flagSigned, 0, func(flags uint8, key, s string) string {
+	signedEdits := edits[len(edits):]
+	if walkFlags(body, &ri, flagSigned, 0, walkLog{edits: &signedEdits, past: plain}, func(flags uint8, key, s string) string {
 		if keepFlags(flags, key, s) || flags&flagSigned == 0 {
 			return s
 		}
 		t, n := maskSigned(s, remask, curKey, o)
 		total += n
 		return t
-	})
-	return out, total
+	}) {
+		edits = append(edits, signedEdits...)
+	}
+	return withEdits(body, edits), total, true
 }
 
 // maskSigned is s, a text of a turn the vendor signed, with each value
@@ -1641,7 +1955,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 // vendor wrote of its own can be one masked in another conversation
 // (13800138000 is in many).
 func maskSigned(s string, remask *remasker, curKey []byte, o Options) (string, int) {
-	ko := Options{Secrets: o.Secrets, Route: o.Route}
+	ko := Options{Secrets: o.Secrets, Route: o.Route, keys: o.keys}
 	known, judged := sentPeek(sentSigned, s, ko)
 	if !judged && len(s) >= minKnown {
 		if _, before := sentPeek(sentSignedAsBefore, s, ko); before || asSentBefore(s, remask, ko) {
@@ -1857,7 +2171,7 @@ func RestoreJSON(body []byte) []byte { return restoreJSON(body, nil) }
 
 // restoreJSON is RestoreJSON, counting in put as restore does.
 func restoreJSON(body []byte, put map[string]int) []byte {
-	if !heldIn(body) && !hasShapes(body) {
+	if !heldIn(body) && !hasShapes(viewOf(body)) {
 		return body
 	}
 	typ := typeOf(body)
