@@ -35,6 +35,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
       - run: bun run check
+      - if: runner.os == 'Windows'
+        run: python -I -B tests/plugin-host/auth_sharing.py
 
   # macOS without a Mac, which GitHub often has none of for hours: iDroid stands
   # in for the system on an ARM Linux machine. mac.yml has the real one. All that
@@ -82,6 +84,22 @@ jobs:
           tar -xJf "$name.tar.xz"
           "$name/install.sh" --prefix="$ROOT/opt/rust" --disable-ldconfig --without=rust-docs
           rm -rf "$name" "$name.tar.xz"
+      # The plugin tests run a real Mac executable inside the guest.
+      - name: Install the workspace Bun for macOS arm64
+        env:
+          ROOT: ${{ steps.mac.outputs.root }}
+          BUN_SHA256: f194c2c97c18cf3b1e55b5be86bcc6f31d8fb614e196da266986df44027e6e67
+        run: |
+          manager=$(python3 -c 'import json; print(json.load(open("package.json"))["packageManager"])')
+          [[ "$manager" =~ ^bun@([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+          version=${BASH_REMATCH[1]}
+          zip="$RUNNER_TEMP/bun-darwin-aarch64.zip"
+          curl -fsSL --retry 5 "https://github.com/oven-sh/bun/releases/download/bun-v$version/bun-darwin-aarch64.zip" -o "$zip"
+          echo "$BUN_SHA256  $zip" | sha256sum --check -
+          mkdir -p "$ROOT/opt/bun/bin"
+          unzip -p "$zip" bun-darwin-aarch64/bun > "$ROOT/opt/bun/bin/bun"
+          rm -f "$zip"
+          chmod 755 "$ROOT/opt/bun/bin/bun"
       - name: Test
         env:
           MAC: ${{ steps.mac.outputs.runner }}
@@ -90,12 +108,16 @@ jobs:
         run: |
           cat > "$ROOT/work/test.sh" <<'EOF'
           set -euo pipefail
-          export PATH="/opt/rust/bin:$PATH" TMPDIR=/tmp CARGO_HOME=/work/cargo CARGO_TARGET_DIR=/work/target CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
+          export PATH="/opt/bun/bin:/opt/rust/bin:$PATH" TMPDIR=/tmp CARGO_HOME=/work/cargo CARGO_TARGET_DIR=/work/target CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
           SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
           export SDKROOT
           cd /work/workspace
           sw_vers
           rustc --version --verbose
+          bun --version
+          bun --no-install test tests/plugin-host
+          git --version
+          python3 --version
           # These hang here and are left to mac.yml: stopping a program with a signal it handles.
           cargo test --workspace --locked --no-fail-fast -- \
             --skip gateway_contract \

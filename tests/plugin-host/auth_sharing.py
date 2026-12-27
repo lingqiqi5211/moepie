@@ -62,8 +62,15 @@ class Sharing(unittest.TestCase):
                         if conflict != 'replace and unlock':
                             main.close()
                         if conflict == 'unlock':
-                            while 'added' not in json.loads(path.read_text(encoding='utf8')):
+                            while True:
+                                self.assertIsNone(child.poll(), 'writer exited while its lock was held')
                                 self.assertLess(time.monotonic(), end)
+                                try:
+                                    if 'added' in json.loads(path.read_text(encoding='utf8')):
+                                        break
+                                except (PermissionError, FileNotFoundError):
+                                    # The replacement can briefly make the path unavailable.
+                                    pass
                                 time.sleep(.005)
                             time.sleep(.09)
                             locks.close()
