@@ -21,6 +21,49 @@ pub(super) fn restrict(h: &TestSandbox, id: &str, browser: bool) {
 }
 
 #[tokio::test]
+async fn read_only_parent_disables_an_existing_oidc_rule() {
+    use moepie_core::access::oidc;
+    let h = shared();
+    let s = TestServer::start(&h, environment()).await;
+    let keys = s.control.keys();
+    let id = keys.add("issuer", NewKey::Custom(KEY)).unwrap().key.id;
+    keys.edit(
+        &id,
+        &keys.list().unwrap().revision,
+        Edit::Issues(true),
+        SystemClock.now(),
+    )
+    .unwrap();
+    let stale = keys.check(KEY, SystemClock.now()).unwrap();
+    oidc::add(
+        h.home(),
+        oidc::Rule {
+            issuer: "https://ci.invalid".into(),
+            key: id.clone(),
+            claims: [("sub".into(), "project".into())].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(oidc::rules(h.home()).unwrap().len(), 1);
+    restrict(&h, &id, false);
+    assert!(oidc::rules(h.home()).unwrap().is_empty());
+    assert!(
+        keys.issue(
+            Some(&stale),
+            access::Issue {
+                ttl: Duration::from_secs(600),
+                ..Default::default()
+            },
+            SystemClock.now()
+        )
+        .is_err()
+    );
+    assert_eq!(keys.list().unwrap().keys.len(), 1);
+    s.end().await;
+}
+
+#[tokio::test]
 async fn read_only_before_intake_and_each_socket_turn() {
     let h = shared();
     let peer = socket().await;
