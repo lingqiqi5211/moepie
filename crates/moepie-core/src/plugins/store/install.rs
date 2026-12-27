@@ -236,8 +236,20 @@ impl Store {
     }
     pub(super) async fn reinstall(&self, spec: &str, version: Option<&str>) -> io::Result<()> {
         let _permit = self.lock_entry(spec).await?;
-        let requested =
-            version.map_or_else(|| spec.to_owned(), |v| format!("{}@{v}", package(spec)));
+        // A queued check or an old UI action can race a newer installation.
+        // Re-read under the same permit as the Bun edit. Explicit adds and
+        // repairs do not use the update-only version constraint.
+        let requested = if let Some(v) = version {
+            let have = self.installed(spec).ok_or(io::ErrorKind::NotFound)?;
+            if !npm_version::newer(v, &have) {
+                return Err(io::Error::other(
+                    "npm update is no longer newer than the installed version",
+                ));
+            }
+            format!("{}@{v}", package(spec))
+        } else {
+            spec.to_owned()
+        };
         self.install(&requested).await?;
         if let Some(v) = version
             && self.installed(spec).as_deref() != Some(v)

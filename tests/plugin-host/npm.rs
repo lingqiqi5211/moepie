@@ -93,10 +93,8 @@ async fn community_fallback_requires_the_index_digest() {
     let _ = server.await;
 }
 
-#[tokio::test]
-async fn local_registry_install_update_and_remove() {
-    let s = TestSandbox::new();
-    let mut env = env(&s);
+async fn registry(s: &TestSandbox, latest: &'static str) -> (Store, tokio::task::JoinHandle<()>) {
+    let mut env = env(s);
     env.vars
         .push(("MAGPIE_BUN".into(), path().into_os_string()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -104,23 +102,30 @@ async fn local_registry_install_update_and_remove() {
     assert!(![3425, 3430].contains(&addr.port()));
     let base = format!("http://{addr}");
     let manifest = |v: &str| json!({"name":"fixture-plugin","version":v,"dist":{"tarball":format!("{base}/{v}.tgz")}});
-    let versions = json!({"name":"fixture-plugin","dist-tags":{"latest":"2.0.0"},"versions":{"1.0.0":manifest("1.0.0"),"2.0.0":manifest("2.0.0")}});
-    let app = Router::new()
+    let mut versions = json!({"name":"fixture-plugin","dist-tags":{"latest":latest},"versions":{}});
+    let mut app = Router::new();
+    for v in [
+        "1.0.0",
+        "2.0.0",
+        "3.0.0-beta.2",
+        "3.0.0-beta.9",
+        "3.0.0-beta.10",
+        "3.0.0",
+    ] {
+        versions["versions"][v] = manifest(v);
+        app = app.route(
+            &format!("/{v}.tgz"),
+            get(move || async move { tar("fixture-plugin", v) }),
+        );
+    }
+    let app = app
         .route(
             "/fixture-plugin",
             get(move || async move { Json(versions) }),
         )
         .route(
             "/fixture-plugin/latest",
-            get(|| async { Json(json!({"version":"2.0.0"})) }),
-        )
-        .route(
-            "/1.0.0.tgz",
-            get(|| async { tar("fixture-plugin", "1.0.0") }),
-        )
-        .route(
-            "/2.0.0.tgz",
-            get(|| async { tar("fixture-plugin", "2.0.0") }),
+            get(move || async move { Json(json!({"version":latest})) }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut rt = Runtime::new(env, reqwest::Client::builder().no_proxy().build().unwrap());
@@ -129,6 +134,254 @@ async fn local_registry_install_update_and_remove() {
     rt.sources.release.clear();
     let mut store = Store::new(rt);
     store.registry = Some(base);
+    (store, server)
+}
+
+fn track_latest(store: &Store) {
+    store
+        .change(|list| {
+            list.plugins[0].spec = "fixture-plugin@latest".into();
+            list.plugins[0].auto_update = "on".into();
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn prerelease_must_not_downgrade() {
+    let s = TestSandbox::new();
+    let (store, server) = registry(&s, "2.0.0").await;
+    store
+        .add_exact("fixture-plugin@3.0.0-beta.2")
+        .await
+        .unwrap();
+    track_latest(&store);
+    let now = "2026-12-27T08:00:00Z".parse().unwrap();
+    let busy = store.check_updates(now, true).await.unwrap();
+    let idle = store.check_updates(now, false).await.unwrap();
+    server.abort();
+    let _ = server.await;
+    assert_eq!(
+        store.installed("fixture-plugin").as_deref(),
+        Some("3.0.0-beta.2"),
+        "busy waiting={}, idle updated={}",
+        busy.waiting.len(),
+        idle.updated.len()
+    );
+    assert!(busy.waiting.is_empty() && busy.updated.is_empty());
+    assert!(idle.waiting.is_empty() && idle.updated.is_empty());
+}
+
+#[tokio::test]
+async fn prereleases_advance_numerically_then_to_stable() {
+    for (from, to) in [
+        ("3.0.0-beta.9", "3.0.0-beta.10"),
+        ("3.0.0-beta.10", "3.0.0"),
+    ] {
+        let s = TestSandbox::new();
+        let (store, server) = registry(&s, to).await;
+        store
+            .add_exact(&format!("fixture-plugin@{from}"))
+            .await
+            .unwrap();
+        track_latest(&store);
+        let now = "2026-12-27T08:00:00Z".parse().unwrap();
+        let pending = store.check_updates(now, true).await.unwrap();
+        let history = store.check_updates(now, false).await.unwrap();
+        server.abort();
+        let _ = server.await;
+        assert_eq!(pending.waiting.len(), 1, "{from} to {to}");
+        assert_eq!(pending.waiting[0].latest, to);
+        assert_eq!(history.updated.len(), 1);
+        assert_eq!(history.updated[0].from, from);
+        assert_eq!(history.updated[0].to, to);
+        assert_eq!(store.installed("fixture-plugin").as_deref(), Some(to));
+    }
+}
+
+#[tokio::test]
+async fn stale_waiting_cannot_undo_a_newer_install() {
+    let s = TestSandbox::new();
+    let (store, server) = registry(&s, "2.0.0").await;
+    store.add_exact("fixture-plugin@1.0.0").await.unwrap();
+    store
+        .change(|l| l.plugins[0].auto_update = "on".into())
+        .unwrap();
+    let now = "2026-12-27T08:00:00Z".parse().unwrap();
+    let pinned = store.check_updates(now, false).await.unwrap();
+    assert!(pinned.updated.is_empty());
+    assert_eq!(pinned.waiting[0].latest, "2.0.0");
+    assert_eq!(store.installed("fixture-plugin").as_deref(), Some("1.0.0"));
+    track_latest(&store);
+    let busy = store.check_updates(now, true).await.unwrap();
+    store.add_exact("fixture-plugin@3.0.0").await.unwrap();
+    track_latest(&store);
+    let lock = s.path("data/plugins/bun.lock");
+    let before = fs::read(&lock).unwrap();
+    let result = store.update(&busy.waiting[0]).await;
+    assert_eq!(store.installed("fixture-plugin").as_deref(), Some("3.0.0"));
+    assert!(result.is_err());
+    assert_eq!(fs::read(lock).unwrap(), before);
+    // The user can still request an exact older version explicitly.
+    store.add_exact("fixture-plugin@1.0.0").await.unwrap();
+    assert_eq!(store.installed("fixture-plugin").as_deref(), Some("1.0.0"));
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn npm_candidates_use_the_highest_valid_source() {
+    const NAME: &str = "@magpie-community/fixture";
+    for (have, mirror, registry, dist, expected) in [
+        (
+            "3.0.0-beta.1",
+            "3.0.0-beta.9",
+            "3.0.0-beta.10",
+            "2.0.0",
+            Some("3.0.0-beta.10"),
+        ),
+        ("1.0.0", "2.0.0", "2.0.0-rc.1", "bad", Some("2.0.0")),
+        (
+            "1.0.0-alpha",
+            "bad",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta+sha.1",
+            Some("1.0.0-alpha.beta+sha.1"),
+        ),
+        (
+            "1.0.0-beta.1",
+            "1.0.0-alpha.3",
+            "1.0.0-beta",
+            "1.0.0-beta.1+build.2",
+            None,
+        ),
+        (
+            "1.0.0+build.1",
+            "1.0.0+build.2",
+            "1.0.0",
+            "1.0.0-rc.2",
+            None,
+        ),
+        (
+            "v1.0.0",
+            "dev",
+            "1.0.0",
+            "1.0.1+build.2",
+            Some("1.0.1+build.2"),
+        ),
+        ("dev", "1.0.0", "2.0.0", "3.0.0", None),
+        ("1.0", "1.0.0", "2.0.0", "3.0.0", None),
+        ("1.0.0", "1.2", "2.0.0-../bad", "3.0.0+foo@next", None),
+    ] {
+        let s = TestSandbox::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(![3425, 3430].contains(&addr.port()));
+        let app = Router::new()
+            .route(
+                "/mirror/{name}/latest",
+                get(move || async move { Json(json!({"version":mirror})) }),
+            )
+            .route(
+                "/npm/{name}/latest",
+                get(move || async move { Json(json!({"version":registry})) }),
+            )
+            .route(
+                "/dist/index.json",
+                get(move || async move { Json(json!({"packages":{(NAME):{"latest":dist}}})) }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut rt = Runtime::new(
+            env(&s),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        rt.mirror = true;
+        rt.sources.npm_mirror = format!("http://{addr}/mirror");
+        rt.sources.npm = format!("http://{addr}/npm");
+        rt.sources.dist = format!("http://{addr}/dist");
+        let store = Store::new(rt);
+        store
+            .change(|l| {
+                l.plugins.push(store::Entry {
+                    spec: format!("{NAME}@latest"),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        let dir = store.target(NAME).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            json!({"version":have}).to_string(),
+        )
+        .unwrap();
+        let now = "2026-12-27T08:00:00Z".parse().unwrap();
+        let state = store.check_updates(now, true).await.unwrap();
+        server.abort();
+        let _ = server.await;
+        assert_eq!(
+            state.waiting.first().map(|w| w.latest.as_str()),
+            expected,
+            "{have}: {mirror}, {registry}, {dist}"
+        );
+        assert!(state.updated.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn npm_waiting_rejects_invalid_or_equivalent_versions_before_bun() {
+    let s = TestSandbox::new();
+    let (store, server) = registry(&s, "2.0.0").await;
+    store.add_exact("fixture-plugin@1.0.0").await.unwrap();
+    track_latest(&store);
+    let now = "2026-12-27T08:00:00Z".parse().unwrap();
+    let mut item = store
+        .check_updates(now, true)
+        .await
+        .unwrap()
+        .waiting
+        .remove(0);
+    let lock = s.path("data/plugins/bun.lock");
+    let before = fs::read(&lock).unwrap();
+    for invalid in [
+        "latest",
+        "^2.0.0",
+        "v2.0.0",
+        " 2.0.0",
+        "2.0.0\n",
+        "2.0.0-",
+        "2.0.0-rc..1",
+        "2.0.0+",
+        "2.0.0+bad@next",
+        "2.0.0-foo/../../bar",
+        "2.0.0+one+two",
+        "9223372036854775808.0.0",
+    ] {
+        item.latest = invalid.into();
+        assert_eq!(
+            store.update(&item).await.unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{invalid:?}"
+        );
+    }
+    for next in ["1.0.0", "1.0.0+other"] {
+        item.latest = next.into();
+        assert!(store.update(&item).await.is_err());
+    }
+    // The old candidate has a valid version, but the installed package no longer does.
+    let manifest = store.target(&item.spec).unwrap().join("package.json");
+    fs::write(&manifest, br#"{"name":"fixture-plugin","version":"dev"}"#).unwrap();
+    item.latest = "2.0.0".into();
+    assert!(store.update(&item).await.is_err());
+    assert_eq!(store.installed(&item.spec).as_deref(), Some("dev"));
+    assert_eq!(fs::read(lock).unwrap(), before);
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn local_registry_install_update_and_remove() {
+    let s = TestSandbox::new();
+    let (store, server) = registry(&s, "2.0.0").await;
     let entry = store.add("npm:fixture-plugin@1.0.0", None).await.unwrap();
     assert_eq!(store.installed(&entry.spec).as_deref(), Some("1.0.0"));
     store

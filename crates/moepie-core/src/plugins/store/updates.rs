@@ -1,4 +1,3 @@
-use super::super::bun::version;
 use super::*;
 use jiff::Timestamp;
 
@@ -196,8 +195,14 @@ impl Store {
         }
         versions
             .into_iter()
-            .filter(|s| version(s).is_some())
-            .max_by_key(|s| version(s))
+            .filter(|s| npm_version::candidate(s))
+            .reduce(|best, next| {
+                if npm_version::newer(&next, &best) {
+                    next
+                } else {
+                    best
+                }
+            })
     }
     async fn pending(&self, e: &Entry) -> Option<Waiting> {
         let spec = &e.spec;
@@ -214,7 +219,7 @@ impl Store {
         } else {
             let have = self.installed(spec)?;
             let latest = self.latest(package(spec)).await?;
-            if version(&latest) <= version(&have) {
+            if !npm_version::newer(&latest, &have) {
                 return None;
             }
             (have, latest)
@@ -235,7 +240,7 @@ impl Store {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         if !item.git {
-            if version(&item.latest).is_none() {
+            if !valid_name(package(&item.spec)) || !npm_version::candidate(&item.latest) {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             self.reinstall(&item.spec, Some(&item.latest)).await?;

@@ -137,6 +137,7 @@ impl Entry {
 
 mod git_cache;
 mod install;
+mod npm_version;
 mod registry;
 mod updates;
 pub use registry::{Listing, Registry, resolve};

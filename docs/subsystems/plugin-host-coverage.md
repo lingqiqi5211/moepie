@@ -137,6 +137,11 @@ when no marketplace list is available. Keep auto-update checks separate
 from serving requests. `Runtime::check_upgrade` considers stable Bun releases
 at least 48 hours old. Callers schedule checks and reload when idle.
 
+For npm updates, compare the three release numbers and then each prerelease
+identifier. Ignore build metadata. Skip unknown versions and check the installed
+version again under the installation permit before accepting an update. Explicit
+installs can still select an older version. Bun runtime versions are independent.
+
 Git plugins wait for manual approval by default. Explicit opt-in allows
 updates while idle. A commit pin never follows a branch. `Store::update`
 uses `bun update --ignore-scripts <package>` with the name from the current
@@ -217,6 +222,7 @@ the actual JavaScript host.
 | `RegistryPrecedence`, `SetRegistryRefusesWhatIsntOne`, `BunTakesTheUsersRegistry`, `LookupsAskTheUsersRegistry`, `ResolveCommunityNames`, `ResolveRefusesWhatItCantName`, `ResolveListUnread`, `GitPluginLeavesTheTypedTokenOut`, `OldPluginTokensLeftOut` | `legacy_list_backup_and_registry_precedence`, `resolution_and_git_credentials_are_safe`, `legacy_null_lists_and_repository_userinfo`, `local_registry_install_update_and_remove` |
 | `DistInstallsAPackageNPMDoesntHave`, `DistRefusesATarballNotItsIndexs` | `community_fallback_requires_the_index_digest` uses a missing npm package, a corrupted archive and a valid local archive. |
 | `CheckUpdates`, `CheckUpdatesFollowsTheUsersChoice`, `AutoUpdateChoiceKept`, `Pinned`, `AutoUpdateKeepsTheHostWhileInUse`, `AutoUpdateWithNoHost` | `local_registry_install_update_and_remove` and `resolution_and_git_credentials_are_safe` cover version switches, held updates, saved options, explicit opt-in and removal. |
+| npm update ordering (`update.Newer`) | `prerelease_must_not_downgrade`, `prereleases_advance_numerically_then_to_stable`, `stale_waiting_cannot_undo_a_newer_install`, `npm_candidates_use_the_highest_valid_source`, `npm_waiting_rejects_invalid_or_equivalent_versions_before_bun` |
 | `GitUpdateInstallsTheBranchsCommitNow`, `GitUpdateKeepsACommitPin`, `GitPluginUpdateOnlyWhenItsRepositoryMoved` | `branch_updates_follow_the_installed_revision`, `fixed_commit_never_tracks_main` use a real `git+file` repository and Bun. `automatic_history_records_the_commit_installed_after_check` advances the default branch during the update on Unix. |
 | `GitCommitAsBunWritesIt`, `GitUpdateSaysWhenItDidnt` | `git_metadata_uses_only_the_packages_own_revision` covers short GitHub SHAs. `stale_clone_is_refreshed_once_and_only_for_this_origin` simulates stale successful exits on Unix and checks real Git refs, isolation, retry and failure. |
 
