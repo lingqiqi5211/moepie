@@ -152,7 +152,13 @@ impl<'a> Item<'a> {
     }
     pub(crate) fn serves(self, model: &str, original: &str) -> bool {
         match self {
-            Self::Login(a) => a.permits(model, original),
+            Self::Login(a) => {
+                a.permits(model, original)
+                    && (!a.agent.starts_with("plugin:")
+                        || a.listed
+                            .as_ref()
+                            .is_none_or(|ids| ids.iter().any(|id| id == original)))
+            }
             Self::Key(k) => k.models.as_ref().is_none_or(|ids| {
                 ids.is_empty() || ids.iter().any(|id| id == model || id == original)
             }),
