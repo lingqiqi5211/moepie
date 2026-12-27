@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/fileid"
 	"github.com/yetone/magpie/internal/steady"
 )
 
@@ -132,7 +133,7 @@ func loadSent() {
 		// added to from here (FlushSent). One with more after its
 		// counted texts (an add cut off before it was counted) is
 		// written whole.
-		if info, err := os.Stat(path); err == nil && info.Size() == int64(len(b)) {
+		if info, err := fileid.Stat(path); err == nil && info.Size() == int64(len(b)) {
 			sentFile.Lock()
 			if sentFile.path == path {
 				sentFile.read = &sentDiskState{path: path, count: n, width: w, size: info.Size(), info: info}
@@ -243,7 +244,7 @@ func FlushSent() {
 		sentFile.Unlock()
 		return
 	}
-	if info, err := os.Stat(path); err == nil && info.Size() == int64(len(b)) {
+	if info, err := fileid.Stat(path); err == nil && info.Size() == int64(len(b)) {
 		sentDisk.path, sentDisk.count, sentDisk.width, sentDisk.size, sentDisk.info = path, n, sentCountWidth, info.Size(), info
 	}
 }
