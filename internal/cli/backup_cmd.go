@@ -3,7 +3,6 @@ package cli
 import (
 	"bufio"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/yetone/magpie/internal/backup"
 	"github.com/yetone/magpie/internal/edit"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 // backupCmd writes every provider, setting, profile and agent model, and

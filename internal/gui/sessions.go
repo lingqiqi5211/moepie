@@ -1144,15 +1144,16 @@ func agentCommand(a *agent.Agent) string {
 		}
 	}
 	if bin := a.BinPath(); bin != "" {
-		return shellQuote(bin)
+		if runtime.GOOS == "windows" {
+			return "& " + proc.PowerShellQuote(bin)
+		}
+		return proc.ShellQuote(bin)
 	}
 	return ""
 }
 
 // agentTerminal is openTerminal, a var so a test opens no terminal.
 var agentTerminal = openTerminal
-
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // openTerminal runs a command in the chosen Mac terminal through a .command
 // file, as it would open from Finder: no Automation consent; in Rex,

@@ -5,7 +5,7 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/applog"
 	"github.com/yetone/magpie/internal/browsermcp"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/claudebridge"
@@ -34,6 +35,8 @@ import (
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/shortcut"
+	"github.com/yetone/magpie/internal/termsafe"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 	"github.com/yetone/magpie/internal/tui"
 	"github.com/yetone/magpie/internal/update"
 )
@@ -187,6 +190,7 @@ var (
 
 // Main runs magpie with os.Args, at the version the build was stamped with.
 func Main(v string) {
+	log.SetOutput(applog.Stderr())
 	if coderun.Helping() {
 		// internal: a browser run script, in a process of its own; it reads
 		// and writes no file of magpie's
@@ -245,7 +249,7 @@ func Main(v string) {
 			code = e.code
 		}
 		if msg := err.Error(); msg != "" {
-			fmt.Fprintln(os.Stderr, "magpie:", msg)
+			fmt.Fprintln(os.Stderr, "magpie:", termsafe.Text(msg))
 		}
 		os.Exit(code)
 	}

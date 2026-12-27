@@ -2,7 +2,6 @@ package cli
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/yetone/magpie/internal/library"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 const libraryUsage = `magpie library                     what the library gives each agent: instructions, MCP servers, skills

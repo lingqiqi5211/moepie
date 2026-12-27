@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"github.com/yetone/magpie/internal/gui"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/stats"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 // webAddr is where `magpie web` listens unless told: beside the gateway.

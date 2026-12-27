@@ -42,6 +42,7 @@ import (
 
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/update"
 )
@@ -67,15 +68,15 @@ func agyLaunchAt(gw, key, model, settingsPath string, powershell bool) string {
 	if powershell {
 		setArg := ""
 		if settingsPath != "" {
-			setArg = ` --settings '` + strings.ReplaceAll(settingsPath, "'", "''") + `'`
+			setArg = ` --settings ` + proc.PowerShellQuote(settingsPath)
 		}
-		return `$env:GEMINI_API_KEY="` + key + `"; $env:GOOGLE_GEMINI_BASE_URL="` + gw + `"; agy` + setArg + ` --model '` + strings.ReplaceAll(model, "'", "''") + `'`
+		return `$env:GEMINI_API_KEY="` + key + `"; $env:GOOGLE_GEMINI_BASE_URL="` + gw + `"; agy` + setArg + ` --model ` + proc.PowerShellQuote(model)
 	}
 	setArg := ""
 	if settingsPath != "" {
-		setArg = " --settings '" + strings.ReplaceAll(settingsPath, "'", `'\''`) + "'"
+		setArg = " --settings " + proc.ShellQuote(settingsPath)
 	}
-	return "GEMINI_API_KEY=" + key + " GOOGLE_GEMINI_BASE_URL=" + gw + " agy" + setArg + " --model '" + strings.ReplaceAll(model, "'", `'\''`) + "'"
+	return "GEMINI_API_KEY=" + key + " GOOGLE_GEMINI_BASE_URL=" + gw + " agy" + setArg + " --model " + proc.ShellQuote(model)
 }
 
 // AgyStart is what starts agy on magpie, the variables and the model,
@@ -123,7 +124,7 @@ func agyFunction(kind, prog string) string {
 		q := "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(prog) + "'"
 		return "function agy\n    if test -x " + q + "\n        " + q + " agy run $argv\n    else\n        command agy $argv\n    end\nend"
 	case "powershell":
-		q := "'" + strings.ReplaceAll(prog, "'", "''") + "'"
+		q := proc.PowerShellQuote(prog)
 		return `function agy {
     $real = Get-Command agy -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $real) { Write-Error 'agy is not installed'; return }

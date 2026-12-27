@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -21,6 +20,8 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/stats"
+	"github.com/yetone/magpie/internal/termsafe"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 var amber = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#F2B544"})
@@ -848,7 +849,9 @@ func showProvider(p provider.Provider) error {
 	kv := func(k, v string) {
 		// a plugin's provider is reached through the plugin, not a URL
 		if v != "" && !strings.HasPrefix(v, "plugin://") {
-			fmt.Printf("  %s %s\n", muted.Render(pad(k, 10)), v)
+			// v may hold a vendor's or plugin's words (the account's
+			// plan): it can't drive the terminal
+			fmt.Printf("  %s %s\n", muted.Render(pad(k, 10)), termsafe.Frame(v))
 		}
 	}
 	name := bold.Render(p.Name) + muted.Render("  "+p.ID)

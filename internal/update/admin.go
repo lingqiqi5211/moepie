@@ -92,10 +92,8 @@ func swapScript(staged, bundle, old string) string {
 	return "rm -rf " + o + " && mv " + b + " " + o + " && if mv " + s + " " + b + "; then rm -rf " + o + "; else mv " + o + " " + b + "; exit 1; fi"
 }
 
-// ShellQuote quotes s for /bin/sh.
-func ShellQuote(s string) string { return shellQuote(s) }
-
-// shellQuote quotes s for /bin/sh.
+// shellQuote quotes s for the scripts /bin/sh runs here; a line for the
+// user's own shell takes proc.ShellQuote.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // appleString escapes s for an AppleScript string literal.

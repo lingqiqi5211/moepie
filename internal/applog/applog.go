@@ -19,6 +19,7 @@
 package applog
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/termsafe"
 )
 
 const (
@@ -72,7 +74,7 @@ func Start(version, how string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	log.SetOutput(io.MultiWriter(quiet{os.Stderr}, w))
+	log.SetOutput(scrubbed{io.MultiWriter(quiet{os.Stderr}, w)})
 	if was := active.Swap(w); was != nil {
 		was.Close()
 	}
@@ -85,7 +87,7 @@ func Start(version, how string) (string, error) {
 // tests, whose home is removed after them (Windows removes no folder with
 // a file open in it).
 func Stop() {
-	log.SetOutput(os.Stderr)
+	log.SetOutput(Stderr())
 	_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
 	current.Store(nil)
 	if w := active.Swap(nil); w != nil {
@@ -136,11 +138,8 @@ func (w *file) reopen(truncate bool) error {
 }
 
 // Write writes p to the log, rotating it first when p would take it past
-// its limit. It answers len(p) for what it wrote, after masking, so an
-// io.MultiWriter goes on to stderr.
+// its limit. What the log says comes to it scrubbed (Start).
 func (w *file) Write(p []byte) (int, error) {
-	n := len(p)
-	p = scrub(p)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.f == nil {
@@ -151,10 +150,7 @@ func (w *file) Write(p []byte) (int, error) {
 	}
 	m, err := w.f.Write(p)
 	w.size += int64(m)
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
+	return m, err
 }
 
 // rotate makes the log app.old.log and starts a new one. When another
@@ -225,10 +221,37 @@ var secrets = []struct {
 	{lazyre.New(`\b(eyJ)[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), "${1}…"},
 }
 
-// scrub is p with whatever looks like a key or token masked.
+// maxEntry is how much of one entry the log keeps: whatever an entry quotes
+// (a vendor's answer, a plugin's message), it takes a small part of Limit.
+// A crash's trace, the longest magpie writes, is cut to crashTraceMax.
+const maxEntry = 256 << 10
+
+// scrub is p as the log has it: at most maxEntry, with no control character
+// but newline and tab (what a vendor or a plugin said would otherwise drive
+// the terminal the log is read in: set its clipboard, its title, move over
+// other lines), and whatever looks like a key or token masked.
 func scrub(p []byte) []byte {
+	if n := len(p); n > maxEntry {
+		p = fmt.Appendf(bytes.ToValidUTF8(p[:maxEntry:maxEntry], nil), "… (%d more bytes)\n", n-maxEntry)
+	}
+	p = []byte(termsafe.Text(string(p)))
 	for _, s := range secrets {
 		p = s.re.ReplaceAll(p, []byte(s.keep))
 	}
 	return p
 }
+
+// scrubbed hands each entry to w as scrub has it.
+type scrubbed struct{ w io.Writer }
+
+func (s scrubbed) Write(p []byte) (int, error) {
+	if _, err := s.w.Write(scrub(p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// Stderr is stderr for the standard logger: the log of `magpie serve`,
+// which a terminal, a service's journal or a container's log keeps, with
+// what app.log has masked and dropped too. It never fails a write.
+func Stderr() io.Writer { return scrubbed{quiet{os.Stderr}} }

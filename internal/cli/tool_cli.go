@@ -12,7 +12,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"github.com/yetone/magpie/internal/lazyre"
 	"io"
 	"net/http"
@@ -26,6 +25,7 @@ import (
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/imagemcp"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 const toolUsage = `usage:
