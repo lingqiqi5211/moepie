@@ -41,6 +41,7 @@ func TestCheckinSaysWhyNoneWasOffered(t *testing.T) {
 		}
 	}
 }
+
 // A relay's or vendor's check-in message is printed as text: its ESC
 // sequences (OSC 52 sets the clipboard, others the title or the screen)
 // never reach the terminal.

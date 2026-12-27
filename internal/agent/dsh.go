@@ -129,8 +129,8 @@ func dshAt(at place) *Agent {
 	}
 	return &Agent{
 		ID: "dsh", Name: "DeepSeek Harness", Icon: "deepseek-color", Aliases: []string{"deepseek-harness"}, Spelled: prefixed,
-		UA:    []string{"deepseek-harness"},
-		Bin:   "dsh", Dir: dir, Path: path,
+		UA:  []string{"deepseek-harness"},
+		Bin: "dsh", Dir: dir, Path: path,
 		keyed: []string{filepath.Join(dir, ".env"), filepath.Join(dir, ".credentials.yaml")},
 		// the desktop app installed and not opened yet has no ~/.dsh (#2279)
 		sign: desktop,
