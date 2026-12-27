@@ -361,31 +361,35 @@ async fn read_only(req: Request, next: Next) -> Response {
         .extensions()
         .get::<Caller>()
         .and_then(|c| c.who.as_ref())
-        .is_some_and(|id| id.read_only);
-    if restricted {
+        .filter(|id| id.read_only || id.browser);
+    if let Some(id) = restricted {
         let path = req
             .extensions()
             .get::<axum::extract::MatchedPath>()
             .map(|p| p.as_str());
-        if !matches!(*req.method(), Method::GET | Method::HEAD)
-            || !matches!(
-                path,
-                Some(
-                    "/" | "/v1"
-                        | "/v1/"
-                        | "/me"
-                        | "/v1/magpie/me"
-                        | "/v1/magpie/quotas"
-                        | "/v1/magpie/accounts"
-                        | "/v1/magpie/quotas/history"
-                        | "/v1/magpie/quotas/cards"
-                        | "/v1/magpie/usage"
-                        | "/v1/magpie/usage/requests"
-                        | "/v1/magpie/limit"
-                        | "/v1/magpie/concurrency"
+        let allowed = if id.browser {
+            req.method() == Method::GET && path == Some("/v1/magpie/browser/extension")
+        } else {
+            matches!(*req.method(), Method::GET | Method::HEAD)
+                && matches!(
+                    path,
+                    Some(
+                        "/" | "/v1"
+                            | "/v1/"
+                            | "/me"
+                            | "/v1/magpie/me"
+                            | "/v1/magpie/quotas"
+                            | "/v1/magpie/accounts"
+                            | "/v1/magpie/quotas/history"
+                            | "/v1/magpie/quotas/cards"
+                            | "/v1/magpie/usage"
+                            | "/v1/magpie/usage/requests"
+                            | "/v1/magpie/limit"
+                            | "/v1/magpie/concurrency"
+                    )
                 )
-            )
-        {
+        };
+        if !allowed {
             return (
                 StatusCode::FORBIDDEN,
                 axum::Json(serde_json::json!({"error": {

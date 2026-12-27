@@ -47,6 +47,48 @@ async fn read_only_review_me_hides_choices() {
 }
 
 #[tokio::test]
+async fn read_only_review_browser_requires_the_exact_get_pattern() {
+    use axum::{Router, routing::any};
+    use moepie_gateway::guard::{Guard, Policy};
+    const EXT: &str = "/v1/magpie/browser/extension";
+    let h = shared();
+    let keys = KeyStore::new(h.path("v2/gateway-keys.json"));
+    let id = keys.add("extension", NewKey::Custom(KEY)).unwrap().key.id;
+    restrict(&h, &id, true);
+    for pattern in [EXT, "/v1/magpie/browser/{action}"] {
+        let guard = Guard {
+            policy: Arc::new(Policy::new(None, "")),
+            keys: keys.clone(),
+            clock: Arc::new(SystemClock),
+            throttle: Default::default(),
+        };
+        let routes = Router::new().route(pattern, any(|| async { "extension" }));
+        let server = guard
+            .wrap(routes)
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let peer = socket().await;
+        let at = address(&peer);
+        let task = tokio::spawn(async move { axum::serve(peer, server).await.unwrap() });
+        let http = client();
+        let get = |method, path: &str| {
+            http.request(method, format!("http://{at}{path}"))
+                .bearer_auth(KEY)
+        };
+        expect(
+            get(Method::GET, EXT),
+            if pattern == EXT { 200 } else { 403 },
+        )
+        .await;
+        for method in [Method::HEAD, Method::POST, Method::DELETE] {
+            expect(get(method, EXT), 403).await;
+        }
+        expect(get(Method::GET, "/v1/magpie/accounts"), 403).await;
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+#[tokio::test]
 async fn read_only_parent_disables_an_existing_oidc_rule() {
     use moepie_core::access::oidc;
     let h = shared();
