@@ -16,6 +16,9 @@ use std::{fs, sync::Arc};
 mod activation;
 #[path = "codex_signin/network.rs"]
 mod network;
+#[cfg(unix)]
+#[path = "codex_signin/security.rs"]
+mod security;
 #[path = "codex_signin/workspaces.rs"]
 mod workspaces;
 #[test]

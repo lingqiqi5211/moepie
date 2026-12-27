@@ -1,0 +1,264 @@
+use super::*;
+use moepie_core::{
+    accounts::{Source, codex::Auth},
+    secrets::Security,
+};
+use std::{os::unix::fs::PermissionsExt, time::Duration};
+const NOW: Timestamp = Timestamp::UNIX_EPOCH;
+const FAKE: &str = r#"#!/bin/sh
+set -eu
+cd "${0%/*}"
+case "$1" in
+add-generic-password) [ "$2" = -U ] && [ "$3" = -s ] && [ "$4" = 'Codex Auth' ] && [ "$5" = -a ] && [ "$7" = -w ] || exit 2
+    printf 'put %s\n' "$6" >> calls
+    [ ! -e deny-write ] || exit 51
+    printf '%s' "$8" > item
+    ;;
+find-generic-password|delete-generic-password)
+    [ "$2" = -s ] && [ "$3" = 'Codex Auth' ] && [ "$4" = -a ] || exit 2
+    if [ "$1" = delete-generic-password ]; then printf 'delete %s\n' "$5" >> calls; /bin/rm -f item; exit 0; fi
+    if [ "${6-}" = -w ]; then
+        printf 'get %s\n' "$5" >> calls
+        [ ! -e deny-read ] || exit 51
+        [ ! -e wait ] || /bin/sleep 1
+        [ -e item ] || exit 44
+        /bin/cat item
+    else
+        printf 'stat %s\n' "$5" >> calls
+        [ -e item ] || exit 44
+        printf '%s\n' '    "mdat"<timedate>=0x1234 "20261015183257Z"'
+    fi;;
+*) exit 2;;
+esac
+"#;
+fn fixture(h: &TestSandbox, mode: &str) -> Codex {
+    let program = h.path("security");
+    fs::write(&program, FAKE).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let backend =
+        Security::fixture(&program, Duration::from_secs(5), Duration::from_secs(3)).unwrap();
+    fs::create_dir_all(h.path(".codex")).unwrap();
+    fs::write(
+        h.path(".codex/config.toml"),
+        format!("cli_auth_credentials_store='{mode}'"),
+    )
+    .unwrap();
+    Codex::isolated(h.home(), h.path(".codex"), Some(backend))
+}
+fn calls(h: &TestSandbox, verb: &str) -> usize {
+    fs::read_to_string(h.path("calls"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with(verb))
+        .count()
+}
+fn save(h: &TestSandbox, local: &Codex, token: &str) -> Result<(), Error> {
+    let db = library(h);
+    let ticket = Ticket::add_codex(db)?;
+    let connection = Auth::parse(auth("ws-one", token).to_string().as_bytes())?.connection(NOW)?;
+    local
+        .begin(h.home(), NOW)?
+        .commit(ticket, connection, NOW, || true)
+        .map(drop)
+}
+#[test]
+fn disabled_unreadable_or_conflicting_settings_never_start_security() {
+    for case in ["true", "\"unknown\"", "disabled", "collision"] {
+        let h = home();
+        let local = fixture(&h, "keyring");
+        fs::write(h.path("item"), auth("ws-one", "one").to_string()).unwrap();
+        if matches!(case, "disabled" | "collision") {
+            let mut p = ProviderSettings::new("codex");
+            if case == "disabled" {
+                p.account_only = true;
+                p.enabled = false;
+            } else {
+                p.endpoints.chat = Some("https://relay.invalid/v1".into());
+            }
+            providers(&h).insert(p).unwrap();
+        } else {
+            fs::write(
+                h.path("settings.json"),
+                format!("{{\"noAccountDiscovery\":{case}}}"),
+            )
+            .unwrap();
+            assert!(local.begin(h.home(), NOW).is_err());
+        }
+        let rt = Runtime::with_codex(h.home(), Arc::new(SystemClock), local).unwrap();
+        rt.reload().unwrap();
+        assert!(!h.path("calls").exists());
+        assert!(!h.path("logins.json").exists());
+    }
+}
+#[test]
+fn keychain_canonical_name_single_prompt_stat_refusal_and_retry() {
+    let h = home();
+    let local = fixture(&h, "keyring");
+    fs::write(h.path("item"), auth("ws-one", "one").to_string()).unwrap();
+    fs::write(h.path("wait"), []).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| assert!(local.discover(h.home(), NOW).unwrap().present()));
+        }
+    });
+    assert_eq!(calls(&h, "get"), 1);
+    fs::remove_file(h.path("wait")).unwrap();
+    let at = Timestamp::from_second(11).unwrap();
+    assert!(local.discover(h.home(), at).unwrap().present());
+    assert_eq!(calls(&h, "get"), 1);
+    assert_eq!(calls(&h, "stat"), 2);
+    let path = h.path(".codex").canonicalize().unwrap();
+    let mark = moepie_core::accounts::codex::challenge(path.to_str().unwrap().as_bytes());
+    let mut bits = 0u128;
+    for b in mark.bytes().take(11) {
+        bits = bits * 64
+            + b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                .iter()
+                .position(|x| *x == b)
+                .unwrap() as u128;
+    }
+    let expected = format!("cli|{:016x}", bits >> 2);
+    assert!(
+        fs::read_to_string(h.path("calls"))
+            .unwrap()
+            .lines()
+            .all(|line| line.ends_with(&expected))
+    );
+    fs::write(h.path("deny-read"), []).unwrap();
+    local.retry_keychain();
+    assert!(!local.discover(h.home(), at).unwrap().present());
+    fs::remove_file(h.path("deny-read")).unwrap();
+    assert!(
+        !local
+            .discover(h.home(), Timestamp::from_second(600).unwrap())
+            .unwrap()
+            .present()
+    );
+    assert_eq!(calls(&h, "get"), 2);
+    local.retry_keychain();
+    assert!(local.discover(h.home(), at).unwrap().present());
+    assert_eq!(calls(&h, "get"), 3);
+}
+#[test]
+fn keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable() {
+    let h = home();
+    let local = fixture(&h, "keyring");
+    let db = library(&h);
+    let mut original = auth("ws-one", "one");
+    original["agent_identity"] = json!({"kept":"as is"});
+    fs::write(h.path("item"), original.to_string()).unwrap();
+    let rows = json!([{"id":"one","user":"first","agent":"codex","auth":original},{"id":"two","user":"second","agent":"codex","on":true,"auth":auth("ws-two","two")}]);
+    fs::write(h.path("logins.json"), rows.to_string()).unwrap();
+    {
+        let _lock = moepie_core::logins::rotation_lock(h.home(), Duration::from_secs(2)).unwrap();
+        let old = local.rotation(&db, &key("one"), NOW).unwrap();
+        let new = old
+            .auth
+            .rotated(
+                &json!({"access_token":"fresh","refresh_token":"fresh-r"}),
+                NOW,
+            )
+            .unwrap();
+        old.persist(&local, &db, &new, NOW).unwrap();
+    }
+    assert_eq!(
+        read(&h, "item")["agent_identity"],
+        original["agent_identity"]
+    );
+    assert!(!fs::read(h.path("item")).unwrap().contains(&b'\n'));
+    assert_eq!(calls(&h, "put"), 1);
+    fs::write(h.path("deny-write"), []).unwrap();
+    assert!(local.switch(&db, &key("two"), NOW).is_err());
+    assert_eq!(read(&h, "item")["tokens"]["access_token"], "fresh");
+    assert!(
+        !db.saved("codex")
+            .unwrap()
+            .get(&key("one"))
+            .unwrap()
+            .login
+            .on
+    );
+    fs::remove_file(h.path("deny-write")).unwrap();
+    local.switch(&db, &key("two"), NOW).unwrap();
+    assert_eq!(read(&h, "item"), auth("ws-two", "two"));
+    assert!(!h.path(".codex/auth.json").exists());
+    local.forget(&db, &key("two"), NOW).unwrap();
+    assert_eq!(read(&h, "item")["tokens"]["access_token"], "fresh");
+    local.forget(&db, &key("one"), NOW).unwrap();
+    assert!(!h.path("item").exists());
+    assert_eq!(calls(&h, "delete"), 1);
+}
+#[test]
+fn auto_falls_back_only_when_missing_and_keeps_uncertain_files_read_only() {
+    for case in [
+        "missing",
+        "denied",
+        "unknown",
+        "bad",
+        "encrypted",
+        "ephemeral",
+        "read-only",
+        "file",
+    ] {
+        let h = home();
+        let local = fixture(
+            &h,
+            match case {
+                "ephemeral" => "ephemeral",
+                "file" => "file",
+                "encrypted" | "denied" => "keyring",
+                _ => "auto",
+            },
+        );
+        if case != "missing" {
+            put(&h, ".codex", auth("ws-one", "prior"));
+        }
+        match case {
+            "missing" | "denied" => fs::write(h.path("deny-write"), []).unwrap(),
+            "unknown" => {
+                fs::write(h.path("item"), auth("ws-two", "two").to_string()).unwrap();
+                fs::write(h.path("deny-read"), []).unwrap();
+            }
+            "bad" => {
+                fs::write(h.path(".codex/config.toml"), "cli_auth_credentials_store=[").unwrap()
+            }
+            "encrypted" | "read-only" => fs::write(
+                h.path(".codex/config.toml"),
+                format!(
+                    "cli_auth_credentials_store='{}'\n[features]\nsecret_auth_storage=true",
+                    if case == "encrypted" {
+                        "keyring"
+                    } else {
+                        "auto"
+                    }
+                ),
+            )
+            .unwrap(),
+            _ => (),
+        }
+        let view = local.discover(h.home(), NOW).unwrap();
+        let logins = view.logins(&[], NOW).unwrap();
+        assert_eq!(
+            !logins.is_empty(),
+            matches!(case, "unknown" | "bad" | "read-only" | "file"),
+            "{case}"
+        );
+        let ok = matches!(case, "file" | "missing");
+        assert_eq!(save(&h, &local, "next").is_ok(), ok, "{case}");
+        assert_eq!(
+            read(&h, ".codex/auth.json"),
+            auth("ws-one", if ok { "next" } else { "prior" })
+        );
+        assert_eq!(h.path("logins.json").exists(), ok);
+        if case == "unknown" {
+            assert_eq!(read(&h, "item"), auth("ws-two", "two"));
+            assert_eq!(calls(&h, "put"), 0);
+        }
+        if matches!(
+            case,
+            "file" | "bad" | "ephemeral" | "encrypted" | "read-only"
+        ) {
+            assert!(!h.path("calls").exists());
+        }
+    }
+}
