@@ -48,7 +48,9 @@ impl TestSandbox {
     /// Paths and proxy settings shared by unit tests and the black-box runner.
     pub fn environment(&self) -> Vec<(OsString, OsString)> {
         const NOWHERE: &str = "http://127.0.0.1:9";
-        let mut env = Vec::new();
+        // HOME does not isolate the macOS login keychain. A black-box child
+        // must never opt into host accounts, even with a stray CODEX_HOME.
+        let mut env = vec![("MOEPIE_TEST_NO_HOST_ACCOUNTS".into(), "1".into())];
         for (name, folder) in [
             ("HOME", ""),
             ("USERPROFILE", ""),

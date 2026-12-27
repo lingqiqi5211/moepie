@@ -6,6 +6,8 @@ const protocol = "crates/moepie-protocol/src";
 const check = (path: string, code: string) => checkSources(new Map([[path, code]]));
 
 test.each([
+  [`${core}/accounts/codex.rs`, 'const CLAIMS: &str = "https://api.openai.com/auth";'],
+  ["crates/moepie-server/src/signin/codex.rs", 'const ISSUER: &str = "https://auth.openai.com";'],
   [`${core}/catalog/vendor.rs`, 'host == "api.openai.com"'],
   [`${protocol}/quirks/vendor.rs`, 'h.ends_with(".services.ai.azure.com")'],
   [`${core}/outage.rs`, 'matches!(h, "api.kimi.ai" | "api.moonshot.cn")'],

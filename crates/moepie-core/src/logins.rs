@@ -70,6 +70,10 @@ pub enum Error {
     Refused,
     #[error("sign-in unavailable")]
     Unavailable,
+    #[error("device sign-in unavailable, use browser sign-in")]
+    DeviceUnavailable,
+    #[error("account storage changed, private recovery copy retained")]
+    Recovery,
     #[error("too many pending operations")]
     Busy,
 }

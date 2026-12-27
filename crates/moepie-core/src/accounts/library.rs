@@ -67,6 +67,12 @@ impl PartialEq for Recovery {
 #[derive(PartialEq)]
 pub(super) struct Generation(Discovery, [u8; 32], Option<Recovery>);
 
+impl Generation {
+    pub(super) fn primary(&self) -> bool {
+        self.0 == Discovery::Enabled && self.2.is_none()
+    }
+}
+
 struct Published {
     facts: Facts,
     recovery: Option<Recovery>,
@@ -134,11 +140,31 @@ impl Library {
         now: Timestamp,
         previous: Option<&Self>,
     ) -> Option<Self> {
+        Self::with_views(root, clock, providers, now, (previous, &[]))
+    }
+
+    pub fn with_views(
+        root: &Path,
+        clock: Arc<dyn Clock>,
+        providers: &ProviderSet,
+        now: Timestamp,
+        (previous, views): (Option<&Self>, &[Arc<dyn Source>]),
+    ) -> Option<Self> {
         let sources: Vec<Arc<dyn Source>> = providers
             .providers
             .iter()
-            .filter(|p| p.account_only && p.id != "dimagent")
-            .map(|p| Arc::new(StoredSource(p.id.clone())) as Arc<dyn Source>)
+            .filter(|p| {
+                p.account_only
+                    && p.id != "dimagent"
+                    && (p.id != codex::ID || codex::eligible(providers))
+            })
+            .map(|p| -> Arc<dyn Source> {
+                views
+                    .iter()
+                    .find(|view| view.provider() == p.id)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(StoredSource(p.id.clone())))
+            })
             .collect();
         if sources.is_empty() {
             return None;
@@ -358,7 +384,7 @@ impl Library {
         renewal: Option<&SavedLogin>,
         edit: impl FnOnce(&mut Records) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.write_checked(now, renewal, edit, || Ok(()))
+        self.write_checked(now, (renewal, None), edit, || Ok(()))
     }
 
     /// Interactive sign-in checks the final seat against the rows read under
@@ -373,7 +399,7 @@ impl Library {
         let source = self.source(provider)?;
         self.write_checked(
             now,
-            None,
+            (None, Some(source.agent())),
             |rows| {
                 let saved = source_rows(rows, source.as_ref())?;
                 let (index, record) = prepare(source.agent(), &saved)?;
@@ -416,7 +442,7 @@ impl Library {
     fn write_checked<T>(
         &self,
         now: Timestamp,
-        renewal: Option<&SavedLogin>,
+        (renewal, target): (Option<&SavedLogin>, Option<&str>),
         edit: impl FnOnce(&mut Records) -> Result<T, Error>,
         claim: impl FnOnce() -> Result<(), Error>,
     ) -> Result<T, Error> {
@@ -441,6 +467,8 @@ impl Library {
             let source = self.source(&old.login.key.provider)?;
             let original = loaded.bytes.as_deref().ok_or(Error::NotFound)?;
             loaded.rows.encode_rotation(original, source.agent(), old)?
+        } else if target == Some("codex") {
+            loaded.rows.encode_targeted(loaded.bytes.as_deref())?
         } else {
             loaded.rows.encode(&self.sources, now)?
         };
@@ -744,15 +772,24 @@ impl SavedLogins for Scoped {
     }
 
     fn save(&self, batch: &[Replacement<'_>], now: Timestamp) -> Result<Vec<AccountKey>, Error> {
-        self.library
-            .write(now, None, |rows| rows.replace(self.source.as_ref(), batch))
+        self.library.write_checked(
+            now,
+            (None, Some(self.source.agent())),
+            |rows| rows.replace(self.source.as_ref(), batch),
+            || Ok(()),
+        )
     }
 
     fn remove(&self, previous: &SavedLogin) -> Result<(), Error> {
-        self.library.write(self.library.clock.now(), None, |rows| {
-            let i = rows.checked(self.source.as_ref(), previous)?;
-            rows.0.remove(i);
-            Ok(())
-        })
+        self.library.write_checked(
+            self.library.clock.now(),
+            (None, Some(self.source.agent())),
+            |rows| {
+                let i = rows.checked(self.source.as_ref(), previous)?;
+                rows.0.remove(i);
+                Ok(())
+            },
+            || Ok(()),
+        )
     }
 }

@@ -229,7 +229,12 @@ async fn watch_files(
     report: Arc<Reports>,
     mut stop: Stop,
 ) {
-    let mut verify = Instant::now() + LIST_CHECK;
+    let interval = if runtime.codex.is_some() {
+        Duration::from_secs(10).min(LIST_CHECK)
+    } else {
+        LIST_CHECK
+    };
+    let mut verify = Instant::now() + interval;
     loop {
         let now = runtime.clock.now();
         let delay = runtime.pin().deadline().map_or(SECOND, |at| {
@@ -242,7 +247,7 @@ async fn watch_files(
             _ = sleep(delay) => Instant::now() >= verify,
         };
         if forced {
-            verify = Instant::now() + LIST_CHECK;
+            verify = Instant::now() + interval;
         }
         let source = runtime.clone();
         let signal = stop.clone();

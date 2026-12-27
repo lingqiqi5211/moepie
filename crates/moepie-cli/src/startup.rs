@@ -9,6 +9,27 @@ use moepie_core::{
 use moepie_server::live::Runtime;
 use std::{io, sync::Arc};
 
+/// Called only by the two process entry points. Untrusted input can only
+/// disable this capability, never replace the security executable or issuer.
+pub(crate) fn host_codex(
+    home: &std::path::Path,
+) -> io::Result<Option<moepie_core::accounts::codex::Codex>> {
+    if std::env::var_os("MOEPIE_TEST_NO_HOST_ACCOUNTS").is_some() {
+        return Ok(None);
+    }
+    let main = match std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
+        Some(value) => std::path::absolute(value)?,
+        None => home.join(".codex"),
+    };
+    #[cfg(target_os = "macos")]
+    let backend = Some(moepie_core::secrets::Security::system());
+    #[cfg(not(target_os = "macos"))]
+    let backend = None;
+    Ok(Some(moepie_core::accounts::codex::Codex::isolated(
+        home, main, backend,
+    )))
+}
+
 pub struct Console;
 impl Progress for Console {
     fn stage(&self, stage: Stage) {
@@ -67,6 +88,15 @@ impl Installation<'_> {
         output(report.map_err(io::Error::other)?)
     }
     pub fn open(&self) -> io::Result<(Arc<Runtime>, Lease)> {
+        self.open_with(None)
+    }
+    pub fn open_production(&self) -> io::Result<(Arc<Runtime>, Lease)> {
+        self.open_with(host_codex(&self.paths.home)?)
+    }
+    fn open_with(
+        &self,
+        local: Option<moepie_core::accounts::codex::Codex>,
+    ) -> io::Result<(Arc<Runtime>, Lease)> {
         let job = self.migration();
         if job.recover().map_err(io::Error::other)? {
             return Err(io::Error::other(
@@ -86,10 +116,13 @@ impl Installation<'_> {
             .map_err(io::Error::other)?;
         let clock = Arc::new(SystemClock);
         let setup = job.begin_setup(&root, data).map_err(io::Error::other)?;
-        let runtime = if setup && !root.join("v2/gateway.json").try_exists()? {
-            Runtime::create(&root, GatewaySettings::default(), clock)
-        } else {
-            Runtime::open(&root, clock)
+        if setup && !root.join("v2/gateway.json").try_exists()? {
+            moepie_core::gateway_settings::Inputs::initialize(&root, GatewaySettings::default())
+                .map_err(io::Error::other)?;
+        }
+        let runtime = match local {
+            Some(local) => Runtime::with_codex(&root, clock, local),
+            None => Runtime::open(&root, clock),
         }
         .map_err(io::Error::other)?;
         if setup {
