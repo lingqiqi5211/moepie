@@ -380,8 +380,13 @@ impl Clients {
         if raw == "direct" {
             return Ok(Selection::Fixed(None));
         }
-        // Invalid global settings must fail even when a LAN bypass applies.
-        Ok(Selection::Fixed((!bypass).then_some(parse_proxy(raw)?)))
+        // A malformed global URL blocks even LAN traffic. Only check whether
+        // the proxy is usable when the request will actually go through it.
+        let proxy = proxy_url(raw)?;
+        if bypass {
+            return Ok(Selection::Fixed(None));
+        }
+        Ok(Selection::Fixed(Some(checked_proxy(proxy)?)))
     }
 }
 
@@ -391,6 +396,10 @@ enum Selection<'a> {
 }
 
 fn parse_proxy(raw: &str) -> Result<Url, FetchError> {
+    checked_proxy(proxy_url(raw)?)
+}
+
+fn proxy_url(raw: &str) -> Result<Url, FetchError> {
     // URL parsing strips embedded tabs and newlines. An invalid saved
     // proxy must fail instead of sending credentials to a different host.
     if raw.chars().any(char::is_control) {
@@ -401,7 +410,10 @@ fn parse_proxy(raw: &str) -> Result<Url, FetchError> {
     } else {
         format!("http://{raw}")
     };
-    let mut proxy = Url::parse(&address).map_err(|_| FetchError::Invalid)?;
+    Url::parse(&address).map_err(|_| FetchError::Invalid)
+}
+
+fn checked_proxy(mut proxy: Url) -> Result<Url, FetchError> {
     // Go treats both spellings as proxy-side DNS. reqwest resolves the
     // shorter spelling locally, even if the vendor is only visible abroad.
     if proxy.scheme() == "socks5" {

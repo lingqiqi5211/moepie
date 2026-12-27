@@ -241,6 +241,22 @@ fn no_proxy_cidr_boundaries_on_both_address_families() {
 }
 
 #[test]
+fn lan_bypasses_only_parseable_inherited_proxies() {
+    let lan = "https://192.168.1.2/".parse().unwrap();
+    let public = "https://192.0.2.1/".parse().unwrap();
+    for raw in ["ftp://bad.invalid", "socks5h:///missing-host"] {
+        let pool = Clients::with_proxies(raw, Proxies::default());
+        assert_eq!(pool.proxy(&lan, None, &[]), Ok(None));
+        assert_eq!(pool.proxy(&lan, Some(raw), &[]), Err(FetchError::Invalid));
+        assert_eq!(pool.proxy(&public, None, &[]), Err(FetchError::Invalid));
+    }
+    for raw in ["http://bad host", "http://bad\thost"] {
+        let pool = Clients::with_proxies(raw, Proxies::default());
+        assert_eq!(pool.proxy(&lan, None, &[]), Err(FetchError::Invalid));
+    }
+}
+
+#[test]
 fn precedence_loopback_lan_and_bypass() {
     let env = Proxies {
         https: "env.invalid:8901".into(),
