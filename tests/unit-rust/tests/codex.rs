@@ -1,81 +1,149 @@
-//! Synthetic seats only. All paths belong to a TestSandbox.
-use moepie_core::{
-    accounts::{AccountKey, SavedLogin},
-    clock::{SystemClock, Timestamp},
-    gateway_settings::{GatewaySettings, Inputs},
-    logins::{Connection, Error, Ticket},
-    providers::{ProviderFile, ProviderSettings, ProviderStore},
+use moepie_protocol::quirks::{
+    Rules,
+    codex::{Account, Target},
 };
-use moepie_server::live::Runtime;
-use moepie_unit_tests::TestSandbox;
-use serde_json::{Value, json, value::to_raw_value};
-use std::{fs, sync::Arc};
+use serde_json::{Value, json};
 
-fn home() -> TestSandbox {
-    let h = TestSandbox::new();
-    Inputs::initialize(h.home(), GatewaySettings::default()).unwrap();
-    h
-}
-fn providers(h: &TestSandbox) -> ProviderFile {
-    ProviderFile::open(&h.path("v2/providers.json")).unwrap()
-}
-fn key(id: &str) -> AccountKey {
-    AccountKey {
-        provider: "codex".into(),
-        id: id.into(),
+fn target(host: &str, account: Account) -> Target<'_> {
+    Target {
+        rules: Rules::new(host, "", "model"),
+        account,
     }
 }
-fn read(h: &TestSandbox, path: &str) -> Value {
-    serde_json::from_slice(&fs::read(h.path(path)).unwrap()).unwrap()
+fn native() -> Target<'static> {
+    target("relay.invalid", Account::Codex)
 }
-fn seat(s: &SavedLogin) -> Result<String, Error> {
-    Ok(
-        serde_json::from_str::<Value>(s.record.get()).unwrap()["auth"]["tokens"]["account_id"]
-            .as_str()
-            .unwrap()
-            .to_owned(),
-    )
+fn bytes(v: Value) -> Vec<u8> {
+    serde_json::to_vec(&v).unwrap()
 }
+fn parse(b: &[u8]) -> Value {
+    serde_json::from_slice(b).unwrap()
+}
+
 #[test]
-fn signing_in_does_not_normalize_an_unrelated_legacy_workspace() {
-    let h = home();
-    let mut p = ProviderSettings::new("codex");
-    p.account_only = true;
-    let revision = providers(&h)
-        .insert(p)
-        .unwrap()
-        .get("codex")
-        .unwrap()
-        .revision();
-    let sibling = r#"{ "agent":"codex", "user":"a · Team", "offUntil":"2000-01-01T00:00:00Z", "auth":{"tokens":{"account_id":"ws-one"}}, "opaque":1e400 }"#;
-    fs::write(h.path("logins.json"), format!("[{sibling}]")).unwrap();
-    let rt = Runtime::open(h.home(), Arc::new(SystemClock)).unwrap();
-    let t = Ticket::begin(rt.pin().accounts.clone().unwrap(), key(""), revision, None).unwrap();
-    let c = Connection {
-        seat: "ws-two".into(),
-        user: "a · Team · ws-two".into(),
-        fields: [(
-            "auth".into(),
-            to_raw_value(&json!({"tokens":{"account_id":"ws-two"}})).unwrap(),
-        )]
-        .into(),
-    };
-    let receipt = t
-        .commit(
-            c,
-            Timestamp::from_second(2_000_000_000).unwrap(),
-            seat,
-            || true,
-        )
-        .unwrap();
-    assert!(!receipt.key.id.is_empty());
-    assert!(
-        fs::read_to_string(h.path("logins.json"))
-            .unwrap()
-            .contains(sibling)
-    );
+fn prefixes_and_pairs() {
+    let id = "a".repeat(65);
+    let hash = "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0";
+    let body = bytes(json!({"input":[
+        {"type":"tool_search_call","id":"fc_a_b","call_id":id},
+        {"type":"custom_tool_call","id":"ab_","call_id":format!(" {id} ")},
+        {"type":"custom_tool_call_output","call_id":id},
+        {"type":"custom_tool_call","id":"xyz"},
+        {"type":"message","id":"bad:好","call_id":"a".repeat(64)},
+        {"type":"reasoning","id":"rs_!"},
+        {"type":"reasoning","id":"a".repeat(64)},
+        {"type":"custom_tool_call","id":""},null,42
+    ]}));
+    let relay = target("relay.invalid", Account::None);
+    let r = parse(&relay.ids(body.clone(), false));
     assert_eq!(
-        fs::read_to_string(h.path("logins.json.bak")).unwrap(),
-        format!("[{sibling}]")
+        r["input"][0],
+        json!({"type":"tool_search_call","id":"tsc_a_b","call_id":id})
     );
+    assert_eq!(r["input"][4]["id"], "bad:好");
+    let fixed = native().ids(body, false);
+    assert_eq!(
+        parse(&fixed)["input"],
+        json!([
+        {"type":"tool_search_call","id":"tsc_a_b","call_id":hash},
+        {"type":"custom_tool_call","id":"ctc_ab_","call_id":hash},
+        {"type":"custom_tool_call_output","call_id":hash},
+        {"type":"custom_tool_call","id":"ctc_xyz"},
+        {"type":"message","id":"bad__","call_id":"a".repeat(64)},
+        {"type":"reasoning","id":"a".repeat(64)},
+        {"type":"custom_tool_call","id":""},null,42])
+    );
+    assert_eq!(native().ids(fixed.clone(), false), fixed);
+}
+
+#[test]
+fn strict_destinations_and_raw_fields() {
+    let b = br#"{ "input" : [{"id":"bad.id","arguments":{"id":"x.y","n":12345678901234567890123456789}}] }"#.to_vec();
+    for t in [
+        target("api.openai.com", Account::None),
+        target("x.openai.azure.com", Account::None),
+        target("relay.invalid", Account::Copilot),
+        native(),
+    ] {
+        let result = String::from_utf8(t.ids(b.clone(), false)).unwrap();
+        assert!(result.contains("bad_id"));
+        assert!(result.contains(r#"{"id":"x.y","n":12345678901234567890123456789}"#));
+    }
+    let other = target("notopenai.com", Account::Other);
+    assert_eq!(other.ids(b.clone(), false), b);
+    assert_eq!(parse(&other.ids(b, true))["input"][0]["id"], "bad_id");
+    for clean in [
+        r#"{ "input": [{"type":"tool_search_call","id":"tsc_x"},{"type":"custom_tool_call","id":"ctc_x"},{"id":"A_b-c9"}] }"#,
+        r#"{ "input":"id" }"#,
+        r#"{ "input": [{}] }"#,
+        "bad id",
+    ] {
+        assert_eq!(
+            native().ids(clean.as_bytes().to_vec(), false),
+            clean.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn optional_and_required_handles() {
+    let long = "x".repeat(65);
+    let digest = "9537c5fdf120482f7d58d25e9ed583f52c02b4e304ea814db1633ad565aed7e9";
+    for typ in [
+        "",
+        "message",
+        "function_call",
+        "function_call_output",
+        "custom_tool_call",
+        "custom_tool_call_output",
+        "tool_search_call",
+        "tool_search_output",
+        "computer_call_output",
+        "shell_call",
+        "shell_call_output",
+        "apply_patch_call",
+        "apply_patch_call_output",
+        "mcp_approval_response",
+        "additional_tools",
+        "compaction",
+    ] {
+        let result = native().ids(bytes(json!({"input":[{"type":typ,"id":long}]})), false);
+        assert_eq!(parse(&result), json!({"input":[{"type":typ}]}));
+    }
+    for (typ, prefix) in [
+        ("reasoning", "rs_"),
+        ("web_search_call", "ws_"),
+        ("file_search_call", "fs_"),
+        ("computer_call", "cu_"),
+        ("image_generation_call", "ig_"),
+        ("code_interpreter_call", "ci_"),
+        ("mcp_call", "mcp_"),
+        ("mcp_list_tools", "mcpl_"),
+        ("mcp_approval_request", "mcpr_"),
+        ("new", ""),
+    ] {
+        let result = native().ids(bytes(json!({"input":[{"type":typ,"id":long}]})), false);
+        assert_eq!(
+            parse(&result)["input"][0]["id"],
+            format!("{prefix}{}", &digest[..64 - prefix.len()])
+        );
+    }
+    for (start, expected) in [
+        ("a_", "a_"),
+        ("a-1b_", "a-1b_"),
+        ("a-1bc_", ""),
+        ("_", ""),
+        ("a!_", ""),
+    ] {
+        let result = native().ids(
+            bytes(json!({"input":[{"type":"new","id":format!("{start}{long}")}]})),
+            false,
+        );
+        let value = parse(&result);
+        let id = value["input"][0]["id"].as_str().unwrap();
+        assert!(
+            id.starts_with(expected) && id[expected.len()..].bytes().all(|c| c.is_ascii_hexdigit())
+        );
+        assert_eq!(id.len(), 64);
+    }
 }
