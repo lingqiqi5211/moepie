@@ -117,6 +117,16 @@ pub struct Github {
     clock: Arc<dyn Clock>,
 }
 
+fn file_time(clock: &dyn Clock) -> Option<std::time::SystemTime> {
+    let millis = clock.now().as_millisecond();
+    let span = Duration::from_millis(millis.unsigned_abs());
+    if millis < 0 {
+        std::time::UNIX_EPOCH.checked_sub(span)
+    } else {
+        std::time::UNIX_EPOCH.checked_add(span)
+    }
+}
+
 impl Github {
     pub fn new(store: Arc<Store>) -> Self {
         Self::with_clock(store, Arc::new(SystemClock))
@@ -130,7 +140,8 @@ impl Github {
         {
             history.last.repos = rows.into();
             if let Ok(at) = path.metadata().and_then(|m| m.modified())
-                && let Ok(age) = std::time::SystemTime::from(clock.now()).duration_since(at)
+                && let Some(now) = file_time(clock.as_ref())
+                && let Ok(age) = now.duration_since(at)
                 && age < KEEP
             {
                 history.next = Some(Instant::now() + (KEEP - age));
@@ -255,14 +266,15 @@ impl Github {
         let report = collect(rows, pending, &old);
         let ttl = if report.incomplete { PARTIAL } else { KEEP };
         let path = self.store.runtime.env.cache.join("plugin-github.json");
-        let at = std::time::SystemTime::from(self.clock.now());
+        let at = file_time(self.clock.as_ref()).and_then(|now| now.checked_sub(KEEP - ttl));
         let saved = report.repos.clone();
         let _ = tokio::task::spawn_blocking(move || {
             if let Ok(bytes) = serde_json::to_vec(saved.as_ref())
                 && fs_store::write_atomic(&path, &bytes, fs_store::Access::Private).is_ok()
+                && let Some(at) = at
                 && let Ok(file) = fs_store::AppendFile::open(&path)
             {
-                let _ = file.set_modified(at - (KEEP - ttl));
+                let _ = file.set_modified(at);
             }
         })
         .await;
