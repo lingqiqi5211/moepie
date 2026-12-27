@@ -3,6 +3,7 @@ use crate::outbound::Clients;
 use moepie_core::{
     accounts::{
         Discovery, Library, Store,
+        claude::{self, Cli, Location},
         codex::{self, Codex, View},
     },
     catalog::{self, tariff::PriceBook},
@@ -48,7 +49,8 @@ impl Connections {
 pub struct Frame {
     pub generation: Arc<Generation>,
     pub accounts: Option<Arc<Library>>,
-    codex_view: Option<Arc<View>>,
+    local_views: LocalViews,
+    pub(crate) claude_virtual: bool,
     pub(crate) codex_virtual: bool,
     account_problem: Option<Discovery>,
     account_deadline: Option<Timestamp>,
@@ -92,6 +94,7 @@ pub struct Runtime {
     pub(crate) root: PathBuf,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) codex: Option<Codex>,
+    pub(crate) claude: Option<Arc<crate::signin::claude::Login>>,
     zone: TimeZone,
     slot: RwLock<Arc<Frame>>,
     published: tokio::sync::watch::Sender<()>,
@@ -116,27 +119,54 @@ impl Runtime {
         Self::in_zone(root, clock, TimeZone::system())
     }
     pub fn in_zone(root: &Path, clock: Arc<dyn Clock>, zone: TimeZone) -> Result<Self, Problem> {
-        Self::open_in(root, clock, zone, None)
+        Self::open_in(root, clock, zone, None, None)
     }
     pub fn with_codex(root: &Path, clock: Arc<dyn Clock>, codex: Codex) -> Result<Self, Problem> {
-        Self::open_in(root, clock, TimeZone::system(), Some(codex))
+        Self::open_in(root, clock, TimeZone::system(), Some(codex), None)
+    }
+    #[doc(hidden)]
+    pub fn with_local_accounts(
+        root: &Path,
+        clock: Arc<dyn Clock>,
+        codex: Option<Codex>,
+        home: Location,
+        cli: Cli,
+    ) -> Result<Self, Problem> {
+        if cli.root != root {
+            return Err(Problem::Read);
+        }
+        let login = crate::signin::claude::Login::new(home, cli, clock.clone())
+            .map_err(|_| Problem::Read)?;
+        Self::open_in(
+            root,
+            clock,
+            TimeZone::system(),
+            codex,
+            Some(Arc::new(login)),
+        )
+    }
+    pub fn claude_accounts(&self) -> Option<&claude::Claude> {
+        self.claude.as_ref().map(|login| &login.accounts)
     }
     fn open_in(
         root: &Path,
         clock: Arc<dyn Clock>,
         zone: TimeZone,
         codex: Option<Codex>,
+        claude: Option<Arc<crate::signin::claude::Login>>,
     ) -> Result<Self, Problem> {
         for _ in 0..4 {
             let now = clock.now();
             let inputs = Inputs::read(root, now)?;
-            let view = discover(&inputs, codex.as_ref(), root, now);
+            let view =
+                LocalViews::discover(&inputs, codex.as_ref(), claude.as_deref(), root, now, None);
             let frame = assemble(inputs, now, &zone, (root, &clock, view), None)?;
             if frame.version.unchanged(clock.now())? {
                 frame.report_accounts(None);
                 return Ok(Self {
                     root: root.to_owned(),
                     codex,
+                    claude,
                     clock,
                     zone,
                     slot: RwLock::new(Arc::new(frame)),
@@ -186,10 +216,17 @@ impl Runtime {
                 return Ok(false);
             }
             let data = Inputs::read(&self.root, now)?;
-            let view = discover(&data, self.codex.as_ref(), &self.root, now);
+            let view = LocalViews::discover(
+                &data,
+                self.codex.as_ref(),
+                self.claude.as_deref(),
+                &self.root,
+                now,
+                Some(&old.local_views),
+            );
             let changed = accounts_changed
                 || !old.version.same_contents(&data.version)
-                || old.codex_view != view;
+                || old.local_views != view;
             let frame = if changed {
                 assemble(
                     data,
@@ -203,7 +240,8 @@ impl Runtime {
                     version: data.version,
                     generation: old.generation.clone(),
                     accounts: old.accounts.clone(),
-                    codex_view: old.codex_view.clone(),
+                    local_views: old.local_views.clone(),
+                    claude_virtual: old.claude_virtual,
                     codex_virtual: old.codex_virtual,
                     account_problem: old.account_problem,
                     account_deadline: old.account_deadline,
@@ -236,6 +274,38 @@ impl Runtime {
             }
         }
         Err(Problem::Changed)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LocalViews {
+    codex: Option<Arc<View>>,
+    claude: Option<Arc<claude::View>>,
+}
+impl LocalViews {
+    fn discover(
+        data: &Inputs,
+        codex: Option<&Codex>,
+        login: Option<&crate::signin::claude::Login>,
+        root: &Path,
+        now: Timestamp,
+        previous: Option<&Self>,
+    ) -> Self {
+        let claude = login
+            .filter(|_| {
+                data.skipped.is_empty()
+                    && claude::eligible(&data.providers)
+                    && !data
+                        .settings
+                        .provider_off_until
+                        .get(claude::ID)
+                        .is_some_and(|at| *at > now)
+            })
+            .and_then(|host| host.discover().ok().or_else(|| previous?.claude.clone()));
+        Self {
+            codex: discover(data, codex, root, now),
+            claude,
+        }
     }
 }
 
@@ -301,14 +371,21 @@ fn assemble(
     data: Inputs,
     now: Timestamp,
     zone: &TimeZone,
-    (root, clock, codex_view): (&Path, &Arc<dyn Clock>, Option<Arc<View>>),
+    (root, clock, local_views): (&Path, &Arc<dyn Clock>, LocalViews),
     old: Option<&Frame>,
 ) -> Result<Frame, Problem> {
     let settings = data.settings;
     let prefs = &settings.preferences;
     let mut providers = data.providers;
-    let codex_virtual =
-        providers.get(codex::ID).is_none() && codex_view.as_ref().is_some_and(|v| v.present());
+    let claude_virtual = providers.get(claude::ID).is_none()
+        && local_views.claude.as_ref().is_some_and(|v| v.present());
+    if claude_virtual {
+        Arc::make_mut(&mut providers)
+            .providers
+            .push(claude::provider());
+    }
+    let codex_virtual = providers.get(codex::ID).is_none()
+        && local_views.codex.as_ref().is_some_and(|v| v.present());
     if codex_virtual {
         Arc::make_mut(&mut providers)
             .providers
@@ -338,10 +415,13 @@ fn assemble(
         now,
         defaults: settings.group_defaults(),
     };
-    let views: Vec<Arc<dyn moepie_core::accounts::Source>> = codex_view
-        .iter()
-        .map(|view| view.clone() as Arc<dyn moepie_core::accounts::Source>)
-        .collect();
+    let mut views: Vec<Arc<dyn moepie_core::accounts::Source>> = Vec::new();
+    if let Some(view) = &local_views.codex {
+        views.push(view.clone());
+    }
+    if let Some(view) = &local_views.claude {
+        views.push(view.clone());
+    }
     let accounts = Library::with_views(
         root,
         clock.clone(),
@@ -374,7 +454,8 @@ fn assemble(
     });
     Ok(Frame {
         generation,
-        codex_view,
+        local_views,
+        claude_virtual,
         codex_virtual,
         account_problem,
         account_deadline,

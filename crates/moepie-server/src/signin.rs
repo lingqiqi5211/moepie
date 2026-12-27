@@ -33,6 +33,7 @@ impl Registry {
     pub fn builtins(rt: &Runtime) -> Self {
         let mut registry = Self::default();
         codex::register(&mut registry, rt);
+        claude::register(&mut registry, rt);
         registry
     }
     pub fn register(

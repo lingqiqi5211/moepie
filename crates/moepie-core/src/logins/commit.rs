@@ -106,7 +106,12 @@ impl Ticket {
     }
     /// Only an explicit local addition can create an absent provider.
     pub fn add_codex(library: Arc<Library>) -> Result<Self, Error> {
-        let draft = crate::accounts::codex::provider();
+        Self::add_builtin(library, crate::accounts::codex::provider())
+    }
+    pub fn add_claude(library: Arc<Library>) -> Result<Self, Error> {
+        Self::add_builtin(library, crate::accounts::claude::provider())
+    }
+    fn add_builtin(library: Arc<Library>, draft: ProviderSettings) -> Result<Self, Error> {
         let target = AccountKey {
             provider: draft.id.clone(),
             id: String::new(),
@@ -125,6 +130,12 @@ impl Ticket {
         let set = file.snapshot();
         if target.provider == crate::accounts::codex::ID
             && (!crate::accounts::codex::eligible(&set)
+                || (pending.is_some() && set.get(&target.provider).is_some()))
+        {
+            return Err(Error::Revision);
+        }
+        if target.provider == crate::accounts::claude::ID
+            && (!crate::accounts::claude::eligible(&set)
                 || (pending.is_some() && set.get(&target.provider).is_some()))
         {
             return Err(Error::Revision);
@@ -313,7 +324,13 @@ impl Ticket {
                 return Err(Error::Conflict);
             }
         }
-        if !self.target.id.is_empty() && index.is_none() && agent == crate::accounts::codex::ID {
+        if !self.target.id.is_empty()
+            && index.is_none()
+            && matches!(
+                agent,
+                crate::accounts::codex::ID | crate::accounts::claude::ID
+            )
+        {
             return Err(Error::Conflict);
         }
         let fields = &mut new.fields;

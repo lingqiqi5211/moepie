@@ -274,6 +274,18 @@ impl SignIns {
                     input.proxy.map(proxy),
                 )?;
                 (ticket, local, None)
+            } else if target.provider == moepie_core::accounts::claude::ID
+                && let Some(claude) = &runtime.claude
+            {
+                let ticket = claude.ticket(
+                    &frame,
+                    target.clone(),
+                    revision,
+                    input.proxy.map(proxy),
+                    runtime.clock.now(),
+                )?;
+                let activation = adapter.prepare_activation(&runtime.root, &target)?;
+                (ticket, None, activation)
             } else {
                 let library = frame.accounts.clone().ok_or(Error::Storage)?;
                 let revision = match revision {
@@ -389,7 +401,7 @@ impl SignIns {
         a.expire();
         let (destination, external) = lock(&a.pending)
             .as_ref()
-            .map(|p| (p.destination.clone(),p.external.clone()))
+            .map(|p| (p.destination.clone(), p.external.clone()))
             .ok_or(Error::Callback)?;
         if let Some(paste) = external {
             paste.accept(url)?;
@@ -620,7 +632,9 @@ impl Attempt {
                     reply.expires_at = Some(self.expires.to_string());
                     reply.paste_callback = p.destination.as_ref().is_some_and(|d| d.waiting())
                         || p.external.as_ref().is_some_and(|d| d.waiting());
-                    if p.external.is_some() || p.blocked.is_some() || p.destination.as_ref().is_some_and(|d| d.listening())
+                    if p.external.is_some()
+                        || p.blocked.is_some()
+                        || p.destination.as_ref().is_some_and(|d| d.listening())
                     {
                         reply.callback_port = p.port;
                     }
@@ -649,7 +663,7 @@ impl Attempt {
     }
     async fn execute(self: Arc<Self>, work: Work, input: Input) -> Result<Receipt, Error> {
         let connection = match input {
-            Input::External(flow) => flow.finish(&self.stop,self.deadline).await?,
+            Input::External(flow) => flow.finish(&self.stop, self.deadline).await?,
             other => tokio::select! {
                 biased;
                 _=self.stop.notified()=>return Err(Error::Canceled),
