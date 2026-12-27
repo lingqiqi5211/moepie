@@ -145,6 +145,8 @@
 .rt-accts li:not(.rt-sub) > b > * { flex: none; }
 .rt-accts li:not(.rt-sub) > b > span:not(.ic) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rt-accts li:not(.rt-sub) > b > span.who { flex-shrink: 100; }
+.rt-accts li.rt-fold > b > span.n { flex: none; white-space: nowrap; }
+.rt-accts li:not(.rt-sub) > b > code.mdl { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-accts li:not(.rt-sub) > b > span:not(.ic):not(.who):not(:empty) { margin-left: .3em; }
 .rt-accts li:not(.rt-sub) > b > .ic { align-self: center; }
 .rt-accts b > span:not(.ic) { font-weight: 450; color: var(--muted); }
@@ -873,8 +875,8 @@ body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4p
 .rt-pool .ctl { display: grid; grid-template-columns: auto auto; align-items: center; justify-items: start; gap: 6px 8px; }
 .rt-pool .lab { display: contents; }
 .rt-pool .lab small { font-size: 11px; color: var(--muted); }
-/* narrow, a row keeps only its routing, which switches from here */
-@media (max-width: 560px) { body:not(.web) .rt-group .tags > :not(.rt-groute) { display: none; } }
+/* narrow, a row keeps only its routing, which switches from here; Select mode keeps status tags */
+@media (max-width: 560px) { body:not(.web) .rt-group:not(.rt-gpick) .tags > :not(.rt-groute) { display: none; } }
 .list.rt-groups { container: rt-groups / inline-size; }
 @container rt-groups (max-width: 1000px) {
   .rt-groups > .rt-group { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 32px; column-gap: 12px; row-gap: 6px; }

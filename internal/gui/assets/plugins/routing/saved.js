@@ -508,7 +508,13 @@
     const all = s.days || [];
     const fg = focus && (s.groups || []).find((g) => g.id === focus && Array.isArray(g.daily) && g.daily.length === all.length);
     if (!fg) focus = null;
-    const ofGroup = (g) => all.map((d, i) => ({ day: d.day, input: d.input, cost: g.daily?.[i]?.[0] || 0, alone: g.daily?.[i]?.[1] || 0 }));
+    const hasGroupInput = (s.groups || []).some((x) => Array.isArray(x.dailyInput));
+    const ofGroup = (g) => all.map((d, i) => ({
+      day: d.day,
+      input: Array.isArray(g.dailyInput) ? !!g.dailyInput[i] : (hasGroupInput ? false : !!d.input),
+      cost: g.daily?.[i]?.[0] || 0,
+      alone: g.daily?.[i]?.[1] || 0,
+    }));
     const days = fg ? ofGroup(fg) : all;
     const readout = el("div", "sv-read", fg ? (fg.name || fg.id) + " · " + periodWord(period) : periodWord(period));
     const axis = el("div", "sv-axis");

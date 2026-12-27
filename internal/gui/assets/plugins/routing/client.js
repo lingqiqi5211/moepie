@@ -1197,6 +1197,7 @@ function routingPage(part) {
   // lines before the story began (skingstyle48487 on X). One opened stays
   // open in the next requests' lines with the same list.
   const memsOpen = new Set();
+  const memsSync = new Map(); // list string → Set<{ el, draw }>
   function memFold(li, s, f, told) {
     const b = el("button", "rt-memb", t(f.say, { n: f.n })), box = el("div", "rt-mems", f.list);
     b.type = "button";
@@ -1205,6 +1206,10 @@ function routingPage(part) {
       box.hidden = !memsOpen.has(f.list);
       b.setAttribute("aria-expanded", String(!box.hidden));
     };
+    let peerSet = memsSync.get(f.list);
+    if (!peerSet) memsSync.set(f.list, peerSet = new Set());
+    for (const p of [...peerSet]) if (!p.el.isConnected) peerSet.delete(p);
+    peerSet.add({ el: li, draw });
     draw();
     li.classList.add("folds");
     li.append(...told(s.replace(f.list, () => "\0")).flatMap((x) => {
@@ -1215,7 +1220,13 @@ function routingPage(part) {
       // the list, and words of the line being selected, are for copying
       if (!b.contains(e.target) && (box.contains(e.target) || e.target.closest("button, a") || String(getSelection()))) return;
       if (!memsOpen.delete(f.list)) memsOpen.add(f.list);
-      draw();
+      const peers = memsSync.get(f.list);
+      if (peers) {
+        for (const p of [...peers]) {
+          if (!p.el.isConnected) peers.delete(p);
+          else p.draw();
+        }
+      } else draw();
       storyDrawn = ""; // measured again at its new height
       holdStory();
     };
@@ -1960,7 +1971,8 @@ function routingPage(part) {
     capHold.t = setTimeout(() => { capHold.h = 0; cap.style.minHeight = ""; }, 60e3);
   }
   function updateCaption() {
-    const why = analysis.querySelector(".rt-decision-why")?.textContent;
+    const elWhy = analysis.querySelector(".rt-decision-why");
+    const why = elWhy?.dataset.rawWhy ?? elWhy?.textContent;
     cap.hidden = !log.hidden && !!why && cap.textContent.trim() === why.trim();
   }
 
@@ -2941,6 +2953,8 @@ function routingPage(part) {
       const active = trying.get(id);
       const w = row.w, rest = rests.get(w.id) || rests.get(w.id + "\u0000" + (w.model || "")), resting = rest && at(rest.until) > n;
       const smart = r.order[0] && id === seat(r.order[0]) && smartFor(r), said = smart ? t("picked for “{intent}”", { intent: smart }) : "";
+      const activeSmart = active && active.order[0] && id === seat(active.order[0]) && smartFor(active);
+      const activeSaid = activeSmart ? t("picked for “{intent}”", { intent: activeSmart }) : "";
       // the session it answers or answered, by its title, so which one
       // has the account shows (connor_yang on Discord): the request's
       // own, not each request's words
@@ -2954,7 +2968,7 @@ function routingPage(part) {
       else if (out) s = t("Sign-in required");
       // a row another request weighed, answering that one: the header
       // tells of this request, so it says the answer is not this one's
-      else if (active) { s = (active.id !== cur.id && agents.size <= 1 ? t("answering another request…") : t("answering…")) + (said && " · " + said); named = titleOf(active); }
+      else if (active) { s = (active.id !== cur.id && agents.size <= 1 ? t("answering another request…") : t("answering…")) + (activeSaid && " · " + activeSaid); named = titleOf(active); }
       else if (answered.has(id)) {
         // and how fast it wrote, as the request's row in the list says
         // it (a309871271 on X): on the row whose try answered, none when
@@ -3054,8 +3068,8 @@ function routingPage(part) {
       if (resting) parts.push(t("{n} resting", { n: resting }));
       if (held) parts.push(t("{n} held", { n: held }));
       setText(f.st, parts.join(" · "));
-      // a title or an intent the row cut short is read whole over the fold too
-      const tip = on?.st.title ? f.st.textContent : "";
+      // a title, intent, or long folded summary cut short is read whole over the fold too
+      const tip = f.st.textContent || "";
       if (f.st.title !== tip) { if (tip) f.st.title = tip; else f.st.removeAttribute("title"); }
       lightRow(f.li, f.wire, !!on, ms.some((m) => has(m, "now")));
       tint(f.wire, on?.wire);
@@ -3480,6 +3494,7 @@ function routingPage(part) {
     selected.append(pickRow);
     if (why) {
       const p = el("p", "rt-decision-why");
+      p.dataset.rawWhy = why;
       if (whyFold) memFold(p, why, whyFold, (s) => [s]);
       else p.textContent = why;
       selected.append(p);
@@ -5992,7 +6007,9 @@ function routingPage(part) {
     if (!gEdit && !gsec.contains(document.activeElement)) renderGroups(); // not under someone's hands
   }
   const groupDirty = () => !!gEdit && gEdit.was !== undefined &&
-    (JSON.stringify(gEdit.draft) !== gEdit.was || !!(gEdit.patDraft || gsec.querySelector(".rt-patadd input")?.value || "").trim());
+    (JSON.stringify(gEdit.draft) !== gEdit.was ||
+      (gEdit.wasOwnLevels !== undefined && gEdit.ownLevels !== gEdit.wasOwnLevels) ||
+      !!(gEdit.patDraft || gsec.querySelector(".rt-patadd input")?.value || "").trim());
   async function cancelGroup() {
     if (groupDirty() && !(await confirmDiscard())) return false;
     gEdit = null;
@@ -6013,7 +6030,12 @@ function routingPage(part) {
       if (action === "save" && !keepEdit && gEdit && gEdit === editBefore) { gMorph = [gEdit.id, body.id]; gSaved = body.id; }
       // Smart create's Allow and create: its box folds into the new row
       if (action === "save" && !keepEdit && gSmart?.saving) { gMorph = [SMART_SLOT, body.id]; gSaved = body.id; gSmart = null; gSmartFlow = null; gSmartAbort = null; }
-      if ((!keepEdit && gEdit === editBefore) || (gEdit && (gEdit.id === body.id || gEdit.id === body.from))) gEdit = null;
+      // Close an editor only if it is the same editor instance that started the action
+      // (avoid closing a brand-new editor opened while an async switch/action was in flight),
+      // or if the group being edited was deleted.
+      if ((!keepEdit && gEdit === editBefore) ||
+        (action === "delete" && gEdit && gEdit.id === body.id) ||
+        (gEdit && gEdit === editBefore && (gEdit.id === body.id || gEdit.id === body.from))) gEdit = null;
       renderGroups();
       // The editor closed on its Save, and the page is shorter by its height: the
       // click-hold then has nothing of the editor left to hold, and left to the
@@ -8256,7 +8278,7 @@ function routingPage(part) {
       h.setAttribute("aria-expanded", "true");
       h.title = t("Click to fold it");
       const fold = () => {
-        if (JSON.stringify(d) !== gEdit.was) return status(t("Save or Cancel your changes first"), "warn");
+        if (groupDirty()) return status(t("Save or Cancel your changes first"), "warn");
         gEdit = null;
         renderGroups();
       };
@@ -9460,8 +9482,12 @@ function routingPage(part) {
     drawRules();
     // the levels agents are offered: those every model has, or ones the
     // group names (#295) — a model without the one asked is sent its
-    // nearest, so one with few needn't take the rest from the others
-    let own = d.levels.length > 0;
+    // nearest, so one with few needn't take the rest from the others.
+    // Keep the Shared/Named mode on gEdit so redraws triggered while editing
+    // another group don't lose the user's mode choice.
+    if (gEdit.ownLevels === undefined) gEdit.ownLevels = d.levels.length > 0;
+    if (gEdit.wasOwnLevels === undefined) gEdit.wasOwnLevels = gEdit.ownLevels;
+    let own = gEdit.ownLevels;
     const shared = g && d.members.join() === g.members.join() ? g.shared || [] : null; // as saved
     const lHint = el("div", "hint");
     const chips = el("div", "rt-levels");
@@ -9482,7 +9508,7 @@ function routingPage(part) {
     }
     const lw = el("div");
     lw.append(segs([["", t("Its models' shared")], ["own", t("Named")]], own ? "own" : "", (v) => {
-      own = v === "own";
+      own = gEdit.ownLevels = v === "own";
       if (own && !d.levels.length) {
         d.levels = LEVELS.filter((x) => (shared?.length ? shared : ["low", "medium", "high"]).includes(x));
         for (const c of chips.children) c.classList.toggle("on", d.levels.includes(c.textContent));
@@ -9664,17 +9690,38 @@ function routingPage(part) {
   if (pBox) pBox.hidden = false;
   const P_ROWS = 6;
   const pShown = () => pBox && document.body.dataset.ptab === "routing";
-  let today = null, todayAt = 0;
+  let today = null, todayAt = 0, todayTimer = 0, todayPending = false, todaySeq = 0;
   let pStale = false; // a draw skipped while the panel was hidden
   if (pBox) document.addEventListener("visibilitychange", () => { if (pStale && !document.hidden) renderPanel(); });
   async function loadToday() {
+    clearTimeout(todayTimer);
+    todayTimer = 0;
+    todayPending = false;
     todayAt = performance.now();
-    try { today = await api("usage?period=today"); } catch { return; }
+    const seq = ++todaySeq;
+    let next;
+    try { next = await api("usage?period=today"); } catch {
+      if (seq === todaySeq) todayAt = 0; // allow immediate retry after transient failure
+      return;
+    }
+    if (seq !== todaySeq) return;
+    today = next;
     renderPanel();
+  }
+  function scheduleToday() {
+    const gap = todayAt ? performance.now() - todayAt : Infinity;
+    if (gap > 5e3) { loadToday(); return; }
+    todayPending = true;
+    if (!todayTimer) {
+      todayTimer = setTimeout(() => {
+        todayTimer = 0;
+        if (todayPending && pBox) loadToday();
+      }, Math.max(50, Math.ceil(5e3 - gap)));
+    }
   }
   window.panelRoutingShown = () => {
     inSightAgain();
-    if (pShown() && performance.now() - todayAt > 5e3) loadToday();
+    if (pShown()) scheduleToday();
     // a group switched on the Routing page or by `magpie group pick`
     // since: the tab shows the model it goes to now
     if (pShown()) loadGroups(true);
@@ -9918,7 +9965,7 @@ function routingPage(part) {
   // and the tab drawn from new nodes for each answer put a new row under a
   // still pointer every time, its hover shade gone and back and its tooltip
   // closed (windy on Discord: 光标悬浮在会话队列那里，会有闪烁)
-  let prHead = null, prPicks = null;
+  let prHead = null, prPicks = null, prPicksKey = "";
   const prList = el("div", "pr-list"), prRows = new Map(); // request id → its row
   // prKids puts nodes in box in this order, moving only those out of place:
   // replaceChildren takes every child out and puts it back, the one under
@@ -9929,8 +9976,9 @@ function routingPage(part) {
   }
   function renderPanel(counted) {
     if (!pBox) return;
-    if (counted && (!todayAt || performance.now() - todayAt > 5e3)) loadToday();
+    if (counted) scheduleToday();
     let picks = panelPicks();
+    const picksKey = picks?.dataset.picksKey || "";
     const rs = [...routes.values()].sort((a, b) => b.id - a.id).slice(0, P_ROWS);
     const shape = [offMsg, loaded, rs.length, picks?.childElementCount || 0, !!today].join("|");
     if (document.hidden && shape === pShape) { pStale = true; return; }
@@ -9951,10 +9999,11 @@ function routingPage(part) {
     // Open Routing's handler is the same in every draw: the first one's stays
     if (prHead) morphRow(prHead, head); else prHead = head;
     const out = [prHead];
-    // a picker's button reads its group's latest options (prPickOf), so one
-    // that says the same is kept as it is
-    if (picks && prPicks?.isEqualNode(picks)) picks = prPicks;
+    // Keep the existing picker DOM node while its data signature matches so
+    // an open prototype menu (.open / aria-expanded="true") keeps its anchor and focus.
+    if (picks && prPicks && picksKey === prPicksKey) picks = prPicks;
     prPicks = picks;
+    prPicksKey = picksKey;
     if (picks) out.push(picks);
     if (!offMsg && loaded && rs.length) out.push(pStage);
     if (offMsg) out.push(el("p", "pr-none", t(offMsg)));
@@ -10011,9 +10060,11 @@ function routingPage(part) {
     const gs = (groups?.groups || []).filter((g) => g.routing === "manual" && !g.hidden && !g.disabled && g.members.length > 1);
     if (!gs.length) return null;
     const box = el("div", "pr-picks");
+    const sig = [];
     for (const g of gs) {
       const picked = g.picked || (g.members.includes(g.pick) ? g.pick : g.members[0]);
       prPickOf.set(g.id, { g, picked });
+      sig.push([g.id, g.name, picked, memberName(picked), memberLabel(g, picked)]);
       const row = el("div", "pr-pick");
       row.dataset.id = g.id;
       const b = el("button", "sess-pick set");
@@ -10046,6 +10097,7 @@ function routingPage(part) {
       row.append(el("span", "pr-gname", g.name), b);
       box.append(row);
     }
+    box.dataset.picksKey = JSON.stringify(sig);
     return box;
   }
   function panelRow(r) {

@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"cmp"
 	"net/http"
 	"sort"
 	"strings"
@@ -84,22 +85,41 @@ type dear struct {
 	member string
 	price  catalog.Price
 	name   string // the group's name
+	// peaks are the members of a lower list price that cost more than it
+	// in their own peak hours (catalog.Peak), the priciest of each kind of
+	// peak: a call made then is weighed against that one, as at.
+	peaks []dear
+}
+
+// at is the member of the group a call made at t would have cost the most
+// on, at its price at that hour, and whether that is a peak one.
+func (d dear) at(t time.Time) (member string, price catalog.Price, peak bool) {
+	member, price, peak = d.member, d.price.In(t), d.price.Peak.At(t)
+	for _, p := range d.peaks {
+		if p.price.Peak.At(t) {
+			if pr := p.price.AtPeak(); pricier(pr, price) {
+				member, price, peak = p.member, pr, true
+			}
+		}
+	}
+	return member, price, peak
 }
 
 // weigh is what call r, priced at p, would have cost alone: on the group's
-// priciest member, or at its own price when that is the dearer list price at
-// the call's hour and prompt size, own true. A dear model since taken out of
-// the group, or a call past a price step the priciest member has none of, was
-// weighed against the cheaper one: each such call counted as a loss, and all
-// time said less was saved than the last 30 days (iTialx on X, 12-24). A call
-// on a model of no dearer a list price is weighed against the priciest
-// whatever it cost, and more than that is a loss still (lost).
+// priciest member at the call's hour (at), or at its own price when that is
+// the dearer list price at the call's hour and prompt size, own true. A dear
+// model since taken out of the group, or a call past a price step the priciest
+// member has none of, was weighed against the cheaper one: each such call
+// counted as a loss, and all time said less was saved than the last 30 days
+// (iTialx on X, 12-24). A call on a model of no dearer a list price is weighed
+// against the priciest whatever it cost, and more than that is a loss still (lost).
 func (d dear) weigh(r usage.Record, p catalog.Price) (alone float64, own bool) {
+	_, dearer, _ := d.at(r.Time)
 	prompt := r.Input + r.CacheRead + r.CacheWrite
-	if r.OwnCost == nil && pricier(p.In(r.Time).At(prompt), d.price.In(r.Time).At(prompt)) {
+	if r.OwnCost == nil && pricier(p.In(r.Time).At(prompt), dearer.At(prompt)) {
 		return r.CostAt(p), true
 	}
-	return r.CostAt(d.price), false
+	return r.CostAt(dearer), false
 }
 
 // lost is a call that cost more at p than the alone weigh gave it, as one
@@ -110,8 +130,9 @@ func (d dear) lost(r usage.Record, p catalog.Price, cost, alone float64) dearerC
 	if cost-alone < 1e-9 {
 		return dearerCalls{} // the same sum, but for how it was added
 	}
+	_, dearer, _ := d.at(r.Time)
 	prompt := r.Input + r.CacheRead + r.CacheWrite
-	a, b := p.In(r.Time).At(prompt), d.price.In(r.Time).At(prompt)
+	a, b := p.In(r.Time).At(prompt), dearer.At(prompt)
 	fresh := float64(r.Input)*(a.Input-b.Input) + float64(r.Output)*(a.Output-b.Output)
 	return dearerCalls{MoreCalls: 1, More: cost - alone, MoreInput: fresh > 0}
 }
@@ -127,6 +148,7 @@ func dearMembers(now time.Time) map[string]dear {
 			continue
 		}
 		priced, best := 0, dear{}
+		var peaks []dear // the members with peak hours
 		seen := map[string]bool{}
 		for _, m := range ms {
 			key := m.Provider.ID + "/" + m.Model
@@ -139,19 +161,44 @@ func dearMembers(now time.Time) map[string]dear {
 				continue // free, or no price: nothing to weigh
 			}
 			priced++
+			d := dear{member: m.ID, price: pr}
+			if len(m.Path) > 0 {
+				d.member = m.Path[len(m.Path)-1]
+			}
+			if pr.Peak != "" {
+				peaks = append(peaks, d)
+			}
 			if priced == 1 || pricier(pr, best.price) {
-				best = dear{member: m.ID, price: pr}
-				if len(m.Path) > 0 {
-					best.member = m.Path[len(m.Path)-1]
-				}
+				best = d
 			}
 		}
 		if priced >= 2 {
-			best.name = g.Name
+			best.name, best.peaks = g.Name, dearerAtPeak(peaks, best.price)
 			dearest[g.ID] = best
 		}
 	}
 	return dearest
+}
+
+// dearerAtPeak is the priciest of ms for each kind of peak hours, those
+// that then cost more than price does at any hour it isn't at its own.
+func dearerAtPeak(ms []dear, price catalog.Price) []dear {
+	var out []dear
+	for _, k := range catalog.Peaks {
+		if k == price.Peak {
+			continue // in the same hours the priciest stays the priciest
+		}
+		var top *dear
+		for i := range ms {
+			if ms[i].price.Peak == k && (top == nil || pricier(ms[i].price, top.price)) {
+				top = &ms[i]
+			}
+		}
+		if top != nil && pricier(top.price.AtPeak(), price) {
+			out = append(out, *top)
+		}
+	}
+	return out
 }
 
 // sumSavings is groupSaving of each group in dearest for its calls since
@@ -228,6 +275,10 @@ type groupSaved struct {
 	// in their order: the line drawn beside its name and in the chart
 	// when it is picked
 	Daily [][2]float64 `json:"daily"`
+	// DailyInput marks days where this group itself had an uncached-input
+	// loss (dearerCalls.MoreInput), kept apart from daySaved.Input so one
+	// group's overage reason doesn't bleed into another's chart tooltip.
+	DailyInput []bool `json:"dailyInput,omitempty"`
 }
 
 type daySaved struct {
@@ -278,6 +329,7 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 	dearest := dearMembers(now)
 	days := map[string]*daySaved{}
 	byGroup := map[string]map[string]*[2]float64{} // id → day → [cost, alone]
+	byGroupInput := map[string]map[string]bool{}   // id → day → MoreInput
 	proofs := map[string]*savedProof{}
 	first := ""
 	per := sumSavings(since, dearest, func(id string, r usage.Record, pr *catalog.Price, cost, alone float64) {
@@ -285,6 +337,7 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 		if pr == nil {
 			return
 		}
+		proofs[id].atPeak(r, *pr, dearest[id])
 		day := r.Time.In(now.Location()).Format(time.DateOnly)
 		d := days[day]
 		if d == nil {
@@ -293,7 +346,8 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 		}
 		d.Cost += cost
 		d.Alone += alone
-		d.Input = d.Input || dearest[id].lost(r, *pr, cost, alone).MoreInput
+		moreIn := dearest[id].lost(r, *pr, cost, alone).MoreInput
+		d.Input = d.Input || moreIn
 		g := byGroup[id]
 		if g == nil {
 			g = map[string]*[2]float64{}
@@ -306,6 +360,14 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 		}
 		gd[0] += cost
 		gd[1] += alone
+		if moreIn {
+			gi := byGroupInput[id]
+			if gi == nil {
+				gi = map[string]bool{}
+				byGroupInput[id] = gi
+			}
+			gi[day] = true
+		}
 		if first == "" || day < first {
 			first = day
 		}
@@ -355,9 +417,16 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 	for i := range out.Groups {
 		g := &out.Groups[i]
 		g.Daily = make([][2]float64, len(out.Days))
+		gi := byGroupInput[g.ID]
+		if len(gi) > 0 {
+			g.DailyInput = make([]bool, len(out.Days))
+		}
 		for j, d := range out.Days {
 			if v := byGroup[g.ID][d.Day]; v != nil {
 				g.Daily[j] = *v
+			}
+			if len(g.DailyInput) > 0 && gi[d.Day] {
+				g.DailyInput[j] = true
 			}
 		}
 	}
@@ -371,12 +440,15 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 }
 
 // pricier is whether a costs more than b: by output, which a turn's
-// price mostly is once its cache is warm, then by input.
+// price mostly is once its cache is warm, then by input, then by what its
+// cache is read and written at. Of two at one list price, the one with
+// peak hours is pricier.
 func pricier(a, b catalog.Price) bool {
-	if a.Output != b.Output {
-		return a.Output > b.Output
+	if c := cmp.Or(cmp.Compare(a.Output, b.Output), cmp.Compare(a.Input, b.Input),
+		cmp.Compare(a.CacheRead, b.CacheRead), cmp.Compare(a.CacheWrite, b.CacheWrite)); c != 0 {
+		return c > 0
 	}
-	return a.Input > b.Input
+	return a.Peak != "" && b.Peak == ""
 }
 
 // routeDear is dearMembers kept a minute for the Routing page's trace,

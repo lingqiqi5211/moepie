@@ -373,4 +373,40 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(errors, []);
     });
   }
+
+  test(`${engine}: a picked group uses its own dailyInput reason instead of another group's day.input`, async (t) => {
+    const list = [
+      { day: dayOf(1), cost: 20, alone: 18, input: true },
+      { day: dayOf(0), cost: 2, alone: 10 },
+    ];
+    const answer = (p) => ({
+      period: p || "30d",
+      cost: 22,
+      alone: 28,
+      calls: 20,
+      days: list,
+      groups: [
+        { id: "cache-only", name: "CacheOnly", cost: 11, alone: 14, member: "a/dear", calls: 10, daily: [[10, 9], [1, 5]] },
+        { id: "with-input", name: "WithInput", cost: 11, alone: 14, member: "b/dear", calls: 10, daily: [[10, 9], [1, 5]], dailyInput: [true, false] },
+      ],
+    });
+    const { page, errors } = await open(t, engine, { lang: "en", name: "-group-input", answer });
+    const hero = page.locator("#view-groups .sv-hero"), read = hero.locator(".sv-read");
+    await hero.locator(".sv-chart svg").waitFor({ timeout: boot });
+    const overDay0 = async () => {
+      const b = await hero.locator(".sv-chart").boundingBox();
+      await page.mouse.move(b.x + 2, b.y + b.height / 2);
+      return read.textContent();
+    };
+    await hero.locator('.sv-group[data-id="cache-only"]').click();
+    await page.waitForFunction(() => document.querySelector("#view-groups .sv-read")?.textContent.startsWith("CacheOnly"));
+    const cacheSaid = await overDay0();
+    assert(cacheSaid.includes("more because of cached input"), `cache-only group should say cached input, got: ${cacheSaid}`);
+
+    await hero.locator('.sv-group[data-id="with-input"]').click();
+    await page.waitForFunction(() => document.querySelector("#view-groups .sv-read")?.textContent.startsWith("WithInput"));
+    const inputSaid = await overDay0();
+    assert(inputSaid.includes("more because of input") && !inputSaid.includes("cached input"), `with-input group should say input, got: ${inputSaid}`);
+    assert.deepEqual(errors, []);
+  });
 }
