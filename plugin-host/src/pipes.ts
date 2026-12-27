@@ -124,7 +124,9 @@ export function valid(x: unknown): x is ToHost {
     case "fetch": {
       const p = x.params;
       return only("params", "window", "body", "bodyBytes") && x.window === 524288 && object(p)
-        && fields(p, ["provider", "account", "binding", "model", "path", "method", "headers", "session", "proxy"])
+        && fields(p, ["provider", "account", "binding", "model", "path", "method", "headers", "session", "proxy", "sdk"])
+        && (p.sdk === undefined || (object(p.sdk) && fields(p.sdk, ["npm", "apiId", "url", "base"])
+          && [p.sdk.npm, p.sdk.apiId, p.sdk.url, p.sdk.base].every(v => typeof v === "string")))
         && (p.binding === undefined || typeof p.binding === "string")
         && [p.provider, p.account, p.model, p.path, p.method, p.session, p.proxy].every(v => typeof v === "string")
         && object(p.headers) && Object.values(p.headers).every(v => typeof v === "string")

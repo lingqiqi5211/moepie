@@ -22,6 +22,7 @@ export type Init = {
 export type Target = { provider: string; account: string; binding: string; proxy: string };
 export type Fetch = {
   provider: string; account: string; binding?: string; model: string; path: string; method: string;
+  sdk?: { npm: string; apiId: string; url: string; base: string };
   headers: Record<string, string>; session: string; proxy: string;
 };
 export type Provider = {

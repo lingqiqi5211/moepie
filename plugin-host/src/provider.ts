@@ -4,6 +4,7 @@ import type { Context } from "./context.ts";
 import { configured, list, project } from "./models.ts";
 import { methods, object, switches } from "./projection.ts";
 import { through } from "./route.ts";
+import { fetchWith } from "./transport.ts";
 import type { Fetch, Provider, Target } from "./wire.ts";
 export { Refusal } from "./accounts.ts";
 
@@ -70,37 +71,15 @@ export async function quota(context: Context, method: "usage" | "checkin", targe
   return value;
 }
 
-function payload(bytes?: Uint8Array<ArrayBuffer>) {
-  if (!bytes?.length) return;
-  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
-  catch { return bytes; }
-}
-
 export async function request(context: Context, params: Fetch, bytes: Uint8Array<ArrayBuffer> | undefined, signal: AbortSignal) {
   const { provider, account } = params;
   const auth = context.owners.get(provider)?.hooks.auth;
-  if (!auth?.loader) throw new Refusal("unsupported");
+  if (!auth) throw new Refusal("unsupported");
   if (account) {
     const selected = await select(context, { ...params, binding: params.binding ?? "" }, signal);
-    return selected.run(() => fetchWith(context, { ...params, binding: selected.binding }, bytes, signal, selected.get));
+    const info = infoFor(context, provider, account, selected.binding);
+    return selected.run(() => fetchWith(context, info, { ...params, binding: selected.binding }, bytes, signal, selected.get));
   }
   if (params.binding || auth.methods?.length) throw new Refusal("account_changed");
-  return fetchWith(context, params, bytes, signal, async () => undefined);
-}
-
-async function fetchWith(context: Context, params: Fetch, bytes: Uint8Array<ArrayBuffer> | undefined,
-    signal: AbortSignal, get: () => Promise<unknown>) {
-  const { provider, path, method } = params;
-  const auth = context.owners.get(provider)!.hooks.auth!;
-  const info = infoFor(context, provider, params.account, params.binding ?? "");
-  const options = await auth.loader!(get, JSON.parse(JSON.stringify(info)));
-  signal.throwIfAborted();
-  const base = options.baseURL || info.api;
-  if (typeof base !== "string" || !options.fetch) throw new Refusal("unsupported");
-  if (!path.startsWith("/") || path.startsWith("//")) throw new Refusal("invalid_request");
-  const url = new URL(base.replace(/\/+$/, "") + path);
-  if (url.origin !== new URL(base).origin) throw new Refusal("invalid_request");
-  const headers = new Headers(options.headers);
-  for (const [key, value] of Object.entries(params.headers)) headers.set(key, value);
-  return options.fetch(url.href, { method, headers, body: payload(bytes), signal });
+  return fetchWith(context, infoFor(context, provider, "", ""), params, bytes, signal, async () => undefined);
 }

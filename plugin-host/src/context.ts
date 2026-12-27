@@ -6,7 +6,12 @@ import { send } from "./pipes.ts";
 import { switches, type ObjectMap } from "./projection.ts";
 import type { Config, ProviderOptions } from "./wire.ts";
 
+export type Options = {
+  baseURL?: string; apiKey?: string; headers?: Record<string,string>;
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
+};
 export type Hooks = {
+  "chat.headers"?: (input: ObjectMap, output: { headers: Record<string,string> }) => unknown;
   config?: (config: Config) => unknown;
   provider?: { id: string; models?: (info: ObjectMap, scope: { auth?: unknown }) => Promise<unknown> };
   auth?: Refresh & {
@@ -17,9 +22,7 @@ export type Hooks = {
     same?: (a: ObjectMap, b: ObjectMap) => unknown;
     methods?: { type: string; keyless?: boolean; authorize?: (...args: unknown[]) => unknown;
       ask?: (inputs: Record<string,string>) => unknown; prompts?: ObjectMap[] }[];
-    loader?: (get: () => Promise<unknown>, info: unknown) => Promise<{
-      baseURL?: string; headers?: Record<string,string>; fetch?: (url: string, init: RequestInit) => Promise<Response>;
-    }>;
+    loader?: (get: () => Promise<unknown>, info: unknown) => Promise<Options>;
   };
 };
 
@@ -63,6 +66,7 @@ export class Context {
   readonly owners = new Map<string, { spec: string; hooks: Hooks }>();
   accounts?: Accounts;
   readonly infos = new Map<string, { binding: string; info: Info }>();
+  readonly loaders = new Map<string, { binding: string; proxy: string; options: Options }>();
   constructor(public switches: ProviderOptions) {}
 
   values(provider: string) {

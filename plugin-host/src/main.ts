@@ -45,7 +45,11 @@ async function dispatch(frame: ToHost) {
     loader = new Loader(id, frame.params);
     watchMemory(frame.params.heavyMb);
     const plugins = await loader.start();
-    loader.context.accounts = new Accounts(renewals);
+    const context = loader.context;
+    context.accounts = new Accounts(renewals, key => {
+      context.loaders.delete(key);
+      context.infos.delete(key);
+    });
     calls = new Calls(loader.context);
     ready = true;
     return send({ v, id, type: "initialized", plugins });
@@ -58,6 +62,7 @@ async function dispatch(frame: ToHost) {
   if (frame.method === "setProviderOptions" && ready && loader) {
     loader.context.switches = frame.options;
     loader.context.infos.clear();
+    loader.context.loaders.clear();
     return send({ v, id, type: "optionsSet" });
   }
   return send({ v, id, type: "error", code: "invalid_state", reason: null });

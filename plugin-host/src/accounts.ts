@@ -44,7 +44,7 @@ export function signingIn<T>(key: string, hook: () => T) {
 export class Accounts {
   private readonly bindings = new Map<string, Binding>();
   private readonly refreshes: Refreshes;
-  constructor(lifetime: Renewals) {
+  constructor(lifetime: Renewals, private readonly invalidate?: (key: string) => void) {
     this.refreshes = new Refreshes({ file: authFile, read,
       commit: (key, seen, body) => editAuth(all => {
         if (revision(own(all, key)) !== seen) return { result: false };
@@ -61,6 +61,7 @@ export class Accounts {
   private bind(key: string, seen: string) {
     const prior = this.bindings.get(key);
     if (prior?.seen === seen) return prior.id;
+    if (prior) this.invalidate?.(key);
     const id = crypto.randomUUID();
     this.bindings.set(key, { seen, id });
     return id;
@@ -104,7 +105,11 @@ export class Accounts {
     const selected = { key, seen: after };
     const get = async () => {
       const auth = read(key);
-      if (revision(auth) !== selected.seen) throw new Refusal("account_changed");
+      // A cached loader may call get again after client.auth.set on this
+      // request. Follow that request only, never another slot or revision.
+      const active = scope.getStore();
+      const seen = active?.key === key && !active.readonly ? active.seen : selected.seen;
+      if (revision(auth) !== seen) throw new Refusal("account_changed");
       return auth;
     };
     return { key, get, binding: this.bind(key, after), ...identity(current),

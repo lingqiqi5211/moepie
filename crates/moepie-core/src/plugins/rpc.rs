@@ -26,9 +26,36 @@ pub const FRAME: usize = 64 << 10;
 pub const OVERHEAD: usize = 2048;
 const WINDOW_WAIT: Duration = Duration::from_secs(60);
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Sdk {
+    npm: String,
+    api_id: String,
+    url: String,
+    base: String,
+}
+
+impl Fetch {
+    /// Resolve this from the selected catalog generation, never from client headers.
+    pub fn with_model(mut self, model: &Model) -> Self {
+        self.model.clone_from(&model.id);
+        self.sdk = Some(Sdk {
+            npm: model.npm.clone(),
+            api_id: model.native_id().to_owned(),
+            url: model.url.clone(),
+            base: moepie_protocol::vendor::plugin_sdk_base(&model.npm)
+                .unwrap_or_default()
+                .into(),
+        });
+        self
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fetch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdk: Option<Sdk>,
     pub provider: String,
     pub account: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
