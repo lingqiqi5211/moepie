@@ -144,7 +144,7 @@ impl<'a> From<&crate::chat::Ask<'a>> for Query<'a> {
 }
 
 /// Account discovery supplies stable IDs and user order, never login secrets.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Account {
     pub id: String,
     pub agent: String,
@@ -182,10 +182,25 @@ impl Directory {
     }
 }
 
+/// Shared across requests. Test fixtures and hosts can still build pools in place.
+#[derive(Clone, Default)]
+pub struct Pools(Arc<HashMap<String, Vec<Account>>>);
+impl std::ops::Deref for Pools {
+    type Target = HashMap<String, Vec<Account>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Pools {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
 #[derive(Default)]
 pub struct Readings {
     /// Provider ID to logins. A present empty list means no usable login.
-    pub accounts: HashMap<String, Vec<Account>>,
+    pub accounts: Pools,
     /// Stable outage key to the latest usage and lane observations.
     pub allowances: HashMap<String, Allowance>,
     pub credits_last: std::collections::HashSet<String>,
@@ -205,7 +220,7 @@ pub struct Budget {
     pub renew_ms: Option<i64>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Cap {
     pub percent: u8,
     /// Per-window overrides keyed by normalized window name. 100 lifts the cap.

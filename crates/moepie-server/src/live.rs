@@ -1,6 +1,7 @@
 //! Assemble off the request path. The lock protects exactly one Arc swap.
 use crate::outbound::Clients;
 use moepie_core::{
+    accounts::{Library, Source, Store, StoredSource},
     catalog::{self, tariff::PriceBook},
     clock::{Clock, TimeZone, Timestamp},
     gateway_settings::{GatewaySettings, Inputs, Problem, Version},
@@ -43,6 +44,8 @@ impl Connections {
 /// when an administrator changes the global proxy halfway through a turn.
 pub struct Frame {
     pub generation: Arc<Generation>,
+    pub accounts: Option<Arc<Library>>,
+    account_changes: Option<tokio::sync::watch::Receiver<()>>,
     pub connections: Arc<Connections>,
     pub skipped: Vec<usize>,
     pub(crate) db: Arc<catalog::Metadata>,
@@ -88,7 +91,7 @@ impl Runtime {
         for _ in 0..4 {
             let now = clock.now();
             let inputs = Inputs::read(root, now)?;
-            let frame = assemble(inputs, now, &zone, &clock, None)?;
+            let frame = assemble(inputs, now, &zone, (root, &clock), None)?;
             if frame.version.unchanged(clock.now())? {
                 return Ok(Self {
                     root: root.to_owned(),
@@ -123,20 +126,32 @@ impl Runtime {
         forced: bool,
         cancelled: impl Fn() -> bool,
     ) -> Result<bool, Problem> {
-        if !forced && self.pin().version.unchanged(self.clock.now())? {
-            return Ok(false);
-        }
         for _ in 0..4 {
             let old = self.pin();
             let now = self.clock.now();
+            // A local edit publishes the new file digest immediately. The group
+            // snapshot still belongs to the previous membership until reassembly.
+            let accounts_changed = old
+                .account_changes
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().unwrap_or(true))
+                || old
+                    .accounts
+                    .as_ref()
+                    .is_some_and(|a| a.disk_changed().unwrap_or(true));
+            if !forced && !accounts_changed && old.version.unchanged(now)? {
+                return Ok(false);
+            }
             let data = Inputs::read(&self.root, now)?;
-            let changed = !old.version.same_contents(&data.version);
+            let changed = accounts_changed || !old.version.same_contents(&data.version);
             let frame = if changed {
-                assemble(data, now, &self.zone, &self.clock, Some(&old))?
+                assemble(data, now, &self.zone, (&self.root, &self.clock), Some(&old))?
             } else {
                 Frame {
                     version: data.version,
                     generation: old.generation.clone(),
+                    accounts: old.accounts.clone(),
+                    account_changes: old.account_changes.clone(),
                     connections: old.connections.clone(),
                     skipped: old.skipped.clone(),
                     db: old.db.clone(),
@@ -170,7 +185,7 @@ fn assemble(
     data: Inputs,
     now: Timestamp,
     zone: &TimeZone,
-    clock: &Arc<dyn Clock>,
+    (root, clock): (&Path, &Arc<dyn Clock>),
     old: Option<&Frame>,
 ) -> Result<Frame, Problem> {
     let settings = data.settings;
@@ -200,7 +215,37 @@ fn assemble(
         now,
         defaults: settings.group_defaults(),
     };
-    let groups = Arc::new(groups::Snapshot::build(inputs, data.groups));
+    let sources: Vec<Arc<dyn Source>> = providers
+        .providers
+        .iter()
+        .filter(|p| p.account_only && p.id != "dimagent")
+        .map(|p| Arc::new(StoredSource(p.id.clone())) as Arc<dyn Source>)
+        .collect();
+    let mut signed_in = std::collections::HashSet::new();
+    let accounts = if sources.is_empty() {
+        None
+    } else {
+        let library =
+            Arc::new(Library::new(root, clock.clone(), sources).map_err(|_| Problem::Read)?);
+        library.reload(now).map_err(|_| Problem::Read)?;
+        let snapshot = library
+            .snapshot(&providers, now)
+            .map_err(|_| Problem::Read)?;
+        // Keep disabled rows reachable so planning can explain why they were skipped.
+        signed_in.extend(
+            snapshot
+                .accounts
+                .iter()
+                .filter(|(_, rows)| !rows.is_empty())
+                .map(|(id, _)| id.clone()),
+        );
+        Some(library)
+    };
+    let groups = Arc::new(groups::Snapshot::build_with_accounts(
+        inputs,
+        data.groups,
+        &signed_in,
+    ));
     let connections = match old {
         Some(frame) if frame.generation.settings.proxy == settings.proxy => {
             frame.connections.clone()
@@ -218,6 +263,8 @@ fn assemble(
     });
     Ok(Frame {
         generation,
+        account_changes: accounts.as_ref().map(|store| store.subscribe()),
+        accounts,
         connections,
         skipped: data.skipped,
         db,

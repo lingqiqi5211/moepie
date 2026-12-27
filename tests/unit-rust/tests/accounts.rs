@@ -1,8 +1,95 @@
 use moepie_core::{
     access::{AccountRef, Accounts},
-    accounts::{AccountKey, Error, Login, SavedLogin, Source},
+    accounts::{
+        AccountKey, Discovery, Edit, Error, Library, Login, LoginState, Mode, Replacement,
+        SavedLogin, Setting, Source, Store, StoredSource,
+    },
     clock::Timestamp,
+    providers::{ProviderFile, ProviderSet, ProviderSettings, ProviderStore},
 };
+
+use moepie_unit_tests::{ManualClock, TestSandbox, role};
+use serde_json::{Value, json, value::to_raw_value};
+use std::{fs, path::Path, sync::Arc, time::Duration};
+
+#[path = "accounts/legacy.rs"]
+mod legacy;
+#[path = "accounts/planning.rs"]
+mod planning;
+#[path = "accounts/storage.rs"]
+mod storage;
+
+const NOW: Timestamp = Timestamp::UNIX_EPOCH;
+fn later() -> Timestamp {
+    Timestamp::from_second(90).unwrap()
+}
+fn clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::at("1970-01-01T00:00:00Z"))
+}
+fn library(root: &Path) -> Arc<Library> {
+    Arc::new(Library::new(root, clock(), vec![Arc::new(StoredSource("pool".into()))]).unwrap())
+}
+fn key(id: &str) -> AccountKey {
+    AccountKey {
+        provider: "pool".into(),
+        id: id.into(),
+    }
+}
+fn set(id: &str, setting: Setting) -> Edit {
+    Edit::Set {
+        key: key(id),
+        setting,
+    }
+}
+fn provider() -> ProviderSettings {
+    let mut p = ProviderSettings::new("pool");
+    p.account_only = true;
+    p.models = vec!["model".into()];
+    p
+}
+fn providers() -> Arc<ProviderSet> {
+    Arc::new(ProviderSet {
+        version: 1,
+        providers: vec![provider()],
+    })
+}
+const TWO: &str = r#"[{"agent":"pool","user":"North","id":"a","on":true,"auth":{"token":"private-a"}},{"agent":"pool","user":"South","id":"b","on":true,"auth":{"token":"private-b"}}]"#;
+fn fixture() -> (TestSandbox, Arc<Library>) {
+    let home = TestSandbox::new();
+    fs::write(home.path("logins.json"), TWO).unwrap();
+    let store = library(home.home());
+    store.reload(NOW).unwrap();
+    (home, store)
+}
+
+#[test]
+fn helper_program() {
+    let Some(role) = role() else {
+        return;
+    };
+    let store = library(Path::new("."));
+    store.reload(NOW).unwrap();
+    match role.as_str() {
+        "off" => {
+            let snapshot = store.snapshot(&providers(), NOW).unwrap();
+            assert_eq!(snapshot.discovery, Discovery::Disabled);
+            assert!(snapshot.accounts.is_empty());
+            assert_eq!(
+                store.edit(set("a", Setting::Off), NOW),
+                Err(Error::DiscoveryOff)
+            );
+        }
+        "enabled" => assert_eq!(
+            store.snapshot(&providers(), NOW).unwrap().accounts["pool"].len(),
+            2
+        ),
+        "a" | "b" => {
+            fs::write(format!("{role}.ready"), []).unwrap();
+            store.edit(set(&role, Setting::Off), NOW).unwrap();
+        }
+        _ => panic!("unexpected role"),
+    }
+}
 
 /// A host can keep its own credentials and publish only account facts.
 struct Example;
@@ -27,6 +114,7 @@ impl Source for Example {
             plan: "Team".into(),
             seen: Some(now),
             active: false,
+            first: false,
             on: false,
             paused: false,
             off_until: None,
@@ -47,7 +135,13 @@ fn disabled_login_keeps_its_public_pin_across_a_rename() {
     let login = &mut rows[0];
     assert!(!login.on && !login.own && !login.switchable && login.returns);
     assert_eq!(login.lapsed.unwrap().reason(), "Sign in again");
-    assert!(moepie_core::accounts::Lapse::new("bad\nline").is_err());
+    const LONG: &str = match std::str::from_utf8(&[b'x'; 121]) {
+        Ok(s) => s,
+        Err(_) => unreachable!(),
+    };
+    for reason in ["bad\nline", " ", LONG] {
+        assert!(moepie_core::accounts::Lapse::new(reason).is_err());
+    }
     let pin = login.key.pin();
     assert_eq!(pin, "example/seat-7");
     login.user = "South".into();

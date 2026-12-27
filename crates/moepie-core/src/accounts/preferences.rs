@@ -1,0 +1,221 @@
+//! The provider generation owns routing preferences. logins.json never mirrors them.
+use super::*;
+use crate::providers::{JsonFields, ProviderError, ProviderFile, ProviderSettings, ProviderStore};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json, value::to_raw_value};
+use std::{collections::HashSet, path::Path};
+
+fn name(s: &str) -> String {
+    s.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn models(values: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    values
+        .into_iter()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty() && seen.insert(v.clone()))
+        .collect()
+}
+
+fn mode(s: &str) -> Option<Mode> {
+    match normalized(s).as_str() {
+        "proxy" => Some(Mode::Proxy),
+        "acp" => Some(Mode::Acp),
+        "switch" | "direct" => Some(Mode::Switch),
+        _ => None,
+    }
+}
+
+fn field<T: DeserializeOwned + Default>(fields: &JsonFields, key: &str) -> Result<T, Error> {
+    let Some(value) = fields.get(key) else {
+        return Ok(T::default());
+    };
+    serde_json::from_str::<Option<T>>(value.get())
+        .map(Option::unwrap_or_default)
+        .map_err(|_| Error::InvalidData)
+}
+
+fn map<T: DeserializeOwned>(fields: &JsonFields, key: &str) -> Result<HashMap<String, T>, Error> {
+    let entries: std::collections::BTreeMap<String, T> = field(fields, key)?;
+    Ok(entries
+        .into_iter()
+        .map(|(k, v)| (normalized(&k), v))
+        .collect())
+}
+
+pub(super) fn apply(
+    p: &ProviderSettings,
+    logins: &[Login],
+    now: Timestamp,
+) -> Result<Vec<Account>, Error> {
+    let names = map::<String>(&p.accounts, "accountNames")?;
+    let weights = map::<i64>(&p.accounts, "accountWeights")?;
+    let lists = map::<Vec<String>>(&p.accounts, "accountModels")?;
+    let modes = map::<String>(&p.accounts, "accountModes")?;
+    let caps = map::<i64>(&p.billing, "accountCaps")?;
+    let windows = map::<HashMap<String, i64>>(&p.billing, "accountWindowCaps")?;
+    let switch = field::<bool>(&p.accounts, "switchOnly")?;
+    let default = mode(&field::<String>(&p.accounts, "defaultMode")?).unwrap_or(if switch {
+        Mode::Switch
+    } else {
+        Mode::Proxy
+    });
+    let mut rows = Vec::with_capacity(logins.len());
+    for mut login in logins.iter().cloned() {
+        login.wake(now);
+        let user = normalized(&login.user);
+        let label = names
+            .get(&user)
+            .map(|v| name(v))
+            .filter(|v| !v.is_empty() && v.chars().count() <= 64)
+            .unwrap_or_else(|| login.user.clone());
+        let percent = caps
+            .get(&user)
+            .copied()
+            .filter(|v| (1..=99).contains(v))
+            .unwrap_or_default() as u8;
+        let windows = windows
+            .get(&user)
+            .into_iter()
+            .flatten()
+            .filter(|(k, v)| !k.trim().is_empty() && (1..=100).contains(*v))
+            .map(|(k, v)| (normalized(k), *v as u8))
+            .collect();
+        rows.push(Account {
+            login,
+            label,
+            caps: Caps { percent, windows },
+            weight: weights.get(&user).copied().unwrap_or(1).clamp(1, 1000) as i32,
+            models: lists
+                .get(&user)
+                .cloned()
+                .map(models)
+                .filter(|v| !v.is_empty()),
+            mode: modes.get(&user).and_then(|v| mode(v)).unwrap_or(default),
+        });
+    }
+    Ok(rows)
+}
+
+pub(super) fn update(root: &Path, login: &Login, setting: Setting) -> Result<bool, Error> {
+    let store = ProviderFile::open(&root.join("v2/providers.json")).map_err(problem)?;
+    let before = store.snapshot();
+    let id = &login.key.provider;
+    let p = before.get(id).ok_or(Error::NotFound)?;
+    let revision = p.revision();
+    let (billing, key, value) = change(&setting)?;
+    let user = normalized(&login.user);
+    let mut entries: JsonFields = field(if billing { &p.billing } else { &p.accounts }, key)?;
+    let mut value = value;
+    if let Setting::WindowCap { window, .. } = setting {
+        let mut overrides = field::<JsonFields>(&entries, &user_key(&entries, &user))?;
+        set(&mut overrides, &normalized(&window), value)?;
+        value = if overrides.is_empty() {
+            None
+        } else {
+            Some(to_raw_value(&overrides).map_err(|_| Error::InvalidData)?)
+        };
+    }
+    set(&mut entries, &user, value)?;
+    let encoded = to_raw_value(&entries).map_err(|_| Error::InvalidData)?;
+    let after = store
+        .update(id, &revision, move |p| {
+            let fields = if billing {
+                &mut p.billing
+            } else {
+                &mut p.accounts
+            };
+            if entries.is_empty() {
+                fields.remove(key);
+            } else {
+                fields.insert(key.into(), encoded);
+            }
+            Ok(())
+        })
+        .map_err(problem)?;
+    Ok(after.get(id).is_some_and(|p| p.revision() != revision))
+}
+
+fn problem(e: ProviderError) -> Error {
+    match e {
+        ProviderError::Conflict => Error::Conflict,
+        ProviderError::Busy => Error::Lock,
+        ProviderError::NotFound => Error::NotFound,
+        _ => Error::Write,
+    }
+}
+
+fn user_key(entries: &JsonFields, user: &str) -> String {
+    entries
+        .keys()
+        .find(|k| normalized(k) == user)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn set(entries: &mut JsonFields, key: &str, value: Option<Box<RawValue>>) -> Result<(), Error> {
+    if key.is_empty() {
+        return Err(Error::InvalidSetting);
+    }
+    entries.retain(|k, _| normalized(k) != key);
+    if let Some(value) = value {
+        entries.insert(key.into(), value);
+    }
+    Ok(())
+}
+
+type Change = (bool, &'static str, Option<Box<RawValue>>);
+fn change(setting: &Setting) -> Result<Change, Error> {
+    let (billing, field, value): (_, _, Option<Value>) = match setting {
+        Setting::Name(v) => {
+            let clean = name(v);
+            if clean.chars().count() > 64 {
+                return Err(Error::InvalidSetting);
+            }
+            (
+                false,
+                "accountNames",
+                (!clean.is_empty()).then(|| json!(clean)),
+            )
+        }
+        Setting::Weight(v @ 0..=1000) => (false, "accountWeights", (*v > 1).then(|| json!(v))),
+        Setting::Cap(v @ 0..=99) => (true, "accountCaps", (*v > 0).then(|| json!(v))),
+        Setting::WindowCap {
+            percent: v @ 0..=100,
+            ..
+        } => (true, "accountWindowCaps", (*v > 0).then(|| json!(v))),
+        Setting::Models(v) => {
+            let list = models(v.clone());
+            (
+                false,
+                "accountModels",
+                (!list.is_empty()).then(|| json!(list)),
+            )
+        }
+        Setting::Mode(v) => (
+            false,
+            "accountModes",
+            v.map(|m| {
+                json!(match m {
+                    Mode::Proxy => "proxy",
+                    Mode::Switch => "switch",
+                    Mode::Acp => "acp",
+                })
+            }),
+        ),
+        _ => return Err(Error::InvalidSetting),
+    };
+    Ok((
+        billing,
+        field,
+        value
+            .as_ref()
+            .map(to_raw_value)
+            .transpose()
+            .map_err(|_| Error::InvalidData)?,
+    ))
+}

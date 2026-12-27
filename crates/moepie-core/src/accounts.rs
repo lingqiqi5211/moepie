@@ -1,7 +1,11 @@
 //! Subscription account contracts. See `docs/subsystems/accounts-coverage.md`.
-#![doc(hidden)]
+mod disk;
+mod library;
+mod preferences;
+mod records;
 
 use crate::{clock::Timestamp, providers::ProviderSet};
+pub use library::{Library, StoredSource};
 use serde_json::value::RawValue;
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::watch;
@@ -31,6 +35,8 @@ pub struct Login {
     pub seen: Option<Timestamp>,
     /// The agent is currently signed in here, independently of gateway use.
     pub active: bool,
+    /// The adapter's stand-in when the local agent is signed out.
+    pub first: bool,
     pub on: bool,
     pub paused: bool,
     pub off_until: Option<Timestamp>,
@@ -183,6 +189,56 @@ pub trait Source: Send + Sync {
 pub struct SavedLogin {
     pub login: Login,
     pub record: Box<RawValue>,
+    pub hidden: bool,
+}
+
+fn normalized(value: &str) -> String {
+    value.trim().to_lowercase()
+}
+
+impl Login {
+    fn wake(&mut self, now: Timestamp) {
+        if self.off_until.is_some_and(|at| at <= now) {
+            if !self.paused {
+                self.on = true;
+            }
+            self.paused = false;
+            self.off_until = None;
+        }
+        self.on |= self.active || self.first;
+    }
+}
+
+impl Account {
+    pub fn enabled(&self) -> bool {
+        self.login.on
+            && !self.login.paused
+            && self.login.lapsed.is_none()
+            && self.mode != Mode::Switch
+    }
+}
+
+/// As in 0.1.x, unknown allowance is not proof that the current login is spent.
+/// Call on the shared snapshot, outside all store locks. Some(true) means room.
+pub fn in_use(rows: &[Account], room: impl Fn(&AccountKey) -> Option<bool>) -> Option<&Account> {
+    let leader = rows
+        .iter()
+        .find(|a| (a.login.active || a.login.first) && !a.login.paused);
+    if let Some(current) = leader {
+        if room(&current.login.key) == Some(false)
+            && let Some(next) = rows.iter().find(|a| {
+                a.login.on
+                    && !a.login.paused
+                    && a.login.lapsed.is_none()
+                    && a.login.key != current.login.key
+                    && room(&a.login.key) == Some(true)
+            })
+        {
+            return Some(next);
+        }
+        return Some(current);
+    }
+    rows.iter().find(|a| a.login.on && !a.login.paused)
 }
 
 /// Replace these fields together, even when also rotating credentials.

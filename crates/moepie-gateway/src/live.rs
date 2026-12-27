@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::plan::{Directory, Readings};
+use crate::plan::{Account, Cap, Directory, Readings};
 use futures_util::future::BoxFuture;
+use moepie_core::accounts::{Snapshot, Store};
 use moepie_core::{
     catalog::{self, tariff::PriceBook},
     clock::{Clock, SystemClock, TimeZone, Timestamp},
@@ -65,6 +66,7 @@ pub struct Frame {
     pub generation: Arc<Generation>,
     pub directory: Directory,
     pub network: Option<Arc<dyn Network>>,
+    pub subscriptions: Option<Arc<Subscriptions>>,
     pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
 }
 impl Frame {
@@ -73,6 +75,7 @@ impl Frame {
             directory: Directory::new(&generation),
             generation,
             network,
+            subscriptions: None,
             signatures: None,
         }
     }
@@ -121,6 +124,75 @@ impl Frame {
         );
         frame.signatures = config.signatures;
         frame
+    }
+}
+
+/// One projection per pinned provider generation. Host readings (quota, busy
+/// state and budgets) stay request-local, outside the account lock.
+pub struct Subscriptions {
+    store: Arc<dyn Store>,
+    cached: std::sync::Mutex<Option<(Arc<Snapshot>, Readings)>>,
+}
+
+impl Subscriptions {
+    pub fn new(store: Arc<dyn Store>) -> Self {
+        Self {
+            store,
+            cached: Default::default(),
+        }
+    }
+
+    pub fn read(&self, generation: &Generation, now: Timestamp) -> Option<Readings> {
+        let snapshot = self.store.snapshot(&generation.providers, now).ok()?;
+        let mut cached = self
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cached
+            .as_ref()
+            .is_none_or(|(old, _)| !Arc::ptr_eq(old, &snapshot))
+        {
+            let rows = Self::project(&snapshot);
+            *cached = Some((snapshot, rows));
+        }
+        let (_, rows) = cached.as_ref()?;
+        Some(Readings {
+            accounts: rows.accounts.clone(),
+            caps: rows.caps.clone(),
+            ..Default::default()
+        })
+    }
+
+    fn project(snapshot: &Snapshot) -> Readings {
+        let mut out = Readings::default();
+        for (provider, rows) in &snapshot.accounts {
+            let pool = out.accounts.entry(provider.clone()).or_default();
+            for row in rows {
+                let l = &row.login;
+                pool.push(Account {
+                    id: l.key.id.clone(),
+                    agent: l.agent.clone(),
+                    user: l.user.clone(),
+                    plan: l.plan.clone(),
+                    disabled: !row.enabled(),
+                    expires_ms: l.expires.map(|at| at.as_millisecond()),
+                    models: row.models.clone(),
+                    listed: l.listed.clone(),
+                    weight: row.weight,
+                });
+                if row.caps.percent > 0 || !row.caps.windows.is_empty() {
+                    out.caps.insert(
+                        format!("{provider}@{}", l.key.id.to_lowercase()),
+                        Cap {
+                            percent: row.caps.percent,
+                            windows: row.caps.windows.clone(),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+        out
     }
 }
 

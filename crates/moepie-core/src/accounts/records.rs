@@ -1,0 +1,335 @@
+//! Preserve untouched records and nested values byte-for-byte, including numbers
+//! outside the range of a JSON float. Only registered agents get stable IDs.
+use super::*;
+use serde::{Deserialize, Serialize};
+use serde_json::value::to_raw_value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+
+type Fields = BTreeMap<String, Box<RawValue>>;
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Legacy {
+    id: String,
+    agent: String,
+    user: String,
+    order: i64,
+    plan: String,
+    #[serde(deserialize_with = "timestamp")]
+    seen: Option<Timestamp>,
+    on: bool,
+    paused: bool,
+    off_until: String,
+    lapsed: String,
+    hidden: String,
+    // Validate legacy types even when only the adapter interprets them.
+    access_sku: String,
+    home: String,
+    first: bool,
+    project: String,
+    agy_unified: String,
+    #[serde(deserialize_with = "timestamp")]
+    renewed: Option<Timestamp>,
+    access_only: bool,
+    refused: String,
+    held: bool,
+}
+
+fn timestamp<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Timestamp>, D::Error> {
+    Option::<String>::deserialize(input)?
+        .map(|s| {
+            s.parse()
+                .map_err(|_| serde::de::Error::custom("invalid time"))
+        })
+        .transpose()
+}
+
+pub(super) struct Row {
+    data: Legacy,
+    raw: Box<RawValue>,
+}
+
+fn decode<T: serde::de::DeserializeOwned>(raw: &RawValue) -> Result<T, Error> {
+    serde_json::from_str(raw.get()).map_err(|_| Error::InvalidData)
+}
+
+fn put(map: &mut Fields, key: &str, value: impl Serialize) -> Result<(), Error> {
+    map.insert(
+        key.into(),
+        to_raw_value(&value).map_err(|_| Error::InvalidData)?,
+    );
+    Ok(())
+}
+
+impl Row {
+    fn parse(raw: Box<RawValue>) -> Result<Self, Error> {
+        let data = decode(&raw)?;
+        Ok(Self { data, raw })
+    }
+
+    pub(super) fn agent(&self) -> &str {
+        &self.data.agent
+    }
+
+    pub(super) fn id(&self) -> String {
+        let d = &self.data;
+        if !d.id.is_empty() {
+            return d.id.clone();
+        }
+        let digest = Sha256::digest(format!(
+            "magpie login\n{}\n{}",
+            d.agent,
+            normalized(&d.user)
+        ));
+        format!(
+            "{:016x}",
+            u64::from_be_bytes(digest[..8].try_into().unwrap())
+        )
+    }
+
+    pub(super) fn saved(&self, provider: &str) -> Result<SavedLogin, Error> {
+        let d = &self.data;
+        let until =
+            (!d.off_until.is_empty()).then(|| d.off_until.parse().unwrap_or(Timestamp::MIN));
+        let login = Login {
+            key: AccountKey {
+                provider: provider.into(),
+                id: self.id(),
+            },
+            agent: d.agent.clone(),
+            user: d.user.clone(),
+            plan: d.plan.clone(),
+            seen: d.seen,
+            active: false,
+            first: false,
+            own: false,
+            switchable: false,
+            returns: false,
+            on: d.on,
+            paused: d.paused,
+            off_until: until,
+            lapsed: if d.lapsed.is_empty() {
+                None
+            } else {
+                Some(Lapse::new("Sign in again")?)
+            },
+            expires: None,
+            listed: None,
+        };
+        Ok(SavedLogin {
+            login,
+            record: self.raw.clone(),
+            hidden: !self.visible(),
+        })
+    }
+
+    pub(super) fn stored_on(&self) -> bool {
+        self.data.on
+    }
+
+    pub(super) fn visible(&self) -> bool {
+        self.data.hidden.is_empty()
+    }
+
+    fn patch(&mut self, edit: impl FnOnce(&mut Fields) -> Result<(), Error>) -> Result<(), Error> {
+        let mut fields = decode(&self.raw)?;
+        edit(&mut fields)?;
+        *self = Self::parse(to_raw_value(&fields).map_err(|_| Error::InvalidData)?)?;
+        Ok(())
+    }
+
+    pub(super) fn rank(&mut self, rank: usize) -> Result<(), Error> {
+        self.patch(|fields| put(fields, "order", rank))
+    }
+
+    pub(super) fn state(&mut self, state: LoginState) -> Result<(), Error> {
+        self.patch(|fields| set_state(fields, state))
+    }
+
+    fn prepare(&mut self, now: Timestamp) -> Result<(), Error> {
+        let d = &self.data;
+        let due =
+            !d.off_until.is_empty() && !d.off_until.parse::<Timestamp>().is_ok_and(|at| at > now);
+        if !due && !d.id.is_empty() {
+            return Ok(());
+        }
+        let id = self.id();
+        let on = d.on || !d.paused;
+        self.patch(|fields| {
+            put(fields, "id", id)?;
+            if due {
+                set_state(
+                    fields,
+                    LoginState {
+                        on,
+                        paused: false,
+                        off_until: None,
+                    },
+                )?;
+            }
+            Ok(())
+        })
+    }
+}
+
+fn set_state(fields: &mut Fields, state: LoginState) -> Result<(), Error> {
+    put(fields, "on", state.on)?;
+    put(fields, "paused", state.paused)?;
+    fields.remove("offUntil");
+    if let Some(at) = state.off_until {
+        put(fields, "offUntil", at.to_string())?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Records(pub Vec<Row>);
+
+impl Records {
+    pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let raw: Option<Vec<Box<RawValue>>> =
+            serde_json::from_slice(bytes).map_err(|_| Error::InvalidData)?;
+        let mut rows = raw
+            .unwrap_or_default()
+            .into_iter()
+            .map(Row::parse)
+            .collect::<Result<Vec<_>, _>>()?;
+        sort(&mut rows);
+        Ok(Self(rows))
+    }
+
+    pub fn encode(
+        &mut self,
+        sources: &[Arc<dyn Source>],
+        now: Timestamp,
+    ) -> Result<Vec<u8>, Error> {
+        for row in &mut self.0 {
+            if sources.iter().any(|s| s.agent() == row.agent()) {
+                row.prepare(now)?;
+            }
+        }
+        sort(&mut self.0);
+        let mut bytes =
+            serde_json::to_vec_pretty(&self.0.iter().map(|r| &r.raw).collect::<Vec<_>>())
+                .map_err(|_| Error::InvalidData)?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
+    pub fn index(&self, agent: &str, id: &str) -> Result<usize, Error> {
+        let mut matches = self
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.agent() == agent && r.id() == id);
+        let (i, _) = matches.next().ok_or(Error::NotFound)?;
+        if matches.next().is_some() {
+            return Err(Error::Conflict);
+        }
+        Ok(i)
+    }
+
+    pub fn checked(&self, source: &dyn Source, old: &SavedLogin) -> Result<usize, Error> {
+        let key = &old.login.key;
+        let i = self
+            .index(source.agent(), &key.id)
+            .map_err(|_| Error::Conflict)?;
+        if source.provider() != key.provider || self.0[i].raw.get() != old.record.get() {
+            return Err(Error::Conflict);
+        }
+        Ok(i)
+    }
+
+    pub fn replace(
+        &mut self,
+        source: &dyn Source,
+        batch: &[Replacement<'_>],
+    ) -> Result<Vec<AccountKey>, Error> {
+        if batch.is_empty() {
+            return Err(Error::InvalidSetting);
+        }
+        let mut changes = Vec::new();
+        let mut ids = HashSet::new();
+        let mut inserted = HashSet::new();
+        for item in batch {
+            let index = item
+                .previous
+                .map(|old| self.checked(source, old))
+                .transpose()?;
+            let row = replacement(source, item)?;
+            let id = row.id();
+            if index.is_none() && !inserted.insert(normalized(&row.data.user)) {
+                return Err(Error::Conflict);
+            }
+            if !ids.insert(id.to_lowercase())
+                || index.is_none()
+                    && self.0.iter().any(|r| {
+                        r.agent() == source.agent()
+                            && (r.id().eq_ignore_ascii_case(&id)
+                                || normalized(&r.data.user) == normalized(&row.data.user))
+                    })
+            {
+                return Err(Error::Conflict);
+            }
+            changes.push((index, row));
+        }
+        let mut keys = Vec::new();
+        for (index, row) in changes {
+            keys.push(AccountKey {
+                provider: source.provider().into(),
+                id: row.id(),
+            });
+            match index {
+                Some(i) => self.0[i] = row,
+                None => self.0.push(row),
+            }
+        }
+        Ok(keys)
+    }
+}
+
+fn replacement(source: &dyn Source, item: &Replacement<'_>) -> Result<Row, Error> {
+    let mut fields: Fields = match item.previous {
+        Some(old) => decode(&old.record)?,
+        None => BTreeMap::new(),
+    };
+    for (key, value) in decode::<Fields>(item.record)? {
+        if item.previous.is_some() && matches!(key.as_str(), "on" | "paused" | "offUntil" | "order")
+        {
+            continue;
+        }
+        fields.insert(key, value);
+    }
+    if let Some(old) = item.previous {
+        let id = &old.login.key.id;
+        if let Some(value) = fields.get("id") {
+            let supplied = decode::<String>(value)?;
+            if !supplied.is_empty() && supplied != *id {
+                return Err(Error::Conflict);
+            }
+        }
+        put(&mut fields, "id", id)?;
+    }
+    if let Some(state) = item.state {
+        set_state(&mut fields, state)?;
+    }
+    let row = Row::parse(to_raw_value(&fields).map_err(|_| Error::InvalidData)?)?;
+    if row.agent() != source.agent() || row.data.user.trim().is_empty() {
+        return Err(Error::Conflict);
+    }
+    Ok(row)
+}
+
+fn sort(rows: &mut [Row]) {
+    rows.sort_by_cached_key(|r| {
+        let d = &r.data;
+        (
+            d.agent.clone(),
+            d.order == 0,
+            d.order,
+            d.user.to_lowercase(),
+        )
+    });
+}

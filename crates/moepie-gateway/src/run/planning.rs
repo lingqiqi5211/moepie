@@ -33,6 +33,10 @@ impl Request {
             .ok()
             .flatten()
             .ok_or_else(unavailable)?;
+        } else if let Some(subscriptions) = &self.frame.subscriptions {
+            self.readings = subscriptions
+                .read(&self.frame.generation, self.now())
+                .ok_or_else(unavailable)?;
         }
         if let Some(b) = &services.billing {
             self.readings.budgets.extend(
