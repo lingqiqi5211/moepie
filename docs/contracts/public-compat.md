@@ -2,8 +2,9 @@
 
 The reference is the moepie fork's `main` at `53919f2f82` (0.1.17). This
 register specifies what an upgrade must preserve for clients, scripts and the
-0.1.x updater. Check [OpenAPI](openapi.json) for what the new CLI serves today.
-Only the nine operations with `x-moepie-implemented: true` are mounted. The
+0.1.x updater. The [account discovery changes](#account-discovery-and-selection-in-02)
+document the 0.2 additions and the web routes retired for this upgrade.
+[OpenAPI](openapi.json) tracks a subset of gateway operations. The
 [management contract](management.md) covers a separate, versioned API.
 
 [Run the development gateway](../guide/cli.md) with `serve --config PATH` and
@@ -62,13 +63,44 @@ restart. A route in the register grants no permission to use it.
 | POST | `quotas/refresh`, `usage/requests`, `keys`, `keys/oidc`, `restart` |
 | DELETE | `keys/{id}` |
 
+## Account discovery and selection in 0.2
+
+The gateway on port `3425` adds `GET /v1/magpie/accounts` following upstream
+`bd86391015fb`. It returns `{"object":"list","data":[]}` when nothing matches.
+Each row carries `provider`, `id`, `pin`, `kind`, `label`, `on` and, when
+available, `providerName`, `user` and `plan`. A key ID is its legacy fingerprint.
+Rows include stopped credentials and providers without quota reports. `provider`
+filters by ID, ignoring case and surrounding spaces.
+
+`models=1`, `true` or `yes` adds provider-local model IDs. `models=full` adds
+model rows with qualified IDs, display metadata and available prices. Both
+forms include compatible models beyond the first 24. The field is absent
+when no model qualifies. The format of `GET /v1/models` stays unchanged.
+
+The same local and shared LAN access checks apply as for quotas. A read-only
+key may list accounts. A key restricted by models, accounts or budget also
+needs permission to read quotas. The response only includes accounts and
+models in scope.
+
+Pass a row's `pin` as `X-Magpie-Account` on a model request. A pin selects a
+credential for that request only. With a regular route available, an
+unrestricted caller can test a stopped credential once. A failed test leaves
+normal routing and cooldowns unchanged. Read-only keys cannot send model
+requests. A restricted key cannot test a stopped credential.
+
 ## Web sign-in and paseo-moepie
 
-The default web port is `3430`. `paseo-moepie/server/moepie.ts` uses the
-following eight HTTP operations and three files. Its `MAGPIE_GATEWAY_URL` and
+The default web port is `3430`. In 0.1.x `paseo-moepie/server/moepie.ts` uses
+the following eight HTTP operations and three files. Its `MAGPIE_GATEWAY_URL` and
 `MAGPIE_DATA_DIR` select the gateway and data directory in the caller. It
-always signs in to the local web port. Keep these shapes independent of the
-new `/api/v2` types. Other private GUI paths are outside this commitment.
+signs in to the local web port.
+
+**The four provider and login operations below are historical only.** In 0.2
+there is no compatibility route for `GET /api/providers` or for POST to
+`/api/login/switch`, `/api/login/on` or `/api/login/off`. Use account discovery
+on the gateway for reads. A pin never changes the selected login or turns an
+account on or off. Web sign-in belongs to T3. Support for both versions in
+`paseo-moepie` belongs to F2. The following shapes document the old client.
 
 | Listener | Method and path | Data the caller relies on |
 | --- | --- | --- |

@@ -28,6 +28,32 @@ In 0.1.17 `provider/provider.go` (`Ready`, `On`) accepts a signed-in account and
 
 `paths::resolve_uses_the_planners_aliases_and_stand_ins` checks discovery. `direct_target_never_asks_or_records_the_inner_rule`, `only_the_reached_path_commits_and_returns_its_effort` and `an_unresolved_leader_never_consumes_rotation` cover the handshake and paths through unruled ancestors. `a_kept_ruled_member_spends_its_own_weight_once` checks scheduler accounting. `combined::strict_budget_covers_a_later_authorized_key` checks a strict owner beyond the first key. The budget is reported once per provider and only eligible, authorized keys can represent the owner.
 
+## Pin
+
+`X-Magpie-Account` accepts a listed `provider/id`, a bare ID, the existing
+internal routing key, a login's `user` or a named API key. A login's `label`
+is display text and can be shared by multiple users. Use `pin` to disambiguate.
+Percent escapes decode as a UTF-8 path component. A plus sign stays literal
+and an invalid encoding falls back to the original value.
+
+The following cases follow upstream `bd86391015fb`. Names omit `Test`.
+
+| Go case | Rust regression |
+| --- | --- |
+| AccountPinned, AccountPinnedByListedID, AccountPinnedPercentEncoded | `pin_fingerprint_scopes_same_key_and_label_to_a_provider` checks a group, two providers with the same key and name, a single enabled key and malformed escapes. |
+| AccountPinnedByLoginID, AccountPinnedOffLogin | `pin_stopped_login_by_user_or_stable_id` covers the Responses and Codex paths, encoded user, display name, ID, internal key and the following unpinned request. |
+| AccountPinnedOffKey, PinnedAccountLocalModelList | `pin_off_key_alone_never_retries_or_rests` checks one attempt, trace scope, 401, 429, 503 and subsequent routing. `pin_off_denied_or_barred_never_reaches_a_peer` checks the caller restriction and the account's model list. `pin_cannot_restore_a_provider_with_no_regular_lane` keeps the ordinary refusal before `pinTo` when all keys are off. |
+| AccountPinnedUnknown, PinnedAccountTellsAHeldKeyOnlyItsOwn | `pin_scope_never_enumerates_hidden_peers`, `account_scope_is_applied_before_any_explanation` and `restricted_pins_are_indistinguishable` distinguish a permitted account's plan and cap from a missing pin. Hidden and unknown accounts both return 404. |
+| AccountPinnedResting | `unknown_and_pinned_cooldown`, `pin_cooldown_discloses_only_the_permitted_label` and `pin_caps_keep_other_accounts_private` check recovery time, visibility and zero attempts after refusal. |
+| PluginAccountPinnedOff, PluginSendsWithAKeyOff | The same login and key selection paths are covered above. E2 owns the plugin host and the actual plugin call. |
+
+`pin_scope.go` limits hints to the list the caller may see. A restricted caller
+without quota permission receives no suggestions or echoed selector. With
+permission, a missing pin may repeat the supplied selector once. Internal
+selectors containing `#` or `@` remain hidden. The plan drops other candidates
+before tracing. A stopped credential is tried only on an explicit unrestricted
+request. It does not advance the scheduler or feed failures back into cooldowns.
+
 ## Test map
 
 Go names omit `Test`. Rust names without a prefix are in `tests/unit-rust/tests/plan.rs`. A mapping identifies the assertions that can run without transport. Wire assertions are deferred until the named integration batch. See also `session-coverage.md` and `routing-coverage.md` for the individual core cases.

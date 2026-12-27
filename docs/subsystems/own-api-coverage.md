@@ -13,6 +13,7 @@ Route inventory against 0.1.17 (`53919f2f82`). `guarded_routes` installs discove
 | GET `usage` | Summary with ledger path | No remote path. Restricted gets 403 | `own/usage.rs` |
 | GET `usage/requests` | Filtered ledger | Restricted always queries its own key, including options, totals, groups and charts | `own/usage.rs` |
 | POST `usage/requests` | Native caller or enabled key for browsers, JSON only | Unrestricted key only. 32 MiB decoded, 5,000 records, deduplicate by reported request ID | `own/usage.rs` |
+| GET `accounts` | One frame supplies login rows, key fingerprints, model lists and prices | Quota access plus account and model filters, including read-only callers | `assembly/own/accounts.rs` |
 | GET `quotas`, `quotas/history`, `quotas/cards` | Report or kept snapshot, history, cached cards | Restricted needs quota grant, all provider models and matching accounts. No forwarded cards or window holds/spend. Empty selection from nonempty cards gives 403 | `own/quotas.rs` |
 | POST `quotas/refresh` | Local cards only, 30 s cooldown | Same scope before refresh and on return. No forwarding | `own/quotas.rs` |
 | GET `limit` | Own balance or anonymous unlimited | Own windows, expiry and issuer windows only | `own/limit.rs` |
@@ -30,6 +31,30 @@ Route inventory against 0.1.17 (`53919f2f82`). `guarded_routes` installs discove
 The four shared catalog scenarios in `tests/conformance/tests/catalog/mod.rs` check group labels and collisions, omission of group `native_endpoints`, direct lookup of a hidden model, and catalog size and display names. `id` and `first` use `magpie_label` for `display_name` unless `x-magpie-drawers` is set. The `fix3_` tests in `own/listed.rs` and `assembly/own.rs` also check key scope, bare names, automatic groups and client overrides.
 
 `permissions_on_all_management_paths` runs each method on a real listener as local, shared with a restricted key, shared without a key, and cross-site. A page-port marker demotes a loopback connection to the shared policy. Cross-site requests get 403. An exchange with no bearer gets 401 before CORS. Shared requests without a credential get 401 except for `/me`. `storage_uses_listener_identity` checks issue, import, replay, scope and revocation. `usage_alias_in_summary_only` checks that a saved usage alias joins models in the summary after a reload and leaves request rows unchanged. `scoped_discovery_and_immediate_revocation` covers alias and process visibility. `socket_checks_each_turn` and `disabled_before_every_protocol_and_count` change the live settings without rebuilding the listener. `management_contract` runs the same assertions against both CLI programs.
+
+## Account discovery in upstream `bd86391015fb`
+
+| Go test (without `Test`) | Rust regression |
+| --- | --- |
+| AccountsListsEveryAccountAndKey | `accounts_list_ids_full_and_login_state` checks same-label logins with distinct IDs, a stopped key and a login without a quota card. `accounts_held_reader_and_hidden_prices` covers LAN authentication and visibility. |
+| AccountsListTellsEveryModel, AccountsListTellsEveryModelInFull | `accounts_list_ids_full_and_login_state` checks all 30 IDs, an unsupported API, model 29's price and equality of common fields with the ordinary 24-row inventory. |
+| AccountsListModelsOfAHeldKey | `accounts_held_reader_and_hidden_prices` combines a spending limit, quota permission, model and account filters and browser restrictions. |
+| ReadOnlyKeyEveryRoute | `read_only_before_intake_and_each_socket_turn` checks matched methods, aliases, a registered agent prefix, missing routes, child keys, an upgrade and a live socket turn. `read_only_survives_import_rotation_and_inheritance` covers migration. `read_only_parent_disables_an_existing_oidc_rule` checks saved rules and stale issuer identities. |
+
+`internal/provider/provider.go` uses `Mask` for an unnamed key. An ASCII key
+of eight bytes or fewer becomes one bullet per byte. Longer ASCII keys show
+four bytes at either end with an ellipsis between them. For non-ASCII values
+the gateway hides every character and emits at most eight bullets to avoid
+slicing a UTF-8 character or showing any secret bytes. The public ID uses the
+legacy fingerprint. Routing keeps its own internal ID.
+
+`Guard::follow` checks the matched route after agent prefix removal. Missing
+patterns and new methods default to denial for read-only keys. A browser
+restriction still applies. The key file omits false `readOnly` flags. Imported
+readers lose sharing and issuing privileges. An existing child also inherits a
+parent's read-only restriction. CLI issuance remains unchanged.
+
+## Request handling
 
 One guard supplies `Caller`. One pinned frame supplies settings, models, groups and prices. The listener shares the body room, key store, throttle, replay cache and refresh cooldown across reloads. Key issuance and usage import check authorization before reading a payload. Import also checks the media type. Refresh ignores the body. Blocking workers handle discovery, bulk conversion, files and SQLite. `/api/version` needs no directory. Explicit config has no ledger or key store. A first local issue or CLI insertion may create a missing key file under lock. A damaged file is never replaced. Only the main loop reserves and settles caller and issuer budgets. Queries, management, counts and load-only requests make no reservation. Generated WebSocket turns enter the loop once. T2-5 supplies quota data. Until then the source returns empty cards. The 12-second read and 30-second refresh deadlines bound the wait. Cancellation inside the source belongs to T2-5.
 
