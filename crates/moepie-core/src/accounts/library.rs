@@ -74,6 +74,14 @@ struct Published {
     cached: Option<(Arc<ProviderSet>, Timestamp, Arc<Snapshot>)>,
 }
 
+impl Published {
+    fn retired(&self) -> bool {
+        self.recovery
+            .as_ref()
+            .is_some_and(|token| token.0.load(Ordering::Acquire))
+    }
+}
+
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -186,6 +194,11 @@ impl Library {
             let Some(s) = slot.as_ref() else {
                 return Ok(true);
             };
+            // A competing or cancelled assembly may have observed the loss
+            // of our backup even if identical bytes have since reappeared.
+            if s.retired() {
+                return Ok(true);
+            }
             (s.facts.discovery, s.facts.digest)
         };
         match self.disk.disabled() {
@@ -235,7 +248,10 @@ impl Library {
 
     fn publish_from(&self, facts: Facts, previous: Option<&Published>) {
         let mut slot = locked(&self.published);
-        if slot.as_ref().is_some_and(|old| old.facts == facts) {
+        if slot
+            .as_ref()
+            .is_some_and(|old| !old.retired() && old.facts == facts)
+        {
             return;
         }
         let mut recovery =
@@ -243,7 +259,7 @@ impl Library {
         if let Some(old) = previous.or(slot.as_ref())
             && let Some(token) = &old.recovery
         {
-            if recovery.is_some() && old.facts.digest == facts.digest {
+            if recovery.is_some() && !old.retired() && old.facts.digest == facts.digest {
                 recovery = Some(token.clone());
             } else {
                 token.0.store(true, Ordering::Release);
@@ -319,11 +335,7 @@ impl Library {
         let digest = fingerprint(file.bytes.as_deref()).ok_or(Error::NotFound)?;
         let slot = locked(&self.published);
         let state = slot.as_ref().ok_or(Error::Unavailable)?;
-        if state
-            .recovery
-            .as_ref()
-            .is_some_and(|token| token.0.load(Ordering::Acquire))
-        {
+        if state.retired() {
             return Err(Error::Conflict);
         }
         let facts = &state.facts;

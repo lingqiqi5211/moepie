@@ -69,6 +69,49 @@ fn round_trip(late: bool) {
 }
 
 #[test]
+fn discarded_frame_cannot_revive_or_permanently_block_recovery() {
+    for reload in [false, true] {
+        let (home, store) = recovered();
+        let saved = store.saved("pool").unwrap();
+        let old = saved.get(&key("a")).unwrap();
+        let backup = home.path("logins.json.bak");
+        let frame = || {
+            Arc::new(
+                Library::for_gateway(home.home(), clock(), &providers(), NOW, Some(&store))
+                    .unwrap(),
+            )
+        };
+        fs::remove_file(&backup).unwrap();
+        let rejected = frame();
+        assert_eq!(
+            rejected.snapshot(&providers(), NOW).unwrap().discovery,
+            Discovery::Unavailable
+        );
+        drop(rejected);
+        fs::write(&backup, TWO).unwrap();
+        assert_eq!(saved.get(&key("a")).err(), Some(Error::Conflict));
+        assert!(store.disk_changed().unwrap());
+        let next = if reload {
+            store.reload(NOW).unwrap();
+            store.clone()
+        } else {
+            frame()
+        };
+        assert!(!next.disk_changed().unwrap());
+        let changes = next.subscribe();
+        next.reload(NOW).unwrap();
+        assert!(!changes.has_changed().unwrap());
+        let fresh = next.saved("pool").unwrap();
+        let new = fresh.get(&key("a")).unwrap();
+        assert_eq!(saved.get(&key("a")).err(), Some(Error::Conflict));
+        assert_eq!(rotate(saved.as_ref(), &old), Err(Error::Conflict));
+        assert_eq!(rotate(fresh.as_ref(), &old), Err(Error::Conflict));
+        assert_eq!(rotate(saved.as_ref(), &new), Err(Error::Conflict));
+        rotate(fresh.as_ref(), &new).unwrap();
+    }
+}
+
+#[test]
 fn cold_backup_can_persist_a_rotation() {
     round_trip(false);
 }
