@@ -175,5 +175,5 @@ fn local_readme_prefers_markdown_and_caps_bytes() {
     assert!(folder_readme(&dir).is_err());
     fs::write(dir.join("README.txt"), "second").unwrap();
     fs::write(dir.join("ReadME.MD"), "a".repeat(210 << 10)).unwrap();
-    assert_eq!(folder_readme(&dir).unwrap().len(), 200 << 10);
+    assert_eq!(folder_readme(&dir).unwrap().readme.len(), 200 << 10);
 }

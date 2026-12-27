@@ -3,22 +3,49 @@
 use super::{Duration, Runtime, io};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::VecDeque,
     sync::{Arc, Mutex},
     time::SystemTime,
 };
 use url::Url;
 
+// Private to one Runtime and its clones. Store the last 32 refusals only.
+const REFUSALS: usize = 32;
+type Refusals = VecDeque<([u8; 32], SystemTime)>;
+
 #[derive(Default, Clone)]
 pub(super) struct Tokens {
+    source: Arc<str>,
     settings: Option<Arc<str>>,
-    refused: Arc<Mutex<BTreeMap<[u8; 32], SystemTime>>>,
+    refused: Arc<Mutex<Refusals>>,
 }
 
 impl Tokens {
+    pub(super) fn for_source(source: &str) -> Self {
+        Self {
+            source: source.into(),
+            ..Self::default()
+        }
+    }
+
     fn refused(&self, token: &str) -> Option<SystemTime> {
         let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        self.refused.lock().unwrap().get(&key).copied()
+        self.refused
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(id, _)| *id == key)
+            .map(|(_, at)| *at)
+    }
+
+    fn reject(&self, token: &str) {
+        let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        let mut records = self.refused.lock().unwrap();
+        records.retain(|(id, _)| *id != key);
+        if records.len() == REFUSALS {
+            records.pop_front();
+        }
+        records.push_back((key, SystemTime::now()));
     }
 }
 
@@ -33,10 +60,16 @@ impl Runtime {
     }
 
     pub fn github_refused(&self) -> Option<SystemTime> {
+        if self.github.source.as_ref() != self.sources.github_api {
+            return None;
+        }
         self.github.refused(self.github.settings.as_deref()?)
     }
 
     fn api_token(&self) -> Option<&str> {
+        if self.github.source.as_ref() != self.sources.github_api {
+            return None;
+        }
         if let Some(value) = self.github.settings.as_deref() {
             return self.github.refused(value).is_none().then_some(value);
         }
@@ -78,17 +111,13 @@ impl Runtime {
                 .send()
                 .await
                 .map_err(|_| io::Error::other("GitHub API unavailable"))?;
-            if res.url().origin() != api.origin() {
+            if res.url() != &path || res.status().is_redirection() {
                 return Err(io::Error::other("unexpected GitHub redirect"));
             }
             if res.status() == reqwest::StatusCode::UNAUTHORIZED
                 && let Some(value) = token.take()
             {
-                self.github
-                    .refused
-                    .lock()
-                    .unwrap()
-                    .insert(Sha256::digest(value.as_bytes()).into(), SystemTime::now());
+                self.github.reject(value);
                 continue;
             }
             let response = res.error_for_status().map_err(|e| {

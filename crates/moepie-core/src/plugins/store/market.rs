@@ -14,6 +14,11 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+pub mod github;
+mod readme;
+pub use readme::Page;
+mod package_data;
+
 const MAX_LIST: usize = 1 << 20;
 const KEEP: Duration = Duration::from_secs(600);
 const RETRY: Duration = Duration::from_secs(60);
@@ -232,7 +237,7 @@ async fn fetch(rt: &Runtime) -> Option<Arc<[Plugin]>> {
     Some(rows)
 }
 
-pub fn folder_readme(path: &Path) -> io::Result<String> {
+pub fn folder_readme(path: &Path) -> io::Result<Page> {
     use std::io::Read;
     let mut files = BTreeMap::new();
     for entry in std::fs::read_dir(path)?.take(8192) {
@@ -250,7 +255,14 @@ pub fn folder_readme(path: &Path) -> io::Result<String> {
             std::fs::File::open(file)?
                 .take(200 << 10)
                 .read_to_end(&mut bytes)?;
-            return Ok(String::from_utf8_lossy(&bytes).into_owned());
+            return Ok(Page {
+                readme: String::from_utf8_lossy(&bytes).into_owned(),
+                updated: file
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|t| t.try_into().ok()),
+            });
         }
     }
     Err(io::ErrorKind::NotFound.into())

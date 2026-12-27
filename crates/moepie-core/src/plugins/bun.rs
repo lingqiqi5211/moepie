@@ -94,11 +94,17 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(env: Environment, client: Client) -> Self {
+        Self::with_sources(env, client, SOURCES.clone())
+    }
+
+    /// The caller supplies the outbound client with redirects disabled. A
+    /// source changed later must never receive the initial API's credentials.
+    pub fn with_sources(env: Environment, client: Client, sources: Sources) -> Self {
         Self {
             env,
             client,
-            sources: SOURCES.clone(),
-            github: api::Tokens::default(),
+            github: api::Tokens::for_source(&sources.github_api),
+            sources,
             mirror: false,
         }
     }
