@@ -72,6 +72,20 @@ async fn directory_cli_entry() {
         .unwrap();
     assert_eq!(response["pid"], child.0.id());
     assert!(root.join("v2/gateway.json").is_file());
+    let decoy = home.path("synthetic-login");
+    fs::create_dir_all(&decoy).unwrap();
+    fs::write(decoy.join("auth.json"), "unreadable-fixture").unwrap();
+    let mut cmd = cli.command(&home);
+    cmd.args(["accounts", "add", "codex"])
+        .env("CODEX_HOME", &decoy);
+    let reply = bounded_output(cmd).await;
+    assert_eq!(reply.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&reply.stderr).contains("sign-in unavailable"));
+    assert_eq!(
+        fs::read(decoy.join("auth.json")).unwrap(),
+        b"unreadable-fixture"
+    );
+    assert!(!root.join("logins.json").exists());
     #[cfg(target_os = "macos")]
     drop(_connections);
     #[cfg(unix)]
