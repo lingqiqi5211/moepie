@@ -29,7 +29,21 @@ pub fn diagnostic(raw: &str) -> String {
     const SCAN: usize = (32 << 10) + 4;
     let raw = &raw[..raw.floor_char_boundary(raw.len().min(SCAN))];
     let line = raw.replace(char::is_control, " ");
-    let safe = if let Some(field) = PRIVATE.find(&line) {
+    // Keep known plugin names intact without exempting headers such as X-Auth.
+    static PACKAGE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?-u)(?:^|[\s"'])(?:@[a-z0-9._~-]+/[a-z0-9._~-]+|opencode-[a-z0-9._~-]+)-$"#,
+        )
+        .expect("plugin name")
+    });
+    let safe = if let Some(field) = PRIVATE.find_iter(&line).find(|field| {
+        !(field
+            .as_str()
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            == Some("auth")
+            && PACKAGE.is_match(&line[..field.start()]))
+    }) {
         format!("{}[redacted]", &line[..field.start()])
     } else {
         line

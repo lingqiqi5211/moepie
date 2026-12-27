@@ -2,10 +2,17 @@ use super::*;
 use axum::{Router, response::Json, routing::get};
 use std::io::Write;
 
+#[path = "registry.rs"]
+mod registry_tests;
+
 fn tar(package: &str, version: &str) -> Vec<u8> {
+    tar_with(package, version, json!({}))
+}
+fn tar_with(package: &str, version: &str, dependencies: serde_json::Value) -> Vec<u8> {
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     let manifest = json!({
         "name": package, "version": version, "main": "index.js",
+        "dependencies": dependencies,
         "scripts": {"postinstall":"exit 1"}
     })
     .to_string();
@@ -376,6 +383,42 @@ async fn npm_waiting_rejects_invalid_or_equivalent_versions_before_bun() {
     assert_eq!(fs::read(lock).unwrap(), before);
     server.abort();
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn manual_update_unpins_only_after_install_and_repairs_latest() {
+    let s = TestSandbox::new();
+    let (store, server) = registry(&s, "2.0.0").await;
+    let pin = "fixture-plugin@1.0.0";
+    store.add_exact(pin).await.unwrap();
+    store
+        .change(|list| {
+            list.plugins[0].auto_update = "on".into();
+            list.plugins[0].options = Some(Config::from_iter([("k".into(), json!(42))]));
+            list.prefer.insert("provider".into(), pin.into());
+        })
+        .unwrap();
+    let now = "2026-12-27T08:00:00Z".parse().unwrap();
+    let state = store.check_updates(now, false).await.unwrap();
+    assert!(state.updated.is_empty());
+    assert_eq!(store.installed(pin).as_deref(), Some("1.0.0"));
+    assert!(store.read().unwrap().plugins[0].pinned());
+    let mut waiting = state.waiting[0].clone();
+    waiting.latest = "9.9.9".into();
+    assert!(store.update(&waiting).await.is_err());
+    assert_eq!(store.read().unwrap().prefer["provider"], pin);
+    store.update(&state.waiting[0]).await.unwrap();
+    assert_eq!(store.installed(pin).as_deref(), Some("2.0.0"));
+    let list = store.read().unwrap();
+    fs::remove_dir_all(store.target(pin).unwrap()).unwrap();
+    assert_eq!(store.repair_missing().await.unwrap(), 1);
+    server.abort();
+    let _ = server.await;
+    assert_eq!(store.installed(pin).as_deref(), Some("2.0.0"));
+    assert_eq!(list.plugins[0].spec, "fixture-plugin@latest");
+    assert_eq!(list.prefer["provider"], list.plugins[0].spec);
+    assert!(list.plugins[0].automatic());
+    assert_eq!(list.plugins[0].options.as_ref().unwrap()["k"], 42);
 }
 
 #[tokio::test]

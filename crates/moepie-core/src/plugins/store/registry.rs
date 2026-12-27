@@ -59,6 +59,8 @@ pub struct Registry {
     pub base: String,
     pub mirror: bool,
     pub(super) token: Option<String>,
+    // Only an explicit application override or a mirror changes Bun's default.
+    pub(super) bun_default: Option<String>,
 }
 impl Registry {
     pub fn clean(address: &str) -> io::Result<String> {
@@ -85,6 +87,7 @@ impl Store {
             .filter(|s| !s.is_empty())
             .map(Registry::clean)
             .transpose()?;
+        let configured = base.clone();
         for key in ["BUN_CONFIG_REGISTRY", "NPM_CONFIG_REGISTRY"] {
             base = base.or_else(|| Registry::clean(env.get(key)?.to_str()?).ok());
         }
@@ -145,6 +148,9 @@ impl Store {
                 }
             }
         }
+        let bun_default = configured.or_else(|| {
+            (base.is_none() && self.runtime.mirror).then(|| self.runtime.sources.npm_mirror.clone())
+        });
         let base = scoped.or(base);
         let mirror = base.is_none() && self.runtime.mirror;
         let base = base.unwrap_or_else(|| {
@@ -165,6 +171,7 @@ impl Store {
             base,
             mirror,
             token,
+            bun_default,
         })
     }
 }

@@ -16,6 +16,51 @@ const FILES: [&str; 5] = [
     "index.cjs",
 ];
 
+#[derive(Debug, thiserror::Error)]
+#[error("Bun {op} failed: {reason}")]
+struct BunFailure {
+    op: String,
+    reason: String,
+    held: bool,
+    missing: bool,
+}
+
+fn classify(op: &str, bytes: &[u8]) -> io::Error {
+    static ANSI: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;]*[a-zA-Z]").expect("ANSI escapes"));
+    let stderr = String::from_utf8_lossy(bytes);
+    let text = ANSI.replace_all(&stderr, "");
+    let held = [
+        "minimum-release-age",
+        "minimumReleaseAge",
+        "minimum release age",
+    ]
+    .iter()
+    .any(|key| text.contains(key));
+    let missing = !held && text.contains("No version matching");
+    let reason = if held {
+        "blocked by minimum-release-age".into()
+    } else {
+        let tail = text
+            .lines()
+            .rev()
+            .take(6)
+            .map(diagnostic)
+            .collect::<Vec<_>>()
+            .join(" ");
+        diagnostic(&tail)
+    };
+    io::Error::other(BunFailure {
+        op: op.into(),
+        reason,
+        held,
+        missing,
+    })
+}
+fn failure(error: &io::Error) -> Option<&BunFailure> {
+    error.get_ref()?.downcast_ref()
+}
+
 impl Store {
     pub fn installed(&self, spec: &str) -> Option<String> {
         let file = self.target(spec).ok()?.join("package.json");
@@ -49,16 +94,17 @@ impl Store {
         bun: &Path,
         op: &str,
         spec: &str,
-        registry: &str,
+        registry: Option<&str>,
     ) -> io::Result<()> {
         self.manifest()?;
-        let base = format!("{}/", registry.trim_end_matches('/'));
-        let result = self
-            .runtime
-            .env
-            .command(bun, &self.dir)
-            .env("BUN_CONFIG_REGISTRY", &base)
-            .env("NPM_CONFIG_REGISTRY", base)
+        let mut command = self.runtime.env.command(bun, &self.dir);
+        if let Some(registry) = registry {
+            let base = format!("{}/", registry.trim_end_matches('/'));
+            command = command
+                .env("BUN_CONFIG_REGISTRY", &base)
+                .env("NPM_CONFIG_REGISTRY", base);
+        }
+        let result = command
             .args([op, "--ignore-scripts", spec])
             .output(Duration::from_secs(120))
             .await;
@@ -67,15 +113,7 @@ impl Store {
         if output.status.success() {
             return Ok(());
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let why = stderr
-            .lines()
-            .rev()
-            .take(6)
-            .map(diagnostic)
-            .collect::<Vec<_>>()
-            .join(" ");
-        Err(io::Error::other(format!("Bun {op} failed: {why}")))
+        Err(classify(op, &output.stderr))
     }
     async fn install(&self, spec: &str) -> io::Result<()> {
         let name = package(spec);
@@ -84,23 +122,21 @@ impl Store {
         }
         let exe = self.runtime.ready().await?;
         let reg = self.registry_for(name)?;
-        let mut result = self.command(&exe, "add", spec, &reg.base).await;
+        let base = reg.bun_default.as_deref();
+        let mut result = self.command(&exe, "add", spec, base).await;
         if reg.mirror
             && result
                 .as_ref()
-                .is_err_and(|e| e.to_string().contains("No version matching"))
+                .is_err_and(|e| failure(e).is_some_and(|f| f.missing))
         {
             result = self
-                .command(&exe, "add", spec, &self.runtime.sources.npm)
+                .command(&exe, "add", spec, Some(&self.runtime.sources.npm))
                 .await;
         }
         if let Err(error) = result {
-            let reason = error.to_string();
             if !name.starts_with("@magpie-community/")
-                || reason.contains("minimumReleaseAge")
-                || reason.contains("minimum release age")
+                || failure(&error).is_none_or(|f| f.held)
                 || self.runtime.sources.dist.is_empty()
-                || error.kind() != io::ErrorKind::Other
             {
                 return Err(error);
             }
@@ -108,7 +144,7 @@ impl Store {
                 .dist(spec)
                 .await
                 .map_err(|e| io::Error::other(format!("{error}. Community package: {e}")))?;
-            self.command(&exe, "add", &path, &reg.base).await?;
+            self.command(&exe, "add", &path, base).await?;
         }
         self.prune_cache();
         Ok(())
@@ -174,7 +210,12 @@ impl Store {
                 && let Ok(exe) = self.runtime.ready().await
             {
                 let _ = self
-                    .command(&exe, "remove", &name, &self.registry_for(&name)?.base)
+                    .command(
+                        &exe,
+                        "remove",
+                        &name,
+                        self.registry_for(&name)?.bun_default.as_deref(),
+                    )
                     .await;
             }
             return Err(io::Error::other("package has no plugin entry"));
@@ -215,7 +256,7 @@ impl Store {
                 &self.runtime.ready().await?,
                 "remove",
                 &name,
-                &self.registry_for(&name)?.base,
+                self.registry_for(&name)?.bun_default.as_deref(),
             )
             .await?;
         }
@@ -255,6 +296,18 @@ impl Store {
             && self.installed(spec).as_deref() != Some(v)
         {
             return Err(io::Error::other("requested version was not installed"));
+        }
+        // Only a manual update can reach this point with a version pin.
+        if version.is_some() && !matches!(&spec[package(spec).len()..], "" | "@latest") {
+            let latest = format!("{}@latest", package(spec));
+            self.change(|list| {
+                if let Some(entry) = list.plugins.iter_mut().find(|e| e.spec == spec) {
+                    entry.spec.clone_from(&latest);
+                    for chosen in list.prefer.values_mut().filter(|v| *v == spec) {
+                        chosen.clone_from(&latest);
+                    }
+                }
+            })?;
         }
         Ok(())
     }

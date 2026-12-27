@@ -261,7 +261,8 @@ impl Store {
         let mut expected = item.latest.clone();
         for attempt in 0..2 {
             // Repeating `add` keeps the locked SHA even when the branch moves.
-            self.command(&exe, "update", &name, &registry.base).await?;
+            self.command(&exe, "update", &name, registry.bun_default.as_deref())
+                .await?;
             let installed = self
                 .git_commit(spec)
                 .ok_or_else(|| io::Error::other("missing Git revision"))?;
