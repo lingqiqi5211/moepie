@@ -31,6 +31,7 @@ import (
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/uncpath"
 )
 
 // Folder is where images go in the project when no path is given, and
@@ -528,6 +529,7 @@ func (s *server) generate(raw json.RawMessage, used *string, c caller) (string, 
 	// that can't be had is answered by where the vendor keeps it, beside
 	// those saved (#1576)
 	var saved, revised, lost []string
+	var fetched gateway.AnswerImages
 	for i, d := range out.Data {
 		img, mt := []byte(nil), d.Mime
 		switch {
@@ -537,7 +539,7 @@ func (s *server) generate(raw json.RawMessage, used *string, c caller) (string, 
 				continue
 			}
 		case d.URL != "":
-			if img, mt, err = gateway.FetchImage(context.Background(), gateway.PublicClient(), d.URL); err != nil {
+			if img, mt, err = fetched.Fetch(context.Background(), gateway.PublicClient(), d.URL); err != nil {
 				lost = append(lost, fmt.Sprintf("image %d was drawn but couldn't be downloaded (%v); the vendor keeps it at %s for a while: download it from there", i+1, err, d.URL))
 				continue
 			}
@@ -693,6 +695,9 @@ func reference(project, ref string) (string, error) {
 	if wsl != nil {
 		path = wsl.local(path)
 	}
+	if why := uncpath.Refusal(path); why != "" {
+		return "", errors.New("reference image: magpie " + why)
+	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(project, path)
 	}
@@ -729,6 +734,9 @@ func target(project, path, prompt, ext string, i, n int) (string, error) {
 		p := path
 		if wsl != nil {
 			p = wsl.local(p)
+		}
+		if why := uncpath.Refusal(p); why != "" {
+			return "", errors.New("magpie " + why)
 		}
 		if strings.HasPrefix(p, "~/") {
 			home, _ := os.UserHomeDir()

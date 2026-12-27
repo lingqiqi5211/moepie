@@ -322,13 +322,10 @@ func unredactedRoute(p provider.Provider, isGroup bool, ms []provider.Member) bo
 	return true
 }
 
-// maskedFor is ctx for masking a request resolved to p, or to the group
-// whose models are ms, that may go to the providers unredactedRoute walks:
-// p and each of its fallbacks, or every model of the group. A text sent
-// on that route before goes on it again as it went (masking.WithRoute),
-// so a prefix a vendor cached isn't rewritten by what was found in it
-// since; another route masks it afresh.
-func maskedFor(ctx context.Context, p provider.Provider, isGroup bool, ms []provider.Member) context.Context {
+// maskedRoute is the masking route key for a request resolved to p, or to
+// the group whose models are ms, that may go to the providers unredactedRoute
+// walks: p and each of its fallbacks, or every model of the group.
+func maskedRoute(p provider.Provider, isGroup bool, ms []provider.Member) string {
 	var ids []string
 	if !isGroup {
 		ids = append(ids, p.ID)
@@ -338,7 +335,17 @@ func maskedFor(ctx context.Context, p provider.Provider, isGroup bool, ms []prov
 		ids = append(ids, m.Provider.ID)
 	}
 	slices.Sort(ids)
-	return masking.WithRoute(ctx, strings.Join(slices.Compact(ids), "\x00"))
+	return strings.Join(slices.Compact(ids), "\x00")
+}
+
+// maskedFor is ctx for masking a request resolved to p, or to the group
+// whose models are ms, that may go to the providers unredactedRoute walks:
+// p and each of its fallbacks, or every model of the group. A text sent
+// on that route before goes on it again as it went (masking.WithRoute),
+// so a prefix a vendor cached isn't rewritten by what was found in it
+// since; another route masks it afresh.
+func maskedFor(ctx context.Context, p provider.Provider, isGroup bool, ms []provider.Member) context.Context {
+	return masking.WithRoute(ctx, maskedRoute(p, isGroup, ms))
 }
 
 // agentTurnKey marks a request an agent sent (serveAgent, count_tokens,

@@ -1136,7 +1136,7 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 				out[i].Also = append(out[i].Also, mem)
 				continue
 			}
-			if off(p.ID, m) {
+			if off(p.ID, m) || find(p.ID, m) < 0 && offAsListed(p, m) {
 				continue // the user turned it off (#1867): a group never reaches it
 			}
 			seen[key] = len(out)

@@ -115,6 +115,9 @@ func (h *resumeHarness) ask(system string, said ...string) {
 	rec := httptest.NewRecorder()
 	var u Usage
 	r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+	if h.from != "" {
+		r.RemoteAddr = h.from
+	}
 	if h.who != nil {
 		r = r.WithContext(context.WithValue(r.Context(), callerCtx{}, *h.who))
 	}

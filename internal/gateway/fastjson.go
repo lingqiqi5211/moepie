@@ -1354,6 +1354,52 @@ func plainASCII(s []byte) bool {
 	return true
 }
 
+// jsonFieldIs reports whether quoted, a valid JSON string, matches upper
+// (ASCII uppercase) under encoding/json's case-folding rules.
+func jsonFieldIs(quoted []byte, upper string) bool {
+	in := quoted[1 : len(quoted)-1]
+	if plainASCII(in) {
+		if len(in) != len(upper) {
+			return false
+		}
+		for i, c := range in {
+			if 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			if c != upper[i] {
+				return false
+			}
+		}
+		return true
+	}
+	k, ok := unquoteJSON(quoted)
+	if !ok {
+		return false
+	}
+	i := 0
+	for _, r := range k {
+		if r < utf8.RuneSelf {
+			if 'a' <= r && r <= 'z' {
+				r -= 'a' - 'A'
+			}
+		} else {
+			for {
+				r2 := unicode.SimpleFold(r)
+				if r2 <= r {
+					r = r2
+					break
+				}
+				r = r2
+			}
+		}
+		if r >= utf8.RuneSelf || i >= len(upper) || byte(r) != upper[i] {
+			return false
+		}
+		i++
+	}
+	return i == len(upper)
+}
+
 // hasPrefix is strings.HasPrefix of b, nothing copied.
 func hasPrefix(b []byte, prefix string) bool {
 	return len(b) >= len(prefix) && string(b[:len(prefix)]) == prefix

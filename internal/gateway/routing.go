@@ -1474,12 +1474,6 @@ func resetsWritten(body []byte, now time.Time) time.Duration {
 	return 0
 }
 
-// restError is the vendor's words a rest is shown with, cut short: the
-// request's details keep them whole
-func restError(status int, body []byte) string {
-	return clipRunes(strings.TrimSpace(provider.APIError(body, http.StatusText(status))), restErrorRunes)
-}
-
 const restErrorRunes = 300
 
 // restAfter sets a failed candidate aside for as long as its failure says.
@@ -1560,7 +1554,8 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	// the vendor too busy for the request: the model's moment, not the
 	// account's fault (vendorOverloaded)
 	overloaded := why == failOther && !unserved && c.model != "" && vendorOverloaded(status, body)
-	r := Rest{Why: why, Status: status, By: "cooldown", Error: restError(status, body)}
+	said := c.p.MaskError(provider.APIError(body, http.StatusText(status)))
+	r := Rest{Why: why, Status: status, By: "cooldown", Error: clipRunes(strings.TrimSpace(said), restErrorRunes)}
 	// out of allowance or credit for as long as magpie guessed: the vendor
 	// named no time, nor did the user (asksAt)
 	guessed := false
@@ -1582,7 +1577,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	}
 	if why == failCredit || why == failQuota {
 		// the vendor's words, for quotaHeld to give again
-		r.said = provider.APIError(body, http.StatusText(status))
+		r.said = said
 	}
 	switch why {
 	case failCredit:
@@ -1702,7 +1697,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			// back or removes it (disabledRest)
 			d, r.By, r.Vendor = disabledRest, "disabled", "Google"
 		}
-		r.said = provider.APIError(body, http.StatusText(status))
+		r.said = said
 	case failVerify:
 		d, r.By = verifyRest, "verify"
 		// the error as the agent was given it, and the link in it

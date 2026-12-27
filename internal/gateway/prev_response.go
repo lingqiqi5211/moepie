@@ -57,6 +57,8 @@ type prevTurn struct {
 	// the provider that keeps it too, if one does: the id it gave it
 	// and which provider and key (prevRoute)
 	upstreamID, route string
+	// the id was given to two conversations (put): it names neither
+	twice bool
 }
 
 type prevStore struct {
@@ -87,8 +89,28 @@ func (s *prevStore) get(k prevKey) (*prevTurn, bool) {
 		s.drop(e)
 		return nil, false
 	}
+	if t.twice {
+		return nil, false
+	}
 	s.order.MoveToFront(e)
 	return t, true
+}
+
+// continues is whether t is the conversation old is, taken on: old's
+// items are the first of t's. A turn kept again under its id (the same
+// reply read twice), or the next turn of its conversation under the
+// same id (an upstream whose ids repeat), is; another conversation's
+// turn under the id is not.
+func (t *prevTurn) continues(old *prevTurn) bool {
+	if old.twice || len(old.items) > len(t.items) {
+		return false
+	}
+	for i, it := range old.items {
+		if !bytes.Equal(it, t.items[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *prevStore) put(t *prevTurn) {
@@ -98,7 +120,16 @@ func (s *prevStore) put(t *prevTurn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e, ok := s.m[t.key]; ok {
+		old := e.Value.(*prevTurn)
 		s.drop(e)
+		if s.now().Sub(old.at) <= s.ttl && !t.continues(old) {
+			// the id an upstream gave another conversation's turn too
+			// (one whose ids repeat, as a relay's chatcmpl-7): kept as
+			// naming neither, so a client that names it is told it
+			// isn't held rather than given the other's conversation
+			// (hnss on X)
+			t = &prevTurn{key: t.key, twice: true}
+		}
 	}
 	t.at = s.now()
 	s.m[t.key] = s.order.PushFront(t)

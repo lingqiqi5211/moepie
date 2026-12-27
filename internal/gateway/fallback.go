@@ -339,7 +339,7 @@ func keepAtOnce(n int, out, aside []candidate) ([]candidate, []candidate) {
 // perKeyEvery is perKeyBarred with every account or key routed over, the
 // provider's AtOnce aside.
 func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out, aside, left, barred []candidate) {
-	if _, off := provider.ModelDisabled(p.ID, model); off || provider.DisabledUnknown() {
+	if _, off := provider.ModelDisabled(p, model); off || provider.DisabledUnknown() {
 		return nil, nil, nil, nil // the user disabled it (#1867): never planned, a fallback no more than the model asked
 	}
 	if p.Account != nil {

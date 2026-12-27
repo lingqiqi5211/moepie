@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -2126,6 +2127,20 @@ func HostOf(u string) string {
 	}
 	return strings.ToLower(u)
 }
+
+// MaskError hides the key a vendor repeated in its explanation of a failure.
+func (p Provider) MaskError(msg string) string {
+	if p.Key == "" || !strings.Contains(msg, p.Key) {
+		return msg
+	}
+	// A short key like "k" can also be part of a word like "unknown".
+	if len(p.Key) <= 8 && shortKeyWord.MatchString(p.Key) {
+		return regexp.MustCompile(`\b`+p.Key+`\b`).ReplaceAllString(msg, Mask(p.Key))
+	}
+	return strings.ReplaceAll(msg, p.Key, Mask(p.Key))
+}
+
+var shortKeyWord = lazyre.New(`^\w+$`)
 
 // Mask hides all but the ends of a secret.
 func Mask(s string) string {

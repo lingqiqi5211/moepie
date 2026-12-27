@@ -427,7 +427,7 @@ func (s *Server) systemOne(ctx context.Context, p provider.Provider, model strin
 		return nil, err
 	}
 	if status >= 300 {
-		return nil, decideRefused{fmt.Errorf("%s: %s", p.Name, provider.APIError(b, fmt.Sprintf("%d %s", status, http.StatusText(status)))), status, header, b}
+		return nil, decideRefused{fmt.Errorf("%s: %s", p.Name, p.MaskError(provider.APIError(b, fmt.Sprintf("%d %s", status, http.StatusText(status))))), status, header, b}
 	}
 	var use struct {
 		Model string `json:"model"` // the one that answered, when the reply says
@@ -556,6 +556,7 @@ func (s *Server) serveSystemOne(w http.ResponseWriter, r *http.Request) {
 		writeError(w, provider.Chat, http.StatusForbidden, keyModelError(keyWho, asked))
 		return
 	}
+	body = heldBody(r, p, provider.Chat, model, body)
 	// its keys or accounts in its routing's order, each asked until one
 	// answers (decideKeys): one out of quota rests, and the next takes the
 	// request (fflake33 on Discord). One the user set not to serve the
