@@ -56,7 +56,7 @@ func (s *Server) CodexBusy() (int, time.Time) {
 	n := 0
 	s.active.mu.Lock()
 	for _, f := range s.active.m {
-		if f.agent == "codex" {
+		if f.codex {
 			n++
 		}
 	}
@@ -104,7 +104,7 @@ func (s *Server) counted(h http.Handler) http.Handler {
 			done()
 			s.lastDone.Store(time.Now().UnixNano())
 			s.idle.ended.Store(int64(monoNow()))
-			if f := inflightOf(r.Context()); f != nil && f.agent == "codex" {
+			if f := inflightOf(r.Context()); f != nil && f.codex {
 				s.codexDone.Store(time.Now().UnixNano())
 			}
 			if s.inFlight.Add(-1) == 0 {

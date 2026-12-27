@@ -70,6 +70,7 @@ func busy(status int, body []byte) bool {
 	case status == 408 || status == 500 || status == 502 || status == 503 || status == 504 || status == 529:
 		_, refused := policyRefusal(body)
 		return failure(status, body) == failOther && !protectionRefused(status, body) && !refused &&
+			!historyRefused(status, body) &&
 			!bytes.Contains(body, []byte(didNotStream))
 	case status == 429 || concurrentLimit(status, body):
 		return failure(status, body) == failRate && !moneySaid(body) && !walled(body)

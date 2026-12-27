@@ -79,8 +79,10 @@ type Route struct {
 	SealedTask    bool         `json:"sealedTask,omitempty"`    // only ChatGPT accounts can read this subagent's task
 	LeadAccount   string       `json:"leadAccount,omitempty"`   // the parent account put first for a sealed task
 	// Compaction: the key or account that sealed the native compaction
-	// the request carries, the only one it went to (#1099): Routing says
-	// so, not that it is the only one on for the model (#2639)
+	// the request carries (#1099); it goes to that one alone, or with a
+	// ChatGPT account's, to the subscription's other ChatGPT accounts too
+	// (#7384). Alone, Routing says so, not that it is the only one on for
+	// the model (#2639)
 	Compaction string `json:"compaction,omitempty"`
 	// Subagent is a Codex or Claude Desktop subagent's request put on
 	// the model set for its subagents, or kept on the one asked for and why
@@ -422,6 +424,7 @@ type Try struct {
 	Start      time.Time `json:"start"`
 	Done       bool      `json:"done"`
 	Status     int       `json:"status,omitempty"`
+	errType    string
 	Millis     int64     `json:"ms,omitempty"`
 	// TTFT: ms from Start to its reply's first content, FirstText to its
 	// first text, when it streamed any (#196)

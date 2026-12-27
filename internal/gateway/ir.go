@@ -251,18 +251,28 @@ type Request struct {
 	// when the client named none: Zen's free tier and Go's free models
 	// (zenPrompt).
 	openCodeOut int
-	Model       string
-	System      string
-	Messages    []Message
-	Tools       []Tool
-	ToolChoice  string // "" | auto | none | required | name:<tool>
-	MaxTokens   int
-	Temp        *float64
-	TopP        *float64
-	Stop        []string
-	Stream      bool
-	Effort      string // low | medium | high | xhigh | max, when the client asked
-	Thinking    bool   // the client asked for visible reasoning
+	// subagent: the request is from a subagent the agent started, as
+	// Claude Code (x-claude-code-agent-id) and Codex (collab_spawn) tell
+	// it.
+	subagent bool
+	// sessioned: the agent named its session in a header (sessionNamed),
+	// so its rule keys are its own conversation's and not any that opens
+	// with the same words; a compaction's turn is carried over only then
+	// (carryCompacted).
+	sessioned bool
+
+	Model      string
+	System     string
+	Messages   []Message
+	Tools      []Tool
+	ToolChoice string // "" | auto | none | required | name:<tool>
+	MaxTokens  int
+	Temp       *float64
+	TopP       *float64
+	Stop       []string
+	Stream     bool
+	Effort     string // low | medium | high | xhigh | max, when the client asked
+	Thinking   bool   // the client asked for visible reasoning
 	// ThinkOff is the client turning reasoning off: effort "none" (which
 	// Effort reads as low, for vendors with no way to turn it off) or an
 	// Anthropic request with thinking disabled.

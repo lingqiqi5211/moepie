@@ -446,6 +446,10 @@ type Provider struct {
 	// Usage page prices its calls (#1410): past one, routing takes the
 	// provider for used up until that period renews (see budget.go).
 	Budgets []SpendCap `json:"budgets,omitempty"`
+	// declaredResponses says Responses is the Chat URL, asked there for a
+	// model the relay's list names on it; set by AskResponsesAtChatBase
+	// alone, for the one request
+	declaredResponses bool
 
 	// BalanceURL, when set, is where the vendor tells what is left on a
 	// key, asked with the key the way a chat request carries it; BalancePath

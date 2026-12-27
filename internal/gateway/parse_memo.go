@@ -18,6 +18,9 @@ import (
 type bodyFacts struct {
 	turn     int
 	within   bool
+	compact  bool
+	summary  bool
+	summed   uint64 // which one (summedOf)
 	dir, git string
 }
 
@@ -116,6 +119,9 @@ func readFacts(proto provider.Protocol, body []byte) bodyFacts {
 	}
 	var f bodyFacts
 	f.turn, f.within = turnIn(req)
+	f.compact = compacting(req)
+	f.summed = summedOf(req)
+	f.summary = f.summed != 0
 	f.dir, f.git = workPlace(req)
 	return f
 }

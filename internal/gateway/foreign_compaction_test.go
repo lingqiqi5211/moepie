@@ -117,3 +117,58 @@ func TestForeignCompactionToGrok(t *testing.T) {
 		t.Fatalf("grok was then sent %q", got)
 	}
 }
+
+// The same with the compaction a context_compaction, the other kind Codex
+// keeps a seal on (keepsSeal): withoutSeals leaves it, as a compaction,
+// for withoutCompaction, which took only compaction and
+// compaction_summary, so Grok refused the conversation to the end (#3934).
+// Now it goes as a compaction does, and later turns leave it out up front.
+func TestForeignContextCompactionToGrok(t *testing.T) {
+	fresh(t)
+	refusedSeals.Lock()
+	refusedSeals.m = map[string]sealsRefused{}
+	refusedSeals.Unlock()
+	g := &grokUpstream{}
+	up := httptest.NewServer(g)
+	t.Cleanup(up.Close)
+	if err := provider.Save(provider.Provider{ID: "grok1", Name: "Grok (SuperGrok)", Key: "k", Models: []string{"grok-4"}, Responses: up.URL + "/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	user := func(text string) string {
+		return `{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"}]}`
+	}
+	turn := func(items ...string) (int, string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", CodexPath+"/responses", strings.NewReader(`{"model":"grok1/grok-4","stream":true,"input":[`+strings.Join(items, ",")+`]}`))
+		req.Header.Set("session_id", "thread-context-compacted")
+		s.Handler().ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	compaction := `{"type":"context_compaction","id":"cc_1","encrypted_content":"sealed-by-openai-compaction"}`
+	reasoning := func(by string) string {
+		return `{"type":"reasoning","id":"rs_` + by + `","summary":[],"encrypted_content":"sealed-by-` + by + `"}`
+	}
+	call := func(id string) string {
+		return `{"type":"function_call","call_id":"` + id + `","name":"shell","arguments":"{}"},{"type":"function_call_output","call_id":"` + id + `","output":"ok"}`
+	}
+
+	history := []string{user("start"), compaction, user("go on"), reasoning("openai"), call("c1")}
+	code, body := turn(history...)
+	if code != 200 || !strings.Contains(body, "from grok") || strings.Contains(body, "decrypt") {
+		t.Fatalf("after the switch: %d %s", code, body)
+	}
+	got := g.sent()
+	if len(got) != 3 || len(got[0]) != 2 || strings.Join(got[1], ",") != "context_compaction:sealed-by-openai-compaction" || len(got[2]) != 0 {
+		t.Fatalf("grok was sent %q", got)
+	}
+
+	code, body = turn(append(history, reasoning("grok"), call("c2"))...)
+	if code != 200 || !strings.Contains(body, "from grok") {
+		t.Fatalf("next turn: %d %s", code, body)
+	}
+	if got := g.sent(); len(got) != 1 || strings.Join(got[0], ",") != "reasoning:sealed-by-grok" {
+		t.Fatalf("grok was then sent %q", got)
+	}
+}

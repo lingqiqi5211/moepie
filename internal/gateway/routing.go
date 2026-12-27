@@ -1736,6 +1736,14 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// one is asked
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
+	if status == http.StatusBadRequest && signatureRefused.Match(wordsOf(body)) || historyRefused(status, body) {
+		// Google turned a thought signature away as one it didn't give
+		// (signatureRefused), or a relay a signed turn as not the one it
+		// signed (historyRefused, #9566): the history's doing, not the
+		// account's. A group that moved from Vertex AI to AI Studio was
+		// refused on every account alike (mimi001234); none is set aside
+		return Rest{Why: why, Status: status, By: "off", Until: now}
+	}
 	if status == http.StatusBadGateway && bytes.Contains(body, []byte(openCodeBare)) {
 		// OpenCode's bare 400 (openCodeBareRefusal, #3740) is about the
 		// request, not the key: the key's other requests go through, so

@@ -41,6 +41,13 @@ type Model struct {
 	// APIs, when the vendor says, are the APIs the model is served on
 	// ("chat", "responses", "anthropic"); empty is not known.
 	APIs []string `json:",omitempty"`
+	// Types, on a model of a relay's list, are which of OpenAI's two APIs
+	// its supported_endpoint_types names ("chat", "responses"), kept only
+	// where it names Responses (openAITypes). Unlike APIs it bars the model
+	// from none: a relay writes each channel's defaults there, and serves
+	// a Claude it lists as "anthropic" on Chat all the same. It says where
+	// a model may be asked besides (Provider.AskResponsesAtChatBase).
+	Types []string `json:",omitempty"`
 	// Endpoints, in magpie's own models for an agent, are the gateway
 	// paths a request for it is relayed on as it is
 	// (provider.NativeEndpoints, /v1/models' native_endpoints); a group's
@@ -2118,14 +2125,48 @@ func WrongEndpoint(status int, body []byte) bool {
 		// /v1/responses（OpenAI Responses API）。")
 		"不支持 /v1/chat/completions 接口",
 		"改用 /v1/responses",
+		// the same said the other way round, by a relay asked on Messages
+		// (or Responses) for a model it serves on Chat alone (ccodes.dev's
+		// 403, 12-27: "当前模型在这个分组不支持 /v1/messages；请改用
+		// /v1/chat/completions"). A group that lacks the model on every
+		// API is told model_not_in_group there, which names no endpoint.
+		"改用 /v1/chat/completions",
+		"endpoint_not_supported",
 	} {
 		if strings.Contains(msg, phrase) {
 			return true
 		}
 	}
-	return false
+	return toolsConflict.MatchString(msg)
 }
 
+// toolsConflict is OpenAI's newer refusal of function tools with reasoning
+// on Chat Completions, which names Responses only as the place to look:
+// "On this model, function tools conflict with the requested
+// 'reasoning_effort' in Chat Completions. To disable reasoning in Chat, set
+// 'reasoning_effort' to 'none'. For reasoning across tool turns, check
+// whether /v1/responses supports your model and settings." A request that
+// asks no effort is told "the default 'reasoning_effort'" (skygunner on
+// #2670).
+var toolsConflict = lazyre.New(`(?i)tools conflict with the (?:requested|default)\W+reasoning_effort\W+in chat completions`)
+
+// ToolsConflict is whether body is that refusal: the model takes the
+// request's tools on Responses, or on Chat with reasoning off.
+func ToolsConflict(body []byte) bool { return toolsConflict.MatchString(string(Words(body))) }
+
+// NoRoute is a relay's word that the channel it gave a request to serves
+// not the API asked, whatever the model: New API's own adaptors, whose list
+// of a model's endpoint types is that of all its channels together, answer
+// "not implemented" (Bedrock's and Gemini's, asked on Responses) or "codex
+// channel: /v1/chat/completions endpoint not supported" (its Codex one,
+// asked on Chat), as a 500 as often as a 400.
+func NoRoute(status int, body []byte) bool {
+	if status < 400 {
+		return false
+	}
+	msg := strings.ToLower(string(Words(body)))
+	return strings.Contains(msg, "not implemented") || strings.Contains(msg, "endpoint not supported")
+}
 // NoChannel recognizes a relay (New API and its forks) answering 503 that no
 // channel serves the model in the caller's group: the relay holds the model on
 // some of its APIs and has no channel for it on the one asked, so another API

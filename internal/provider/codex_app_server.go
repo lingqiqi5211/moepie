@@ -763,8 +763,52 @@ func codexSessionsQuietFor(home string, now time.Time, d time.Duration) bool {
 	return quiet && err == nil
 }
 
-// sessionTurnTail is how much of a session file's end sessionTurnOpen reads.
+// sessionTurnTail is how much of a session file's end sessionTurnOpen reads
+// at a time, from its end back.
 const sessionTurnTail = 512 << 10
+
+// sessionTurnMarks are the session lines that start and end a turn.
+var (
+	sessionEventMsg    = []byte(`"type":"event_msg"`)
+	sessionTurnStarted = []byte(`"type":"task_started"`)
+	sessionTurnEnds    = [][]byte{[]byte(`"type":"task_complete"`), []byte(`"type":"turn_aborted"`)}
+)
+
+// isSessionTurnEvent reports whether the mark at file offset off sits inside an
+// actual event_msg rollout line (not inside another rollout line's payload).
+// Reading only the line's prefix before off avoids truncating on huge
+// last_agent_message fields that follow the mark.
+func isSessionTurnEvent(f *os.File, off int64) bool {
+	const before = 512
+	from := max(off-before, 0)
+	var buf [before]byte
+	b := buf[:off-from]
+	n, err := f.ReadAt(b, from)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false
+	}
+	b = b[:n]
+	if nl := bytes.LastIndexByte(b, '\n'); nl >= 0 {
+		b = b[nl+1:]
+	}
+	return bytes.Contains(b, sessionEventMsg)
+}
+
+// lastSessionMark finds the last index in b of mark that belongs to an
+// event_msg rollout line in f (where b starts at file offset from).
+func lastSessionMark(f *os.File, from int64, b, mark []byte) int {
+	for end := len(b); end > 0; {
+		i := bytes.LastIndex(b[:end], mark)
+		if i < 0 {
+			return -1
+		}
+		if isSessionTurnEvent(f, from+int64(i)) {
+			return i
+		}
+		end = i
+	}
+	return -1
+}
 
 // sessionTurnOpen is whether the session file at path ends inside a turn
 // started at since or later. A file that can't be read, or a turn whose
@@ -776,25 +820,52 @@ func sessionTurnOpen(path string, since time.Time) bool {
 		return !errors.Is(err, fs.ErrNotExist)
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err == nil && info.Size() > sessionTurnTail {
-		if _, err := f.Seek(info.Size()-sessionTurnTail, io.SeekStart); err != nil {
-			return true
-		}
-	}
-	b, err := io.ReadAll(f)
+	info, err := f.Stat()
 	if err != nil {
 		return true
 	}
-	started := bytes.LastIndex(b, []byte(`"type":"task_started"`))
-	ended := max(bytes.LastIndex(b, []byte(`"type":"task_complete"`)), bytes.LastIndex(b, []byte(`"type":"turn_aborted"`)))
-	if started <= ended {
-		return false
+	// each read reaches into the next one's bytes by a mark's length less
+	// one, so a mark across the two is found whole
+	over := int64(len(sessionTurnEnds[0]))
+	buf := make([]byte, min(info.Size(), sessionTurnTail+over))
+	for end := info.Size(); end > 0; {
+		from := max(end-sessionTurnTail, 0)
+		b := buf[:min(end+over, info.Size())-from]
+		if _, err := f.ReadAt(b, from); err != nil && !errors.Is(err, io.EOF) {
+			return true
+		}
+		started := lastSessionMark(f, from, b, sessionTurnStarted)
+		ended := -1
+		for _, m := range sessionTurnEnds {
+			ended = max(ended, lastSessionMark(f, from, b, m))
+		}
+		switch {
+		case started < 0 && ended < 0:
+			end = from
+			continue
+		case started <= ended:
+			return false
+		case since.IsZero():
+			return true
+		}
+		at, ok := sessionTurnStartTime(f, from+int64(started))
+		return !ok || !at.Before(since.Add(-codexTurnSlack))
 	}
-	if since.IsZero() {
-		return true
+	return false
+}
+
+// sessionTurnStartTime is the time of the line holding a turn's start at
+// offset off of f, read with the bytes around it: the line may begin
+// before the bytes sessionTurnOpen found it in, or end after them.
+func sessionTurnStartTime(f *os.File, off int64) (time.Time, bool) {
+	const around = 16 << 10
+	from := max(off-around, 0)
+	b := make([]byte, off-from+around)
+	n, err := f.ReadAt(b, from)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return time.Time{}, false
 	}
-	at, ok := sessionLineTime(b, started)
-	return !ok || !at.Before(since.Add(-codexTurnSlack))
+	return sessionLineTime(b[:n], int(off-from))
 }
 
 // sessionLineTime is the "timestamp" of the session file line holding

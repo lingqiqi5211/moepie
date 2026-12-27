@@ -91,7 +91,7 @@ func TestCodexNativeCompactionPoolStaysWithCodexAccounts(t *testing.T) {
 	}
 	wroteCheckpoint("checkpoint-codex", candidate{p: provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}})
 	code, body := codexPost(t, `{"model":"relay/m1","stream":true,"input":[{"type":"compaction","encrypted_content":"checkpoint-codex"}]}`)
-	if code != 400 || !strings.Contains(body, "only a Codex account can read") {
+	if code != 400 || !strings.Contains(body, "another of the same subscription's accounts") {
 		t.Fatalf("%d %s", code, body)
 	}
 	mu.Lock()

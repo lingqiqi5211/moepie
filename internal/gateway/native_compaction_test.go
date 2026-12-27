@@ -133,7 +133,7 @@ func TestNativeCompactionStaysWithItsWriter(t *testing.T) {
 	}
 	next := `{"model":"%s","stream":true,"input":[{"type":"compaction","encrypted_content":"gAAAAB-sealed-by-a"},{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}]}`
 	code, body := nativeAsk(t, "other/m1", next)
-	if code != 400 || !strings.Contains(body, "compacted natively") || !strings.Contains(body, "fake#") {
+	if code != 400 || !strings.Contains(body, "compacted natively by Fake (") {
 		t.Fatalf("another provider: %d %s", code, body)
 	}
 	if g.calls != 0 {
@@ -252,7 +252,7 @@ func TestNativeCompactionFallbackSealStaysWithItsWriter(t *testing.T) {
 	// provider that doesn't search translated
 	next := `{"model":"%s","stream":true,"tools":[{"type":"web_search"}],"input":[{"type":"compaction","encrypted_content":"gAAAAB-sealed-by-fb"},{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}]}`
 	code, body = nativeAsk(t, "other/m1", next)
-	if code != 400 || !strings.Contains(body, "compacted natively") || !strings.Contains(body, "fb#") {
+	if code != 400 || !strings.Contains(body, "compacted natively by FB (") {
 		t.Fatalf("another provider: %d %s\nother got %s", code, body, other.got)
 	}
 	if strings.Contains(body, "native compaction is on") {
@@ -273,8 +273,13 @@ func TestNativeCompactionFallbackSealStaysWithItsWriter(t *testing.T) {
 	}
 }
 
-// A capped official Codex writer may hand its intact checkpoint to an eligible spare.
-func TestCodexNativeCompactionWriterCapUsesPool(t *testing.T) {
+// #2517, #7384: a conversation compacted natively by an account held at
+// its usage cap goes on on another account of the same ChatGPT
+// subscription, with room, its compaction sent as it is: routing has
+// somewhere to move it. (Before, it went only to the writer and was
+// refused at the writer's cap.) What is said when every account is held,
+// or the other can't read it: TestNativeCompactionPoolRefusedSaysWhy.
+func TestNativeCompactionWriterAtItsCap(t *testing.T) {
 	codexSignedIn(t, "spare@example.com")
 	b := newResetBackend(t)
 	capUsage(t, map[string]float64{"me@example.com": 75, "spare@example.com": 20})
@@ -292,13 +297,8 @@ func TestCodexNativeCompactionWriterCapUsesPool(t *testing.T) {
 	req.Header.Set("chatgpt-account-id", "acct-1")
 	srv.Handler().ServeHTTP(rec, req)
 	code, body := rec.Code, rec.Body.String()
-	if tried, _ := b.seen(); code != 200 || tried != "acct-2" {
+	if tried, _ := b.seen(); code != 200 || tried != "acct-2" || !strings.Contains(body, "pong") {
 		t.Fatalf("%d tried %q: %s", code, tried, body)
-	}
-
-	// without the compaction, the account with room takes it
-	if code, body := resetPost(t, srv); code != 200 || !strings.Contains(body, "pong") {
-		t.Fatalf("no compaction: %d %s", code, body)
 	}
 }
 
@@ -307,10 +307,13 @@ func TestCodexNativeCompactionWriterCapUsesPool(t *testing.T) {
 // Codex, or kept without its version, says nothing: Account.ListLags).
 const codexListAsked = "999.0.0"
 
-// A listed Codex account reads a checkpoint when the writer no longer lists the model.
+// A conversation compacted natively by an account whose own list has since
+// dropped the model goes to it still, as the last resort after the other
+// account of the subscription whose list has the model (#7384, #2642).
 func TestNativeCompactionWriterWhoseListLacksTheModel(t *testing.T) {
 	codexSignedIn(t, "spare@example.com")
-	b := newResetBackend(t)
+	b := newPoolBackend(t)
+	b.refuses["acct-2"] = poolRefusedCompaction
 	// the spare's plan lists the model; the writer's no longer does
 	if err := catalog.SaveLiveAsked("codex@"+provider.KeyID("spare@example.com"), provider.CodexBase, codexListAsked, []catalog.Model{{ID: "gpt-5.5"}}); err != nil {
 		t.Fatal(err)
@@ -318,37 +321,38 @@ func TestNativeCompactionWriterWhoseListLacksTheModel(t *testing.T) {
 	if err := catalog.SaveLiveAsked("codex@"+provider.KeyID("me@example.com"), provider.CodexBase, codexListAsked, []catalog.Model{{ID: "gpt-4.1"}}); err != nil {
 		t.Fatal(err)
 	}
-	wroteCheckpoint("gAAAAB-sealed-by-me", candidate{p: provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}})
+	wroteCheckpoint("gAAAAB-pool-me", candidate{p: provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}})
 	srv := New()
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", CodexPath+"/responses", strings.NewReader(`{"model":"gpt-5.5","stream":true,"input":[{"type":"compaction","encrypted_content":"gAAAAB-sealed-by-me"},{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}]}`))
+	req := httptest.NewRequest("POST", CodexPath+"/responses", strings.NewReader(`{"model":"gpt-5.5","stream":true,"input":[{"type":"compaction","encrypted_content":"gAAAAB-pool-me"},{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}]}`))
 	req.Header.Set("Authorization", "Bearer chatgpt-token")
 	req.Header.Set("chatgpt-account-id", "acct-1")
 	srv.Handler().ServeHTTP(rec, req)
 	code, body := rec.Code, rec.Body.String()
-	tried, _ := b.seen()
-	if code != 200 || tried != "acct-2" {
+	tried, carried := b.took()
+	if code != 200 || tried != "acct-2,acct-1" || !carried {
 		t.Fatalf("%d tried %q: %s", code, tried, body)
 	}
-	if !strings.Contains(body, "pong") {
-		t.Errorf("the spare's answer: %s", body)
-	}
-	if strings.Contains(tried, "acct-1") {
-		t.Errorf("the writer, whose list excludes the model, was asked: %q", tried)
+	if !strings.Contains(body, "pong from acct-1") {
+		t.Errorf("the writer's answer: %s", body)
 	}
 	// tried, its row leaves the routing page's left: not both attempted
 	// and unlisted, skipped
 	for _, w := range lastRoute(srv).Left {
-		if w.Who == "spare@example.com" {
-			t.Errorf("the spare, tried, still left out: %+v", w)
+		if w.Who == "me@example.com" {
+			t.Errorf("the writer, tried, still left out: %+v", w)
 		}
 	}
 }
 
-// The same account transition through a routing group.
+// The same through a routing group: the conversation's model is the group,
+// whose member is the codex provider, so the plan is planLevel's keys, not
+// plan's add, and the writer whose own list has since dropped the model is
+// tried still as last resort (#7384, #2642).
 func TestNativeCompactionWriterThroughAGroupWhoseListLacksTheModel(t *testing.T) {
 	codexSignedIn(t, "spare@example.com")
-	b := newResetBackend(t)
+	b := newPoolBackend(t)
+	b.refuses["acct-2"] = poolRefusedCompaction
 	// the spare's plan lists the model; the writer's no longer does
 	if err := catalog.SaveLiveAsked("codex@"+provider.KeyID("spare@example.com"), provider.CodexBase, codexListAsked, []catalog.Model{{ID: "gpt-5.5"}}); err != nil {
 		t.Fatal(err)
@@ -360,29 +364,26 @@ func TestNativeCompactionWriterThroughAGroupWhoseListLacksTheModel(t *testing.T)
 	if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"codex/gpt-5.5"}, Routing: provider.Ordered}); err != nil {
 		t.Fatal(err)
 	}
-	wroteCheckpoint("gAAAAB-sealed-by-me", candidate{p: provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}})
+	wroteCheckpoint("gAAAAB-pool-me", candidate{p: provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}})
 	srv := New()
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", CodexPath+"/responses", strings.NewReader(`{"model":"group/g","stream":true,"input":[{"type":"compaction","encrypted_content":"gAAAAB-sealed-by-me"},{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}]}`))
+	req := httptest.NewRequest("POST", CodexPath+"/responses", strings.NewReader(`{"model":"group/g","stream":true,"input":[{"type":"compaction","encrypted_content":"gAAAAB-pool-me"},{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}]}`))
 	req.Header.Set("Authorization", "Bearer chatgpt-token")
 	req.Header.Set("chatgpt-account-id", "acct-1")
 	srv.Handler().ServeHTTP(rec, req)
 	code, body := rec.Code, rec.Body.String()
-	tried, _ := b.seen()
-	if code != 200 || tried != "acct-2" {
+	tried, carried := b.took()
+	if code != 200 || tried != "acct-2,acct-1" || !carried {
 		t.Fatalf("%d tried %q: %s", code, tried, body)
 	}
-	if !strings.Contains(body, "pong") {
-		t.Errorf("the spare's answer: %s", body)
-	}
-	if strings.Contains(tried, "acct-1") {
-		t.Errorf("the writer, whose list excludes the model, was asked: %q", tried)
+	if !strings.Contains(body, "pong from acct-1") {
+		t.Errorf("the writer's answer: %s", body)
 	}
 	// tried, its row leaves the routing page's left: not both attempted
 	// and unlisted, skipped
 	for _, w := range lastRoute(srv).Left {
-		if w.Who == "spare@example.com" {
-			t.Errorf("the spare, tried, still left out: %+v", w)
+		if w.Who == "me@example.com" {
+			t.Errorf("the writer, tried, still left out: %+v", w)
 		}
 	}
 }
@@ -455,8 +456,12 @@ func TestCodexOwnModelCompactionHonoursTheToggle(t *testing.T) {
 	}
 }
 
-// A paused, removed or excluded Codex writer does not block an eligible spare.
-func TestCodexNativeCompactionWriterGoneUsesPool(t *testing.T) {
+// #2642: a conversation whose native compaction's account can't be asked
+// is told why, as magpie's settings say, and what lets it go on — not
+// "switched off, removed, or no longer serves" of an account that is on.
+// The subscription's other accounts are asked first (#7384); here none
+// can read it, and the message says so too.
+func TestNativeCompactionWriterGoneSaysWhy(t *testing.T) {
 	ask := func(t *testing.T, enc string) (int, string) {
 		t.Helper()
 		return codexPost(t, `{"model":"gpt-5.5","stream":true,"input":[{"type":"compaction","encrypted_content":"`+enc+`"},{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}]}`)
@@ -467,48 +472,65 @@ func TestCodexNativeCompactionWriterGoneUsesPool(t *testing.T) {
 	for _, c := range []struct {
 		name, writer string
 		set          func(t *testing.T)
+		want, not    []string
 	}{
 		{"spare switched off", "spare@example.com",
 			func(t *testing.T) {
 				if err := provider.SetLoginOn("codex", "spare@example.com", false); err != nil {
 					t.Fatal(err)
 				}
-			}},
+			},
+			[]string{"switched off in magpie", "switch spare@example.com on again", "the others can stay on beside it"},
+			[]string{"no longer signed in", "paused"}},
 		{"own paused", "me@example.com",
 			func(t *testing.T) {
 				if err := provider.SetLoginOn("codex", "me@example.com", false); err != nil {
 					t.Fatal(err)
 				}
-			}},
+			},
+			[]string{"it is paused", "turn me@example.com on again"},
+			[]string{"no longer signed in", "switched off in magpie"}},
 		{"kept from the model", "me@example.com",
 			func(t *testing.T) {
 				if err := provider.SetAccountModels("codex", "me@example.com", []string{"gpt-4.1"}); err != nil {
 					t.Fatal(err)
 				}
-			}},
-		{"signed out", "gone@example.com", func(t *testing.T) {}},
+			},
+			[]string{"set not to serve gpt-5.5: its own list of models leaves it out", "in Providers, click the model count on me@example.com's row, tick gpt-5.5 and Save, or choose All models"},
+			[]string{"no longer signed in", "switched off in magpie", "paused"}},
+		{"signed out", "gone@example.com", func(t *testing.T) {},
+			[]string{"gone@example.com is no longer signed in to magpie", "sign in to gone@example.com again"},
+			[]string{"switched off in magpie", "paused"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			codexSignedIn(t, "spare@example.com")
-			b := newResetBackend(t)
+			b := newPoolBackend(t)
+			b.refuses["acct-1"], b.refuses["acct-2"] = poolRefusedSearch, poolRefusedCompaction
 			c.set(t)
-			enc := "gAAAAB-sealed-" + strings.ReplaceAll(c.name, " ", "-")
+			enc := "gAAAAB-pool-" + strings.ReplaceAll(c.name, " ", "-")
 			wroteCheckpoint(enc, account(c.writer))
 			code, body := ask(t, enc)
-			want := "acct-1"
-			if c.name == "own paused" || c.name == "kept from the model" {
-				want = "acct-2"
+			if tried, carried := b.took(); code != 400 || tried == "" || !carried {
+				t.Fatalf("%d tried %q carried %v: %s", code, tried, carried, body)
 			}
-			if tried, _ := b.seen(); code != 200 || tried != want || !strings.Contains(body, "pong") {
-				t.Fatalf("checkpoint did not move within the eligible pool: %d tried %q, want %s: %s", code, tried, want, body)
+			for _, want := range append(c.want, "of the same subscription, was asked in its place and couldn't read the compaction", "compacted natively by "+provider.RestShown("codex@"+c.writer), c.writer, "sealed (encrypted) to that account", "start a new conversation", "Native compaction is off for codex now") {
+				if !strings.Contains(body, want) {
+					t.Errorf("no %q in %s", want, body)
+				}
+			}
+			for _, not := range append(c.not, "switched off, removed, or no longer serves", "Switch codex@") {
+				if strings.Contains(body, not) {
+					t.Errorf("%q in %s", not, body)
+				}
 			}
 		})
 	}
 }
 
-// #2639: a turn carrying a native compaction goes only to the account
-// that sealed it, and its route says so (Compaction), for Routing to say
-// that is why no other account was asked, not that it is the only one on.
+// #2639: a turn carrying a native compaction goes to the account that
+// sealed it, and its route says so (Compaction), for Routing to say that
+// is why no other account was asked, not that it is the only one on. The
+// subscription's other accounts follow it (#7384).
 func TestNativeCompactionRouteNamesItsWriter(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -585,7 +607,9 @@ func TestNativeCompactionRouteNamesItsWriter(t *testing.T) {
 		return Route{}
 	}
 	r := ask("sealed-1", `{"model":"codex/gpt-5.5","stream":true,"input":[{"type":"compaction","encrypted_content":"gAAAAB-sealed-by-biz"},{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}]}`)
-	if len(tried) != 1 || (tried[0] != "acct-pro" && tried[0] != "acct-biz") || r.Compaction != "codex@biz@example.com" || len(r.Order) != 2 {
+	// the writer first; the other account of the subscription after it,
+	// as it may read it too (#7384)
+	if strings.Join(tried, ",") != "acct-biz" || r.Compaction != "codex@biz@example.com" || len(r.Order) != 2 || r.Order[0].Who != "biz@example.com" {
 		t.Fatalf("sealed: tried %v, compaction %q, order %+v", tried, r.Compaction, r.Order)
 	}
 	r = ask("plain-1", `{"model":"codex/gpt-5.5","stream":true,"input":"ping"}`)

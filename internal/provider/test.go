@@ -389,6 +389,8 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 	if p.testsTranslated() || client == "" && p.pluginTranslated(model) {
 		return p.testTranslated(ctx, model)
 	}
+	// at the Chat URL's own Responses API too, where the gateway asks it
+	p.AskResponsesAtChatBase(model)
 	var protos []Protocol
 	for _, pr := range p.Speaks() {
 		if pr == Chat || pr == Responses || pr == Anthropic || pr == Gemini {
@@ -417,6 +419,8 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 		}
 	} else if isClaude(model) && slices.Contains(protos, Anthropic) {
 		proto = Anthropic
+	} else if p.OnDeclaredResponses(model) {
+		proto = Responses
 	}
 	// a key made for that endpoint, else one made for any, that sees it
 	q, ok := p.keySeeing(proto, model)
@@ -826,7 +830,7 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 	}
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 	r.Error = APIError(b, res.Status)
-	r.otherAPI = catalog.WrongEndpoint(res.StatusCode, b)
+	r.otherAPI = catalog.WrongEndpoint(res.StatusCode, b) || p.NotAsDeclared(proto, res.StatusCode, b)
 	return r
 }
 

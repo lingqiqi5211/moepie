@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"cmp"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
@@ -69,17 +71,63 @@ func freeOnChatGPT(model, plan string) bool { return provider.ChatGPTReviewFree(
 // model was switched: it is read after that turn, as the app's titles are
 // (codexLeads.sideOf, beside), not on the model switched away from
 // (cybercaius on Discord).
-func (s *Server) codexMemoryStandIn(r *http.Request, who, agent, kind, asked string, body []byte) string {
+// why is the move's reason for the trace: movedCodexFollow for a bare
+// default magpie serves that went on the conversation's model instead,
+// movedCodexTurn for a model magpie doesn't serve.
+//
+// came is the name as the call sent it, asked where serve has it going by
+// now: a bare name magpie serves is already a group it found or Codex's own
+// subscription there (ownFirst, keyGroupFor), which is not the user naming
+// that provider.
+func (s *Server) codexMemoryStandIn(r *http.Request, who, agent, kind, came, asked string, body []byte) (to, why string) {
 	if agent != "codex" || !isMemoryKind(kind) && !isReviewCall(kind, asked) {
-		return ""
+		return "", ""
 	}
 	if _, _, ok := provider.Resolve(asked); ok {
-		return ""
+		// A memory call on one of Codex's own bare defaults that a
+		// provider of magpie's happens to serve under the same name:
+		// the name is Codex's own, not a pick of that provider's model,
+		// and the account it resolves to may refuse the model outright
+		// (400, three tries, the memory lost, #4765). With Codex's
+		// config naming no model for its memories, the call follows the
+		// conversation's, as it does on the ChatGPT backend's path
+		// (codexFollowTo). "" keeps it where the name resolves: any
+		// other call, the config's own pick, a call whose config magpie
+		// can't read, or no conversation of magpie's to follow.
+		//
+		// A "provider/model" id is never one of Codex's defaults, which
+		// are bare: it is the user's pick in memories.extract_model or
+		// consolidation_model, and goes as it came, whatever the config
+		// here says — a Remote magpie can't read the Codex config on the
+		// computer the call came from, and a Codex on a profile or a
+		// CODEX_HOME of its own has its config elsewhere too (#5413).
+		// It is read from the name as it came: read from asked, a bare
+		// gpt-6.1-terra already put on the group magpie found for it, or
+		// on Codex's own subscription, passed for such a pick, and the
+		// memories of a conversation on the subscription went to a relay,
+		// or a relay conversation's to the subscription (JJasonsun,
+		// #11625, #11624).
+		if !isMemoryKind(kind) || namedByUser(came, asked) || CodexSideSet == nil || CodexSideSet("memories") {
+			return "", ""
+		}
+		to := s.codexMemorySession(r, body)
+		if to == "" || to == asked {
+			return "", ""
+		}
+		return s.codexMemoryOn(r, to, came, movedCodexFollow)
+	}
+	// a memory call stays on the model asked for when the conversation's
+	// provider serves it too (codexMemoryOn)
+	turn := func(m string) (string, string) {
+		if isMemoryKind(kind) {
+			return s.codexMemoryOn(r, m, asked, movedCodexTurn)
+		}
+		return m, movedCodexTurn
 	}
 	if isMemoryKind(kind) {
 		if m := s.codexLeads.sideOf(r, body, true); m != "" && m != asked {
 			if _, _, ok := provider.Resolve(m); ok {
-				return m
+				return turn(m)
 			}
 		}
 	}
@@ -87,7 +135,7 @@ func (s *Server) codexMemoryStandIn(r *http.Request, who, agent, kind, asked str
 	if m, ok := s.codexTurns.Load(key); ok {
 		if m, _ := m.(string); m != "" && m != asked {
 			if _, _, ok := provider.Resolve(m); ok {
-				return m
+				return turn(m)
 			}
 		}
 	}
@@ -106,10 +154,112 @@ func (s *Server) codexMemoryStandIn(r *http.Request, who, agent, kind, asked str
 		m = id
 	}
 	if m == "" || m == asked {
-		return ""
+		return "", ""
 	}
 	if _, _, ok := provider.Resolve(m); !ok {
-		return ""
+		return "", ""
 	}
-	return m
+	return turn(m)
+}
+
+// namedByUser says a model a call came asking for, going on asked now, is
+// the user's own pick: a provider or a group by its id, or a group of the
+// user's by its bare name. A bare name that is a group magpie found is not.
+func namedByUser(came, asked string) bool {
+	if strings.Contains(came, "/") {
+		return true
+	}
+	g, _, ok := provider.FindGroup(asked)
+	return ok && !foundGroup(g)
+}
+
+// codexMemoryOn is where a Codex memory call that asked for one of
+// Codex's own models by its bare name goes, its conversation on to, a
+// model of magpie's: the model asked for from to's provider when that
+// provider serves it too, with no move to say (why ""), else to, said by
+// why. Ben_hard on Discord: the conversation on GPT-6.3 Astra of a
+// ChatGPT account, which serves gpt-6-luna as well, each memory extraction
+// (gpt-6-luna at low effort, up to ~181K tokens uncached) went on Astra
+// instead, over $0.5 a call. The move is for a provider that can't serve
+// Codex's own model (#742, #4765); one that can is asked for it. A
+// provider/model id asked for, a provider without it, or that model
+// switched off or held from the caller's key, and the call goes on to.
+//
+// A conversation on a group has the providers of the group's members, in
+// their order: the first that serves the model asked for, one out of its
+// limit after the others. Only the first member was looked at before, so a
+// group whose first provider lacks Codex's small model had every memory
+// call on the conversation's own.
+func (s *Server) codexMemoryOn(r *http.Request, to, asked, why string) (string, string) {
+	if asked == "" || strings.Contains(asked, "/") {
+		return to, why
+	}
+	out := ""
+	for _, p := range lanesOf(to) {
+		if p.ID == "" || !provider.ServesModel(p, asked) {
+			continue
+		}
+		on := s.servedSession(r, p.ID+"/"+asked)
+		if on == "" {
+			continue
+		}
+		if !s.compactOut(p, asked, provider.Responses) {
+			return on, ""
+		}
+		out = cmp.Or(out, on)
+	}
+	if out != "" {
+		return out, ""
+	}
+	return to, why
+}
+
+// lanesOf are the providers a conversation on to is served by: a group's
+// members' in their order, each once, else to's own.
+func lanesOf(to string) []provider.Provider {
+	if _, ms, ok := provider.FindGroup(to); ok && len(ms) > 0 {
+		var ps []provider.Provider
+		seen := map[string]bool{}
+		for _, m := range ms {
+			if !seen[m.Provider.ID] {
+				seen[m.Provider.ID] = true
+				ps = append(ps, m.Provider)
+			}
+		}
+		return ps
+	}
+	if p, _, ok := provider.Resolve(to); ok {
+		return []provider.Provider{p}
+	}
+	return nil
+}
+
+// foundGroup says g is a group magpie found (one model several providers
+// serve, auto/<model>), the user's changes to it kept or not.
+func foundGroup(g provider.Group) bool {
+	return g.Auto || strings.HasPrefix(g.ID, "auto-")
+}
+
+// compactOut says every candidate of p's model rests out of its allowance,
+// credit, rate, or unserved state right now, so a group's side call skips
+// it in favour of another member that can answer.
+func (s *Server) compactOut(p provider.Provider, model string, from provider.Protocol) bool {
+	cs := s.candidates(p, model, from)
+	if _, _, ok := quotaHeld(cs); ok {
+		return true
+	}
+	if _, _, ok := timedHeld(cs); ok {
+		return true
+	}
+	if _, _, ok := unservedHeld(cs); ok {
+		return true
+	}
+	now := time.Now()
+	for _, c := range cs {
+		rest, ok := restingOf(c)
+		if !ok || rest.there || rest.Why != failQuota && rest.Why != failCredit && rest.Why != failRate || !now.Before(rest.Until) {
+			return false
+		}
+	}
+	return len(cs) > 0
 }

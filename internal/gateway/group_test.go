@@ -52,8 +52,12 @@ func fresh(t *testing.T) {
 	refusedSeals.Lock()
 	refusedSeals.m = map[string]sealsRefused{}
 	refusedSeals.Unlock()
+	poolRefused.Lock()
+	poolRefused.m = map[string]time.Time{}
+	poolRefused.Unlock()
 	turnRules.Lock()
 	turnRules.m = map[string]turnRule{}
+	turnRules.compacted = map[string]compaction{}
 	turnRules.Unlock()
 	classified.Lock()
 	classified.m, classified.failed = map[string]classifiedAs{}, map[string]classifyFailure{}

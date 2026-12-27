@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/yetone/magpie/internal/lazyre"
 )
 
 // Gemini's thought signatures on tool calls (#687). Gemini 3 signs the
@@ -361,4 +363,28 @@ func signReply(data []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return out, true
+}
+
+// signatureRefused is Google turning a signature away as one it didn't
+// give: Vertex AI's 400 "Invalid thought signature.", AI Studio's 400
+// "Corrupted thought signature.". It is about the request's history, not
+// the account: the request is asked again without signatures, and no
+// account rests for it.
+var signatureRefused = lazyre.New(`(?i)\b(invalid|corrupted) thought signature`)
+
+// historyRefusedWords is a relay serving Gemini through Anthropic's API
+// (anthropic-genai-bridge) turning a model turn away as not the one it
+// signed: 500 "Error handling request Signed GenAI history no longer
+// matches its text Part boundaries", or "… contains content outside its
+// Part layout" (#9566, xiaoqun666; _iryssss on X, whose 36 failures came
+// with redaction on).
+var historyRefusedWords = lazyre.New(`(?i)\bsigned genai history\b`)
+
+// historyRefused says a vendor turned the request's history away as not
+// the one it signed, at whatever error status it gave. It is the
+// history's doing, not the account's or a moment's: the same turn is
+// refused on every ask and every account, so it is never asked again in
+// place (busy, passing) and no account rests for it (restAfterMarked).
+func historyRefused(status int, body []byte) bool {
+	return status >= 400 && historyRefusedWords.Match(wordsOf(body))
 }

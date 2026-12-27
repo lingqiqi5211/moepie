@@ -302,11 +302,21 @@ func refreshDueLists(ctx context.Context, now time.Time) []string {
 	own, _ := ownOf(f)
 	for _, p := range ordered(own, f.Order) {
 		every := p.RefreshInterval()
+		// a list saved before the APIs a relay names for a GPT were kept
+		// (typesUnread) is fetched again once, schedule or none, so it
+		// works after an update without the user's Refresh (#2822); tried
+		// once a run, so one that fails waits for its schedule, the next
+		// start or a Refresh
+		listsTried.Lock()
+		_, triedOnce := listsTried.m[p.ID]
+		listsTried.Unlock()
+		at, fetched := p.Fetched()
+		once := !triedOnce && fetched && p.typesUnread()
 		// one that lists nothing (Preset.NoList) has no list to keep fresh
-		if every == 0 || p.Off || !p.lists() {
+		if every == 0 && !once || p.Off || !p.lists() {
 			continue
 		}
-		if at, ok := p.Fetched(); ok && now.Sub(at) < every {
+		if fetched && !once && now.Sub(at) < every {
 			continue
 		}
 		listsTried.Lock()
