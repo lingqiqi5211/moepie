@@ -1,10 +1,12 @@
-//go:build !darwin || !cgo
+//go:build !darwin || !arm64 || !cgo
 
 package coreml
 
 import "errors"
 
-// Available says CoreML is here: only on a Mac (coreml_darwin.go).
+// Available says CoreML is here: only on an Apple silicon Mac
+// (coreml_darwin.go). An Intel Mac reads on the CPU: there CoreML failed
+// every window in Espresso, and each was read on the CPU again (#8586).
 const Available = false
 
 var errNone = errors.New("no CoreML here")
@@ -25,4 +27,4 @@ var ErrClosed = errors.New("the CoreML model was closed")
 
 func (*Model) Close() {}
 
-func (*Model) Run(x, mask []float32, s, h, k int) ([]float32, error) { return nil, errNone }
+func (*Model) Run(out, x, mask []float32, s, h, k int) error { return errNone }

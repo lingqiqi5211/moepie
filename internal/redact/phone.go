@@ -2,6 +2,7 @@ package redact
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -72,6 +73,27 @@ func phoneAt(s string, a, b int) bool {
 		return false
 	}
 	return true
+}
+
+// pathSegment is the piece of a path or a link right before s[a], when a
+// '/' is right before it and that piece has a letter in it:
+// "users" in /api/users/15012345678/profile, "item.jd.com" in
+// https://item.jd.com/13912345678.html. A piece of digits only (1/139…,
+// 13800138000/13800138001, two phones as Chinese contacts write them) is
+// no name.
+func pathSegment(s string, a int) (string, bool) {
+	if a < 2 || s[a-1] != '/' {
+		return "", false
+	}
+	j := a - 1
+	for j > 0 && !isSpace(s[j-1]) && strings.IndexByte("/\"'(<[=?&,;", s[j-1]) < 0 {
+		j--
+	}
+	seg := s[j : a-1]
+	if strings.IndexFunc(seg, func(r rune) bool { return r < 0x80 && unicode.IsLetter(r) }) < 0 {
+		return "", false
+	}
+	return seg, true
 }
 
 // phoneName says a field's name is a phone's: one of its words is one of
