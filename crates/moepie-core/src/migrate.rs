@@ -58,6 +58,16 @@ impl From<std::io::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Use the policy importer's entire generation (including its backup decision).
+/// Only the switch leaves this module. An unknown value never enables discovery.
+pub(crate) fn account_discovery_off(root: &Path) -> Result<bool> {
+    let settings: policy::Settings = provider::read(root, "settings.json", &mut Vec::new())?;
+    match settings.no_account_discovery {
+        None => Ok(false),
+        Some(v) => v.as_bool().ok_or(Error::Config("settings.json")),
+    }
+}
+
 #[derive(Clone)]
 pub struct Environment {
     pub home: PathBuf,

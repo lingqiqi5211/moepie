@@ -7,6 +7,8 @@ const INVALID: Error = Error::Config("settings.json");
 #[derive(Default, serde::Deserialize)]
 #[serde(try_from = "provider::Object")]
 pub(in crate::migrate) struct Settings {
+    // An invalid switch suspends discovery without blocking the gateway import.
+    pub(in crate::migrate) no_account_discovery: Option<Value>,
     pub(in crate::migrate) usage_cleared: Vec<Box<RawValue>>,
     pub(super) gateway: GatewaySettings,
     pub(super) lan_key: String,
@@ -22,6 +24,7 @@ impl TryFrom<provider::Object> for Settings {
         let mut notes = vec![];
         let gateway = project(&old, &mut notes)?;
         Ok(Self {
+            no_account_discovery: old.get("noAccountDiscovery").map_err(|_| INVALID)?,
             usage_cleared: old
                 .get("usageCleared")
                 .map_err(|_| INVALID)?

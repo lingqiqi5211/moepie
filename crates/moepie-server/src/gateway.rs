@@ -142,6 +142,10 @@ impl Running {
                 active.generation.clone(),
                 Some(active.connections.clients.clone()),
             );
+            frame.subscriptions = active
+                .accounts
+                .as_ref()
+                .map(|store| Arc::new(moepie_gateway::live::Subscriptions::new(store.clone())));
             frame.signatures = Some(signatures.clone());
             let frame = Arc::new(frame);
             *cache = Some(frame.clone());

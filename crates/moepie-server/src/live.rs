@@ -1,13 +1,14 @@
 //! Assemble off the request path. The lock protects exactly one Arc swap.
 use crate::outbound::Clients;
 use moepie_core::{
+    accounts::{Discovery, Library, Store},
     catalog::{self, tariff::PriceBook},
     clock::{Clock, TimeZone, Timestamp},
     gateway_settings::{GatewaySettings, Inputs, Problem, Version},
     providers::vertex::{CredentialPaths, VertexClient},
     routes::groups,
 };
-use moepie_gateway::live::{Generation, Live};
+use moepie_gateway::live::{Generation, Live, Subscriptions};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
@@ -43,6 +44,10 @@ impl Connections {
 /// when an administrator changes the global proxy halfway through a turn.
 pub struct Frame {
     pub generation: Arc<Generation>,
+    pub accounts: Option<Arc<Library>>,
+    account_problem: Option<Discovery>,
+    account_deadline: Option<Timestamp>,
+    account_changes: Option<tokio::sync::watch::Receiver<()>>,
     pub connections: Arc<Connections>,
     pub skipped: Vec<usize>,
     pub(crate) db: Arc<catalog::Metadata>,
@@ -53,8 +58,28 @@ pub struct Frame {
     version: Version,
 }
 impl Frame {
+    fn report_accounts(&self, previous: Option<Discovery>) {
+        if previous == self.account_problem {
+            return;
+        }
+        let message = match self.account_problem {
+            Some(Discovery::Stale) => "data unreadable, using previous accounts",
+            Some(Discovery::Recovered) => "data unreadable, using backup",
+            Some(Discovery::SettingsUnavailable) => {
+                "discovery settings unreadable, discovery suspended"
+            }
+            Some(_) => "account data unavailable for one or more providers",
+            None => "account access restored or discovery disabled",
+        };
+        eprintln!("gateway: subscription {message}");
+    }
+
     pub fn deadline(&self) -> Option<Timestamp> {
-        self.version.deadline()
+        self.version
+            .deadline()
+            .into_iter()
+            .chain(self.account_deadline)
+            .min()
     }
 }
 
@@ -88,8 +113,9 @@ impl Runtime {
         for _ in 0..4 {
             let now = clock.now();
             let inputs = Inputs::read(root, now)?;
-            let frame = assemble(inputs, now, &zone, &clock, None)?;
+            let frame = assemble(inputs, now, &zone, (root, &clock), None)?;
             if frame.version.unchanged(clock.now())? {
+                frame.report_accounts(None);
                 return Ok(Self {
                     root: root.to_owned(),
                     clock,
@@ -123,20 +149,35 @@ impl Runtime {
         forced: bool,
         cancelled: impl Fn() -> bool,
     ) -> Result<bool, Problem> {
-        if !forced && self.pin().version.unchanged(self.clock.now())? {
-            return Ok(false);
-        }
         for _ in 0..4 {
             let old = self.pin();
             let now = self.clock.now();
+            // A local edit publishes the new file digest immediately. The group
+            // snapshot still belongs to the previous membership until reassembly.
+            let accounts_changed = old.account_deadline.is_some_and(|at| now >= at)
+                || old
+                    .account_changes
+                    .as_ref()
+                    .is_some_and(|rx| rx.has_changed().unwrap_or(true))
+                || old
+                    .accounts
+                    .as_ref()
+                    .is_some_and(|a| a.disk_changed().unwrap_or(true));
+            if !forced && !accounts_changed && old.version.unchanged(now)? {
+                return Ok(false);
+            }
             let data = Inputs::read(&self.root, now)?;
-            let changed = !old.version.same_contents(&data.version);
+            let changed = accounts_changed || !old.version.same_contents(&data.version);
             let frame = if changed {
-                assemble(data, now, &self.zone, &self.clock, Some(&old))?
+                assemble(data, now, &self.zone, (&self.root, &self.clock), Some(&old))?
             } else {
                 Frame {
                     version: data.version,
                     generation: old.generation.clone(),
+                    accounts: old.accounts.clone(),
+                    account_problem: old.account_problem,
+                    account_deadline: old.account_deadline,
+                    account_changes: old.account_changes.clone(),
                     connections: old.connections.clone(),
                     skipped: old.skipped.clone(),
                     db: old.db.clone(),
@@ -155,8 +196,10 @@ impl Runtime {
                 return Ok(false);
             }
             if Arc::ptr_eq(&old, &slot) {
-                *slot = next;
+                *slot = next.clone();
+                drop(slot);
                 if changed {
+                    next.report_accounts(old.account_problem);
                     self.published.send_replace(());
                 }
                 return Ok(changed);
@@ -170,7 +213,7 @@ fn assemble(
     data: Inputs,
     now: Timestamp,
     zone: &TimeZone,
-    clock: &Arc<dyn Clock>,
+    (root, clock): (&Path, &Arc<dyn Clock>),
     old: Option<&Frame>,
 ) -> Result<Frame, Problem> {
     let settings = data.settings;
@@ -192,7 +235,7 @@ fn assemble(
         &catalog,
         zone.clone(),
     ));
-    let inputs = groups::Inputs {
+    let mut inputs = groups::Inputs {
         providers: providers.clone(),
         catalog: catalog.clone(),
         metadata: db.clone(),
@@ -200,7 +243,45 @@ fn assemble(
         now,
         defaults: settings.group_defaults(),
     };
-    let groups = Arc::new(groups::Snapshot::build(inputs, data.groups));
+    let accounts = Library::for_gateway(
+        root,
+        clock.clone(),
+        &providers,
+        now,
+        old.and_then(|frame| frame.accounts.as_deref()),
+    )
+    .map(Arc::new);
+    let mut signed_in = std::collections::HashSet::new();
+    let mut account_deadline = None;
+    let account_problem = accounts.as_ref().and_then(|library| {
+        let Ok(snapshot) = library.snapshot(&providers, now) else {
+            return Some(Discovery::Unavailable);
+        };
+        account_deadline = snapshot.next_change;
+        // The legacy directory keeps local-only channels as idle auto-group
+        // members. Disable only the group index's private view of the channel.
+        for (i, p) in providers.providers.iter().enumerate() {
+            let Some(rows) = snapshot.accounts.get(&p.id).filter(|rows| !rows.is_empty()) else {
+                continue;
+            };
+            signed_in.insert(p.id.clone());
+            if p.enabled && Subscriptions::kept_to_agent(p, rows) {
+                Arc::make_mut(&mut inputs.providers).providers[i].enabled = false;
+            }
+        }
+        match snapshot.discovery {
+            Discovery::Disabled => None,
+            Discovery::Enabled => {
+                (!snapshot.unavailable.is_empty()).then_some(Discovery::Unavailable)
+            }
+            problem => Some(problem),
+        }
+    });
+    let groups = Arc::new(groups::Snapshot::build_with_accounts(
+        inputs,
+        data.groups,
+        &signed_in,
+    ));
     let connections = match old {
         Some(frame) if frame.generation.settings.proxy == settings.proxy => {
             frame.connections.clone()
@@ -218,6 +299,10 @@ fn assemble(
     });
     Ok(Frame {
         generation,
+        account_problem,
+        account_deadline,
+        account_changes: accounts.as_ref().map(|store| store.subscribe()),
+        accounts,
         connections,
         skipped: data.skipped,
         db,

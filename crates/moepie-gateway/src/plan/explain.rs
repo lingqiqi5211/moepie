@@ -252,6 +252,10 @@ fn missing(generation: &Generation, name: &str) -> NoRoute {
     }
     error(404, msg)
 }
+pub(super) fn unavailable_accounts() -> NoRoute {
+    error(503, "subscription account data unavailable")
+}
+
 pub(super) fn unknown(work: &Expansion<'_>, target: &str, name: &str) -> NoRoute {
     if restricted(work.view) {
         return error(404, "unknown model, see /v1/models");
@@ -329,6 +333,43 @@ pub(super) fn unknown(work: &Expansion<'_>, target: &str, name: &str) -> NoRoute
                 provider.name
             ),
         );
+    }
+    let unavailable = &work.view.readings.unavailable_accounts;
+    if unavailable.contains(p)
+        || (p.is_empty()
+            && providers.iter().any(|provider| {
+                provider.enabled
+                    && unavailable.contains(&provider.id)
+                    && exposed(provider).any(|e| e.model.id == target)
+            }))
+    {
+        return unavailable_accounts();
+    }
+    unknown_subscription(work, name, p, m)
+}
+
+fn unknown_subscription(work: &Expansion<'_>, name: &str, p: &str, m: &str) -> NoRoute {
+    // A channel kept for its agent has no public model entries. Preserve the
+    // ordinary direct-account refusal, after scope and availability checks.
+    if !m.is_empty()
+        && matches!(p, "claude" | "antigravity")
+        && let Some(rows) = work.view.readings.accounts.get(p)
+        && !rows.is_empty()
+        && rows.iter().all(|a| a.agent == p && a.disabled)
+    {
+        let left = rows
+            .iter()
+            .map(|a| LeftOut {
+                provider: p.into(),
+                model: m.into(),
+                key: format!("{p}@{}", a.id.to_lowercase()),
+                reason: Skip::Disabled,
+                detail: "account disabled".into(),
+                until_ms: None,
+                window: None,
+            })
+            .collect();
+        return work.refusal(name, left);
     }
     missing(work.generation, name)
 }

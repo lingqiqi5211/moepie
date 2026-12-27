@@ -16,6 +16,8 @@ use reqwest::{Client, Method, RequestBuilder};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 
+#[path = "assembly/accounts.rs"]
+mod accounts;
 #[path = "assembly/boundary.rs"]
 mod boundary;
 #[path = "assembly/caller.rs"]
@@ -137,6 +139,43 @@ impl TestServer {
 async fn expect(r: RequestBuilder, code: u16) {
     let response = r.send().await.unwrap();
     assert_eq!(response.status(), code, "{}", response.url());
+}
+
+#[tokio::test]
+async fn saved_login_model_limit_reaches_the_default_gateway_without_an_account_host() {
+    use moepie_core::providers::{ProviderFile, ProviderSettings, ProviderStore};
+    use serde_json::{json, value::to_raw_value};
+
+    let h = home(GatewaySettings::default());
+    let mut provider = ProviderSettings::new("pool");
+    provider.account_only = true;
+    provider.models = vec!["allowed".into(), "excluded".into()];
+    provider.accounts.insert(
+        "accountModels".into(),
+        to_raw_value(&json!({"north":["allowed"]})).unwrap(),
+    );
+    ProviderFile::open(&h.path("v2/providers.json"))
+        .unwrap()
+        .insert(provider)
+        .unwrap();
+    std::fs::write(
+        h.path("logins.json"),
+        br#"[{"agent":"pool","user":"North","on":true,"auth":{"token":"private-fixture"}}]"#,
+    )
+    .unwrap();
+    let server = TestServer::start(&h, environment()).await;
+    let response = server
+        .request(Method::POST, CHAT)
+        .json(&json!({"model":"pool/excluded","messages":[{"role":"user","content":"hi"}]}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    server.end().await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("own list of models leaves it out"), "{body}");
+    assert!(!body.contains("private-fixture"));
 }
 
 #[tokio::test]

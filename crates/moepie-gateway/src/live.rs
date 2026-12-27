@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use crate::plan::{Directory, Readings};
+use crate::plan::{Account, Cap, Directory, Readings};
 use futures_util::future::BoxFuture;
+use moepie_core::accounts::{Account as Subscription, Mode, Snapshot, Store};
 use moepie_core::{
     catalog::{self, tariff::PriceBook},
     clock::{Clock, SystemClock, TimeZone, Timestamp},
-    providers::{GatewayConfig, Provider},
+    providers::{GatewayConfig, Provider, ProviderSettings},
     routes::groups,
 };
 
@@ -81,6 +82,7 @@ pub struct Frame {
     pub generation: Arc<Generation>,
     pub directory: Directory,
     pub network: Option<Arc<dyn Network>>,
+    pub subscriptions: Option<Arc<Subscriptions>>,
     pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
 }
 impl Frame {
@@ -89,6 +91,7 @@ impl Frame {
             directory: Directory::new(&generation),
             generation,
             network,
+            subscriptions: None,
             signatures: None,
         }
     }
@@ -137,6 +140,119 @@ impl Frame {
         );
         frame.signatures = config.signatures;
         frame
+    }
+}
+
+/// One projection per pinned provider generation. Host readings (quota, busy
+/// state and budgets) stay request-local, outside the account lock.
+pub struct Subscriptions {
+    store: Arc<dyn Store>,
+    cached: std::sync::Mutex<Option<(Arc<Snapshot>, Readings)>>,
+}
+
+impl Subscriptions {
+    pub fn new(store: Arc<dyn Store>) -> Self {
+        Self {
+            store,
+            cached: Default::default(),
+        }
+    }
+
+    pub fn read(&self, generation: &Generation, now: Timestamp) -> Option<Readings> {
+        let Ok(snapshot) = self.store.snapshot(&generation.providers, now) else {
+            let mut readings = Readings::default();
+            for p in &generation.providers.providers {
+                if p.account_only {
+                    Arc::make_mut(&mut readings.unavailable_accounts).insert(p.id.clone());
+                    readings.accounts.insert(p.id.clone(), Vec::new());
+                }
+            }
+            return Some(readings);
+        };
+        let mut cached = self
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cached
+            .as_ref()
+            .is_none_or(|(old, _)| !Arc::ptr_eq(old, &snapshot))
+        {
+            let rows = Self::project(&snapshot, generation);
+            *cached = Some((snapshot, rows));
+        }
+        let (snapshot, rows) = cached.as_ref()?;
+        Some(Readings {
+            accounts: rows.accounts.clone(),
+            unavailable_accounts: snapshot.unavailable.clone(),
+            caps: rows.caps.clone(),
+            ..Default::default()
+        })
+    }
+
+    /// Keep a signed-in channel in automatic groups while excluding it from
+    /// model lookup when every participating login is reserved for its agent.
+    pub fn kept_to_agent(p: &ProviderSettings, rows: &[Subscription]) -> bool {
+        !rows.is_empty()
+            && rows.iter().all(|row| {
+                let l = &row.login;
+                Self::effective_mode(p, row) == Mode::Switch
+                    || (p.id == "antigravity" && l.agent == p.id && (!l.on || l.paused))
+            })
+    }
+
+    /// The gateway and account listing use the same pinned provider and login.
+    /// Codex switchOnly affects config writes. Claude follows the channel flag
+    /// alone. Only Antigravity has per-login modes.
+    pub fn effective_mode(p: &ProviderSettings, row: &Subscription) -> Mode {
+        match (p.id.as_str(), row.login.agent.as_str()) {
+            ("claude", "claude")
+                if p.accounts
+                    .get("switchOnly")
+                    .is_some_and(|v| v.get().trim() == "true") =>
+            {
+                Mode::Switch
+            }
+            ("antigravity", "antigravity") => row.mode,
+            _ => Mode::Proxy,
+        }
+    }
+
+    /// Eligibility before time, quota, model and access checks.
+    pub fn enabled(p: &ProviderSettings, row: &Subscription) -> bool {
+        row.login.enabled() && Self::effective_mode(p, row) != Mode::Switch
+    }
+
+    fn project(snapshot: &Snapshot, generation: &Generation) -> Readings {
+        let mut out = Readings::default();
+        for (provider, rows) in &snapshot.accounts {
+            let pool = out.accounts.entry(provider.clone()).or_default();
+            let channel = generation.providers.get(provider);
+            for row in rows {
+                let l = &row.login;
+                pool.push(Account {
+                    id: l.key.id.clone(),
+                    agent: l.agent.clone(),
+                    user: l.user.clone(),
+                    plan: l.plan.clone(),
+                    disabled: !channel.is_some_and(|p| Self::enabled(p, row)),
+                    expires_ms: l.expires.map(|at| at.as_millisecond()),
+                    models: row.models.clone(),
+                    listed: l.listed.clone(),
+                    weight: row.weight,
+                });
+                if row.caps.percent > 0 || !row.caps.windows.is_empty() {
+                    out.caps.insert(
+                        format!("{provider}@{}", l.key.id.to_lowercase()),
+                        Cap {
+                            percent: row.caps.percent,
+                            windows: row.caps.windows.clone(),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+        out
     }
 }
 

@@ -271,7 +271,10 @@ pub(crate) fn response(b: Buffered) -> Response {
 }
 async fn readings(g: &Gateway, f: &Frame) -> Option<Readings> {
     let Some(host) = &g.services().accounts else {
-        return Some(Default::default());
+        return match &f.subscriptions {
+            Some(s) => s.read(&f.generation, g.services().clock.now()),
+            None => Some(Default::default()),
+        };
     };
     tokio::time::timeout(
         Duration::from_secs(5),
