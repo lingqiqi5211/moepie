@@ -1,6 +1,7 @@
 import { account, type Accounts } from "./accounts.ts";
 import { changeAuth } from "./auth.ts";
 import type { Refresh } from "./refresh.ts";
+import type { Info } from "./models.ts";
 import { send } from "./pipes.ts";
 import { switches, type ObjectMap } from "./projection.ts";
 import type { Config, ProviderOptions } from "./wire.ts";
@@ -58,6 +59,7 @@ export class Context {
   readonly plugins: { spec: string; hooks: Hooks }[] = [];
   readonly owners = new Map<string, { spec: string; hooks: Hooks }>();
   accounts?: Accounts;
+  readonly infos = new Map<string, { binding: string; info: Info }>();
   constructor(public switches: ProviderOptions) {}
 
   values(provider: string) {

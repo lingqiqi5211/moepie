@@ -158,6 +158,67 @@ async fn real_bun_survives_a_stalled_consumer_and_drains_the_original_generation
 }
 
 #[tokio::test]
+async fn account_readings_and_fetch_use_the_same_private_binding() {
+    let sandbox = TestSandbox::new();
+    let host = host(&sandbox);
+    let mut params = init(&sandbox);
+    let target = sandbox.path("local-provider.ts");
+    fs::write(
+        &target,
+        include_bytes!("../../plugin-host/local-provider.ts"),
+    )
+    .unwrap();
+    params.plugins[0].target = target.to_string_lossy().into_owned();
+    fs::write(sandbox.path("data/plugin-auth.json"), br#"{"local-demo":{"type":"api","key":"fixture-a"},"local-demo#b":{"type":"api","key":"fixture-b"}}"#).unwrap();
+    let snapshot = Arc::new(host.reload(params.clone()).await.unwrap());
+    let providers = snapshot.providers(deadline()).await.unwrap();
+    assert_eq!(providers[0].accounts.len(), 2);
+    let second = &providers[0].accounts[1];
+    assert_eq!(second.models.as_deref().unwrap(), ["demo-b"]);
+    let target = rpc::Target {
+        provider: providers[0].id.clone(),
+        account: second.key.clone(),
+        binding: second.binding.clone(),
+        proxy: "direct".into(),
+    };
+    let (usage, checkin) = tokio::join!(
+        snapshot.usage(target.clone(), deadline()),
+        snapshot.checkin(target.clone(), deadline())
+    );
+    let windows = usage.unwrap().windows;
+    assert_eq!(windows[0].used, None);
+    assert_eq!(windows[0].balance, Some(9.));
+    assert_eq!(windows[1].used, Some(0.));
+    assert_eq!(checkin.unwrap().outcome, rpc::CheckinOutcome::Claimed);
+    let room = Room::for_memory(0);
+    let response = snapshot
+        .fetch(
+            Fetch {
+                provider: target.provider.clone(),
+                account: target.account.clone(),
+                binding: target.binding.clone(),
+                model: "demo-b".into(),
+                ..request("/chat/completions")
+            },
+            br#"{"model":"native-b"}"#,
+            charge(&room),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    let body = String::from_utf8(read(response.body).await).unwrap();
+    assert!(body.contains(r#""content":"b""#));
+    assert!(body.contains("magpie_deferred"));
+    let new = host.reload(params).await.unwrap();
+    assert!(matches!(
+        new.usage(target, deadline()).await,
+        Err(rpc::Error::Operation(ErrorCode::AccountChanged))
+    ));
+    assert_eq!(host.active_calls(), (0, 0));
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn full_memory_never_starts_a_fetch_and_an_oversize_line_uses_blocks() {
     let sandbox = TestSandbox::new();
     let host = host(&sandbox);

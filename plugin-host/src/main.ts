@@ -48,10 +48,11 @@ async function dispatch(frame: ToHost) {
     ready = true;
     return send({ v, id, type: "initialized", plugins });
   }
-  if (calls && (frame.method === "providers" || frame.method === "fetch")) return calls.start(frame);
+  if (calls && (frame.method === "providers" || frame.method === "usage" || frame.method === "checkin" || frame.method === "fetch")) return calls.start(frame);
   if (frame.method === "ping" && loader) return send({ v, id, type: "pong" });
   if (frame.method === "setProviderOptions" && ready && loader) {
     loader.context.switches = frame.options;
+    loader.context.infos.clear();
     return send({ v, id, type: "optionsSet" });
   }
   return send({ v, id, type: "error", code: "invalid_state", reason: null });

@@ -1,9 +1,10 @@
 import type { Context } from "./context.ts";
 import { send } from "./pipes.ts";
-import { providers, Refusal, request } from "./provider.ts";
+import { providers, quota, Refusal, request } from "./provider.ts";
+import { reading, reward } from "./projection.ts";
 import type { ErrorCode, ToHost } from "./wire.ts";
 
-type Open = Extract<ToHost, { method: "fetch" | "providers" }>;
+type Open = Extract<ToHost, { method: "fetch" | "providers" | "usage" | "checkin" }>;
 type Control = Extract<ToHost, { method: "credit" | "upload" | "abort" }>;
 const maximum = 65536;
 const overhead = 2048;
@@ -147,6 +148,13 @@ export class Calls {
       if (frame.method === "providers") {
         const result = await providers(this.context, call.controller.signal);
         if (this.active.delete(id)) await send({ v, id, type: "providers", providers: result });
+        return;
+      }
+      if (frame.method !== "fetch") {
+        const value = await quota(this.context, frame.method, frame.params, call.controller.signal);
+        const result = frame.method === "usage" ? { v, id, type: "usage" as const, reading: reading(value) }
+          : { v, id, type: "checkin" as const, reward: reward(value) };
+        if (this.active.delete(id)) await send(result);
         return;
       }
       const body = frame.bodyBytes ? await call.input(frame.bodyBytes) : frame.body ? decode(frame.body) : undefined;

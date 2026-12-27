@@ -27,7 +27,7 @@ impl Packet {
 }
 
 enum Phase {
-    Providers,
+    Unary,
     Upload {
         total: usize,
         expected: Option<usize>,
@@ -47,9 +47,14 @@ impl Pending {
     fn accept(&mut self, frame: FromHost) -> Result<Message> {
         match (&mut self.phase, frame) {
             (_, FromHost::Error { code, .. }) => Err(Error::Operation(code)),
-            (Phase::Providers, FromHost::Providers { providers, .. }) => {
+            (
+                Phase::Unary,
+                reply @ (FromHost::Providers { .. }
+                | FromHost::Usage { .. }
+                | FromHost::Checkin { .. }),
+            ) => {
                 self.phase = Phase::Done;
-                Ok(Message::Providers(providers))
+                Ok(Message::Reply(Box::new(reply)))
             }
             (Phase::Upload { total, expected }, FromHost::Received { next_offset, .. })
                 if *expected == Some(next_offset) =>
@@ -256,11 +261,7 @@ impl Channel {
             return Err(Failure::Busy.into());
         }
         let id = state.allocate()?;
-        let phase = if stream {
-            Phase::Head
-        } else {
-            Phase::Providers
-        };
+        let phase = if stream { Phase::Head } else { Phase::Unary };
         state.pending.insert(
             id,
             Pending {

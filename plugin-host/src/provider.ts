@@ -3,11 +3,12 @@ import { readAuth } from "./auth.ts";
 import type { Context } from "./context.ts";
 import { configured, list, project } from "./models.ts";
 import { methods, object, switches } from "./projection.ts";
-import type { Fetch, Provider } from "./wire.ts";
+import type { Fetch, Provider, Target } from "./wire.ts";
 export { Refusal } from "./accounts.ts";
 
 export async function providers(context: Context, signal: AbortSignal): Promise<Provider[]> {
   const metadata = object(context.config.modelsDev);
+  const switchesAtStart = context.switches;
   const stored = context.accounts ? readAuth() : {};
   return Promise.all(Array.from(context.owners, async ([id, { spec, hooks }]) => {
     const auth = hooks.auth;
@@ -18,6 +19,9 @@ export async function providers(context: Context, signal: AbortSignal): Promise<
       const load = async () => list(context, id, metadata, await selected?.get(), end);
       const { info, fellBack } = await (selected ? selected.run(load) : load());
       signal.throwIfAborted();
+      if (!fellBack && context.switches === switchesAtStart) {
+        context.infos.set(key || id, { binding: selected?.binding ?? "", info });
+      }
       const models = project(info);
       return { info, fellBack, models, selected };
     }));
@@ -38,6 +42,33 @@ export async function providers(context: Context, signal: AbortSignal): Promise<
   }));
 }
 
+function infoFor(context: Context, provider: string, account: string, binding: string) {
+  const saved = context.infos.get(account || provider);
+  if (saved?.binding === binding) return saved.info;
+  return configured(context, provider, object(context.config.modelsDev)).info;
+}
+
+async function select(context: Context, target: Target, signal: AbortSignal) {
+  const { provider, account, binding, proxy } = target;
+  const auth = context.owners.get(provider)?.hooks.auth;
+  if (!auth) throw new Refusal("unsupported");
+  if (!binding || !account || account.split("#")[0] !== provider || !context.accounts) throw new Refusal("account_changed");
+  if (proxy && proxy !== "direct") throw new Refusal("proxy");
+  return context.accounts.select(account, auth, signal, binding);
+}
+
+export async function quota(context: Context, method: "usage" | "checkin", target: Target, signal: AbortSignal) {
+  const auth = context.owners.get(target.provider)?.hooks.auth;
+  if (!auth?.[method]) throw new Refusal("unsupported");
+  const selected = await select(context, target, signal);
+  const info = infoFor(context, target.provider, target.account, selected.binding);
+  signal.throwIfAborted();
+  const value = await selected.run(() => auth[method]!(selected.get, JSON.parse(JSON.stringify(info))));
+  signal.throwIfAborted();
+  await selected.get(); // Reject a result for an account replaced during the hook.
+  return value;
+}
+
 function payload(bytes?: Uint8Array<ArrayBuffer>) {
   if (!bytes?.length) return;
   try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
@@ -50,9 +81,8 @@ export async function request(context: Context, params: Fetch, bytes: Uint8Array
   if (!auth?.loader) throw new Refusal("unsupported");
   if (params.proxy && params.proxy !== "direct") throw new Refusal("proxy");
   if (account) {
-    if (!params.binding || account.split("#")[0] !== provider || !context.accounts) throw new Refusal("account_changed");
-    const selected = await context.accounts.select(account, auth, signal, params.binding);
-    return selected.run(() => fetchWith(context, params, bytes, signal, selected.get));
+    const selected = await select(context, { ...params, binding: params.binding ?? "" }, signal);
+    return selected.run(() => fetchWith(context, { ...params, binding: selected.binding }, bytes, signal, selected.get));
   }
   if (params.binding || auth.methods?.length) throw new Refusal("account_changed");
   return fetchWith(context, params, bytes, signal, async () => undefined);
@@ -62,8 +92,8 @@ async function fetchWith(context: Context, params: Fetch, bytes: Uint8Array<Arra
     signal: AbortSignal, get: () => Promise<unknown>) {
   const { provider, path, method } = params;
   const auth = context.owners.get(provider)!.hooks.auth!;
-  const { info } = configured(context, provider, object(context.config.modelsDev));
-  const options = await auth.loader!(get, structuredClone(info));
+  const info = infoFor(context, provider, params.account, params.binding ?? "");
+  const options = await auth.loader!(get, JSON.parse(JSON.stringify(info)));
   signal.throwIfAborted();
   const base = options.baseURL || info.api;
   if (typeof base !== "string" || !options.fetch) throw new Refusal("unsupported");

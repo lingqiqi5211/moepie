@@ -97,6 +97,11 @@ export function valid(x: unknown): x is ToHost {
     case "setProviderOptions": return only("options") && switches(x.options);
     case "credit": return only("n") && uint(x.n) && x.n > 0 && x.n <= 524288;
     case "upload": return only("offset", "data") && uint(x.offset) && typeof x.data === "string" && x.data.length <= 87384;
+    case "usage": case "checkin": {
+      const p = x.params;
+      return only("params") && object(p) && fields(p, ["provider", "account", "binding", "proxy"])
+        && [p.provider, p.account, p.binding, p.proxy].every(v => typeof v === "string");
+    }
     case "fetch": {
       const p = x.params;
       return only("params", "window", "body", "bodyBytes") && x.window === 524288 && object(p)

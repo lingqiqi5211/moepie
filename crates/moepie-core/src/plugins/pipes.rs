@@ -250,6 +250,8 @@ impl Session {
                 Instant::now(),
             ),
             FromHost::Providers { id, .. }
+            | FromHost::Usage { id, .. }
+            | FromHost::Checkin { id, .. }
             | FromHost::Head { id, .. }
             | FromHost::Received { id, .. }
             | FromHost::Chunk { id, .. }

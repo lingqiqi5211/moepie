@@ -86,6 +86,16 @@ pub enum ToHost {
         v: Version,
         id: Id,
     },
+    Usage {
+        v: Version,
+        id: Id,
+        params: rpc::Target,
+    },
+    Checkin {
+        v: Version,
+        id: Id,
+        params: rpc::Target,
+    },
     Fetch {
         v: Version,
         id: Id,
@@ -182,6 +192,16 @@ pub enum FromHost {
         v: Version,
         id: Id,
         providers: Vec<rpc::Provider>,
+    },
+    Usage {
+        v: Version,
+        id: Id,
+        reading: Box<rpc::Reading>,
+    },
+    Checkin {
+        v: Version,
+        id: Id,
+        reward: rpc::Reward,
     },
     Received {
         v: Version,

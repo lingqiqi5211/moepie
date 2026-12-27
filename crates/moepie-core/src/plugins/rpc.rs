@@ -3,6 +3,8 @@
 mod dispatch;
 mod facts;
 pub use facts::{Account, Method, Model, Provider, Switch};
+mod readings;
+pub use readings::{Card, Outcome as CheckinOutcome, Reading, Resets, Reward, Target, Window};
 mod upload;
 
 use super::*;
@@ -93,7 +95,7 @@ impl Capacity {
 }
 
 enum Message {
-    Providers(Vec<Provider>),
+    Reply(Box<FromHost>),
     Received,
     Head(u16, BTreeMap<String, String>),
     Chunk(Vec<u8>),
@@ -231,23 +233,38 @@ impl Snapshot {
         })
     }
 
-    pub async fn providers(&self, end: Instant) -> Result<Vec<Provider>> {
+    async fn ask<T>(
+        &self,
+        end: Instant,
+        request: impl FnOnce(Version, Id) -> ToHost,
+        decode: impl FnOnce(FromHost) -> Option<T>,
+    ) -> Result<T> {
         let mut ticket = self.ticket(false, end).await?;
-        let msg = ToHost::Providers {
-            v: Version::V1,
-            id: ticket.id,
-        };
+        let msg = request(Version::V1, ticket.id);
         ticket
             .channel
             .open(ticket.id, dispatch::Packet::new(msg)?, None)?;
-        let Message::Providers(providers) = timeout_at(end, ticket.receive())
+        let Message::Reply(frame) = timeout_at(end, ticket.receive())
             .await
             .map_err(|_| Failure::Timeout)??
         else {
             return Err(Failure::Protocol.into());
         };
+        let result = decode(*frame).ok_or(Failure::Protocol)?;
         self.record_call_success();
-        Ok(providers)
+        Ok(result)
+    }
+
+    pub async fn providers(&self, end: Instant) -> Result<Vec<Provider>> {
+        self.ask(
+            end,
+            |v, id| ToHost::Providers { v, id },
+            |reply| match reply {
+                FromHost::Providers { providers, .. } => Some(providers),
+                _ => None,
+            },
+        )
+        .await
     }
 
     pub async fn fetch(

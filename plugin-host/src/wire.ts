@@ -19,6 +19,7 @@ export type Init = {
   heavyMb: number;
 };
 
+export type Target = { provider: string; account: string; binding: string; proxy: string };
 export type Fetch = {
   provider: string; account: string; binding?: string; model: string; path: string; method: string;
   headers: Record<string, string>; session: string; proxy: string;
@@ -34,6 +35,7 @@ export type Provider = {
 
 export type ToHost = Call & (
   | { method: "providers" }
+  | { method: "usage" | "checkin"; params: Target }
   | { method: "fetch"; params: Fetch; window: number; body?: string; bodyBytes?: number }
   | { method: "upload"; offset: number; data: string }
   | { method: "credit"; n: number }
@@ -55,6 +57,8 @@ export type ErrorCode =
 
 export type FromHost =
   | (Call & (
+      | { type: "usage"; reading: ReturnType<typeof import("./projection.ts").reading> }
+      | { type: "checkin"; reward: ReturnType<typeof import("./projection.ts").reward> }
       | { type: "providers"; providers: Provider[] }
       | { type: "received"; nextOffset: number }
       | { type: "head"; status: number; headers: Record<string, string> }
