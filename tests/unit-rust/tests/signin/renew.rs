@@ -20,6 +20,14 @@ struct Fake(String);
 impl Refresh for Fake {
     fn inspect(&self, row: &SavedLogin) -> Result<Credential, Error> {
         let data: Value = serde_json::from_str(row.record.get()).map_err(|_| Error::Conflict)?;
+        if data["refused"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("revoked:"))
+            || data["held"] == true
+            || data["accessOnly"] == true
+        {
+            return Err(Error::Refused);
+        }
         let token = data["auth"]["token"]
             .as_str()
             .ok_or(Error::Conflict)?
@@ -183,11 +191,15 @@ async fn unrelated_write_retries_persistence_only_and_caller_can_leave() {
     .unwrap()
     .unwrap();
     let before = fs::read_to_string(h.path("logins.json")).unwrap();
-    let untouched = before.split_once("Test · B").unwrap().1.to_owned();
+    let untouched = serde_json::from_str::<Vec<Box<serde_json::value::RawValue>>>(&before)
+        .unwrap()
+        .remove(1);
+    assert_eq!(rows(&h)[1]["on"], false);
     up.complete();
     timeout(LIMIT, host.shutdown()).await.unwrap();
     let after = fs::read_to_string(h.path("logins.json")).unwrap();
-    assert!(after.ends_with(&untouched));
+    let updated = serde_json::from_str::<Vec<Box<serde_json::value::RawValue>>>(&after).unwrap();
+    assert_eq!(updated[1].get(), untouched.get());
     assert_eq!(rows(&h)[0]["auth"]["token"], "fresh");
     assert_eq!(up.count.load(SeqCst), 1);
 }
@@ -195,6 +207,8 @@ async fn unrelated_write_retries_persistence_only_and_caller_can_leave() {
 async fn conflicts_cannot_retarget_or_repair_a_replaced_backup() {
     for case in [
         "same",
+        "revoke",
+        "whitespace",
         "off",
         "remove",
         "backup",
@@ -217,6 +231,12 @@ async fn conflicts_cannot_retarget_or_repair_a_replaced_backup() {
         up.wait().await;
         match case {
             "same" => fs::write(&path, TWO.replace("old", "rotated")).unwrap(),
+            "revoke" => fs::write(
+                &path,
+                TWO.replace("\"extra\":42", "\"refused\":\"revoked:fixture\""),
+            )
+            .unwrap(),
+            "whitespace" => fs::write(&path, TWO.replace("\"extra\":42", "\"extra\": 42")).unwrap(),
             "off" => fs::write(h.path("settings.json"), r#"{"noAccountDiscovery":true}"#).unwrap(),
             "remove" => fs::write(&path, "[]").unwrap(),
             "backup" => fs::write(&bak, TWO.replace("other", "replaced")).unwrap(),
@@ -255,10 +275,46 @@ async fn bounded_lock_and_identity_check_precede_network() {
         host.renew(key("b"), old()).await,
         Err(Error::Conflict)
     ));
+    for field in [
+        r#""refused":"revoked:fake""#,
+        r#""held":true"#,
+        r#""accessOnly":true"#,
+    ] {
+        fs::write(h.path("logins.json"), TWO.replace("\"extra\":42", field)).unwrap();
+        assert!(matches!(
+            host.renew(key("a"), old()).await,
+            Err(Error::Refused)
+        ));
+    }
     fs::write(h.path("logins.json"), TWO.replace("old", "already")).unwrap();
     let current = host.renew(key("a"), old()).await.unwrap();
     assert_eq!(current.access.0, b"already");
     assert_eq!(up.count.load(SeqCst), 0);
+}
+#[tokio::test]
+async fn renewal_uses_the_verified_workspace_proxy_after_reload() {
+    let proxy = Upstream::start(200).await;
+    let other = Upstream::start(401).await;
+    let (h, rt) = setup(TWO, |p| {
+        p.proxy = Some(other.url.trim_end_matches("/token").into());
+        p.accounts.insert("accountProxies".into(),to_raw_value(&json!({"test":proxy.url.trim_end_matches("/token"),"test · b":other.url.trim_end_matches("/token")})).unwrap());
+    });
+    let host = service(rt, "http://192.0.2.2/token".into(), LIMIT);
+    proxy.complete();
+    other.complete();
+    assert_eq!(
+        host.renew(key("a"), old()).await.unwrap().access.0,
+        b"fresh"
+    );
+    assert!(matches!(
+        host.renew(key("b"), Observed::new("beta".into(), b"other").unwrap())
+            .await,
+        Err(Error::Refused)
+    ));
+    assert_eq!(proxy.count.load(SeqCst), 1);
+    assert_eq!(other.count.load(SeqCst), 1);
+    assert_eq!(rows(&h)[1]["auth"]["token"], "other");
+    host.shutdown().await;
 }
 pub(super) fn helper(role: &str) {
     let root = std::env::current_dir().unwrap();

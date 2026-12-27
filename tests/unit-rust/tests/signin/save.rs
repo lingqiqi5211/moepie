@@ -210,6 +210,65 @@ fn claims_and_conflicts_precede_every_write() {
     assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), altered);
 }
 #[test]
+fn refuses_ambiguous_targets_and_untrusted_fields_before_claim() {
+    let (h, rt) = setup(TWO, prepare);
+    let start = |id: &str, choice| {
+        Ticket::begin(
+            rt.pin().accounts.clone().unwrap(),
+            key(id),
+            revision(&rt),
+            choice,
+        )
+    };
+    assert!(matches!(start("unknown", None), Err(Error::Conflict)));
+    assert!(matches!(
+        start("a", Some(Choice::Account("missing".into()))),
+        Err(Error::Conflict)
+    ));
+    for (identity, user) in [("", "Test"), ("alpha", " "), ("alpha", "Test\n")] {
+        assert!(matches!(
+            ticket(&rt, None).commit(connection(identity, user), NOW, seat, || panic!()),
+            Err(Error::Conflict)
+        ));
+    }
+    let mut fake = connection("alpha", "Test");
+    fake.fields.insert("id".into(), to_raw_value("a").unwrap());
+    assert!(matches!(
+        ticket(&rt, None).commit(fake, NOW, seat, || panic!()),
+        Err(Error::Conflict)
+    ));
+    let mut p = ProviderSettings::new("pool");
+    for url in [
+        "",
+        "http://bad host",
+        "http://127.0.0.1\n",
+        "http://",
+        "ftp://bad",
+        "host:80",
+    ] {
+        assert!(matches!(
+            Route::choose(&p, None, Some(Choice::Custom(url.into()))),
+            Err(Error::Proxy)
+        ));
+    }
+    p.accounts.insert(
+        "accountProxySources".into(),
+        to_raw_value(&json!({"test":"other"})).unwrap(),
+    );
+    assert!(matches!(
+        Route::choose(&p, Some("test"), None),
+        Err(Error::Proxy)
+    ));
+    for text in [
+        TWO.replace("Test · B", " test "),
+        TWO.replace("\"extra\":42", "\"hidden\":\"yes\""),
+    ] {
+        fs::write(h.path("logins.json"), &text).unwrap();
+        assert!(matches!(start("a", None), Err(Error::Conflict)));
+        assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), text);
+    }
+}
+#[test]
 fn failed_login_never_publishes_and_failed_proxy_returns_warning() {
     let (h, rt) = setup(TWO, prepare);
     let mut changes = rt.pin().accounts.as_ref().unwrap().subscribe();

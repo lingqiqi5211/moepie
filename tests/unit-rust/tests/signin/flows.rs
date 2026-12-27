@@ -464,6 +464,77 @@ async fn approval_rechecks_both_files_and_cancellation_while_waiting_for_login_l
     }
 }
 #[tokio::test]
+async fn proxy_disk_failure_stays_connected_and_returns_private_warning() {
+    let (h, rt) = setup(TWO, |_| {});
+    let v = Arc::new(Vendor::fake().await);
+    let host = v.host(&rt);
+    let a = browser(&host, &rt, Some(LoginProxy::Direct {})).await;
+    let backup = h.path("v2/providers.json.bak");
+    if backup.is_file() {
+        fs::remove_file(&backup).unwrap();
+    }
+    fs::create_dir(backup).unwrap();
+    host.submit(&scope(), &a.login_id, &callback(&v, &a))
+        .unwrap();
+    let reply = finish(&host, &a.login_id).await;
+    assert!(matches!(reply.state, LoginState::Connected));
+    assert_eq!(
+        host.warning(&scope(), &a.login_id).unwrap(),
+        Some(Warning::ProxyNotSaved)
+    );
+    assert!(matches!(
+        host.cancel(&scope(), &a.login_id).unwrap().state,
+        LoginState::Connected
+    ));
+    assert_eq!(rows(&h)[0]["auth"]["token"], "new");
+    assert_eq!(v.calls.lock().unwrap().len(), 3);
+    assert!(
+        provider(&h)
+            .snapshot()
+            .get("pool")
+            .unwrap()
+            .accounts
+            .is_empty()
+    );
+}
+#[tokio::test]
+async fn cancel_before_device_approval_and_restart_with_new_state() {
+    let (h, rt) = setup(TWO, |_| {});
+    let v = Arc::new(Vendor::fake().await);
+    let host = v.host(&rt);
+    let first = browser(&host, &rt, None).await;
+    host.cancel(&scope(), &first.login_id).unwrap();
+    let second = browser(&host, &rt, None).await;
+    assert_ne!(first.sign_in_url, second.sign_in_url);
+    assert!(
+        host.submit(&scope(), &second.login_id, &callback(&v, &first))
+            .is_err()
+    );
+    assert!(
+        host.submit(&scope(), &first.login_id, &callback(&v, &first))
+            .is_err()
+    );
+    host.cancel(&scope(), &second.login_id).unwrap();
+    let third = host
+        .start(
+            scope(),
+            revision(&rt),
+            LoginInput {
+                method: LoginMethod::Device,
+                proxy: None,
+            },
+        )
+        .await
+        .unwrap();
+    host.shutdown().await;
+    assert!(matches!(
+        host.status(&scope(), &third.login_id).unwrap().state,
+        LoginState::Canceled
+    ));
+    assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), TWO);
+    assert_eq!(*v.calls.lock().unwrap(), ["/begin", "/begin", "/begin"]);
+}
+#[tokio::test]
 async fn proxy_records_all_stages_for_both_workspaces() {
     let one = Vendor::fake().await;
     let two = Vendor::fake().await;
@@ -514,16 +585,38 @@ async fn proxy_records_all_stages_for_both_workspaces() {
         );
     }
     rt.reload().unwrap();
+    let device = host
+        .start(
+            scope(),
+            revision(&rt),
+            LoginInput {
+                method: LoginMethod::Device,
+                proxy: Some(LoginProxy::Custom {
+                    url: one.url.clone(),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(device.proxy_label, "custom");
+    assert!(!serde_json::to_string(&device).unwrap().contains(&one.url));
+    assert!(matches!(
+        finish(&host, &device.login_id).await.state,
+        LoginState::Connected
+    ));
+    assert_eq!(
+        &one.calls.lock().unwrap()[3..],
+        ["/begin", "/exchange", "/exchange", "/identity"]
+    );
+    rt.reload().unwrap();
     let frame = rt.pin();
     let p = frame.generation.providers.get("pool").unwrap();
     assert_eq!(
         Route::choose(p, Some("Test · B"), None).unwrap().choice(),
         Some(two.url.as_str())
     );
-    assert!(
-        Route::choose(p, Some("Test"), None)
-            .unwrap()
-            .choice()
-            .is_none()
+    assert_eq!(
+        Route::choose(p, Some("Test"), None).unwrap().choice(),
+        Some(one.url.as_str())
     );
 }
