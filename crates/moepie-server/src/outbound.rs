@@ -252,12 +252,13 @@ impl Clients {
         Ok(())
     }
     fn route(&self, url: &Url, choice: Option<&str>) -> Result<Route, FetchError> {
-        self.route_for(url, self.selection(url, choice, &[])?)
+        let selection = self.selection(url, choice, &[])?;
+        Self::route_for(url, self.selected(selection)?)
     }
-    fn route_for(&self, url: &Url, selection: Selection<'_>) -> Result<Route, FetchError> {
+    fn route_for(url: &Url, proxy: Option<Url>) -> Result<Route, FetchError> {
         Ok(Route {
             origin: url.origin().ascii_serialization(),
-            proxy: self.selected(selection)?,
+            proxy: proxy.map(checked_proxy).transpose()?,
             unchecked: false,
             health: if url.domain().is_some_and(vendor::chatgpt) && url.port().is_none() {
                 Health::Http1
@@ -283,22 +284,29 @@ impl Clients {
     where
         I: Iterator<Item = std::net::SocketAddr>,
     {
+        let mut proxy = self.pending_proxy(url, choice).await?;
+        if choice.is_none_or(|s| s.trim().is_empty())
+            && proxy
+                .as_ref()
+                .is_some_and(|p| !matches!(p.scheme(), "socks5" | "socks5h"))
+            && let Some(name) = url.domain()
+            && self.on_lan(name, lookup).await
+        {
+            proxy = None;
+        }
+        Self::route_for(url, proxy)
+    }
+    // Parse before LAN bypass. Check the scheme and host only if used.
+    async fn pending_proxy(
+        &self,
+        url: &Url,
+        choice: Option<&str>,
+    ) -> Result<Option<Url>, FetchError> {
         let selection = self.selection(url, choice, &[])?;
         if let (Some(system), Selection::System(_)) = (&self.system, &selection) {
             system.ready().await;
         }
-        let mut route = self.route_for(url, selection)?;
-        if choice.is_none_or(|s| s.trim().is_empty())
-            && route
-                .proxy
-                .as_ref()
-                .is_some_and(|p| p.scheme() != "socks5h")
-            && let Some(name) = url.domain()
-            && self.on_lan(name, lookup).await
-        {
-            route.proxy = None;
-        }
-        Ok(route)
+        self.selected(selection)
     }
     /// For callers that need to supply their own TLS trust roots. Ordinary
     /// requests should use send to reuse connections and apply redirect rules.
@@ -312,6 +320,7 @@ impl Clients {
             .for_body(request)
             .builder()
     }
+    /// Snapshot only. A stale system cache schedules a background refresh.
     /// For trusted dispatch only. A proxy URL may contain credentials.
     pub fn proxy(
         &self,
@@ -319,7 +328,9 @@ impl Clients {
         choice: Option<&str>,
         resolved: &[IpAddr],
     ) -> Result<Option<Url>, FetchError> {
-        self.selected(self.selection(url, choice, resolved)?)
+        self.selected(self.selection(url, choice, resolved)?)?
+            .map(checked_proxy)
+            .transpose()
     }
     fn selected(&self, selection: Selection<'_>) -> Result<Option<Url>, FetchError> {
         match selection {
@@ -333,7 +344,7 @@ impl Clients {
                 {
                     return Ok(None);
                 }
-                parse_proxy(&self.proxies.system).map(Some)
+                proxy_url(&self.proxies.system).map(Some)
             }
         }
     }
@@ -386,7 +397,7 @@ impl Clients {
         if bypass {
             return Ok(Selection::Fixed(None));
         }
-        Ok(Selection::Fixed(Some(checked_proxy(proxy)?)))
+        Ok(Selection::Fixed(Some(proxy)))
     }
 }
 
@@ -430,7 +441,6 @@ fn checked_proxy(mut proxy: Url) -> Result<Url, FetchError> {
 
 impl Clients {
     /// Use for outbound calls which can inherit the system or global proxy.
-    /// The synchronous getter is sufficient for explicit overrides and IPs.
     pub async fn for_target(&self, url: &Url, choice: Option<&str>) -> Result<Client, FetchError> {
         self.for_request(url, choice)
             .await
@@ -458,6 +468,7 @@ impl Clients {
         cache.insert(name.to_owned(), (Instant::now(), local));
         local
     }
+    /// Snapshot only. Use for_target for a fresh inherited system setting.
     pub fn get(&self, url: &Url, choice: Option<&str>) -> Result<Client, FetchError> {
         self.shared(url, choice).map(DirectClient::into_client)
     }

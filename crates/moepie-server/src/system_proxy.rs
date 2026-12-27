@@ -258,6 +258,6 @@ impl Monitor {
         if state.down || p.address.is_empty() || bypassed(name, &p.bypass) {
             return Ok(None);
         }
-        parse_proxy(&p.address).map(Some)
+        super::proxy_url(&p.address).map(Some)
     }
 }

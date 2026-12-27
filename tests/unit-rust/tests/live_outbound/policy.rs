@@ -81,6 +81,55 @@ async fn lan_ttl_capacity_and_deadline() {
 }
 
 #[tokio::test]
+async fn dns_lan_bypass_precedes_inherited_proxy_validation() {
+    let url = "https://nas.corp/".parse().unwrap();
+    let bad = "ftp://bad.invalid";
+    for proxies in [
+        Proxies {
+            https: bad.into(),
+            ..Default::default()
+        },
+        Proxies {
+            system: bad.into(),
+            ..Default::default()
+        },
+    ] {
+        let clients = Clients::with_proxies("", proxies);
+        let route = clients
+            .resolve_with(&url, None, async {
+                Ok(["10.0.0.1:0".parse().unwrap()].into_iter())
+            })
+            .await
+            .unwrap();
+        assert!(route.proxy.is_none());
+    }
+    for (global, choice, answers, polls, bypass) in [
+        (bad, None, vec!["192.168.0.2:0", "[fd00::1]:0"], 1, true),
+        (bad, None, vec!["192.168.0.2:0", "203.0.113.1:0"], 1, false),
+        (bad, None, vec![], 1, false),
+        ("http://[", None, vec!["10.0.0.1:0"], 0, false),
+        ("http://a\nb", None, vec!["10.0.0.1:0"], 0, false),
+        ("socks5h:///no-host", None, vec!["10.0.0.1:0"], 0, false),
+        ("", Some(bad), vec!["10.0.0.1:0"], 0, false),
+    ] {
+        let clients = Clients::with_proxies(global, Proxies::default());
+        let calls = Cell::new(0);
+        let route = clients
+            .resolve_with(&url, choice, async {
+                calls.set(calls.get() + 1);
+                Ok(answers.into_iter().map(|a| a.parse().unwrap()))
+            })
+            .await;
+        if bypass {
+            assert!(route.is_ok_and(|r| r.proxy.is_none()));
+        } else {
+            assert!(matches!(route, Err(FetchError::Invalid)));
+        }
+        assert_eq!(calls.get(), polls);
+    }
+}
+
+#[tokio::test]
 async fn inherited_socks_does_not_poll_the_resolver() {
     let calls = Cell::new(0usize);
     let url = "https://test.invalid/".parse().unwrap();
