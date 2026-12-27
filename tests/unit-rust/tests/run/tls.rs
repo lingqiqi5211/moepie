@@ -233,6 +233,38 @@ async fn respond(
 }
 
 #[tokio::test]
+async fn explicit_models_url_uses_only_original_provider_origins() {
+    use moepie_core::providers::Protocol;
+    let peer = Vendor::start().await;
+    let clients = Clients::default();
+    let fetcher = Fetcher::new(&clients);
+    let mut p = ProviderSettings::new("relay");
+    p.endpoints.chat = Some(peer.base.clone());
+    p.endpoints.anthropic = Some("https://messages.invalid".into());
+    p.add_key("fixture", None).unwrap();
+    p.keys[0].protocol = Some(Protocol::Messages);
+    assert!(p.endpoints_for(&p.keys[0]).chat.is_none());
+    opt_in(&mut p);
+    p.discovery =
+        serde_json::from_value(json!({"modelsURL": format!("{}/models", peer.base)})).unwrap();
+    let db = Metadata::default();
+    let rows = fetcher
+        .fetch(&p, &db, None, SystemClock.now())
+        .await
+        .unwrap();
+    assert_eq!(rows.live.models[0].id, "m");
+    p.endpoints.chat = None;
+    assert!(
+        fetcher
+            .fetch(&p, &db, None, SystemClock.now())
+            .await
+            .is_err()
+    );
+    assert_eq!(peer.requests.load(Ordering::SeqCst), 1);
+    peer.finish().await;
+}
+
+#[tokio::test]
 async fn opted_in_provider_reuses_only_its_own_unchecked_connection() {
     let peer = Vendor::start().await;
     let clients = Arc::new(Clients::default());

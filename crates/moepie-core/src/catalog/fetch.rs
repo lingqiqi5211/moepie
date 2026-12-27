@@ -253,6 +253,11 @@ impl Fetcher<'_> {
                 version: None,
             };
             let mut req = request(&view, key)?;
+            // The key narrows protocol discovery, not the provider's original
+            // HTTPS origins. An explicit list URL cannot grant a new origin.
+            if !d.models_url.trim().is_empty() {
+                req.tls = p.tls_policy();
+            }
             let ms = if merge::static_plan(&view, &d) && !merge::decisions_only(&view) {
                 Ok(merge::plan_models(&view, db, vec![]))
             } else {
