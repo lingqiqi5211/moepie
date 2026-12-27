@@ -1,0 +1,39 @@
+name: macOS on a Mac
+
+# Every check on a real Mac, whenever GitHub has one. Nothing waits for it: the
+# macos-on-linux job in ci.yml is the check that counts, and this one adds the
+# few tests that cannot run there. Look at its last result before a release.
+on:
+  push:
+    branches: [next]
+  pull_request:
+  workflow_dispatch:
+
+# Only the newest push is worth a Mac.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # macos-latest seldom gets a machine here and is cancelled after 15 minutes
+    name: macos-15-intel
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      # Some tests need a second address of this computer. Linux and Windows
+      # answer on all of 127.0.0.0/8, macOS only on 127.0.0.1.
+      - run: for n in 2 3 4 5 6; do sudo ifconfig lo0 alias 127.0.0.$n; done
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
+      - run: bun run check
