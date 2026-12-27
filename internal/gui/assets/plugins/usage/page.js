@@ -5204,30 +5204,17 @@ function sessIndexHero() {
     ctx.globalAlpha = 1;
     num.textContent = known ? String(Math.floor(shown * 100)) : "";
   }
-  // it runs until the page takes it away, pausing while hidden
-  const viewEl = $("#view-usage"), paneEl = $("#sessionsPane");
-  const heroVis = () => hero.isConnected && !document.hidden && !viewEl?.hidden && !paneEl?.hidden;
+  // it runs while it is in sight
   let heroRaf = 0;
-  const obs = new MutationObserver(() => wake());
-  const cleanup = () => { obs.disconnect(); document.removeEventListener("visibilitychange", wake); };
-  const loop = (now) => {
-    heroRaf = 0;
-    if (!hero.isConnected) { cleanup(); return; }
-    if (!heroVis()) return;
-    paint(now);
-    heroRaf = requestAnimationFrame(loop);
-  };
-  const wake = () => {
-    if (!hero.isConnected) { cleanup(); return; }
-    if (!reduced && heroVis() && !heroRaf) heroRaf = requestAnimationFrame(loop);
-  };
-  if (!reduced) {
-    if (viewEl) obs.observe(viewEl, { attributes: true, attributeFilter: ["hidden"] });
-    if (paneEl) obs.observe(paneEl, { attributes: true, attributeFilter: ["hidden"] });
-    document.addEventListener("visibilitychange", wake);
-    heroRaf = requestAnimationFrame(loop);
-  } else {
-    requestAnimationFrame(() => paint(0));
+  const loop = (now) => { paint(now); heroRaf = requestAnimationFrame(loop); };
+  if (reduced) requestAnimationFrame(() => paint(0));
+  else {
+    const io = onSight(hero, (on) => {
+      cancelAnimationFrame(heroRaf);
+      heroRaf = 0;
+      if (!hero.isConnected) { io.disconnect(); return; }
+      if (on) heroRaf = requestAnimationFrame(loop);
+    });
   }
   return hero;
 }

@@ -96,7 +96,7 @@ function routingPage(part) {
   logo.setAttribute("class", "rt-bird");
   logo.innerHTML = '<use href="#bird"/>';
   const hubSub = el("small"), chip = el("i");
-  hub.append(logo, el("b", "", "magpie"), hubSub, chip);
+  hub.append(logo, el("b", "", "moepie"), hubSub, chip);
   const list = el("ol", "rt-accts");
   // the magpies fly over the nodes, the wires run under them
   const sky = document.createElementNS(NS, "svg");
@@ -2354,6 +2354,7 @@ function routingPage(part) {
     f.li.title = f.rules ? f.rules + "\n" + tip : tip;
   }
   function toggleSub(s) {
+    viewTouched = true;
     keepOpen(s.pk, !s.open);
     builtFrom = [];
     const rs = staged();
@@ -2418,6 +2419,7 @@ function routingPage(part) {
   // toggleFold opens a fold's keys in place, or folds them again: the row
   // clicked stays where it is (app.js holds it under the pointer)
   function toggleFold(f) {
+    viewTouched = true;
     keepOpen(f.pk, !f.open);
     builtFrom = [];
     const rs = staged();
@@ -4889,11 +4891,22 @@ function routingPage(part) {
   // asked for it in between (#308), and not at all while nobody sees the
   // page: coming back into sight redraws it (see resume)
   let drawing = 0;
+  // settling: the draw that brings the page back in sight is on its way, and
+  // the wires are to be drawn as they are, not glided to from what they
+  // were out of sight (#9455). settleDone ends it, whatever became of that
+  // draw.
+  let settling = false;
+  const settleDone = () => { settling = false; wires.classList.remove("settle"); };
   function renderAll() { if (!drawing) drawing = requestAnimationFrame(drawAll); }
   function drawAll() {
     drawing = 0;
-    if (!liveShown()) return;
+    if (!liveShown()) { settleDone(); return; }
     render(); renderLog(); renderHist();
+    // resume()'s draw is done. The class stays on through this frame — it is
+    // what the frame's own style is worked out with — and comes off in the
+    // next one, by which the wires are already drawn as they are and only
+    // their next change glides.
+    if (settling) requestAnimationFrame(() => settleDone());
   }
   const newest = () => (day ? past : [...routes.values()]).filter(matchesPurpose).reduce((a, b) => (!a || b.id > a.id ? b : a), null);
   // told: the request the live card tells of. Following the newest, with
@@ -5263,6 +5276,12 @@ function routingPage(part) {
     stopPlays();
     if (!loaded) return;
     if (!pinned && !rp) cur = told();
+    // The wires are drawn as they are now, not as they were when the page
+    // went out of sight (#9455). This draw sets no transition (routing.css
+    // .settle) and the class is off again once it is drawn (drawAll), so a
+    // change made while the page is in sight still glides.
+    settling = true;
+    wires.classList.add("settle");
     if (cur) sync("back");
     else empty();
     for (const r of underWay()) play(r.id);
