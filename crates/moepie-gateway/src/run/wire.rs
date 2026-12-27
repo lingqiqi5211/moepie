@@ -16,10 +16,9 @@ pub(super) struct HoldTarget<'a> {
 
 pub(super) fn proxy(c: &Candidate) -> Option<&str> {
     match &c.credential {
-        Credential::Key(k) => k.proxy.as_deref(),
-        _ => None,
+        Credential::Key(k) => c.provider.proxy_for(k),
+        _ => c.provider.proxy.as_deref(),
     }
-    .or(c.provider.proxy.as_deref())
 }
 pub(super) fn configure(g: &Gateway, c: &Candidate) -> bool {
     let p = &c.provider;
@@ -279,6 +278,10 @@ impl Request {
             health: &self.g.listener.health,
             network: self.frame.network.as_deref(),
             proxy: proxy(c),
+            tls: match c.credential {
+                Credential::Account { .. } => Default::default(),
+                _ => c.provider.tls_policy(),
+            },
             deadline: self.attempt + first.unwrap_or(limit).min(limit),
             permit: self
                 .permit

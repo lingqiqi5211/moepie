@@ -4,6 +4,7 @@ use super::{
     Model,
     page::{Format, Page},
 };
+use crate::providers::ProviderTls;
 use reqwest::{
     ClientBuilder, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
@@ -70,6 +71,25 @@ pub trait Outbound: Send + Sync {
 
     fn for_request<'a>(&'a self, url: &'a Url, proxy: Option<&'a str>) -> ClientFuture<'a> {
         Box::pin(async move { self.shared(url, proxy) })
+    }
+
+    /// One authorized exchange. A caller cannot reuse an unchecked client
+    /// against a different origin. Implementations default to verification.
+    fn execute_for<'a>(
+        &'a self,
+        request: reqwest::Request,
+        proxy: Option<&'a str>,
+        _tls: ProviderTls<'a>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<reqwest::Response, FetchError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            self.for_request(request.url(), proxy)
+                .await?
+                .into_client()
+                .execute(request)
+                .await
+                .map_err(|_| FetchError::Network)
+        })
     }
 }
 
@@ -151,6 +171,7 @@ fn refused(body: &[u8]) -> bool {
 pub(super) struct Request<'a> {
     pub secret: &'a str,
     pub proxy: Option<&'a str>,
+    pub tls: ProviderTls<'a>,
     pub extra: BTreeMap<String, String>,
     pub only: String,
     pub learned: Option<String>,
@@ -237,13 +258,20 @@ impl Fetcher<'_> {
         headers: HeaderMap,
         max: usize,
     ) -> Result<(u16, Vec<u8>), FetchError> {
-        let client = self.http.for_request(at, proxy).await?.into_client();
-        let mut response = client
-            .get(at.clone())
-            .headers(headers)
-            .send()
+        self.get_for(at, (proxy, ProviderTls::default()), headers, max)
             .await
-            .map_err(|_| FetchError::Network)?;
+    }
+
+    async fn get_for(
+        &self,
+        at: &Url,
+        (proxy, tls): (Option<&str>, ProviderTls<'_>),
+        headers: HeaderMap,
+        max: usize,
+    ) -> Result<(u16, Vec<u8>), FetchError> {
+        let mut request = reqwest::Request::new(reqwest::Method::GET, at.clone());
+        *request.headers_mut() = headers;
+        let mut response = self.http.execute_for(request, proxy, tls).await?;
         let status = response.status().as_u16();
         if response
             .content_length()
@@ -318,7 +346,12 @@ impl Fetcher<'_> {
             };
             let size = max.min(remaining);
             let mut result = self
-                .get(&at, req.proxy, req.headers(format, anthropic, only)?, size)
+                .get_for(
+                    &at,
+                    (req.proxy, req.tls),
+                    req.headers(format, anthropic, only)?,
+                    size,
+                )
                 .await?;
             let mut learned = None;
             if anthropic
@@ -330,7 +363,12 @@ impl Fetcher<'_> {
             {
                 for choice in ["x-api-key", "bearer"] {
                     result = self
-                        .get(&at, req.proxy, req.headers(format, true, choice)?, size)
+                        .get_for(
+                            &at,
+                            (req.proxy, req.tls),
+                            req.headers(format, true, choice)?,
+                            size,
+                        )
                         .await?;
                     if !matches!(result.0, 401 | 403) {
                         learned = Some(choice.to_owned());

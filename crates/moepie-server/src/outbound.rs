@@ -1,6 +1,7 @@
 //! Connection pools for configured upstreams. Never use these for arbitrary
 //! download URLs. The same instance serves listing, peer and Vertex requests.
 use moepie_core::catalog::{ClientFuture, DirectClient, FetchError, Outbound};
+use moepie_core::providers::ProviderTls;
 use moepie_protocol::vendor;
 use reqwest::{Client, ClientBuilder, Method, Proxy, Request, Response, Url, header};
 use std::collections::HashMap;
@@ -126,7 +127,7 @@ fn lan(ip: IpAddr) -> bool {
 // Budget two health policies each for 64 active origin/proxy pairs.
 const LIMIT: usize = 128;
 
-/// Keyed by origin, effective proxy and HTTP/2 health policy. Eviction
+/// Keyed by origin, effective proxy, certificate checks and HTTP/2 health. Eviction
 /// drops just the cache's handle.
 #[derive(Default)]
 pub struct Clients {
@@ -145,6 +146,7 @@ struct Route {
     origin: String,
     proxy: Option<Url>,
     health: Health,
+    unchecked: bool,
 }
 
 #[derive(PartialEq)]
@@ -178,8 +180,19 @@ impl Route {
         self
     }
 
+    fn with_tls(mut self, url: &Url, tls: ProviderTls<'_>) -> Self {
+        self.unchecked = tls.skips_verification(url);
+        self
+    }
+
     fn builder(&self) -> Result<ClientBuilder, FetchError> {
+        // reqwest shares the TLS config with HTTPS proxies. The exemption
+        // belongs exclusively to the upstream endpoint.
+        if self.unchecked && self.proxy.as_ref().is_some_and(|p| p.scheme() == "https") {
+            return Err(FetchError::Denied);
+        }
         let mut b = Client::builder()
+            .danger_accept_invalid_certs(self.unchecked)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(8)
@@ -245,6 +258,7 @@ impl Clients {
         Ok(Route {
             origin: url.origin().ascii_serialization(),
             proxy: self.selected(selection)?,
+            unchecked: false,
             health: if url.domain().is_some_and(vendor::chatgpt) && url.port().is_none() {
                 Health::Http1
             } else {
@@ -517,7 +531,8 @@ impl Clients {
         request: Request,
         choice: Option<&str>,
     ) -> Result<Response, SendError> {
-        self.send_inner(request, choice, None).await
+        self.send_inner(request, choice, ProviderTls::default(), None)
+            .await
     }
 
     /// 5d-5 supplies one absolute deadline across DNS and same-origin hops.
@@ -529,12 +544,14 @@ impl Clients {
         choice: Option<&str>,
         deadline: Instant,
     ) -> Result<Response, SendError> {
-        self.send_inner(request, choice, Some(deadline)).await
+        self.send_inner(request, choice, ProviderTls::default(), Some(deadline))
+            .await
     }
-    async fn send_inner(
+    pub(super) async fn send_inner(
         &self,
         mut request: Request,
         choice: Option<&str>,
+        tls: ProviderTls<'_>,
         deadline: Option<Instant>,
     ) -> Result<Response, SendError> {
         let started = Instant::now();
@@ -550,7 +567,7 @@ impl Clients {
                 .map_err(|_| SendError::Policy)?;
             let proxied = route.proxy.is_some();
             let handle = self
-                .cached(route.for_body(&request))
+                .cached(route.with_tls(request.url(), tls).for_body(&request))
                 .map_err(|_| SendError::Policy)?;
             let client = handle.as_ref().clone().into_client();
             if let Some(limit) = budget {
@@ -614,6 +631,25 @@ async fn before_headers<T>(
 }
 
 impl Outbound for Clients {
+    fn execute_for<'a>(
+        &'a self,
+        request: Request,
+        proxy: Option<&'a str>,
+        tls: ProviderTls<'a>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Response, FetchError>> + Send + 'a>> {
+        Box::pin(async move {
+            let url = request.url();
+            let route = self.resolved(url, proxy).await?.with_tls(url, tls);
+            self.cached(route)?
+                .as_ref()
+                .clone()
+                .into_client()
+                .execute(request)
+                .await
+                .map_err(|_| FetchError::Network)
+        })
+    }
+
     fn client(&self, url: &Url, proxy: Option<&str>) -> Result<ClientBuilder, FetchError> {
         self.route(url, proxy)?.builder()
     }

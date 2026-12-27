@@ -25,6 +25,7 @@ async fn connection_timeouts_without_a_pool() {
                 network: None,
                 // Without a pool, a provider setting cannot redirect this client.
                 proxy: Some("http://unused.invalid"),
+                tls: Default::default(),
                 deadline,
                 permit: None,
             }

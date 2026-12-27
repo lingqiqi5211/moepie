@@ -199,12 +199,6 @@ impl Probe<'_> {
         }
         let mut req = p.decision_question(model).ok()?;
         let proxy = key.map_or(p.proxy.as_deref(), |k| p.proxy_for(k));
-        let http = self
-            .http
-            .for_request(req.url(), proxy)
-            .await
-            .ok()?
-            .into_client();
         if let Some(k) = key {
             let mut value = HeaderValue::from_str(&format!("Bearer {}", k.secret())).ok()?;
             value.set_sensitive(true);
@@ -212,7 +206,7 @@ impl Probe<'_> {
         }
         overrides(req.headers_mut(), p)?;
         *req.timeout_mut() = Some(Duration::from_secs(30));
-        http.execute(req).await.ok()
+        self.http.execute_for(req, proxy, p.tls_policy()).await.ok()
     }
     async fn request(
         &self,
@@ -249,7 +243,6 @@ impl Probe<'_> {
             p.preset.as_deref().unwrap_or_default(),
             model,
         );
-        let http = self.http.for_request(&url, proxy).await.ok()?.into_client();
         if simulate {
             payload["stream"] = json!(true);
         }
@@ -257,22 +250,24 @@ impl Probe<'_> {
         let bytes = p
             .with_extra_body(body.as_bytes(), Conversation::default())
             .ok()?;
-        let mut req = http
-            .post(url.clone())
-            .timeout(Duration::from_secs(30))
-            .header("content-type", "application/json")
-            .body(bytes.into_owned());
+        let mut req = reqwest::Request::new(reqwest::Method::POST, url.clone());
+        *req.timeout_mut() = Some(Duration::from_secs(30));
+        *req.body_mut() = Some(bytes.into_owned().into());
+        let headers = req.headers_mut();
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
         if simulate {
-            req = req
-                .header("accept", "application/json, text/event-stream")
-                .header("originator", "codex_cli_rs");
+            headers.insert(
+                "accept",
+                HeaderValue::from_static("application/json, text/event-stream"),
+            );
+            headers.insert("originator", HeaderValue::from_static("codex_cli_rs"));
         }
         if api == Protocol::Messages {
-            req = req.header("anthropic-version", "2023-06-01");
+            headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
         }
         if p.is_remote() {
             return p
-                .send_remote(self.http, key, req.build().ok()?, Conversation::default())
+                .send_remote(self.http, key, req, Conversation::default())
                 .await
                 .ok();
         }
@@ -283,21 +278,26 @@ impl Probe<'_> {
                 (auth, _) => auth,
             };
             if matches!(auth, Auth::Both | Auth::Bearer) {
-                req = req.bearer_auth(key);
+                let mut value = HeaderValue::from_str(&format!("Bearer {key}")).ok()?;
+                value.set_sensitive(true);
+                headers.insert("authorization", value);
             }
-            req = match auth {
-                Auth::Both | Auth::ApiKey => req.header("x-api-key", key),
-                Auth::Google => req.header("x-goog-api-key", key),
-                Auth::Azure => req.header("api-key", key),
-                Auth::Bearer => req,
-            };
+            if let Some(name) = match auth {
+                Auth::Both | Auth::ApiKey => Some("x-api-key"),
+                Auth::Google => Some("x-goog-api-key"),
+                Auth::Azure => Some("api-key"),
+                Auth::Bearer => None,
+            } {
+                let mut value = HeaderValue::from_str(key).ok()?;
+                value.set_sensitive(true);
+                headers.insert(name, value);
+            }
         }
         for (k, v) in rules.client_headers() {
-            req = req.header(*k, *v);
+            headers.append(*k, HeaderValue::from_str(v).ok()?);
         }
-        let mut req = req.build().ok()?;
-        overrides(req.headers_mut(), p)?;
-        http.execute(req).await.ok()
+        overrides(headers, p)?;
+        self.http.execute_for(req, proxy, p.tls_policy()).await.ok()
     }
 }
 

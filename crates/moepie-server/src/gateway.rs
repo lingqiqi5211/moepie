@@ -46,8 +46,17 @@ impl Network for Clients {
         proxy: Option<&'a str>,
         deadline: Instant,
     ) -> Pin<Box<dyn Future<Output = Result<reqwest::Response, NetworkError>> + Send + 'a>> {
+        self.send_for(request, proxy, Default::default(), deadline)
+    }
+    fn send_for<'a>(
+        &'a self,
+        request: reqwest::Request,
+        proxy: Option<&'a str>,
+        tls: moepie_core::providers::ProviderTls<'a>,
+        deadline: Instant,
+    ) -> Pin<Box<dyn Future<Output = Result<reqwest::Response, NetworkError>> + Send + 'a>> {
         Box::pin(async move {
-            self.send_until(request, proxy, deadline)
+            self.send_inner(request, proxy, tls, Some(deadline))
                 .await
                 .map_err(|e| match e {
                     SendError::Connect => NetworkError::Connect,

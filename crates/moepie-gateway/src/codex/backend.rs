@@ -207,6 +207,7 @@ async fn upstream_request(
         health: &g.listener.health,
         network: frame.network.as_deref(),
         proxy: proxy(frame),
+        tls: Default::default(),
         deadline: tokio::time::Instant::now() + Duration::from_secs(60),
         permit: None,
     };

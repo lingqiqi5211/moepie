@@ -27,6 +27,7 @@ pub(super) struct Dispatch<'a> {
     pub health: &'a crate::run::offline::Health,
     pub network: Option<&'a dyn crate::live::Network>,
     pub proxy: Option<&'a str>,
+    pub tls: moepie_core::providers::ProviderTls<'a>,
     pub deadline: tokio::time::Instant,
     pub permit: Option<(&'a moepie_core::routes::admission::Permit, &'a str, &'a str)>,
 }
@@ -45,7 +46,10 @@ impl Dispatch<'_> {
                 .map_err(|_| SendError::Transport)?;
         }
         let r = if let Some(pool) = self.network {
-            match pool.send_until(request, self.proxy, self.deadline).await {
+            match pool
+                .send_for(request, self.proxy, self.tls, self.deadline)
+                .await
+            {
                 Ok(r) => r,
                 Err(NetworkError::Connect) => return Err(SendError::Connect),
                 Err(NetworkError::Proxy) => return Err(SendError::Proxy),

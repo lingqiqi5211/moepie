@@ -146,6 +146,30 @@ fn recent_hit_skips_build_and_a_concurrent_winner_keeps_its_handle() {
 }
 
 #[test]
+fn unchecked_route_never_disables_https_proxy_verification() {
+    let mut p = moepie_core::providers::ProviderSettings::new("relay");
+    p.endpoints.chat = Some("https://relay.test".into());
+    p.transport = serde_json::from_str(r#"{"insecureTLS":true}"#).unwrap();
+    let target = Url::parse("https://relay.test/v1").unwrap();
+    let clients = Clients::default();
+    for raw in [
+        "https://proxy.test",
+        "http://proxy.test",
+        "socks5://proxy.test:1080",
+        "direct",
+    ] {
+        let route = clients.route(&target, Some(raw)).unwrap();
+        assert!(route.builder().is_ok());
+        let unchecked = route.with_tls(&target, p.tls_policy());
+        assert!(unchecked.unchecked);
+        assert_eq!(
+            matches!(unchecked.builder(), Err(FetchError::Denied)),
+            raw.starts_with("https:")
+        );
+    }
+}
+
+#[test]
 fn health_policy_covers_coding_contexts_and_exact_upload_boundary() {
     let pool = Clients::new("direct");
     for (length, upload) in [(65536, false), (512 * 1024 - 1, false), (512 * 1024, true)] {

@@ -19,6 +19,7 @@ impl Learned {
             health: &Default::default(),
             network: None,
             proxy: None,
+            tls: Default::default(),
             deadline: tokio::time::Instant::now() + Duration::from_secs(600),
             permit: None,
         };

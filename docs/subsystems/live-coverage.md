@@ -151,8 +151,9 @@ The `redirect` tests cover these cases. The origin restriction intentionally
 tightens Go's default to protect custom credentials and request data.
 
 Use `Clients::for_target` for single exchanges with inherited proxies. The pool
-keeps 128 entries keyed by origin, effective proxy and HTTP/2 health policy.
-This fits 64 active origin/proxy pairs using both normal and upload clients.
+keeps 128 entries keyed by origin, effective proxy, certificate verification
+and HTTP/2 health policy. With verification enabled throughout, this fits
+64 active origin/proxy pairs using both normal and upload clients.
 A hit moves the entry to the back. Eviction drops the least recently used
 handle. Each client allows eight idle connections per host for
 90 seconds. LAN decisions expire in a minute and clear at 256 names. Explicit
@@ -185,6 +186,22 @@ after two seconds. A changed effective proxy selects a different pool entry
 without interrupting in-flight responses.
 Single-exchange clients never follow a redirect. They are restricted to configured destinations.
 User-supplied download URLs require their separate address policy.
+
+### Provider certificate exceptions
+
+The private `transport.insecureTLS` flag must be JSON `true`. `ProviderTls`
+defaults to verification. A custom provider can authorize its own HTTPS chat,
+responses, Anthropic, Gemini and decision bases. The host and effective port
+must match, ignoring case and one trailing dot. Discovery URLs cannot add
+hosts. Presets, subscriptions, built-ins and account-only plugins cannot opt
+in. Saves reject ineligible exceptions and reads recheck eligibility.
+
+The gateway passes the selected provider's policy to `Network::send_for`.
+Listing and probes use `Outbound::execute_for`. Neither returns an unchecked
+client. The gateway rejects cross-origin redirects and background clients
+stop at the first response. As in 0.1.17, an HTTPS proxy cannot carry an
+unchecked request because it would share the upstream TLS configuration.
+Direct connections, HTTP proxies and SOCKS5 proxies remain available.
 
 ## Test inventory
 
@@ -235,7 +252,10 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 | `SystemProxySetAfterStartIsTakenSoon`, `StuckSystemProxyReadHoldsNoRequest`, `FailedSystemProxyReadKeepsTheProxy`, `QuickSystemProxyReadIsWaitedFor`, `SystemProxyToolThatHangsIsEnded` | `read_deadlines_are_shared_and_previous_success_survives_failure`, `inherited_proxy_tracks_changes_and_credentials_stay_private` use paused time and injected reads. Process termination is owned by `core::proc`. |
 | `DeadLoopbackSystemProxyGoesDirect`, `RemoteSystemProxyIsNotProbed`, `DeadEnvProxyIsKept`, `DeadProxySetInMagpieStillFails` | `only_local_system_ports_are_probed`, `dead_loopback_is_rechecked_without_rereading_the_registry`, `explicit_and_inherited_choices_precede_environment_and_system` |
 | `DescribeHidesProxyCredentials`, `DescribeHidesMalformedSystemProxy`, `RedactLeavesOutUserAndPassword` | `inherited_proxy_tracks_changes_and_credentials_stay_private` checks errors and client Debug. Settings display belongs to T3. `Env`, `EnvWith` and login subprocesses belong to A2a. |
-| `AccountProxy`, `ClaudeAccountProxyEnv` | 3c account selection and agent environment export supply the effective account choice. |
+| `InsecureTLSOwnProviderOnly`, `InsecureTLSNotForPresetsOrSubscriptions` | `private_file_preserves_the_legacy_flag_but_refuses_ineligible_saves`, `only_explicit_custom_https_bases_can_grant_an_exception`, `opted_in_provider_reuses_only_its_own_unchecked_connection`, `checked_provider_on_same_host_never_reuses_unchecked_connection` |
+| `UncheckedTLSOnlyItsHost`, `UncheckedTLSStillChecksItsProxy` | `unchecked_requests_reject_cross_host_redirects_and_check_other_hosts`, `unchecked_route_never_disables_https_proxy_verification` |
+| `InsecureTLSEveryRoute` | The two same-host chat tests above and `responses_messages_counts_and_gemini_follow_the_selected_provider` check both providers against the same self-signed server. |
+| `AccountProxy`, `ClaudeAccountProxyEnv` | A2a selects the login override and exports the agent environment. The outbound pool accepts the effective choice in the same position as a key override. |
 | `RegionRefusalDropsItsConnection` | `remote_calls_reuse_tcp_do_not_follow_and_retire_after_region_failure`. 5d-5 must call `retire` on a classified region refusal. |
 | `AntigravityRegionRefusalAsksTheNextOnANewConnection`, `AntigravityRegionRefusalAsksTheLastAgain`, `RegionRefusalRestsNoAccount`, `RegionRefusalOfTheModelEndsAfterOneMoreAsk`, `RegionNote` | 5d-5 needs the attempt result, next candidate and rest table. |
 | `DroppedKeepAliveIsAskedAgainAtOnce`, `ClosedBeforeSentIsSentAgain`, `EndedBeforeWriteBeganIsSentAgain`, `EndedAfterWriteIsNotSentAgain`, `ClosedBeforeSentEveryTimeSaysWhy`, `ClosedAfterSentIsNotSentAgain`, `ClosedUnsentFailureScoped` | 5d-5 send and retry policy. The pool cannot prove that a failed POST was never delivered. |

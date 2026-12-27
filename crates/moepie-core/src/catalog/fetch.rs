@@ -125,6 +125,7 @@ fn request<'a>(
             .or_else(|| p.anonymous_fallback())
             .unwrap_or_default(),
         proxy: k.map_or(p.proxy.as_deref(), |k| p.proxy_for(k)),
+        tls: p.tls_policy(),
         extra,
         only: p.auth_header.clone().unwrap_or_default(),
         learned: None,

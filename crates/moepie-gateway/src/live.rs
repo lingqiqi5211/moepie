@@ -57,6 +57,15 @@ pub trait Network: Send + Sync {
         proxy: Option<&'a str>,
         deadline: tokio::time::Instant,
     ) -> BoxFuture<'a, Result<reqwest::Response, NetworkError>>;
+    fn send_for<'a>(
+        &'a self,
+        request: reqwest::Request,
+        proxy: Option<&'a str>,
+        _tls: moepie_core::providers::ProviderTls<'a>,
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'a, Result<reqwest::Response, NetworkError>> {
+        self.send_until(request, proxy, deadline)
+    }
     fn retire(&self, url: &reqwest::Url, proxy: Option<&str>);
 }
 

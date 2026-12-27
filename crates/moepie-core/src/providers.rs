@@ -13,6 +13,8 @@ mod presets;
 pub(crate) mod remote;
 mod request;
 mod settings;
+mod tls;
+pub use tls::ProviderTls;
 pub(crate) mod store;
 
 pub mod probe;

@@ -70,6 +70,8 @@ mod review;
 mod runtime;
 #[path = "run/shutdown.rs"]
 mod shutdown;
+#[path = "run/tls.rs"]
+mod tls;
 #[path = "run/unlisted.rs"]
 mod unlisted;
 #[path = "run/waiting.rs"]
