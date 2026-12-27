@@ -79,6 +79,10 @@ impl Environment {
         embed!(
             "main.ts",
             "loader.ts",
+            "pi-loader.ts",
+            "pi-provider.ts",
+            "pi-input.ts",
+            "pi-answer.ts",
             "lifetime.ts",
             "context.ts",
             "auth.ts",

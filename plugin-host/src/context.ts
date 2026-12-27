@@ -1,6 +1,7 @@
 import { account, type Accounts } from "./accounts.ts";
 import { changeAuth } from "./auth.ts";
 import type { Refresh } from "./refresh.ts";
+import type { OAuth, piLogin } from "./pi-provider.ts";
 import type { Info } from "./models.ts";
 import { send } from "./pipes.ts";
 import { switches, type ObjectMap } from "./projection.ts";
@@ -15,6 +16,7 @@ export type Hooks = {
   config?: (config: Config) => unknown;
   provider?: { id: string; models?: (info: ObjectMap, scope: { auth?: unknown }) => Promise<unknown> };
   auth?: Refresh & {
+    [piLogin]?: () => OAuth | undefined;
     provider?: string; options?: unknown;
     usage?: (get: () => Promise<unknown>, info: ObjectMap) => Promise<unknown>;
     checkin?: (get: () => Promise<unknown>, info: ObjectMap) => Promise<unknown>;

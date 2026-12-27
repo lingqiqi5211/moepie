@@ -2,7 +2,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Context, type Hooks } from "./context.ts";
-import { send } from "./pipes.ts";
+import { confidential, send } from "./pipes.ts";
+import { isPi, loadPi } from "./pi-loader.ts";
 import type { Init, Outcome, Phase, Plugin } from "./wire.ts";
 
 function entries(target: string) {
@@ -42,6 +43,7 @@ function servers(mod: Record<string, unknown>): Factory[] {
 }
 
 async function load(plugin: Plugin, input: ReturnType<Context["input"]>) {
+  if (isPi(plugin.target)) return confidential(() => loadPi(plugin.target, input.directory));
   for (const file of entries(plugin.target)) {
     const functions = servers(await import(pathToFileURL(file).href));
     if (!functions.length) continue;

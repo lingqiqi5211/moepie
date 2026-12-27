@@ -3,6 +3,7 @@ import { authFile, changeAuth, editAuth, readAuth } from "./auth.ts";
 import type { Renewals } from "./lifetime.ts";
 import { send } from "./pipes.ts";
 import { object, text } from "./projection.ts";
+import { lockRenew } from "./renew-lock.ts";
 import { Refreshes, revision, type Refresh } from "./refresh.ts";
 import type { ErrorCode } from "./wire.ts";
 
@@ -26,7 +27,7 @@ export function identity(value: unknown) {
     accountId: [row.key, row.access, row.refresh].includes(name) ? "" : name.slice(0, 200) };
 }
 
-type Scope = { key: string; seen: string; readonly?: boolean };
+type Scope = { key: string; seen: string; readonly?: boolean; signal?: AbortSignal; lifetime?: Renewals; owner?: Accounts };
 type Binding = { seen: string; id: string };
 const scope = new AsyncLocalStorage<Scope>();
 
@@ -41,10 +42,44 @@ export function signingIn<T>(key: string, hook: () => T) {
   return scope.run({ key, seen: "", readonly: true }, hook);
 }
 
+// A lazy Pi iterator can outlive the stack that selected its seat. Capture only
+// that seat. Detached work cannot begin a read or write once the iterator ends.
+export function piSeat(id: string) {
+  const active = scope.getStore();
+  if (!active?.owner || !active.lifetime || active.readonly || provider(active.key) !== id) return;
+  const { owner, lifetime, key } = active;
+  let live = true;
+  function checked() {
+    if (!live || active!.signal?.aborted) throw new Refusal("invalid_state");
+    const row = read(key);
+    if (!row || revision(row) !== active!.seen) throw new Refusal("account_changed");
+    return object(row);
+  }
+  return { read: checked, close() { live = false; },
+    async modify(decide: (prior: Record<string, unknown>) => Promise<object | undefined>) {
+      checked();
+      const seen = active.seen, saved = lifetime.begin();
+      try {
+        const unlock = await lockRenew(authFile, key);
+        try {
+          const prior = checked();
+          if (active.seen !== seen) throw new Refusal("account_changed");
+          const next = await decide(prior);
+          // A rotation already dispatched may finish after cancellation. The
+          // revision check in change still protects a new login or removal.
+          if (active.seen !== seen) throw new Refusal("account_changed");
+          if (next !== undefined) scope.run(active, () => owner.change(id, next));
+        } finally { unlock(); }
+      } finally { await saved(); }
+    },
+    remove() { checked(); scope.run(active, () => owner.change(id)); },
+  };
+}
+
 export class Accounts {
   private readonly bindings = new Map<string, Binding>();
   private readonly refreshes: Refreshes;
-  constructor(lifetime: Renewals, private readonly invalidate?: (key: string) => void) {
+  constructor(private readonly lifetime: Renewals, private readonly invalidate?: (key: string) => void) {
     this.refreshes = new Refreshes({ file: authFile, read,
       commit: (key, seen, body) => editAuth(all => {
         if (revision(own(all, key)) !== seen) return { result: false };
@@ -102,7 +137,7 @@ export class Accounts {
     const current = read(key), after = revision(current);
     if (!current || (expected !== undefined && after !== seen &&
         (status !== "renewed" || this.bindings.get(key)?.seen !== after))) throw new Refusal("account_changed");
-    const selected = { key, seen: after };
+    const selected = { key, seen: after, owner: this, lifetime: this.lifetime, signal };
     const get = async () => {
       const auth = read(key);
       // A cached loader may call get again after client.auth.set on this

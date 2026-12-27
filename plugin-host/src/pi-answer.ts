@@ -5,7 +5,7 @@ type Message = { usage?: ObjectMap; content?: ObjectMap[]; errorMessage?: string
 export type Event = { type: string; partial?: Message; message?: Message; error?: Message; reason?: string;
   contentIndex?: number; delta?: string; toolCall?: ObjectMap };
 export type Vendor = { status?: number; headers?: RequestInit["headers"] };
-type Output = { model: string; stream: boolean; past: History; vendor?: Vendor; signal: AbortSignal };
+type Output = { model: string; stream: boolean; past: History; vendor?: Vendor; signal: AbortSignal; release?: () => void };
 const errors = new Map([[400, "invalid_request_error"], [401, "authentication_error"], [403, "permission_error"],
   [404, "not_found_error"], [413, "request_too_large"], [429, "rate_limit_error"], [529, "overloaded_error"]]);
 const tooLong = /prompt is too long|context (length|window)|too many tokens|maximum context/i;
@@ -123,6 +123,7 @@ export async function answer(source: AsyncIterable<Event>, out: Output) {
   const close = () => {
     if (closed) return;
     closed = true;
+    out.release?.();
     out.signal.removeEventListener("abort", close);
     try { void events.return?.().catch(() => {}); } catch { /* extension cleanup */ }
   };

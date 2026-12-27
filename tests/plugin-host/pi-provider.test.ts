@@ -1,0 +1,101 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isPi, loadPi } from "../../plugin-host/src/pi-loader.ts";
+import type { Provider } from "../../plugin-host/src/wire.ts";
+import { Sandbox } from "./hosts.ts";
+import { localPi } from "./local-pi.ts";
+
+const key = (value: string) => ({ type: "api", key: "fixture-private-" + value, metadata: { custom: 1 } });
+const original = { localpi: { type: "oauth", access: "fixture-private-old", refresh: "fixture-private-refresh", expires: 1, flag: true },
+  "localpi#two": key("two"), native: key("native"), foreign: key("foreign") };
+type Host = Awaited<ReturnType<Sandbox["host"]>>;
+function request(h: Host, p: Provider, id: number, slot: number, action = "hello") {
+  const target = p.accounts[slot]!;
+  const model = p.models[0]!.id;
+  const body = JSON.stringify({ model, stream: false, messages: [{ role: "user", content: action }] });
+  h.send({ v: "1", id, method: "fetch", params: { provider: p.id, account: target.key, binding: target.binding, model,
+    path: "/v1/messages", method: "POST", session: "test", headers: {}, proxy: "direct" }, window: 524288,
+    body: Buffer.from(body).toString("base64") });
+}
+async function providers(h: Host, id: number) {
+  h.send({ v: "1", id, method: "providers" });
+  return (await h.until("providers")).providers;
+}
+async function results(h: Host, n: number) {
+  const before = h.seen.length;
+  for (let i = 0; i < n; i++) await h.until("end");
+  return new Map(h.seen.slice(before).filter(f => f.type === "chunk").map(f => {
+    const data = Buffer.from(f.data, "base64").toString();
+    expect(data).not.toContain("fixture-private");
+    return [f.id, JSON.parse(data)];
+  }));
+}
+
+test("Pi is a local capability, mixed registrations and simultaneous seats keep separate credentials", async () => {
+  await using box = new Sandbox();
+  box.save(original);
+  localPi(box);
+  box.plugin("other", "export default () => ({auth:{provider:'opencode'}})");
+  const host = await box.host();
+  const all = await providers(host, 2);
+  expect(all.map(p => p.id)).toEqual(["localpi", "native", "opencode"]);
+  const pi = all[0]!, native = all[1]!;
+  expect(pi.methods[0]?.label).toBe("Sign in with Local Pi");
+  expect(native.methods[0]?.type).toBe("api");
+  expect(pi.models.map(m => m.id)).toEqual(["think", "signed"]);
+  expect(pi.models[0]).toMatchObject({ image: true, reasoning: true, variants: ["low", "high"], context: 100000,
+    output: 8000, npm: "@ai-sdk/anthropic" });
+  request(host, pi, 3, 1);
+  request(host, pi, 4, 0);
+  request(host, native, 5, 0);
+  const replies = await results(host, 3);
+  expect([3,4,5].map(id => replies.get(id).content[0].text)).toEqual(["two", "fresh", "native"]);
+  expect(box.read()).toEqual({ ...original, localpi: { ...original.localpi, access: "fixture-private-fresh", expires: 4102444800000 } });
+  expect(box.read(".bak")).toEqual(original);
+  expect(existsSync(join(box.dir, "pi", "auth.json"))).toBe(false);
+  host.send({ v: "1", method: "shutdown", id: 6 }); await host.stopped();
+});
+
+test("Pi modify exceptions unlock, late capabilities expire, edit and delete touch only one slot", async () => {
+  await using box = new Sandbox();
+  box.save(original);
+  localPi(box);
+  const host = await box.host();
+  const [pi] = await providers(host, 2);
+  request(host, pi!, 3, 1, "late");
+  await results(host, 1);
+  const marker = join(box.dir, "late");
+  for (let i = 0; i < 100 && !existsSync(marker); i++) await Bun.sleep(10);
+  expect(readFileSync(marker, "utf8")).toBe("4");
+  request(host, pi!, 4, 1, "throw");
+  expect((await results(host, 1)).get(4).error.type).toBe("api_error");
+  const before = box.read();
+  request(host, pi!, 5, 1, "edit");
+  expect((await results(host, 1)).get(5).content[0].text).toBe("saved");
+  expect(box.read()).toEqual({ ...before, "localpi#two": key("edited") });
+  expect(box.read(".bak")).toEqual(before);
+  const after = await providers(host, 6);
+  request(host, after[0]!, 7, 1, "drop");
+  await results(host, 1);
+  delete before["localpi#two"];
+  expect(box.read()).toEqual(before);
+  host.send({ v: "1", method: "shutdown", id: 8 }); await host.stopped();
+});
+
+test("Pi detection recognizes package forms and missing runtime never installs", async () => {
+  await using box = new Sandbox();
+  const target = join(box.dir, "package");
+  mkdirSync(target);
+  for (const meta of [{ pi: {} }, { keywords: ["pi-package"] }, { peerDependencies: { "@mariozechner/pi-coding-agent": "*" } }]) {
+    writeFileSync(join(target, "package.json"), JSON.stringify(meta));
+    expect(isPi(target)).toBe(true);
+  }
+  const old = process.env.PI_CODING_AGENT_DIR;
+  try { await expect(loadPi(target, box.dir)).rejects.toThrow("Pi runtime unavailable"); }
+  finally {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+  }
+  expect(existsSync(join(box.dir, "node_modules"))).toBe(false);
+});
