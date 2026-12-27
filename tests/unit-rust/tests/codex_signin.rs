@@ -12,6 +12,8 @@ use moepie_unit_tests::TestSandbox;
 use serde_json::{Value, json, value::to_raw_value};
 use std::{fs, sync::Arc};
 
+#[path = "codex_signin/activation.rs"]
+mod activation;
 #[path = "codex_signin/network.rs"]
 mod network;
 #[test]
