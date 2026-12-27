@@ -38,4 +38,12 @@ jobs:
       - run: type -a openssl python3 && openssl version && python3 --version
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
+      - name: Check an isolated temporary keychain on the hosted Mac
+        shell: bash
+        run: |
+          cargo test --locked -p moepie-unit-tests --test signin_security -- \
+            --ignored --exact github_temporary_keychain --format pretty --color never \
+            | tee "$RUNNER_TEMP/keychain-test.log"
+          # An exact filter with no matches also exits successfully.
+          grep -Fx 'test github_temporary_keychain ... ok' "$RUNNER_TEMP/keychain-test.log"
       - run: bun run check
