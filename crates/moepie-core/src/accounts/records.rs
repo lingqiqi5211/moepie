@@ -236,6 +236,31 @@ impl Records {
         Ok(bytes)
     }
 
+    /// The in-memory rows are sorted. Locate the original top-level value in
+    /// the locked bytes instead, preserving even the order of duplicate IDs.
+    /// `checked` already established that the original record is unique.
+    pub fn encode_rotation(
+        &self,
+        original: &[u8],
+        agent: &str,
+        old: &SavedLogin,
+    ) -> Result<Vec<u8>, Error> {
+        let i = self.index(agent, &old.login.key.id)?;
+        let data = original.strip_prefix(b"\xef\xbb\xbf").unwrap_or(original);
+        let rows: Vec<&RawValue> = serde_json::from_slice(data).map_err(|_| Error::InvalidData)?;
+        let raw = rows
+            .into_iter()
+            .find(|row| row.get() == old.record.get())
+            .ok_or(Error::Conflict)?;
+        // Borrowed RawValues point into the input slice, including when the
+        // same JSON also appears inside an unrelated opaque field.
+        let start = raw.get().as_ptr() as usize - original.as_ptr() as usize;
+        let mut bytes = original[..start].to_vec();
+        bytes.extend_from_slice(self.0[i].raw.get().as_bytes());
+        bytes.extend_from_slice(&original[start + raw.get().len()..]);
+        Ok(bytes)
+    }
+
     pub fn index(&self, agent: &str, id: &str) -> Result<usize, Error> {
         let mut matches = self
             .0

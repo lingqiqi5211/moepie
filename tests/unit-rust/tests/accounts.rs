@@ -14,6 +14,8 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 
 #[path = "accounts/legacy.rs"]
 mod legacy;
+#[path = "accounts/mixed.rs"]
+mod mixed;
 #[path = "accounts/planning.rs"]
 mod planning;
 #[path = "accounts/recovery.rs"]

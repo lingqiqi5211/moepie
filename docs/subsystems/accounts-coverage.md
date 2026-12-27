@@ -59,7 +59,7 @@ model matching, busy state, cap checks and refusal text.
 
 Use `login.key` for edits, permissions and credential lookup. Keep a saved `id`.
 For a legacy row without one, use the 0.1.17 `loginID` fallback until the next
-write persists it (first eight SHA-256 bytes in hex over `magpie login\n`, the
+ordinary edit persists it (first eight SHA-256 bytes in hex over `magpie login\n`, the
 agent, `\n` and the trimmed lower-case user). Retain the ID on rename. A source
 with independent storage must supply a stable public ID. Reject ambiguous IDs.
 
@@ -116,8 +116,15 @@ locks for network IO. Pass the unmodified checkout to
 `renew(&previous, auth, plan, now)` on the same handle. `auth` is the new raw
 auth value, without the outer login object. A nonempty plan replaces the old
 plan. Success records `renewed`, clears `lapsed` and publishes the new facts.
-On conflict discard the checkout and consult the current frame. Never replay
-a spent token or retry a failed renewal through `save`.
+If another writer edits a healthy primary during rotation, `renew` returns
+`Conflict`. A2a may retry **persistence only**, once, with the same returned
+`auth`, plan and renewal time. Require `Discovery::Enabled` on both checkouts
+and a stable snapshot around each `get`. Pin a fresh frame for the same store,
+check out the same provider and stable ID, and verify the agent, vendor identity
+and byte-for-byte equality of `current.record.get()` and `previous.record.get()`.
+Pass `&current` to the fresh handle's `renew`. Abort on any mismatch, another
+conflict, or any recovery or stale state. Never reissue the vendor request,
+transfer a result between backups, or fall back to `save`.
 
 The gateway rechecks discovery, the published file source and the whole-file
 digest under `logins.json.lock` at checkout and again at commit. Only listed
@@ -127,6 +134,12 @@ may write through a confirmed recovered generation. It archives the damaged
 bytes and leaves the good backup intact. Gateway edits, batch updates and
 removals cannot repair a damaged primary. Standalone `Library::new` keeps its
 existing backup recovery rules.
+
+A gateway renewal replaces just the checked top-level JSON value. It preserves
+the bytes and order of every other record, including unassigned IDs and expired
+stops. A provider with invalid or duplicate IDs or an empty username remains
+unavailable. Its rows cannot supply credentials or block another provider's
+confirmed rotation. Ordinary login edits still require every pool to validate.
 
 ## Storage and test coverage
 
@@ -164,6 +177,7 @@ checks that an account model restriction reaches a real loopback gateway.
 | Legacy behavior or tests | Rust coverage or owner |
 | --- | --- |
 | `renewSaved`, `readLogins`, `lastgood.Keep` | `renewal::cold_backup_can_persist_a_rotation`, `renewal::late_backup_requires_publication_before_rotation`, `renewal::stale_public_rows_never_release_older_credentials` and the other `renewal` cases cover checkout and conditional persistence. The adapter owns the upstream exchange. |
+| `renewSaved` with mixed providers | `mixed` checks healthy and recovered files, blocked providers, standalone preparation and retrying persistence after an unrelated edit. |
 | `LoginIDStable`, `SideLoginsNotCollapsed` | `disabled_login_keeps_its_public_pin_across_a_rename`, `unknown_records_and_private_fields_survive_a_rename`, `random_legacy_readback`. Side credentials stay separate on disk. |
 | `LoginsOtherMagpie`, `LoginsKeepAnotherMagpiesWrite`, `LoginsReadAfreshUnderLock`, `LoginsKeptWhileAnotherMagpieWrites` | `two_processes_reread_the_locked_generation` starts two writers, verifies both edits and the intermediate backup. `batches_are_conditional_scoped_and_publish_only_after_commit` and `batch_rejects_two_inserts_for_the_same_user_even_with_different_ids` cover in-process conflicts. |
 | `UnreadLoginsWriteErrorsKeepCredentials`, `UnreadLoginsFieldTypesKeptBeforeWrite`, `ReadableLoginsNotKeptAside`, `UnreadLoginsNotWrittenOver` | `startup_backup_damage_and_intentional_removal_are_distinct`, `failed_backup_prevents_primary_replacement_and_notification`, `missing_and_truncated_files_have_different_revisions`, `relative_file_link_survives_and_companions_keep_legacy_names`. |

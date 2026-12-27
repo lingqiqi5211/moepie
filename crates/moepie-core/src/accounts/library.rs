@@ -312,9 +312,22 @@ impl Library {
             self.writable()?
         };
         let result = edit(&mut loaded.rows)?;
-        let bytes = loaded.rows.encode(&self.sources, now)?;
+        // A gateway rotation only touches the checked row. Running prepare on
+        // the whole file would change even the pools we could not project.
+        let rotation = renewal.filter(|_| self.gateway);
+        let bytes = if let Some(old) = rotation {
+            let source = self.source(&old.login.key.provider)?;
+            let original = loaded.bytes.as_deref().ok_or(Error::NotFound)?;
+            loaded.rows.encode_rotation(original, source.agent(), old)?
+        } else {
+            loaded.rows.encode(&self.sources, now)?
+        };
         let facts = self.facts(&loaded.rows, Some(&bytes), now, Discovery::Enabled)?;
-        if facts.pools.len() != self.sources.len() {
+        let valid = match rotation {
+            Some(old) => facts.pools.contains_key(&old.login.key.provider),
+            None => facts.pools.len() == self.sources.len(),
+        };
+        if !valid {
             return Err(Error::InvalidData);
         }
         self.check()?;
