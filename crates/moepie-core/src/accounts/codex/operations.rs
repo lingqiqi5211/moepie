@@ -80,9 +80,12 @@ impl Codex {
                 return Err(Error::Conflict);
             }
         }
-        let user = projection::name(&rows, &auth.seat, &auth.user)?;
+        let user = View::capture(&before).name(&rows, &auth.seat, &auth.user)?;
+        let id = existing
+            .map(|row| row.login.key.id.clone())
+            .unwrap_or_else(|| local_id(&auth.seat));
         let patch = raw(
-            json!({"agent":ID,"user":user,"auth":auth.raw,"accessOnly":true,"plan":auth.plan,"on":true,"hidden":"","refused":"","home":"","held":false,"lapsed":"","seen":now.to_string()}),
+            json!({"agent":ID,"id":id,"user":user,"auth":auth.raw,"accessOnly":true,"plan":auth.plan,"on":true,"hidden":"","refused":"","home":"","held":false,"lapsed":"","seen":now.to_string()}),
         )?;
         if self.capture(root, now, true)? != before {
             return Err(Error::Conflict);
@@ -150,7 +153,7 @@ impl Codex {
         let mut rollback = None;
         if let Some(current) = main.auth()? {
             let old = unique(&rows, &current.seat)?;
-            let user = projection::name(&rows, &current.seat, &current.user)?;
+            let user = View::capture(before).name(&rows, &current.seat, &current.user)?;
             let mut patch = json!({"agent":ID,"user":user,"auth":current.raw,"plan":current.plan,"seen":now.to_string(),"home":"","accessOnly":false});
             if old.is_none() {
                 patch["id"] = json!(projection::local_id(&current.seat))
@@ -297,7 +300,7 @@ impl Codex {
             {
                 return Err(Error::Conflict);
             }
-            let user = projection::name(&rows, &auth.seat, &auth.user)?;
+            let user = View::capture(before).name(&rows, &auth.seat, &auth.user)?;
             let home = if i == 0 { Path::new("") } else { &entry.path };
             let patch = raw(
                 json!({"agent":ID,"user":user,"auth":auth.raw,"id":key.id,"home":home,"on":i!=0,"plan":auth.plan}),

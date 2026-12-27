@@ -58,7 +58,7 @@ impl Codex {
                     if operations::unique(&rows, &auth.seat)?.is_some() {
                         return Err(Error::Conflict);
                     }
-                    let user = projection::name(&rows, &auth.seat, &auth.user)?;
+                    let user = View::capture(&before).name(&rows, &auth.seat, &auth.user)?;
                     found = Some((auth, user, false, Some(i)));
                     break;
                 }

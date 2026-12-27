@@ -79,7 +79,8 @@ impl Pending {
                 to_raw_value(&self.before.entries[i].path).map_err(|_| Error::Storage)?,
             );
         }
-        ticket.claim_codex(&connection, now, target == Some(0), claim)?;
+        let local = View::capture(&self.before);
+        ticket.claim_codex(&connection, now, (target == Some(0), local), claim)?;
         if self.local.capture(&self.root, now, true)? != self.before {
             return Err(Error::Conflict);
         }

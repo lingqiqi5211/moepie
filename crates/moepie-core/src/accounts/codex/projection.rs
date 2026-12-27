@@ -23,7 +23,7 @@ impl View {
     pub fn present(&self) -> bool {
         self.bookmarks || !self.seats.is_empty()
     }
-    fn capture(input: &Capture) -> Self {
+    pub(super) fn capture(input: &Capture) -> Self {
         let mut view = Self::default();
         for (i, entry) in input.entries.iter().enumerate() {
             view.unknown |= !entry.writable();
@@ -77,7 +77,7 @@ impl Codex {
         Some(Arc::new(view))
     }
 }
-pub(super) fn local_id(seat: &str) -> String {
+pub(crate) fn local_id(seat: &str) -> String {
     let digest = Sha256::digest(format!("codex seat\n{seat}"));
     format!(
         "{:016x}",
@@ -87,12 +87,43 @@ pub(super) fn local_id(seat: &str) -> String {
 fn named<'a>(seat: String, user: &'a str, hidden: bool) -> Workspace<'a> {
     Workspace { seat, user, hidden }
 }
-pub(super) fn name(rows: &[SavedLogin], seat: &str, user: &str) -> Result<String, Error> {
-    let taken = rows
-        .iter()
-        .map(|r| Ok(named(saved_seat(r)?, &r.login.user, r.hidden)))
-        .collect::<Result<Vec<_>, Error>>()?;
-    naming(&taken, seat, user)
+impl View {
+    // Reserve unsaved seats in primary-first directory order, the same order
+    // used by discovery. The next explicit login can arrive in any order.
+    fn names(&self, saved: &[SavedLogin]) -> Result<Vec<(&Seat, String)>, Error> {
+        let mut names: Vec<(&Seat, String)> = Vec::new();
+        let existing = saved
+            .iter()
+            .map(|r| Ok(named(saved_seat(r)?, &r.login.user, r.hidden)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        for local in &self.seats {
+            if existing.iter().any(|r| r.seat == local.seat) {
+                continue;
+            }
+            let mut taken = existing
+                .iter()
+                .map(|r| named(r.seat.clone(), r.user, r.hidden))
+                .collect::<Vec<_>>();
+            taken.extend(names.iter().map(|(s, u)| named(s.seat.clone(), u, false)));
+            let user = naming(&taken, &local.seat, &local.user)?;
+            names.push((local, user));
+        }
+        Ok(names)
+    }
+    pub(crate) fn name(
+        &self,
+        saved: &[SavedLogin],
+        seat: &str,
+        user: &str,
+    ) -> Result<String, Error> {
+        let added = self.names(saved)?;
+        let mut taken = saved
+            .iter()
+            .map(|r| Ok(named(saved_seat(r)?, &r.login.user, r.hidden)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        taken.extend(added.iter().map(|(s, u)| named(s.seat.clone(), u, false)));
+        naming(&taken, seat, user)
+    }
 }
 impl Source for View {
     fn agent(&self) -> &str {
@@ -132,19 +163,7 @@ impl Source for View {
             }
             rows.push(login);
         }
-        let mut added: Vec<(&Seat, String)> = Vec::new();
-        for local in &self.seats {
-            if !known.insert(local.seat.clone()) {
-                continue;
-            }
-            let base = name(saved, &local.seat, &local.user).map_err(|_| AccountError::Conflict)?;
-            let mut taken = saved
-                .iter()
-                .map(|r| named(String::new(), &r.login.user, r.hidden))
-                .collect::<Vec<_>>();
-            taken.extend(added.iter().map(|(s, u)| named(s.seat.clone(), u, false)));
-            let user = naming(&taken, &local.seat, &base).map_err(|_| AccountError::Conflict)?;
-            added.push((local, user.clone()));
+        for (local, user) in self.names(saved).map_err(|_| AccountError::Conflict)? {
             rows.push(Login {
                 key: AccountKey {
                     provider: ID.into(),

@@ -56,6 +56,7 @@ pub struct Ticket {
     naming: Option<Naming>,
     pending: Option<ProviderSettings>,
     initially_on: bool,
+    local_seats: Option<crate::accounts::codex::View>,
 }
 
 fn digest(rows: &[SavedLogin]) -> [u8; 32] {
@@ -154,6 +155,7 @@ impl Ticket {
             naming: None,
             pending,
             initially_on: true,
+            local_seats: None,
         })
     }
 
@@ -184,13 +186,14 @@ impl Ticket {
         &mut self,
         connection: &Connection,
         now: Timestamp,
-        primary: bool,
+        (primary, local): (bool, crate::accounts::codex::View),
         claim: impl FnOnce() -> bool,
     ) -> Result<(), Error> {
         if self.target.provider != crate::accounts::codex::ID {
             return Err(Error::Conflict);
         }
         self.initially_on = !primary;
+        self.local_seats = Some(local);
         self.naming = Some(crate::accounts::codex::naming);
         let mut won = None;
         let check = self.apply(
@@ -290,7 +293,9 @@ impl Ticket {
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        if let Some(resolve) = self.naming {
+        if let Some(local) = &self.local_seats {
+            new.user = local.name(rows, &new.seat, &new.user)?;
+        } else if let Some(resolve) = self.naming {
             new.user = resolve(&existing, &new.seat, &new.user)?;
         }
         let name = normalize(&new.user);
@@ -321,6 +326,10 @@ impl Ticket {
             fields.insert(key.into(), to_raw_value(value).map_err(|_| Error::Storage)?);
         }
         if index.is_none() {
+            if self.local_seats.is_some() {
+                let id = crate::accounts::codex::local_id(&new.seat);
+                fields.insert("id".into(), to_raw_value(&id).map_err(|_| Error::Storage)?);
+            }
             fields.insert(
                 "on".into(),
                 to_raw_value(&self.initially_on).map_err(|_| Error::Storage)?,
