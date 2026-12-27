@@ -13,6 +13,8 @@ use moepie_unit_tests::TestSandbox;
 use serde_json::{Value, json, value::to_raw_value};
 use std::{fs, sync::Arc, time::Duration};
 
+#[path = "signin/flows.rs"]
+mod flows;
 #[path = "signin/renew.rs"]
 mod renew;
 #[test]
