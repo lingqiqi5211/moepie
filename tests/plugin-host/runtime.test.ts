@@ -82,6 +82,23 @@ test("shared factories and ordered config keep functions, switch ownership and o
   expect(result.code).toBe(0);
 });
 
+test("the shared host imports the local provider and runs its config hook", async () => {
+  const example = readFileSync(resolve(import.meta.dir, "local-provider.ts"), "utf8");
+  const result = await run([example, `export default ({magpie}) => ({ config(c) {
+    if (c.provider['local-demo']?.name !== 'Local demo' || !magpie.option('local-demo', 'show')) {
+      throw new Error('Missing provider or option');
+    }
+  } })`], (f, write) => {
+    if (f.type === "initialized") write({ v: "1", method: "shutdown", id: 2 });
+  });
+  expect(result.frames.find(f => f.type === "initialized")?.plugins).toEqual([
+    { spec: "plugin-0", provides: ["local-demo"], ok: true, reason: null },
+    { spec: "plugin-1", provides: [], ok: true, reason: null },
+  ]);
+  expect(result.frames.at(-1)).toEqual({ v: "1", id: 2, type: "stopped" });
+  expect(result.code).toBe(0);
+});
+
 test("a damaged auth file recovers the backup before adding a sign-in", async () => {
   const result = await run([
     `export default async ({client}) => {await client.auth.set({path:{id:'p#2'},body:{type:'oauth',refresh:'fixture'}});return {}}`,
