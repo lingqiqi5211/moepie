@@ -6,11 +6,22 @@ import { resolve } from "node:path";
 const file = resolve("plugin-auth.json");
 const lock = file + ".lock";
 
+function steady<T>(attempt: () => T): T {
+  for (let i = 0; ; i++) {
+    try { return attempt(); }
+    catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || i >= 50 || !code || !["EPERM", "EACCES", "EBUSY"].includes(code)) throw e;
+      Bun.sleepSync(10);
+    }
+  }
+}
+
 function acquire() {
   const start = Date.now();
   for (;;) {
     try {
-      closeSync(openSync(lock, "wx", 0o600));
+      closeSync(steady(() => openSync(lock, "wx", 0o600)));
       return;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() - start > 20_000) throw e;
@@ -30,7 +41,7 @@ function save(path: string, bytes: string) {
       writeFileSync(fd, bytes);
       fsyncSync(fd);
     } finally { closeSync(fd); }
-    renameSync(tmp, path);
+    steady(() => renameSync(tmp, path));
   } catch (e) {
     try { unlinkSync(tmp); } catch { /* preserve the write error */ }
     throw e;
@@ -48,13 +59,13 @@ export function changeAuth(id: string, body?: object) {
   acquire();
   try {
     let current: string;
-    try { current = readFileSync(file, "utf8"); }
+    try { current = steady(() => readFileSync(file, "utf8")); }
     catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
       current = "{}";
     }
     const own = parse(current);
-    const all = own ?? parse(readFileSync(file + ".bak", "utf8"));
+    const all = own ?? parse(steady(() => readFileSync(file + ".bak", "utf8")));
     if (!all) throw new Error("Cannot read saved sign-ins");
     if (JSON.stringify(all[id]) === JSON.stringify(body)) return;
     if (body) Object.defineProperty(all, id, { value: body, enumerable: true, configurable: true });
