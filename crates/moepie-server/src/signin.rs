@@ -1,5 +1,6 @@
 //! Trusted sign-in hosts. No management routes are mounted here.
 mod callback;
+pub mod codex;
 mod flows;
 mod renew;
 use crate::outbound::Clients;

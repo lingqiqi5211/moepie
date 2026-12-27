@@ -74,6 +74,9 @@ pub enum Challenge {
 /// Never include the polling secret or PKCE verifier in either. Decode saved
 /// identity locally, without IO, while the two writer locks are held.
 pub trait Adapter: Send + Sync {
+    fn local_codex(&self) -> Option<&moepie_core::accounts::codex::Codex> {
+        None
+    }
     fn preferred(&self) -> Method {
         Method::Device
     }
@@ -134,6 +137,7 @@ struct Attempt {
     result: Mutex<Option<Result<Receipt, Error>>>,
 }
 struct Work {
+    local: Option<moepie_core::accounts::codex::Pending>,
     ticket: Ticket,
     net: Network,
     adapter: Arc<dyn Adapter>,
@@ -243,19 +247,27 @@ impl SignIns {
         let work = blocking(move || {
             runtime.reload().map_err(|_| Error::Storage)?;
             let frame = runtime.pin();
-            let library = frame.accounts.clone().ok_or(Error::Storage)?;
-            let revision = match revision {
-                Some(explicit) => explicit,
-                None => frame
-                    .generation
-                    .providers
-                    .get(&target.provider)
-                    .ok_or(Error::Missing)?
-                    .revision(),
+            let (ticket, local) = if let Some(codex) = adapter.local_codex() {
+                super::codex::prepare(&runtime, codex, target, revision, input.proxy.map(proxy))?
+            } else {
+                let library = frame.accounts.clone().ok_or(Error::Storage)?;
+                let revision = match revision {
+                    Some(explicit) => explicit,
+                    None => frame
+                        .generation
+                        .providers
+                        .get(&target.provider)
+                        .ok_or(Error::Missing)?
+                        .revision(),
+                };
+                (
+                    Ticket::begin(library, target, revision, input.proxy.map(proxy))?,
+                    None,
+                )
             };
-            let ticket = Ticket::begin(library, target, revision, input.proxy.map(proxy))?;
             let net = Network::new(frame.connections.clients.clone(), ticket.route());
             Ok(Work {
+                local,
                 ticket,
                 net,
                 adapter,
@@ -601,6 +613,11 @@ impl Attempt {
         // Never drop a running blocking writer. Cancellation still competes
         // with claim while it waits for either writer lock. Shutdown drains it.
         blocking(move || {
+            if let Some(local) = work.local {
+                return local.commit(work.ticket, connection, work.runtime.clock.now(), || {
+                    self.claim()
+                });
+            }
             work.ticket.with_naming(work.adapter.naming()).commit(
                 connection,
                 work.runtime.clock.now(),
