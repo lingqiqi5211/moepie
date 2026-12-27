@@ -53,6 +53,8 @@ fn only_explicit_custom_https_bases_can_grant_an_exception() {
         "http://example.test:443",
         "https://responses.test",
         "https://plain.test",
+        // Hold the effective port constant to isolate the base scheme check.
+        "https://plain.test:80",
         "https://other.test/models",
     ] {
         assert!(!allowed(&p, url));
