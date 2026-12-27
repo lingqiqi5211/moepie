@@ -120,12 +120,13 @@ func TestSavingsWeighEachCallAtItsHour(t *testing.T) {
 			want.Cost += k.cost
 			want.Alone += k.alone
 		}
-		if s := week[id]; s.Member != want.Member || s.Calls != want.Calls || !near(s.Cost, want.Cost) || !near(s.Alone, want.Alone) {
-			t.Errorf("%s's week: %+v, want %+v", id, s, want)
+		wantPeakDiff := id == "over"
+		if s := week[id]; s.Member != want.Member || s.Calls != want.Calls || s.PeakDiff != wantPeakDiff || !near(s.Cost, want.Cost) || !near(s.Alone, want.Alone) {
+			t.Errorf("%s's week: %+v, want %+v (peakDiff=%v)", id, s, want, wantPeakDiff)
 		}
 		pr, ok := savedProofOf(now, usage.Month, id)
-		if !ok || pr.Member != c.dearest || !near(pr.Cost, want.Cost) || !near(pr.Alone, want.Alone) {
-			t.Errorf("%s's evidence: %v %+v, want %+v", id, ok, pr.groupSaving, want)
+		if !ok || pr.Member != c.dearest || pr.PeakDiff != wantPeakDiff || !near(pr.Cost, want.Cost) || !near(pr.Alone, want.Alone) {
+			t.Errorf("%s's evidence: %v %+v, want %+v (peakDiff=%v)", id, ok, pr.groupSaving, want, wantPeakDiff)
 			continue
 		}
 		// and it says which calls were billed at twice the prices it lists

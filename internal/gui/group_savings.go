@@ -34,6 +34,10 @@ type groupSaving struct {
 	// Own are the calls weighed at their own model's price, dearer than
 	// Member's was (dear.weigh): Alone has them at what they cost
 	Own int `json:"own,omitempty"`
+	// PeakDiff says at least one call in this period was weighed against a
+	// different member during peak hours (dear.at != d.member), so Member
+	// alone was not the comparator for every call.
+	PeakDiff bool `json:"peakDiff,omitempty"`
 	dearerCalls
 }
 
@@ -229,6 +233,8 @@ func sumSavings(since time.Time, dearest map[string]dear, each func(id string, r
 			alone, own := d.weigh(r, *p)
 			if own {
 				s.Own++
+			} else if m, _, _ := d.at(r.Time); m != d.member {
+				s.PeakDiff = true
 			}
 			s.tally(d.lost(r, *p, cost, alone))
 			s.Calls++

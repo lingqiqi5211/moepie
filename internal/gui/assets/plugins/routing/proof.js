@@ -61,7 +61,7 @@
     box.drawnIn = inSum(1).join(" ");
     const dear = p.memberName || p.member;
     const dearOf = dear + (p.memberProvider ? " (" + p.memberProvider + ")" : "");
-    const at = t("At {model}", { model: dear });
+    const at = p.peakDiff ? t("At priciest then") : t("At {model}", { model: dear });
     const oneHour = (p.members || []).some((m) => m.cache_write_1h > 0);
     const lead = el("p", "sv-plead", t(oneHour
       ? "Each call's tokens at its own model's list price, against the same tokens at {model}'s: {in} input, {out} output, {cr} cache read, {cw} 5-minute cache write, {cw1h} 1-hour cache write per 1M tokens."

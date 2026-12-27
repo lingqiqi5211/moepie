@@ -1198,6 +1198,18 @@ function routingPage(part) {
   // open in the next requests' lines with the same list.
   const memsOpen = new Set();
   const memsSync = new Map(); // list string → Set<{ el, draw }>
+  let memsPruneScheduled = false;
+  function scheduleMemsPrune() {
+    if (memsPruneScheduled || !memsSync.size) return;
+    memsPruneScheduled = true;
+    queueMicrotask(() => {
+      memsPruneScheduled = false;
+      for (const [k, set] of memsSync) {
+        for (const p of set) if (!p.el.isConnected) set.delete(p);
+        if (!set.size) memsSync.delete(k);
+      }
+    });
+  }
   function memFold(li, s, f, told) {
     const b = el("button", "rt-memb", t(f.say, { n: f.n })), box = el("div", "rt-mems", f.list);
     b.type = "button";
@@ -1208,8 +1220,8 @@ function routingPage(part) {
     };
     let peerSet = memsSync.get(f.list);
     if (!peerSet) memsSync.set(f.list, peerSet = new Set());
-    for (const p of [...peerSet]) if (!p.el.isConnected) peerSet.delete(p);
     peerSet.add({ el: li, draw });
+    scheduleMemsPrune();
     draw();
     li.classList.add("folds");
     li.append(...told(s.replace(f.list, () => "\0")).flatMap((x) => {
@@ -1226,6 +1238,7 @@ function routingPage(part) {
           if (!p.el.isConnected) peers.delete(p);
           else p.draw();
         }
+        if (!peers.size) memsSync.delete(f.list);
       } else draw();
       storyDrawn = ""; // measured again at its new height
       holdStory();
@@ -3583,6 +3596,7 @@ function routingPage(part) {
       fine.addEventListener("toggle", () => keepTiming(r, "request", fine.open));
     }
     analysis.replaceChildren(...[decision, timing, more, fine].filter(Boolean));
+    scheduleMemsPrune();
     updateLiveTiming(r, list);
     updateCaption();
   }
@@ -3804,6 +3818,7 @@ function routingPage(part) {
       groups.push(section);
     }
     requestNotes.replaceChildren(...groups);
+    scheduleMemsPrune();
     keptIcons = null;
   }
 
@@ -6006,8 +6021,9 @@ function routingPage(part) {
     if (headOf) header(...headOf);
     if (!gEdit && !gsec.contains(document.activeElement)) renderGroups(); // not under someone's hands
   }
+  const effectiveDraft = (d, own) => ({ ...d, levels: own ? d.levels : [] });
   const groupDirty = () => !!gEdit && gEdit.was !== undefined &&
-    (JSON.stringify(gEdit.draft) !== gEdit.was ||
+    (JSON.stringify(effectiveDraft(gEdit.draft, gEdit.ownLevels ?? gEdit.draft.levels.length > 0)) !== gEdit.was ||
       (gEdit.wasOwnLevels !== undefined && gEdit.ownLevels !== gEdit.wasOwnLevels) ||
       !!(gEdit.patDraft || gsec.querySelector(".rt-patadd input")?.value || "").trim());
   async function cancelGroup() {
@@ -6035,7 +6051,32 @@ function routingPage(part) {
       // or if the group being edited was deleted.
       if ((!keepEdit && gEdit === editBefore) ||
         (action === "delete" && gEdit && gEdit.id === body.id) ||
-        (gEdit && gEdit === editBefore && (gEdit.id === body.id || gEdit.id === body.from))) gEdit = null;
+        (gEdit && gEdit === editBefore && (gEdit.id === body.id || gEdit.id === body.from))) {
+        gEdit = null;
+      } else if (action === "save" && gEdit && gEdit !== editBefore && (gEdit.id === body.id || gEdit.id === body.from)) {
+        // Rebase unedited fields of a concurrently opened editor onto the
+        // server's freshly saved group so saving another field (e.g. name)
+        // does not overwrite an in-flight quick pick or routing change.
+        const fresh = groups.groups.find((x) => x.id === (body.id || gEdit.id));
+        if (fresh) {
+          gEdit.id = fresh.id;
+          const freshDraft = editDraftOf(fresh);
+          if (gEdit.draft.id !== undefined) freshDraft.id = fresh.id;
+          const prevBase = gEdit.base || {};
+          for (const k of Object.keys(freshDraft)) {
+            if (JSON.stringify(gEdit.draft[k]) === JSON.stringify(prevBase[k])) {
+              gEdit.draft[k] = freshDraft[k];
+            }
+          }
+          const freshOwn = freshDraft.levels.length > 0;
+          if (gEdit.ownLevels === undefined || gEdit.ownLevels === gEdit.wasOwnLevels) {
+            gEdit.ownLevels = freshOwn;
+          }
+          gEdit.wasOwnLevels = freshOwn;
+          gEdit.base = JSON.parse(JSON.stringify(freshDraft));
+          gEdit.was = JSON.stringify(effectiveDraft(freshDraft, freshOwn));
+        }
+      }
       renderGroups();
       // The editor closed on its Save, and the page is shorter by its height: the
       // click-hold then has nothing of the editor left to hold, and left to the
@@ -6138,7 +6179,8 @@ function routingPage(part) {
   const openGroupEditor = async (g) => {
     if (groupDirty() && !(await confirmDiscard())) return false;
     if (gView().hidden && !(await window.show("groups"))) return false;
-    gEdit = { id: g.id, draft: editDraftOf(g) };
+    const draft = editDraftOf(g);
+    gEdit = { id: g.id, draft, base: JSON.parse(JSON.stringify(draft)) };
     renderGroups();
     return true;
   };
@@ -6766,8 +6808,12 @@ function routingPage(part) {
     const s = gSavings?.[g.id];
     if (!s || !(s.calls > 0) || !(s.alone - s.cost >= 0.01)) return null;
     const model = s.member ? memberLabel(g, s.member) : "";
-    const line = el("div", "mem rt-gsave", t("{cost} in 7 days, {saved} less than on {model} alone", { cost: usd(s.cost), saved: usd(s.alone - s.cost), model }));
-    line.title = t("What the group's calls of the last 7 days cost at list prices, a plan's calls too, against {alone} for the same calls on {model}, its priciest member.", { alone: usd(s.alone), model })
+    const line = el("div", "mem rt-gsave", s.peakDiff
+      ? t("{cost} in 7 days, {saved} less than the group's priciest model at each call", { cost: usd(s.cost), saved: usd(s.alone - s.cost) })
+      : t("{cost} in 7 days, {saved} less than on {model} alone", { cost: usd(s.cost), saved: usd(s.alone - s.cost), model }));
+    line.title = (s.peakDiff
+      ? t("What the group's calls of the last 7 days cost at list prices, a plan's calls too, against {alone} for the same calls on the group's priciest member at each call's hour.", { alone: usd(s.alone) })
+      : t("What the group's calls of the last 7 days cost at list prices, a plan's calls too, against {alone} for the same calls on {model}, its priciest member.", { alone: usd(s.alone), model }))
       + (s.unpriced > 0 ? " " + t(s.unpriced === 1 ? "{n} call had no known price and is not counted" : "{n} calls had no known price and are not counted", { n: s.unpriced }) + "." : "");
     line.oncontextmenu = savingLineMenu;
     return line;
@@ -8264,7 +8310,10 @@ function routingPage(part) {
     const idHint = el("div", "hint");
     // an existing group's id can change (an auto- one found by magpie too);
     // a new one's is made from its name
-    if (g && d.id === undefined) d.id = g.id;
+    if (g && d.id === undefined) {
+      d.id = g.id;
+      if (gEdit.base && gEdit.base.id === undefined) gEdit.base.id = g.id;
+    }
     // an open group folds back into its row from its heading, as it opened
     // from the row (ARNO on Discord) — only while nothing in it has
     // changed, so a stray click never throws an edit away; Cancel does that.
@@ -9579,7 +9628,8 @@ function routingPage(part) {
     // when what it would send changed
     for (const k of ["input", "change", "click"]) ed.addEventListener(k, () => planSoon());
     if (!g) setTimeout(() => name.focus({ preventScroll: true }), 0); // WebKit would scroll the page to put it mid-view
-    if (gEdit.was == null) gEdit.was = JSON.stringify(d);
+    if (gEdit.base == null) gEdit.base = JSON.parse(JSON.stringify(d));
+    if (gEdit.was == null) gEdit.was = JSON.stringify(effectiveDraft(d, own));
     return ed;
   }
   // the providers that route over several accounts or keys of their own
@@ -9690,25 +9740,37 @@ function routingPage(part) {
   if (pBox) pBox.hidden = false;
   const P_ROWS = 6;
   const pShown = () => pBox && document.body.dataset.ptab === "routing";
-  let today = null, todayAt = 0, todayTimer = 0, todayPending = false, todaySeq = 0;
+  let today = null, todayAt = 0, todayTimer = 0, todayPending = false, todayInFlight = false;
   let pStale = false; // a draw skipped while the panel was hidden
   if (pBox) document.addEventListener("visibilitychange", () => { if (pStale && !document.hidden) renderPanel(); });
   async function loadToday() {
+    if (todayInFlight) { todayPending = true; return; }
     clearTimeout(todayTimer);
     todayTimer = 0;
     todayPending = false;
-    todayAt = performance.now();
-    const seq = ++todaySeq;
-    let next;
-    try { next = await api("usage?period=today"); } catch {
-      if (seq === todaySeq) todayAt = 0; // allow immediate retry after transient failure
-      return;
+    todayInFlight = true;
+    let ok = false;
+    try {
+      const next = await api("usage?period=today");
+      ok = true;
+      today = next;
+      todayAt = performance.now();
+      renderPanel();
+    } catch {
+      todayAt = 0; // allow immediate retry after transient failure
+    } finally {
+      todayInFlight = false;
+      if (todayPending && pBox) {
+        if (ok) scheduleToday();
+        else {
+          todayPending = false;
+          todayTimer = setTimeout(() => { todayTimer = 0; if (pBox) loadToday(); }, 5e3);
+        }
+      }
     }
-    if (seq !== todaySeq) return;
-    today = next;
-    renderPanel();
   }
   function scheduleToday() {
+    if (todayInFlight) { todayPending = true; return; }
     const gap = todayAt ? performance.now() - todayAt : Infinity;
     if (gap > 5e3) { loadToday(); return; }
     todayPending = true;

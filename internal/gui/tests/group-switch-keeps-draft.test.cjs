@@ -139,6 +139,84 @@ for (const [name, launcher] of Object.entries(engines)) {
       await page.waitForTimeout(150);
       assert.equal(saved.length, 1);
       assert.deepEqual(saved[0].levels, [], "saving Shared mode after another group toggled must send empty levels");
+
+      // Re-open g2 (Shared): Shared -> Named -> Shared must not be dirty on header fold,
+      // while typing only an uncommitted pattern must prevent header fold.
+      await page.locator('.rt-group[data-id="g2"]').click();
+      await page.locator(".rt-gedit button", { hasText: "Named" }).click();
+      await page.locator(".rt-gedit button", { hasText: "Its models' shared" }).click();
+      await page.locator(".rt-gedit .folds").click();
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator(".rt-gedit").count(), 0, "Shared -> Named -> Shared must fold cleanly without false dirty state");
+
+      await page.locator('.rt-group[data-id="g2"]').click();
+      const det2 = page.locator(".rt-gedit details").first();
+      if (await det2.count()) await det2.locator("summary").click();
+      await page.locator(".rt-gedit .rt-patadd input").fill("openai/*");
+      await page.locator(".rt-gedit .folds").click();
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator(".rt-gedit").count(), 1, "uncommitted pattern alone must prevent header fold");
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test(`concurrent quick pick save rebases unedited fields of newly opened editor (${name})`, async () => {
+    const browser = await launcher.launch(launchOpts(name));
+    try {
+      const page = await browser.newPage({ viewport: { width: 1100, height: 1200 } });
+      const models = [
+        { id: "openai/gpt-a", name: "GPT-A", provider: "openai", providerName: "OpenAI", ready: true },
+        { id: "openai/gpt-b", name: "GPT-B", provider: "openai", providerName: "OpenAI", ready: true },
+      ];
+      let gList = [
+        { id: "g1", name: "Manual Group", routing: "manual", pick: "openai/gpt-a", members: ["openai/gpt-a", "openai/gpt-b"], rules: [] },
+      ];
+      const saved = [];
+      let releaseFirstSave;
+      const firstSaveGate = new Promise((r) => { releaseFirstSave = r; });
+      const settings = { lang: "en", theme: "light", tray: "panel", currency: "usd", window: true };
+      await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        const p = url.pathname;
+        if (p === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: 'window.bootPrefs = {lang:"en",theme:"light",web:false};' });
+        if (p.startsWith("/api/icons/")) return route.fulfill({ contentType: "image/svg+xml", body: LOGO });
+        if (p === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
+        if (p === "/api/state") return route.fulfill({ json: { agents: [], profiles: [], settings } });
+        if (p === "/api/settings") return route.fulfill({ json: settings });
+        if (p === "/api/providers") return route.fulfill({ json: { providers: [], presets: [], excluded: [], gateway: { running: true, window: true, url: "http://127.0.0.1:3999", calls: [] }, plugins: [] } });
+        if (p === "/api/groups") return route.fulfill({ json: { groups: gList, pools: [], models } });
+        if (p === "/api/groups/save") {
+          const body = JSON.parse(route.request().postData() || "{}");
+          saved.push(body);
+          if (saved.length === 1) await firstSaveGate;
+          gList = gList.map((g) => g.id === body.id ? { ...g, name: body.name ?? g.name, pick: body.pick ?? g.pick, routing: body.routing ?? g.routing } : g);
+          return route.fulfill({ json: { groups: gList, pools: [], models } });
+        }
+        if (p.startsWith("/api/")) return route.fulfill({ json: {} });
+        if (url.hostname !== "magpie.test") return route.fulfill({ status: 404, body: "" });
+        const file = path.join(assets, p === "/" ? "index.html" : p);
+        try { return await route.fulfill({ body: await fs.readFile(file), contentType: MIME[path.extname(file)] }); } catch { return route.fulfill({ status: 404, body: "" }); }
+      });
+
+      await page.goto("http://magpie.test/");
+      await page.locator('#nav button[data-view="groups"]').click();
+      // Start quick-pick to GPT-B (stays in flight until releaseFirstSave).
+      await page.locator('.rt-group[data-id="g1"] .rt-picks button.rt-pick[data-member="openai/gpt-b"]').click();
+      await page.waitForTimeout(80);
+      // Before quick-pick finishes, open the editor and rename the group.
+      await page.locator('.rt-group[data-id="g1"]').click();
+      await page.locator(".rt-gedit input").first().fill("Manual Group Renamed");
+      // Complete the in-flight quick-pick save, then save the renamed editor.
+      releaseFirstSave();
+      await page.waitForTimeout(150);
+      assert.equal(await page.locator(".rt-gedit").count(), 1, "editor must remain open after in-flight quick pick completes");
+      assert.equal(await page.locator(".rt-gedit input").first().inputValue(), "Manual Group Renamed");
+      await page.locator(".rt-gedit button.primary", { hasText: "Save" }).click();
+      await page.waitForTimeout(150);
+      assert.equal(saved.length, 2);
+      assert.equal(saved[1].name, "Manual Group Renamed");
+      assert.equal(saved[1].pick, "openai/gpt-b", "saving renamed editor must preserve the concurrently picked model");
     } finally {
       await browser.close();
     }
