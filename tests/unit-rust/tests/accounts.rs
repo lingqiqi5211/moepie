@@ -16,6 +16,8 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 mod channels;
 #[path = "accounts/compat.rs"]
 mod compat;
+#[path = "accounts/contention.rs"]
+mod contention;
 #[path = "accounts/legacy.rs"]
 mod legacy;
 #[path = "accounts/mixed.rs"]
@@ -81,7 +83,7 @@ fn helper_program() {
         return recovery::transitions();
     }
     let store = library(Path::new("."));
-    if matches!(role.as_str(), "a" | "b") {
+    if matches!(role.as_str(), "a" | "b" | "single-a") {
         return storage::writer(&store, &role);
     }
     store.reload(NOW).unwrap();

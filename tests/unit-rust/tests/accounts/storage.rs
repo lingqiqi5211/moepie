@@ -308,8 +308,21 @@ const WRITER_ERRORS: &[Error] = &[
 const ERROR_BASE: i32 = 40;
 
 pub(super) fn writer(store: &Library, role: &str) {
+    let single = role == "single-a";
+    let role = if single { "a" } else { role };
     let result = store.reload(NOW).and_then(|()| {
         fs::write(format!("{role}.ready"), []).map_err(|_| Error::Write)?;
+        if !single {
+            // EOF releases both children after both cold starts. Confirm the
+            // parent's lock is visible from each process before entering edit.
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new())
+                .map_err(|_| Error::Read)?;
+            let held = FileLock::take(Path::new("logins.json.lock"), Duration::ZERO);
+            if !matches!(held, Err(e) if e.kind() == std::io::ErrorKind::TimedOut) {
+                return Err(Error::Lock);
+            }
+            fs::write(format!("{role}.editing"), []).map_err(|_| Error::Write)?;
+        }
         store.edit(set(role, Setting::Off), NOW)
     });
     if let Err(error) = result {
@@ -328,7 +341,7 @@ async fn writer_failure_reports_only_the_error_category() {
     let (home, _) = fixture();
     fs::create_dir(home.path("logins.json.lock")).unwrap();
     let output = home
-        .helper("a")
+        .helper("single-a")
         .output(Duration::from_secs(15))
         .await
         .unwrap();
@@ -341,19 +354,30 @@ async fn writer_failure_reports_only_the_error_category() {
 #[tokio::test]
 async fn two_processes_reread_the_locked_generation() {
     let (home, store) = fixture();
-    let lock = FileLock::take(&home.path("logins.json.lock"), Duration::ZERO).unwrap();
-    assert!(lock.cross_process());
-    let mut a = home.helper("a").spawn().unwrap();
-    let mut b = home.helper("b").spawn().unwrap();
+    let start = |role| {
+        home.helper(role)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut a = start("a");
+    let mut b = start("b");
     assert_ne!(a.id(), b.id());
     let ready = tokio::time::timeout(Duration::from_secs(8), async {
         while !(home.path("a.ready").exists() && home.path("b.ready").exists()) {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        let lock = FileLock::take(&home.path("logins.json.lock"), Duration::ZERO).unwrap();
+        assert!(lock.cross_process());
+        assert!(!home.path("a.editing").exists() && !home.path("b.editing").exists());
+        drop((a.stdin.take().unwrap(), b.stdin.take().unwrap()));
+        while !(home.path("a.editing").exists() && home.path("b.editing").exists()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(fs::read_to_string(home.path("logins.json")).unwrap(), TWO);
+        drop(lock);
     })
     .await;
-    assert_eq!(fs::read_to_string(home.path("logins.json")).unwrap(), TWO);
-    drop(lock);
     let mut failures = Vec::new();
     for (role, child) in [("a", &mut a), ("b", &mut b)] {
         let phase = if home.path(&format!("{role}.ready")).exists() {
@@ -374,8 +398,11 @@ async fn two_processes_reread_the_locked_generation() {
             }
         }
     }
+    assert!(
+        ready.is_ok(),
+        "writers did not reach the barrier: {failures:?}"
+    );
     assert!(failures.is_empty(), "{failures:?}");
-    ready.unwrap();
     store.reload(NOW).unwrap();
     let snapshot = store.snapshot(&providers(), NOW).unwrap();
     assert_eq!(

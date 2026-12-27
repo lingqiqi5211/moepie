@@ -396,19 +396,37 @@ impl Library {
         Ok(result)
     }
 
-    fn preference(&self, key: AccountKey, setting: Setting, now: Timestamp) -> Result<(), Error> {
-        let _writer = locked(&self.writers);
-        self.check()?;
-        let _lock = self.disk.lock()?;
+    fn preference_target(&self, key: &AccountKey, now: Timestamp) -> Result<Login, Error> {
         self.check()?;
         let loaded = self.writable()?;
         let source = self.source(&key.provider)?;
-        let logins = project(&loaded.rows, source.as_ref(), now)?;
-        let login = logins
-            .iter()
-            .find(|l| l.key == key)
-            .ok_or(Error::NotFound)?;
-        if preferences::update(&self.disk.root, login, setting)? {
+        project(&loaded.rows, source.as_ref(), now)?
+            .into_iter()
+            .find(|l| l.key == *key)
+            .ok_or(Error::NotFound)
+    }
+
+    fn preference(&self, key: AccountKey, setting: Setting, now: Timestamp) -> Result<(), Error> {
+        let login = {
+            let _writer = locked(&self.writers);
+            self.check()?;
+            let _lock = self.disk.lock()?;
+            self.preference_target(&key, now)?
+        };
+        // No login lock while waiting for providers. Once the provider revision
+        // is locked, verify the ID still maps to the same preference owner and
+        // keep it stable through the conditional provider save.
+        let confirm = || {
+            let writer = locked(&self.writers);
+            self.check()?;
+            let lock = self.disk.lock()?;
+            let current = self.preference_target(&key, now)?;
+            if current.agent != login.agent || current.user != login.user {
+                return Err(Error::Conflict);
+            }
+            Ok((writer, lock))
+        };
+        if preferences::update(&self.disk.root, &login, setting, confirm)? {
             self.changes.send_replace(());
         }
         Ok(())

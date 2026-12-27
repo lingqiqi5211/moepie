@@ -113,7 +113,12 @@ pub(super) fn apply(
     Ok(rows)
 }
 
-pub(super) fn update(root: &Path, login: &Login, setting: Setting) -> Result<bool, Error> {
+pub(super) fn update<G>(
+    root: &Path,
+    login: &Login,
+    setting: Setting,
+    confirm: impl FnOnce() -> Result<G, Error>,
+) -> Result<bool, Error> {
     let store = ProviderFile::open(&root.join("v2/providers.json")).map_err(problem)?;
     let before = store.snapshot();
     let id = &login.key.provider;
@@ -137,21 +142,28 @@ pub(super) fn update(root: &Path, login: &Login, setting: Setting) -> Result<boo
     }
     set(&mut entries, &user, value)?;
     let encoded = to_raw_value(&entries).map_err(|_| Error::InvalidData)?;
-    let after = store
-        .update(id, &revision, move |p| {
-            let fields = if billing {
-                &mut p.billing
-            } else {
-                &mut p.accounts
-            };
-            if entries.is_empty() {
-                fields.remove(key);
-            } else {
-                fields.insert(key.into(), encoded);
-            }
-            Ok(())
-        })
-        .map_err(problem)?;
+    // ProviderFile persists after its callback returns. Hold the confirmation
+    // guard in this outer scope until that write has completed.
+    let mut guard = None;
+    let after = store.update(id, &revision, |p| {
+        guard = Some(confirm());
+        if matches!(guard, Some(Err(_))) {
+            return Err(ProviderError::Conflict);
+        }
+        let fields = if billing {
+            &mut p.billing
+        } else {
+            &mut p.accounts
+        };
+        if entries.is_empty() {
+            fields.remove(key);
+        } else {
+            fields.insert(key.into(), encoded);
+        }
+        Ok(())
+    });
+    guard.transpose()?;
+    let after = after.map_err(problem)?;
     Ok(after.get(id).is_some_and(|p| p.revision() != revision))
 }
 
