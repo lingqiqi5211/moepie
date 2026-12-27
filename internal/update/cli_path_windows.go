@@ -118,22 +118,41 @@ func writeUserPath(v string) error {
 // landingFolder is isLandingFolder; tests set it.
 var landingFolder = isLandingFolder
 
-// landing says whether dir, as PATH has it, is Downloads or the Desktop.
-func landing(dir string) bool {
+// expandPathDir expands Windows environment variables and removes quotes
+// around a PATH entry so it can be matched against resolved paths.
+func expandPathDir(dir string) string {
 	if x, err := registry.ExpandString(dir); err == nil {
 		dir = x
 	}
-	dir = strings.Trim(dir, `"`)
+	return strings.Trim(strings.TrimSpace(dir), `"`)
+}
+
+// landing says whether dir, as PATH has it, is Downloads or the Desktop.
+func landing(dir string) bool {
+	dir = expandPathDir(dir)
 	return filepath.IsAbs(dir) && landingFolder(dir)
+}
+
+// inPathEntry says whether target matches any entry as PATH writes it.
+func inPathEntry(target string, entries []string) bool {
+	if target == "" {
+		return false
+	}
+	for _, e := range entries {
+		if d := expandPathDir(e); d != "" && samePath(target, d) {
+			return true
+		}
+	}
+	return false
 }
 
 // openInPath are the folders of the user's PATH downloads land in, where a
 // program saved runs as the command it is named after (TidyCLI). One in
 // the machine's PATH isn't magpie's doing, nor the user's to change.
-func openInPath() []string {
+func openInPath() ([]string, error) {
 	v, err := userPath()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []string
 	for _, d := range strings.Split(v, ";") {
@@ -141,7 +160,7 @@ func openInPath() []string {
 			out = append(out, d)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // takeOffPath takes dirs, as openInPath gave them, off the user's PATH, and

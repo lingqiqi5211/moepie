@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -473,22 +472,17 @@ func (k agyMacKeychain) Write(ctx context.Context, value string) error {
 		defer cancel()
 	}
 	line, ok := proc.SecurityLine(securityAddArgs(true, agyKeyService, k.user, enc)...)
+	var out []byte
+	var err error
 	if !ok {
-		out, err := securityPutLong(ctx, agyKeyService, k.user, enc)
-		if err == nil {
-			return nil
-		}
-		return agyMacWriteError(ctx, err, string(out)+" "+err.Error())
+		out, err = securityPutLong(ctx, agyKeyService, k.user, enc)
+	} else {
+		out, err = securityLineRun(ctx, line, enc)
 	}
-	cmd := proc.CommandContext(ctx, "security", "-i")
-	cmd.Stdin = strings.NewReader(line)
-	var errOut bytes.Buffer
-	cmd.Stderr = &errOut
-	err := cmd.Run()
-	if err == nil && !agyMacHasSecurityError(errOut.String()) {
+	if err == nil {
 		return nil
 	}
-	return agyMacWriteError(ctx, err, errOut.String())
+	return agyMacWriteError(ctx, err, string(out)+" "+err.Error())
 }
 
 // agyMacHasSecurityError reports whether `security` stderr contains an actual

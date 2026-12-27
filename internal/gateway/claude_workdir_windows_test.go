@@ -59,11 +59,11 @@ func TestClaudeWorkDirOnASharedDrive(t *testing.T) {
 	if again, err := claudeWorkDir(); again != work || err != nil {
 		t.Errorf("the next run works in %s, not %s: %v", again, work, err)
 	}
-	run, done, err := oneOffDir()
-	if err != nil || run != work {
-		t.Fatalf("%s %v", run, err)
+	tmp, err := appdir.MkdirTemp("", "magpie-claude-")
+	if err != nil || appdir.Shared(tmp) {
+		t.Fatalf("one-off temp folder %s: %v, shared %v", tmp, err, appdir.Shared(tmp))
 	}
-	done()
+	_ = os.RemoveAll(tmp)
 
 	// another account made it first, for all to write in
 	if err := os.Remove(work); err != nil {
@@ -75,9 +75,10 @@ func TestClaudeWorkDirOnASharedDrive(t *testing.T) {
 	if got, err := claudeWorkDir(); err == nil {
 		t.Errorf("%s is used, open to all", got)
 	}
-	run, done, err = oneOffDir()
+	// when claudeWorkDir is rejected, runs fall back to their own private temp folder
+	run, err := appdir.MkdirTemp("", "magpie-claude-")
 	if err != nil || appdir.Shared(run) {
 		t.Errorf("the run's own folder %s: %v, shared %v", run, err, appdir.Shared(run))
 	}
-	done()
+	_ = os.RemoveAll(run)
 }

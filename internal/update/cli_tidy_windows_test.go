@@ -81,8 +81,9 @@ func TestTidyOfAnInstalledMagpie(t *testing.T) {
 	}
 }
 
-// A PATH that can't be read is left alone, and one with no such folder is
-// not written.
+// A PATH with no landing folder is not written; when PATH can't be read,
+// ReadCLI still answers without failing, while TidyCLI returns the error
+// and leaves PATH alone.
 func TestTidyWritesNothingItNeedNot(t *testing.T) {
 	f := newDownloadFixture(t)
 	path := `C:\tools`
@@ -92,9 +93,66 @@ func TestTidyWritesNothingItNeedNot(t *testing.T) {
 		t.Error(err)
 	}
 	userPath = func() (string, error) { return "", errors.New("denied") }
-	if v, err := TidyCLI(); err != nil || len(v.Open) != 0 {
-		t.Errorf("open %q, %v", v.Open, err)
+	if v := ReadCLI(); len(v.Open) != 0 {
+		t.Errorf("ReadCLI open = %q, want empty on read error", v.Open)
 	}
+	if _, err := TidyCLI(); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Errorf("TidyCLI err = %v, want read error", err)
+	}
+}
+
+// When this app's magpie command lives in a landing folder being removed
+// and cannot be moved elsewhere (another copy is already installed at the
+// target folder, or this build has no launcher), TidyCLI returns an error
+// and leaves PATH unchanged instead of breaking the command.
+func TestTidyRefusesToBreakCommandWhenItCannotMove(t *testing.T) {
+	t.Run("target already has installed copy", func(t *testing.T) {
+		f := newDownloadFixture(t)
+		own := filepath.Dir(f.to)
+		if err := os.MkdirAll(own, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.to, []byte("MZ installed"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		want := f.downloads + `;C:\tools`
+		path := want
+		tidyPath(t, f.exe, f.downloads, &path)
+		if _, err := writeCom(comLauncher, f.downloads, f.exe); err != nil {
+			t.Fatal(err)
+		}
+		setUserPath = func(nv string) error { t.Errorf("PATH was written: %q", nv); return nil }
+		if v := ReadCLI(); !v.Ours || len(v.Open) != 1 {
+			t.Fatalf("before: ours=%v open=%q", v.Ours, v.Open)
+		}
+		if _, err := TidyCLI(); err == nil {
+			t.Fatal("TidyCLI succeeded although command could not move")
+		}
+		if path != want {
+			t.Errorf("PATH changed to %q, want %q", path, want)
+		}
+	})
+
+	t.Run("build without launcher", func(t *testing.T) {
+		f := newDownloadFixture(t)
+		want := f.downloads + `;C:\tools`
+		path := want
+		tidyPath(t, f.exe, f.downloads, &path)
+		comLauncher = nil
+		if _, err := writeShim(f.exe); err != nil {
+			t.Fatal(err)
+		}
+		setUserPath = func(nv string) error { t.Errorf("PATH was written: %q", nv); return nil }
+		if v := ReadCLI(); !v.Ours || len(v.Open) != 1 {
+			t.Fatalf("before: ours=%v open=%q", v.Ours, v.Open)
+		}
+		if _, err := TidyCLI(); err == nil {
+			t.Fatal("TidyCLI succeeded although build has no launcher")
+		}
+		if path != want {
+			t.Errorf("PATH changed to %q, want %q", path, want)
+		}
+	})
 }
 
 // Downloads and the Desktop are named as PATH has them, quoted or by a

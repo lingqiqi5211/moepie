@@ -10,8 +10,10 @@
 // to a subdomain, of the first host.
 //
 // So a client whose requests carry a credential takes one of the rules
-// here as its CheckRedirect (TestEveryClientHasARule names the ones that
-// don't, with why):
+// here as its CheckRedirect (currently verified by
+// provider/redirect_sites_test.go and davsync/redirect_key_test.go;
+// the repo-wide TestEveryClientHasARule check will follow with the
+// gateway redirect sync):
 //
 //   - Keep, for a vendor's API: followed at its own origin only. Keyed
 //     gives any client the rule.

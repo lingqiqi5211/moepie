@@ -78,7 +78,8 @@ func ReadCLI() *CLI {
 	if err != nil {
 		return v
 	}
-	v.Exe, v.Stuck, v.Open = exe, cliStuck(), openInPath()
+	open, _ := openInPath()
+	v.Exe, v.Stuck, v.Open = exe, cliStuck(), open
 	if v.Windows && comLauncher == nil && needsShim(exe) {
 		v.Shim = filepath.Join(filepath.Dir(exe), shimName)
 	}
@@ -136,16 +137,24 @@ func TidyCLI() (*CLI, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := ReadCLI()
-	if len(v.Open) == 0 {
-		return v, nil
+	open, err := openInPath()
+	if err != nil {
+		return nil, fmt.Errorf("reading your PATH: %w", err)
 	}
-	if d := cliDir(exe, nil, ""); v.Ours && d != "" && !samePath(d, filepath.Dir(exe)) {
+	if len(open) == 0 {
+		return ReadCLI(), nil
+	}
+	v := ReadCLI()
+	if v.Ours && inPathEntry(filepath.Dir(v.Command), open) {
+		d := cliDir(exe, nil, "")
+		if d == "" || inPathEntry(d, open) {
+			return nil, fmt.Errorf("can't move the magpie command out of %s before taking it off your PATH: move magpie to a folder of its own, open it from there, then try again", filepath.Dir(v.Command))
+		}
 		if err := cliPlace(exe, d); err != nil {
 			return nil, err
 		}
 	}
-	if err := takeOffPath(v.Open); err != nil {
+	if err := takeOffPath(open); err != nil {
 		return nil, err
 	}
 	return ReadCLI(), nil

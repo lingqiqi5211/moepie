@@ -59,14 +59,20 @@ func securityLineRun(ctx context.Context, line, secret string) ([]byte, error) {
 
 // securityOutput runs cmd, a `security` that ctx ends, and answers what it
 // printed without secret. `security -i` (byLine) exits 0 whatever its
-// command came to, and names a failed one on its standard error.
+// command came to, and names a failed one on its standard error; unrelated
+// Obj-C/runtime stderr warnings are ignored via agyMacHasSecurityError.
 func securityOutput(ctx context.Context, cmd *exec.Cmd, byLine bool, secret string) ([]byte, error) {
 	var out, errOut bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errOut
 	err := cmd.Run()
-	if err == nil && byLine && strings.TrimSpace(errOut.String()) != "" {
-		err = errors.New("security -i: " + strings.TrimSpace(errOut.String()))
+	rawErr := errOut.String()
+	if err == nil && byLine && agyMacHasSecurityError(rawErr) {
+		msg := strings.TrimSpace(rawErr)
+		if secret != "" {
+			msg = strings.ReplaceAll(msg, secret, "…")
+		}
+		err = errors.New("security -i: " + msg)
 	}
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("%w (%w)", errKeychainNoAnswer, err)
@@ -112,19 +118,25 @@ var keychainFile = ""
 // isn't kept is lost, as its old refresh token no longer works.
 func securityPutLong(ctx context.Context, service, account, secret string) ([]byte, error) {
 	status, err := keychainReplace(ctx, service, account, secret)
+	var addOut []byte
+	var addErr error
 	if err == nil && status == errSecItemNotFound {
 		line, ok := proc.SecurityLine(securityAddArgs(false, service, account, "{}")...)
 		if !ok {
 			return nil, errors.New("the keychain item's name can't be written")
 		}
-		// one another app made meanwhile is told by the second try
-		_, _ = securityLineRun(ctx, line, "")
+		// one another app made meanwhile is told by the second try; keep
+		// any create failure in case the retry still fails
+		addOut, addErr = securityLineRun(ctx, line, "")
 		status, err = keychainReplace(ctx, service, account, secret)
 	}
 	switch {
 	case err == nil && status == 0:
 		return nil, nil
 	case err == nil:
+		if addErr != nil {
+			return addOut, fmt.Errorf("the keychain refused it (%d; creating item: %w)", status, addErr)
+		}
 		return nil, fmt.Errorf("the keychain refused it (%d)", status)
 	case ctx.Err() != nil:
 		return nil, fmt.Errorf("%w (%w)", errKeychainNoAnswer, err)

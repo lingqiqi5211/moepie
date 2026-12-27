@@ -206,6 +206,18 @@ jobs:
         if: runner.os == 'Windows'
         run: go test -count=1 -timeout 8m . ./internal/dllguard -run '^Test(PlantedDLLs|ImportsOnlySyscall)$'
 
+      # UAC elevation locks its temporary script against replacement while
+      # Windows asks the user (#8048).
+      - name: Windows elevation script lock
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 -timeout 2m ./internal/update -run '^TestHeldScript$'
+
+      # Desktop notifications never fall back to running PowerShell with
+      # notification text.
+      - name: Windows desktop notification toast
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 -timeout 2m ./internal/gui -run '^TestDesktopNotificationToastRunsNothing$'
+
   # The macOS smoke checks without a Mac: iDroid stands in for the system on
   # an ARM Linux machine. Everything fetched is pinned, and it gets no secret.
   # When a pin is gone from where it was, move it here to a newer one.

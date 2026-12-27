@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/settings"
@@ -185,7 +186,7 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 	if !ok {
 		return errNoAgyCLI
 	}
-	dir, err := os.MkdirTemp("", "moepie-agy-signin-")
+	dir, err := appdir.MkdirTemp("", "moepie-agy-signin-")
 	if err != nil {
 		return err
 	}
@@ -532,7 +533,7 @@ func agyUsageCLI(ctx context.Context, raw string, renew bool) (agyUsageResult, e
 		}
 		raw = string(seeded)
 	}
-	dir, err := os.MkdirTemp("", "moepie-agy-refresh-")
+	dir, err := appdir.MkdirTemp("", "moepie-agy-refresh-")
 	if err != nil {
 		return agyUsageResult{}, err
 	}

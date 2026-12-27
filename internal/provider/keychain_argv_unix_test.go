@@ -140,3 +140,96 @@ echo 0
 		t.Fatalf("with no osascript, a long sign-in was not written: %d bytes", len(got))
 	}
 }
+
+// TestSecurityInteractiveStderrAndLongCreate verifies that `security -i`
+// ignores benign runtime warnings, fails and redacts on real keychain
+// errors when exiting 0, and preserves the first item-creation error when
+// a long-secret retry still fails.
+func TestSecurityInteractiveStderrAndLongCreate(t *testing.T) {
+	bin := t.TempDir()
+	tries := filepath.Join(bin, "tries")
+	testenv.Program(t, filepath.Join(bin, "security"), `#!/bin/sh
+line=$(cat)
+case "$FAKE_SEC_MODE" in
+benign)
+	echo 'objc[123]: Class Foo is implemented in both /a and /b' >&2
+	exit 0
+	;;
+refused)
+	echo "security: SecKeychainAddGenericPassword: User canceled the operation. $line" >&2
+	exit 0
+	;;
+locked)
+	echo 'security: SecKeychainAddGenericPassword: User interaction is not allowed.' >&2
+	exit 0
+	;;
+duplicate)
+	echo 'security: SecKeychainAddGenericPassword: The specified item already exists in the keychain.' >&2
+	exit 0
+	;;
+esac
+exit 0
+`)
+	testenv.Program(t, filepath.Join(bin, "osascript"), `#!/bin/sh
+cat >/dev/null
+echo try >> '`+tries+`'
+case "$FAKE_OSA_MODE" in
+always-missing)
+	echo -25300
+	;;
+create-then-ok)
+	if [ "$(wc -l < '`+tries+`')" -eq 1 ]; then echo -25300; else echo 0; fi
+	;;
+*)
+	echo 0
+	;;
+esac
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	secret := "TOP-SECRET-VALUE-123"
+	t.Setenv("FAKE_SEC_MODE", "benign")
+	if _, err := securityAdd(keychainWait, "svc", "acct", secret); err != nil {
+		t.Fatalf("benign stderr warning failed securityAdd: %v", err)
+	}
+
+	t.Setenv("FAKE_SEC_MODE", "refused")
+	out, err := securityAdd(keychainWait, "svc", "acct", secret)
+	if err == nil {
+		t.Fatal("real keychain error on exit 0 succeeded")
+	}
+	if strings.Contains(string(out), secret) || strings.Contains(err.Error(), secret) {
+		t.Fatalf("secret leaked on interactive error: out=%q err=%v", out, err)
+	}
+
+	// Long entry, first creation fails (locked) and retry still returns -25300:
+	// preserve the creation error so callers can diagnose why it failed.
+	long := "LONG-" + strings.Repeat("a", 4200)
+	os.Remove(tries)
+	t.Setenv("FAKE_OSA_MODE", "always-missing")
+	t.Setenv("FAKE_SEC_MODE", "locked")
+	out, err = securityAdd(keychainWait, "svc", "acct", long)
+	if err == nil || !strings.Contains(err.Error(), "-25300") || !strings.Contains(err.Error(), "User interaction is not allowed") {
+		t.Fatalf("long create failure did not preserve creation error: out=%q err=%v", out, err)
+	}
+	os.Remove(tries)
+	if err := (agyMacKeychain{user: agyKeyUser}).Write(context.Background(), long); err == nil || !strings.Contains(err.Error(), "locked or disallows interaction") {
+		t.Fatalf("agyMacKeychain.Write did not surface locked creation error: %v", err)
+	}
+
+	// Long entry, benign stderr warning during first creation: succeeds on retry.
+	os.Remove(tries)
+	t.Setenv("FAKE_OSA_MODE", "create-then-ok")
+	t.Setenv("FAKE_SEC_MODE", "benign")
+	if _, err := securityAdd(keychainWait, "svc", "acct", long); err != nil {
+		t.Fatalf("long create with benign warning failed: %v", err)
+	}
+
+	// Long entry, concurrent duplicate on create but second replace succeeds.
+	os.Remove(tries)
+	t.Setenv("FAKE_OSA_MODE", "create-then-ok")
+	t.Setenv("FAKE_SEC_MODE", "duplicate")
+	if _, err := securityAdd(keychainWait, "svc", "acct", long); err != nil {
+		t.Fatalf("long create race failed though retry succeeded: %v", err)
+	}
+}

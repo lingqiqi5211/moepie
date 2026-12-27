@@ -11,9 +11,11 @@ import (
 // Another account on the computer can't open magpie's folder, whatever
 // mode a file in it was made with; nothing else about it changes.
 func TestKeepPrivate(t *testing.T) {
+	t.Cleanup(func() { UseExecutable("") })
+	UseExecutable("")
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", home)
-	dir := filepath.Join(home, "magpie")
+	dir := filepath.Join(home, AppName)
 
 	KeepPrivate()
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
