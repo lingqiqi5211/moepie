@@ -50,6 +50,7 @@ pub struct Identity {
     pub issues: bool,
     pub quotas: bool,
     pub browser: bool,
+    pub read_only: bool,
     pub default: bool,
     digest: ring::hmac::Tag,
 }
@@ -101,6 +102,12 @@ pub struct Key {
     pub off: bool,
     pub lan: bool,
     pub browser: bool,
+    #[serde(
+        default,
+        rename = "readOnly",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub read_only: bool,
     pub issues: bool,
     pub quotas: bool,
     pub issuer: String,
@@ -217,6 +224,7 @@ impl Record {
                 off: false,
                 lan: matches!(kind, NewKey::Sharing),
                 browser: matches!(kind, NewKey::Browser),
+                read_only: false,
                 issues: false,
                 quotas: false,
                 issuer: String::new(),
@@ -334,7 +342,9 @@ impl KeyStore {
                     k.issues = false;
                 }
                 Edit::Issues(on) => {
-                    if on && (k.browser || !k.issuer.is_empty() || k.expires.is_some()) {
+                    if on
+                        && (k.browser || k.read_only || !k.issuer.is_empty() || k.expires.is_some())
+                    {
                         return Err(Error::Forbidden);
                     }
                     k.issues = on;

@@ -152,7 +152,14 @@ impl KeyStore {
         if !current(record, who) {
             return Err(Denied::Unknown);
         }
-        identity(record, &records, now)
+        let mut fresh = identity(record, &records, now)?;
+        fresh.read_only |= who.read_only;
+        fresh.browser |= who.browser;
+        if fresh.read_only || fresh.browser {
+            fresh.issues = false;
+            fresh.default = false;
+        }
+        Ok(fresh)
     }
 
     pub fn on(&self, id: &str, now: Timestamp) -> bool {
@@ -217,10 +224,11 @@ fn identity(record: &Record, records: &[Record], now: Timestamp) -> Result<Ident
         accounts: k.accounts.clone(),
         blocked_providers: vec![],
         expires: k.expires,
-        issues: k.issues && k.issuer.is_empty() && !k.browser,
+        issues: k.issues && k.issuer.is_empty() && !k.browser && !k.read_only,
         quotas: k.quotas,
         browser: k.browser,
-        default: k.lan,
+        read_only: k.read_only,
+        default: k.lan && !k.read_only,
         issuer: None,
         digest: hmac::sign(&comparator(), record.secret.as_bytes()),
     };
@@ -248,6 +256,7 @@ fn identity(record: &Record, records: &[Record], now: Timestamp) -> Result<Ident
     }
     fold_accounts(&mut who, &p.accounts);
     who.browser |= p.browser;
+    who.read_only |= p.read_only;
     who.quotas &= p.quotas;
     who.expires = who.expires.into_iter().chain(p.expires).min();
     who.issuer = Some(Issuer {

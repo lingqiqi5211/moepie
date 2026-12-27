@@ -18,7 +18,7 @@ workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [dependencies]
-axum = { workspace = true, features = ["ws", "original-uri"] }
+axum = { workspace = true, features = ["ws", "original-uri", "matched-path"] }
 flate2.workspace = true
 futures-util.workspace = true
 httpdate.workspace = true

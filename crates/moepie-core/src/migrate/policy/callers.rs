@@ -16,6 +16,7 @@ struct Legacy {
     off: bool,
     lan: bool,
     browser: bool,
+    read_only: bool,
     issues: bool,
     quotas: bool,
     issuer: String,
@@ -60,7 +61,7 @@ impl Legacy {
             }
         }
         let key = Key {
-            lan: self.lan || self.id == sharing_id,
+            lan: !self.read_only && (self.lan || self.id == sharing_id),
             id: self.id,
             name: if self.name.trim().is_empty() {
                 "Imported".into()
@@ -69,7 +70,8 @@ impl Legacy {
             },
             off: self.off,
             browser: self.browser,
-            issues: self.issues,
+            read_only: self.read_only,
+            issues: self.issues && !self.read_only,
             quotas: self.quotas,
             issuer: self.issuer,
             expires,

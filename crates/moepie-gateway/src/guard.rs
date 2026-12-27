@@ -194,7 +194,7 @@ impl Guard {
     /// fallback outside the router so Agent path rewriting precedes matching.
     pub fn follow(routes: Router, current: tokio::sync::watch::Receiver<Self>) -> Router {
         Router::new()
-            .fallback_service(routes)
+            .fallback_service(routes.layer(middleware::from_fn(read_only)))
             .layer(middleware::from_fn_with_state(current, enter))
     }
     async fn check(&self, keys: Vec<String>, required: bool) -> Result<Option<Identity>, Error> {
@@ -342,6 +342,9 @@ impl Replay {
         if cors.needs_key || (self.original.who.is_some() && caller.who.is_none()) {
             return Err(Error::Unauthorized);
         }
+        if caller.who.as_ref().is_some_and(|id| id.read_only) {
+            return Err(Error::Forbidden);
+        }
         // Source and permissions are live. Attribution belongs to the
         // handshake even if a registry alias changes while connected.
         caller.agent.clone_from(&self.original.agent);
@@ -349,6 +352,50 @@ impl Replay {
         caller.session.clone_from(&self.original.session);
         Ok(req.into_parts().0)
     }
+}
+
+// Run after agent-prefix rewriting and route selection, before body intake.
+// A fallback has no matched pattern. New routes and methods start denied.
+async fn read_only(req: Request, next: Next) -> Response {
+    let restricted = req
+        .extensions()
+        .get::<Caller>()
+        .and_then(|c| c.who.as_ref())
+        .is_some_and(|id| id.read_only);
+    if restricted {
+        let path = req
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .map(|p| p.as_str());
+        if !matches!(*req.method(), Method::GET | Method::HEAD)
+            || !matches!(
+                path,
+                Some(
+                    "/" | "/v1"
+                        | "/v1/"
+                        | "/me"
+                        | "/v1/magpie/me"
+                        | "/v1/magpie/quotas"
+                        | "/v1/magpie/quotas/history"
+                        | "/v1/magpie/quotas/cards"
+                        | "/v1/magpie/usage"
+                        | "/v1/magpie/usage/requests"
+                        | "/v1/magpie/limit"
+                        | "/v1/magpie/concurrency"
+                )
+            )
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({"error": {
+                    "code": "gateway_key_read_only", "type": "permission_error",
+                    "message": "this gateway key is read-only"
+                }})),
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
 }
 
 async fn enter(

@@ -129,6 +129,9 @@ fn issuer<'a>(records: &'a [Record], who: &Identity, now: Timestamp) -> Result<&
     if !r.key.active(now)
         || !r.key.issues
         || r.key.browser
+        || r.key.read_only
+        || who.read_only
+        || who.browser
         || !r.key.issuer.is_empty()
         || !identity::current(r, who)
     {

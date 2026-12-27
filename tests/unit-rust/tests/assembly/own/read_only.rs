@@ -1,0 +1,118 @@
+use super::*;
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Error, Message, client::IntoClientRequest},
+};
+
+pub(super) fn restrict(h: &TestSandbox, id: &str, browser: bool) {
+    let path = h.home().join("v2").join(access::FILE_NAME);
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let key = doc["keys"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["key"]["id"] == id)
+        .unwrap();
+    key["key"]["readOnly"] = true.into();
+    key["key"]["browser"] = browser.into();
+    key["key"]["issues"] = false.into();
+    std::fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn read_only_before_intake_and_each_socket_turn() {
+    let h = shared();
+    let peer = socket().await;
+    providers(&h, address(&peer));
+    let s = TestServer::start(&h, environment()).await;
+    let keys = s.control.keys();
+    let id = keys.add("reader", NewKey::Custom(KEY)).unwrap().key.id;
+    let upgrade = || {
+        let mut req = format!("ws://{}/v1/responses", s.at())
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert("x-api-key", KEY.parse().unwrap());
+        req
+    };
+    let (mut ws, _) = connect_async(upgrade()).await.unwrap();
+    restrict(&h, &id, false);
+    assert!(matches!(connect_async(upgrade()).await, Err(Error::Http(r)) if r.status() == 403));
+    ws.send(Message::Text(
+        json!({"type":"response.create","model":"visible/m","generate":false,"input":"hi"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let msg = timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&msg.into_data()).unwrap()["status"],
+        403
+    );
+    drop(ws);
+    for path in [
+        "/",
+        "/v1",
+        "/v1/",
+        "/v1/magpie/quotas",
+        "/v1/magpie/quotas/history",
+        "/v1/magpie/quotas/cards",
+        "/v1/magpie/limit",
+        "/v1/magpie/usage",
+        "/v1/magpie/usage/requests",
+        "/v1/magpie/concurrency",
+        "/v1/magpie/me",
+        "/agent/cli/v1/magpie/quotas",
+    ] {
+        expect(s.remote(path).bearer_auth(KEY), 200).await;
+    }
+    for (method, path) in [
+        (Method::GET, "/v1/magpie/quotas/new"),
+        (Method::GET, "/v1/magpie/quotas/"),
+        (Method::GET, "/v1/magpie/keys"),
+        (Method::GET, "/v1/magpie/trace"),
+        (Method::GET, "/models"),
+        (Method::GET, "/v1/models/visible/m"),
+        (Method::POST, "/v1/magpie/usage/requests"),
+        (Method::POST, "/v1/magpie/quotas/refresh"),
+        (Method::POST, "/v1/magpie/keys"),
+        (Method::DELETE, "/v1/magpie/keys/any"),
+        (Method::POST, "/agent/cli/chat/completions"),
+        (Method::POST, CHAT),
+        (Method::POST, "/v1/messages/count_tokens"),
+        (Method::POST, "/responses"),
+        (Method::POST, "/backend-api/codex/responses"),
+        (Method::POST, "/api/chat"),
+    ] {
+        let denied = reply(
+            s.request(method, path)
+                .header("x-api-key", KEY)
+                .body("invalid"),
+            403,
+        )
+        .await;
+        assert_eq!(denied["error"]["code"], "gateway_key_read_only", "{path}");
+    }
+    expect(
+        s.request(Method::POST, CHAT)
+            .bearer_auth(KEY)
+            .json(&json!({"model":"visible/m","messages":[]})),
+        403,
+    )
+    .await;
+    assert!(
+        timeout(Duration::from_millis(50), peer.accept())
+            .await
+            .is_err()
+    );
+    restrict(&h, &id, true);
+    for path in ["/v1/magpie/quotas", "/v1/magpie/browser/extension"] {
+        expect(s.request(Method::GET, path).bearer_auth(KEY), 403).await;
+    }
+    s.end().await;
+}
