@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use storage::{Capture, Entry};
+use storage::Capture;
 
 pub const ID: &str = "codex";
 pub fn provider() -> ProviderSettings {

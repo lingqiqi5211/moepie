@@ -269,30 +269,37 @@ async fn device_expires_while_a_poll_is_in_flight() {
     let sign = adapter.sign_ins(rt);
     let server = tokio::spawn(async move {
         let mut body = code(false);
-        body["interval"] = json!(899);
+        body["interval"] = json!(885);
         respond(&listener, Some((200, body))).await;
         listener
     });
     let a = sign.add(scope(), Some(Method::Device)).await.unwrap();
     let listener = server.await.unwrap();
     let id = &a.login_id;
+    // The exchange runs in a child of the attempt task. Advance in steps so
+    // both tasks can install their timers, then wait for an actual request.
     tokio::time::pause();
-    tokio::task::yield_now().await;
-    advance(Duration::from_secs(899)).await;
-    let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
-    for _ in 0..2048 {
-        if accept.is_finished() {
-            break;
-        }
+    for _ in 0..890 {
+        advance(Duration::from_secs(1)).await;
         tokio::task::yield_now().await;
     }
-    assert!(accept.is_finished());
-    let (_pending, _) = accept.await.unwrap();
+    tokio::time::resume();
+    let (mut pending, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut bytes = [0u8; 8192];
+    let n = timeout(Duration::from_secs(3), pending.read(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(bytes[..n].starts_with(b"POST /api/accounts/deviceauth/token "));
+    tokio::time::pause();
     assert!(matches!(
         sign.status(&scope(), id).unwrap().state,
         LoginState::Pending
     ));
-    advance(Duration::from_secs(1)).await;
+    advance(Duration::from_secs(10)).await;
     assert!(matches!(
         sign.status(&scope(), id).unwrap().state,
         LoginState::Expired

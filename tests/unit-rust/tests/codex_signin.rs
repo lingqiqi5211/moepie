@@ -41,12 +41,13 @@ fn read(h: &TestSandbox, path: &str) -> Value {
     serde_json::from_slice(&fs::read(h.path(path)).unwrap()).unwrap()
 }
 fn seat(s: &SavedLogin) -> Result<String, Error> {
-    Ok(
-        serde_json::from_str::<Value>(s.record.get()).unwrap()["auth"]["tokens"]["account_id"]
-            .as_str()
-            .unwrap()
-            .to_owned(),
-    )
+    let fields: std::collections::HashMap<&str, &serde_json::value::RawValue> =
+        serde_json::from_str(s.record.get()).map_err(|_| Error::Storage)?;
+    let auth: Value = serde_json::from_str(fields["auth"].get()).map_err(|_| Error::Storage)?;
+    auth["tokens"]["account_id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or(Error::Conflict)
 }
 fn local(h: &TestSandbox) -> Codex {
     Codex::isolated(h.home(), h.path(".codex"), None)
