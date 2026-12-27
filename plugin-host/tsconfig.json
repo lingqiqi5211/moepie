@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": { "lib": ["ESNext"], "types": ["bun"] },
-  "include": ["src"]
+  "include": ["src", "../tests/plugin-host/**/*.ts"]
 }
