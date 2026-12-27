@@ -3,7 +3,7 @@
 
 use crate::{clock::Timestamp, providers::ProviderSet};
 use serde_json::value::RawValue;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::watch;
 
 /// Stable across renames, plan changes, reordering and credential rotation.
@@ -21,7 +21,7 @@ impl AccountKey {
 }
 
 /// Safe facts supplied by a sign-in source. No paths, tokens or vendor errors.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Login {
     pub key: AccountKey,
     /// Storage namespace, which can differ from the public provider ID.
@@ -34,11 +34,32 @@ pub struct Login {
     pub on: bool,
     pub paused: bool,
     pub off_until: Option<Timestamp>,
-    pub lapsed: bool,
+    pub own: bool,
+    /// Supplied by the adapter. Setup tokens, access-only and other homes cannot switch.
+    pub switchable: bool,
+    pub returns: bool,
+    pub lapsed: Option<Lapse>,
     /// Hard expiry only. A renewable token's deadline stays private.
     pub expires: Option<Timestamp>,
     /// Observed upstream model IDs. None means no observation.
     pub listed: Option<Vec<String>>,
+}
+
+/// An adapter's fixed, safe explanation. Never forward a vendor response.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Lapse(&'static str);
+
+impl Lapse {
+    pub fn new(reason: &'static str) -> Result<Self, Error> {
+        if reason.trim().is_empty() || reason.len() > 120 || reason.contains(char::is_control) {
+            return Err(Error::InvalidData);
+        }
+        Ok(Self(reason))
+    }
+
+    pub fn reason(self) -> &'static str {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,9 +89,20 @@ pub struct Account {
     pub mode: Mode,
 }
 
-/// Provider ID to accounts in routing order, including disabled accounts.
-/// An empty pool is distinct from a provider that does not use subscriptions.
-pub type Snapshot = HashMap<String, Vec<Account>>;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Discovery {
+    Enabled,
+    Disabled,
+    /// A damaged primary was read from a known good generation.
+    Recovered,
+}
+
+pub struct Snapshot {
+    pub discovery: Discovery,
+    /// Ordered rows including disabled accounts. Empty pools still use subscriptions.
+    pub accounts: HashMap<String, Vec<Account>>,
+    pub next_change: Option<Timestamp>,
+}
 
 /// Set one field. Clear a name with an empty string, a weight with 0 or 1,
 /// a cap with 0, and a model restriction with an empty list.
@@ -101,6 +133,8 @@ pub enum Edit {
 /// Fixed diagnostics only. Discard parser details, file contents and host output.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum Error {
+    #[error("account discovery disabled")]
+    DiscoveryOff,
     #[error("account data could not be read")]
     Read,
     #[error("invalid account data")]
@@ -122,7 +156,11 @@ pub enum Error {
 /// Shared by planning, account lists and settings editors. Subscribe before
 /// the first snapshot. Only reload and edits may block on storage.
 pub trait Store: Send + Sync {
-    fn snapshot(&self, providers: &ProviderSet, now: Timestamp) -> Result<Snapshot, Error>;
+    fn snapshot(
+        &self,
+        providers: &Arc<ProviderSet>,
+        now: Timestamp,
+    ) -> Result<Arc<Snapshot>, Error>;
     /// Reconcile external changes. On failure report the error and retain the last good data.
     fn reload(&self, now: Timestamp) -> Result<(), Error>;
     /// Re-read under the owning file's lock and change only the requested field.
@@ -147,16 +185,29 @@ pub struct SavedLogin {
     pub record: Box<RawValue>,
 }
 
+/// Replace these fields together, even when also rotating credentials.
+#[derive(Clone, Copy)]
+pub struct LoginState {
+    pub on: bool,
+    pub paused: bool,
+    pub off_until: Option<Timestamp>,
+}
+
+pub struct Replacement<'a> {
+    /// None inserts only. Updates require the exact previously read record.
+    pub previous: Option<&'a SavedLogin>,
+    /// Object fields to merge. Omitted fields survive the edit.
+    pub record: &'a RawValue,
+    /// None preserves existing state on update.
+    pub state: Option<LoginState>,
+}
+
 /// Scoped to one registered source. Only the trusted host receives this handle.
 /// Blocking operations. Perform credential work between get and save, unlocked.
 pub trait SavedLogins: Send + Sync {
     fn get(&self, key: &AccountKey) -> Result<SavedLogin, Error>;
-    /// None inserts only. An update must still match the previous private record.
-    fn save(
-        &self,
-        previous: Option<&SavedLogin>,
-        record: &RawValue,
-        now: Timestamp,
-    ) -> Result<AccountKey, Error>;
+    /// Check every precondition against the same locked generation before writing once.
+    /// Returns stable keys in input order. A single replacement is a batch of one.
+    fn save(&self, batch: &[Replacement<'_>], now: Timestamp) -> Result<Vec<AccountKey>, Error>;
     fn remove(&self, previous: &SavedLogin) -> Result<(), Error>;
 }

@@ -12,7 +12,14 @@ Use the same provider generation and timestamp for every account. Snapshot reads
 use memory only. A worker calls `reload(now)` on startup and after external or
 source changes. A failed reload reports an error and retains the previous valid
 data. Without a valid generation, refuse the read. Never translate errors into
-empty pools.
+empty pools. Reuse the same `Arc<Snapshot>` until the pinned providers, account
+facts or effective deadlines change. `next_change` gives the next transition.
+
+`noAccountDiscovery` in settings or `MAGPIE_NO_ACCOUNTS` (trimmed, ignoring
+case, except empty, `0` or `false`) means `Discovery::Disabled`, an empty map
+and `DiscoveryOff` on private access or edits. Skip all login IO and sources.
+A missing file is an enabled, empty store. A damaged file with a usable backup
+is `Recovered`. Without any good data the read fails.
 
 A `watch::Receiver<()>` signals that readers should take another snapshot.
 Changes may coalesce. Publish before signaling, including after a successful
@@ -61,7 +68,10 @@ that agent's saved records to `logins`. Check returned keys and agent names
 against the registration. The adapter merges cached observations, resolves
 vendor identity and returns safe `Login` values, including off rows. Keep unseen
 or unregistered records private and intact. An adapter must never copy a private
-handle, path, token or diagnostic into a public field.
+handle, path, token or diagnostic into a public field. Report `own`, `returns`
+and `switchable` explicitly. Exclude setup tokens, access-only credentials and
+other homes from switching. Use a fixed single-line `Lapse` of at most 120 UTF-8
+bytes. Never use the file's or vendor's explanation verbatim.
 
 | Owner | Adapter responsibility |
 | --- | --- |
@@ -76,7 +86,10 @@ After admission the host calls the concrete adapter with the selected
 `SavedLogins` handle. `get` returns the private record. Decode it locally and
 pass only the backend's typed credential to the appropriate transport. Perform
 login, system credential access and single-flight renewal outside A1 and outside
-store locks. Pass the original record to `save` or `remove`. A stale record,
+store locks. Pass the original record to `remove` or in a `Replacement` to
+`save`. One batch belongs to one source. Check all rows before one atomic write,
+including a switch's outgoing credentials and `LoginState` (on, paused and
+stop deadline). A stale record,
 changed identity or insert collision returns `Conflict`. Re-read before deciding
 whether another renewal is necessary. Preserve unrelated fields on update.
 The public `Store` has no credential getter. Errors carry fixed categories only.
@@ -94,9 +107,13 @@ unknown JSON, including unknown account types. Keep the legacy wire format.
 | `account_names.go`, `account_models.go`, `account_modes.go`, `account_weight.go`, `account_caps.go` | Use the existing provider store's `accounts` and `billing` maps. Test resets, inherited settings, model lists, account and window caps, and empty, disabled and capped pools in A1 implementation. |
 | `account.go`, `account_seats.go`, `account_relist.go` | A1 consumes safe login and cached model facts. Provider credential tests belong with the respective adapters, quota card matching with F1 and network refresh with discovery. |
 
-The implementation must use private atomic replacement, including user-only
-Windows permissions before writing sensitive bytes. The existing `fs_store`
-private mode inherits folder permissions on Windows. This still needs review.
+Use `Access::Private` for atomic writes. Unix files use mode `0600`. Windows
+inherits directory permissions, so other local users may have access in a
+shared portable folder. Keep a `logins.json` symlink and replace its target.
+Keep the previous good file in `.bak` before writing, fall back on startup and
+archive unreadable bytes as `.bad-<time>` before replacing them. As an intentional
+difference, omit `dimagent` from lists but preserve its records on disk like
+other unknown types.
 
 `tests/unit-rust/tests/accounts.rs` demonstrates a disabled login from a host
 adapter, a stable public pin across a rename and plan change, and permission

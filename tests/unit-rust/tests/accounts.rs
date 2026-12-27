@@ -30,7 +30,10 @@ impl Source for Example {
             on: false,
             paused: false,
             off_until: None,
-            lapsed: false,
+            own: false,
+            switchable: false,
+            returns: true,
+            lapsed: Some(moepie_core::accounts::Lapse::new("Sign in again")?),
             expires: None,
             listed: None,
         }])
@@ -42,7 +45,9 @@ fn disabled_login_keeps_its_public_pin_across_a_rename() {
     let source: &dyn Source = &Example;
     let mut rows = source.logins(&[], Timestamp::UNIX_EPOCH).unwrap();
     let login = &mut rows[0];
-    assert!(!login.on);
+    assert!(!login.on && !login.own && !login.switchable && login.returns);
+    assert_eq!(login.lapsed.unwrap().reason(), "Sign in again");
+    assert!(moepie_core::accounts::Lapse::new("bad\nline").is_err());
     let pin = login.key.pin();
     assert_eq!(pin, "example/seat-7");
     login.user = "South".into();
