@@ -47,8 +47,8 @@ const (
 // with the request (#672).
 type caller struct {
 	agent, via, viaID string
-	session    string
-	native     [2]string // header, value
+	session           string
+	native            [2]string // header, value
 	// compact is DSH's compaction mark as it came, passed on with the
 	// session so the other magpie records the call as one (#2505)
 	compact string

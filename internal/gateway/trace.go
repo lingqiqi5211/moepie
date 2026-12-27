@@ -116,9 +116,13 @@ type Route struct {
 	Done   bool    `json:"done"`
 	Status int     `json:"status,omitempty"`
 	Error  string  `json:"error,omitempty"`
-	Millis int64   `json:"ms,omitempty"`
-	Tokens int     `json:"tokens,omitempty"`
-	Output int     `json:"out,omitempty"` // of Tokens, the reply's
+	// Fail: why the failure the agent was told failed (toldFail), set
+	// when it was an earlier try's than the last (Try.Earlier, or every
+	// account after it passed over by a middleware).
+	Fail   string `json:"fail,omitempty"`
+	Millis int64  `json:"ms,omitempty"`
+	Tokens int    `json:"tokens,omitempty"`
+	Output int    `json:"out,omitempty"` // of Tokens, the reply's
 	// Reasoning: of Output, the reply's reasoning, which its speed leaves
 	// out (usage.DecodeOf)
 	Reasoning int `json:"reasoning,omitempty"`
@@ -425,7 +429,7 @@ type Try struct {
 	Done       bool      `json:"done"`
 	Status     int       `json:"status,omitempty"`
 	errType    string
-	Millis     int64     `json:"ms,omitempty"`
+	Millis     int64 `json:"ms,omitempty"`
 	// TTFT: ms from Start to its reply's first content, FirstText to its
 	// first text, when it streamed any (#196)
 	TTFT      int64 `json:"ttft,omitempty"`

@@ -462,6 +462,9 @@ var (
 	// date in passing ("deprecated on …"), or one with no offset, is not a
 	// reset time.
 	resetsWhen = lazyre.New(`(?i)(?:\bresets? at|将在|将于)\s*(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2}):(\d{2})\s*(?:(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?|([+-])(\d{2})(\d{2}) (?-i:[A-Z]{2,5}))(?:\s*(?:重置|[,.;，。；]))`)
+	// resetsDated: a refusal that writes when it is back as a date and a
+	// time of day in UTC, the date in words or as digits.
+	resetsDated = lazyre.New(`(?i)\b(?:resets?|renews?|refresh(?:es)?|(?:period|window|allowance|quota|limit|cycle)\s+(?:starts?|begins?))\s+(?:on|at)\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:(\d{1,2})\s+([a-z]{3,9})\.?,?\s+(\d{4})|([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})|(\d{4})-(\d{1,2})-(\d{1,2}))(?:\s*,?\s*at\s+|\s*,\s*|\s+|T)(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:UTC|GMT|Z)\b(?:\s*([+-])(\d{1,2})(?::?(\d{2}))?)?[^\w+\-:]`)
 	// monthlyWords: a refusal that says the allowance it used up is a
 	// month's, as Ark's does ("You have exceeded the monthly usage quota")
 	// and Zhipu's 1310 ("Weekly/Monthly Limit Exhausted"): the reset time
@@ -2703,6 +2706,16 @@ func (c candidate) creditsStanding(now time.Time) time.Time {
 	return time.Time{}
 }
 
+// windowsModel is the id c's allowance counts: an account's windows
+// name the vendor's own model, even when the user lists it by another
+// id; a key's quota groups name the listed model (#8661).
+func (c candidate) windowsModel() string {
+	if c.p.Account == nil {
+		return c.model
+	}
+	return c.p.OwnModelID(c.model)
+}
+
 // creditsWindow is, for a plugin's account refused on its credits again
 // (creditsRefusedAgain, again), when the window its last reading has
 // used up for the model renews, read as for an account with no credits:
@@ -2885,6 +2898,12 @@ func resetsNoted(h http.Header, now time.Time) time.Duration {
 // retryAfter is when a vendor says to try again: Retry-After, in seconds
 // or as a date, or the reset headers of OpenAI's and Anthropic's kind.
 func retryAfter(h http.Header, now time.Time) time.Duration {
+	return min(retryAfterSaid(h, now), longestWait)
+}
+
+// retryAfterSaid is retryAfter as the vendor said it, not held to the
+// longest wait.
+func retryAfterSaid(h http.Header, now time.Time) time.Duration {
 	var d time.Duration
 	// retry-after-ms first, as OpenCode's client reads its gateway's
 	// refusals (packages/ai/src/route/executor.ts, retryAfterMs, v2.4.4)
@@ -2929,7 +2948,7 @@ func retryAfter(h http.Header, now time.Time) time.Duration {
 	if d <= 0 {
 		return 0
 	}
-	return min(d, longestWait)
+	return d
 }
 
 var allowances = provider.Allowances

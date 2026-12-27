@@ -956,6 +956,12 @@ func APIError(b []byte, fallback string) string {
 	return apiError(b, fallback)
 }
 
+// VendorWords is the human message the vendor put in an error body, without
+// the leading ": " APIError adds to join it to a status code.
+func VendorWords(b []byte) string {
+	return strings.TrimPrefix(apiError(b, ""), ": ")
+}
+
 // cmdGoNoAPI is Command Code's Provider API refusing a Go plan's key:
 // "Your Go plan doesn't include API access. Upgrade to Provider or higher
 // …" (#969). Go's key is only taken where Command Code's CLI asks, which

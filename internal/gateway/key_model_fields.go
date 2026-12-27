@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -599,11 +600,11 @@ func choosesGone(raw []byte, gone map[string]bool) bool {
 // mayHoldWord says a string in raw, valid JSON, may be word, letters and
 // _ alone: raw has it as it is, or has one of those characters escaped.
 func mayHoldWord(raw []byte, word string) bool {
-	if bodyHas(raw, word) {
+	if bytes.Contains(raw, []byte(word)) {
 		return true
 	}
 	for rest := raw; ; {
-		i := bodyIndex(rest, `\u00`)
+		i := bytes.Index(rest, []byte(`\u00`))
 		if i < 0 {
 			return false
 		}

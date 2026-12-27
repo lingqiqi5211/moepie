@@ -94,7 +94,6 @@ func mendKinds(ms []Model) {
 	}
 }
 
-
 // LiveByID are the models of Live with this id, in the list's order
 // (a list may name one twice): what a look through Live finds, without
 // the list copied for each model asked about.
@@ -212,7 +211,6 @@ func Chat(ms []Model) []Model {
 	}
 	return out
 }
-
 
 // SaveLive stores a fetched list; an empty list forgets it.
 func SaveLive(provider, base string, models []Model) error {

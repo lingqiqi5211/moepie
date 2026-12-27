@@ -98,10 +98,10 @@ done
 			t.Fatalf("%d %s", code, msg)
 		}
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, "dirs"))
+	dirsBytes, _ := os.ReadFile(filepath.Join(dir, "dirs"))
 	e, _ := os.ReadFile(filepath.Join(dir, "env"))
 	m, _ := os.ReadFile(filepath.Join(dir, "told"))
-	return strings.Fields(string(b)), evalSymlinks(work), s, string(e), string(m)
+	return strings.Fields(string(dirsBytes)), evalSymlinks(work), s, string(e), string(m)
 }
 
 // Every run works in the same folder: Claude Code puts its working
@@ -283,6 +283,7 @@ func TestClaudeRemoteCallerNamingNoFolderIsToldToolsAreElsewhere(t *testing.T) {
 		}
 	}
 }
+
 // workDirsBody makes a subscription request whose system prompt is system
 // and whose turns are the {role, content} pairs said.
 func workDirsBody(system string, said ...[2]string) func(string) string {

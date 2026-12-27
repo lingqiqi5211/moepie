@@ -183,16 +183,7 @@ func TestRefusedKeySaysNotToRetry(t *testing.T) {
 			}
 		}
 	})
-	t.Run("errors as they come", func(t *testing.T) {
-		fresh(t)
-		up := httptest.NewServer(refuse(new(atomic.Int32)))
-		t.Cleanup(up.Close)
-		if err := provider.Save(provider.Provider{ID: "a", Name: "A", Key: "k", Models: []string{"m"}, Chat: up.URL + "/v1", PassErrors: true}); err != nil {
-			t.Fatal(err)
-		}
-		ask := signedOutAsks("a/m")["chat"]
-		toldNoRetry(t, "told", askedAndTold(New(), ask[0], "", ask[1]), 401, false)
-	})
+	// Fork provider.Provider does not have PassErrors; omit upstream's "errors as they come" subtest.
 	t.Run("counting tokens", func(t *testing.T) {
 		fresh(t)
 		up := httptest.NewServer(refuse(new(atomic.Int32)))

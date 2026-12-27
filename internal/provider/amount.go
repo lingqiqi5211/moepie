@@ -50,15 +50,15 @@ func soundCard(q SubscriptionQuota) SubscriptionQuota {
 	q.Windows = slices.Clone(q.Windows)
 	for i := range q.Windows {
 		w := &q.Windows[i]
-		soundTimes(&w.ResetsAt, &w.StartsAt, &w.RunsOutAt, &w.AheadUntil, &w.SpentSince, &w.NotReadSince)
+		soundTimes(&w.ResetsAt, &w.StartsAt, &w.RunsOutAt, &w.NotReadSince)
 	}
-	soundTimes(&q.Until, &q.SignInEnds)
+	soundTimes(&q.Until)
 	if written() {
 		return q
 	}
 	return SubscriptionQuota{
-		Provider: q.Provider, Name: q.Name, Icon: q.Icon, Plan: q.Plan, User: q.User, Key: q.Key,
-		SignInKey: q.SignInKey, Kind: q.Kind, From: q.From, Wallet: q.Wallet, SeeAt: q.SeeAt,
+		Provider: q.Provider, Name: q.Name, Icon: q.Icon, Plan: q.Plan, User: q.User,
+		Kind: q.Kind, From: q.From, SeeAt: q.SeeAt,
 		Windows: []QuotaWindow{}, Error: "the reply holds a number that can't be right", readSeq: q.readSeq,
 	}
 }

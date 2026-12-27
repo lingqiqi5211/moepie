@@ -2167,6 +2167,7 @@ func NoRoute(status int, body []byte) bool {
 	msg := strings.ToLower(string(Words(body)))
 	return strings.Contains(msg, "not implemented") || strings.Contains(msg, "endpoint not supported")
 }
+
 // NoChannel recognizes a relay (New API and its forks) answering 503 that no
 // channel serves the model in the caller's group: the relay holds the model on
 // some of its APIs and has no channel for it on the one asked, so another API

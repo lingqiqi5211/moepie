@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -1338,20 +1339,29 @@ func busyOf(c candidate, over int, now time.Time) (float64, bool) {
 // rests a member (only the model, by restID), so it isn't left out over
 // those. The trace keeps every member, the resting ones with their rest.
 func probeOne(cs []candidate) []candidate {
+	out, _ := probeLeft(cs)
+	return out
+}
+
+// probeLeft is probeOne, with the resting candidates it left out too, in
+// their order.
+func probeLeft(cs []candidate) (asked, left []candidate) {
 	if len(cs) < 2 {
-		return cs
+		return cs, nil
 	}
 	// one known to lack its model isn't asked while one that may have it
 	// is there, resting or not (lacking): its 404 told the agent, and the
 	// one that has the model never asked, was DD's on Discord
 	cs, lack := lackersApart(cs, time.Now())
 	if len(lack) > 0 {
-		return probeOne(cs)
+		asked, left = probeLeft(cs)
+		return asked, append(left, lack...)
 	}
-	soonest := -1
+	soonest, soonestOut := -1, false
 	var until time.Time
 	rests := 0
 	rest := make([]bool, len(cs))
+	signedOut := provider.SignedOut()
 	for i, c := range cs {
 		r, ok := restOf(c.restKey())
 		if !ok && c.restID() != c.restKey() {
@@ -1361,20 +1371,22 @@ func probeOne(cs []candidate) []candidate {
 			continue
 		}
 		rests, rest[i] = rests+1, true
-		if soonest < 0 || r.Until.Before(until) {
-			soonest, until = i, r.Until
+		if out := signedOut(c.p); soonest < 0 || soonestOut && !out || soonestOut == out && r.Until.Before(until) {
+			soonest, soonestOut, until = i, out, r.Until
 		}
 	}
 	if rests < 2 {
-		return cs
+		return cs, nil
 	}
 	out := make([]candidate, 0, len(cs)-rests+1)
 	for i, c := range cs {
 		if i == soonest || !rest[i] {
 			out = append(out, c)
+		} else {
+			left = append(left, c)
 		}
 	}
-	return out
+	return out, left
 }
 
 // restingOf is why c rests, by its own key or else its provider's, while
@@ -4639,6 +4651,7 @@ func safeguardsAUPRefusal(note string) bool {
 // request (safety filter: <code>) via <provider>", in a 400 with no code
 // of its own. Its code is the submatch.
 var magpieRefusedLine = lazyre.New(`(?:^|\n)magpie: [^\n]* refused this request \(safety filter: ([^)\s]+)\) via `)
+
 // policyRefusal tells whether an error — an error object, a body holding
 // one, or a stream's error event — is the vendor's safety filter refusing
 // the request: Azure's content_filter, OpenAI's content_policy_violation,

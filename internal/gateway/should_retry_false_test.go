@@ -32,7 +32,7 @@ func TestShouldRetryFalseSkipsInPlaceRetry(t *testing.T) {
 
 	if err := provider.Save(provider.Provider{
 		ID: "relay", Name: "Relay", Key: "k",
-		Models: []string{"m1"}, OpenAI: up.URL,
+		Models: []string{"m1"}, Chat: up.URL + "/v1",
 	}); err != nil {
 		t.Fatal(err)
 	}
