@@ -1,0 +1,96 @@
+import { createHash } from "node:crypto";
+import type { Renewals } from "./lifetime.ts";
+import { object, type ObjectMap } from "./projection.ts";
+import { lockRenew } from "./renew-lock.ts";
+
+export type Refresh = {
+  refreshLead?: number;
+  refresh?: (stored: ObjectMap, provider: string) => unknown;
+};
+type Result = "fresh" | "renewed" | "changed" | "expired" | "temporary" | "waiting" | "failed";
+type Failure = { revision: string; at: number; result: "temporary" | "expired" };
+type Storage = {
+  file: string;
+  read: (slot: string) => unknown;
+  // Compare the revision under the short write lock, including for a refusal.
+  commit: (slot: string, revision: string, body?: ObjectMap) => boolean;
+  notify: (slot: string, result: "expired" | "renewed") => void;
+};
+
+// Only used in Bun. Comparing a slot independently lets changes in other slots stand.
+export function revision(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value) ?? "").digest("hex");
+}
+
+export function due(hook: Refresh, value: unknown) {
+  const stored = object(value);
+  if (typeof hook.refresh !== "function" || stored.type !== "oauth") return false;
+  const expiry = Number(stored.expires), lead = hook.refreshLead;
+  const early = typeof lead === "number" && Number.isFinite(lead) && lead >= 0 ? Math.min(lead, 86_400_000) : 300_000;
+  return Number.isFinite(expiry) && expiry > 0 && Date.now() >= expiry - early;
+}
+
+async function observe(flight: Promise<Result>, signal: AbortSignal): Promise<Result> {
+  const waiting = Promise.withResolvers<Result>();
+  const detach = () => waiting.resolve("waiting");
+  const timer = setTimeout(detach, 15_000);
+  signal.addEventListener("abort", detach, { once: true });
+  try { return await Promise.race([flight, waiting.promise]); }
+  finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", detach);
+  }
+}
+
+export class Refreshes {
+  private readonly flights = new Map<string, { revision: string; result: Promise<Result> }>();
+  private readonly failures = new Map<string, Failure>();
+  constructor(private readonly storage: Storage, private readonly renewals: Renewals) {}
+
+  async fresh(slot: string, hook: Refresh, signal: AbortSignal): Promise<Result> {
+    if (signal.aborted) return "waiting";
+    try {
+      const stored = this.storage.read(slot);
+      if (!due(hook, stored)) return "fresh";
+      const seen = revision(stored);
+      const failed = this.failures.get(slot);
+      if (failed?.revision === seen && (failed.result === "expired" || Date.now() - failed.at < 30_000)) return failed.result;
+      this.failures.delete(slot);
+      const current = this.flights.get(slot);
+      if (current) return current.revision === seen ? observe(current.result, signal) : "changed";
+      const saved = this.renewals.begin();
+      const result = this.exchange(slot, hook, seen).finally(async () => {
+        this.flights.delete(slot);
+        await saved();
+      }).catch(() => "failed" as const);
+      this.flights.set(slot, { revision: seen, result });
+      return observe(result, signal);
+    } catch { return "failed"; }
+  }
+
+  private async exchange(slot: string, hook: Refresh, seen: string): Promise<Result> {
+    const release = await lockRenew(this.storage.file, slot);
+    try {
+      const stored = this.storage.read(slot);
+      if (revision(stored) !== seen) return "changed";
+      if (!due(hook, stored)) return "fresh";
+      let value: unknown;
+      try {
+        value = await hook.refresh!(structuredClone(object(stored)), slot.split("#")[0]!);
+      } catch (error) {
+        const result = object(error).signIn === "expired" ? "expired" : "temporary";
+        if (!this.storage.commit(slot, seen)) return "changed";
+        this.failures.set(slot, { at: Date.now(), revision: seen, result });
+        if (result === "expired") this.storage.notify(slot, result);
+        return result;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) return "fresh";
+      // Evaluate any getters, serialization hooks and errors before the write lock.
+      const fields = object(JSON.parse(JSON.stringify(value)));
+      const body = { ...object(stored), ...fields, type: "oauth" };
+      if (!this.storage.commit(slot, seen, body)) return "changed";
+      this.storage.notify(slot, "renewed");
+      return "renewed";
+    } finally { release(); }
+  }
+}
