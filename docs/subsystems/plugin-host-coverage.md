@@ -1,127 +1,110 @@
-# Plugin host stdio contract, version 1
+# Shared Bun host, private stdio protocol v1
 
-This is the E1 contract and its test vectors. The process supervisor and Bun
-handlers are pending. The wire is private to the Rust core and its bundled
-host. Community plugins keep their JavaScript entry points. Installation,
-updates and Bun selection happen in the core, outside this protocol. Provider
-calls and streaming belong to E2. Tools and asynchronous hooks belong to T4.
+The Rust core owns one active `magpie-bun` (`magpie-bun.exe` on Windows) for
+all enabled Bun plugins. With none installed there is no host. Sharing keeps
+memory use down and lets config hooks pass JS objects and functions to each
+other. Plugins are trusted code with the user's OS access. E1 covers the host
+and installation. Provider RPCs belong to E2, tools and async hooks to T4.
 
-## Transport and identity
+## Frames
 
-Use one `magpie-bun` child (`magpie-bun.exe` on Windows) per enabled plugin
-that needs Bun. A dedicated pipe pair lets Rust stop a synchronous loop or a
-crashed plugin without stopping a sibling. It costs a process per plugin and
-does not sandbox the plugin's access to the OS. Start no child for an empty list.
+Each pipe carries UTF-8 JSON objects terminated by LF, at most 32 MiB before
+LF. Rust writes [ToHost](../../crates/moepie-core/src/plugins.rs) to stdin.
+Bun writes [FromHost](../../plugin-host/src/wire.ts) to stdout. Every frame
+requires the string `v: "1"`. `init` must be first. Reject unsupported versions,
+unknown fields or tags, missing required values, malformed or incomplete lines
+and mismatched replies. Never attempt a downgrade. Rust assigns increasing
+positive uint32 IDs. Retire before wraparound. Match the pipe pair, ID and
+reply type. When a session ends discard its callbacks and late replies, even
+if the new host has reused an ID. Return at most one answer per call.
 
-Rust writes `ToHost` to stdin. Bun writes `FromHost` to stdout. Each frame is one
-UTF-8 JSON object followed by LF, at most 32 MiB before LF in either direction.
-Escape embedded newlines. Bound the reader before buffering a whole line.
-A blank line, invalid UTF-8 or JSON, partial final line, oversize frame, unknown
-field or tag, or missing required field is a protocol failure. Validate input at
-runtime on both sides. TypeScript declarations alone cannot check input bytes.
+Rust owns monotonic deadlines including writes. Shorter caller limits win.
+One-way controls reuse the target ID. Neither events nor partial replies reset
+the clock. [The shared examples](../../tests/plugin-host/wire.ndjson) show a
+partial startup, a cancelled call and a renewal that finishes during shutdown.
 
-Every frame carries the exact string `v: "1"`. `init` and `initialized` confirm
-the version before any further calls. A missing or different version ends the
-session without downgrade. Change both peers together for a wire change.
-Rust assigns increasing integer IDs from 1 through 4294967295. Replace the
-session before wraparound. Match a reply by pipe pair, ID and expected type.
-Serialize ordinary calls per child. On interruption detach the pending call
-before issuing `shutdown`. Each call gets one success or `error` unless the
-session ends first. `abort` refers to an existing ID and gets no reply of its own.
+| Request | Success | Limit and effect |
+| --- | --- | --- |
+| `init` | `initialized` | 120 s overall. Each import plus factory and each config hook has 20 s. |
+| `expire` | none | Immediate. Release the named pending `phase` and `index` of `init` and discard its late result. |
+| `setProviderOptions` | `optionsSet` | 2 s. Replace provider switches with the full map and invalidate cached listings. |
+| `abort` | none | Immediate best effort. Stop only the named call. Ignore completed IDs. |
+| `ping` | `pong` | 5 s from the probe. Only probe after a timeout. |
+| `shutdown` | `stopped` | 2 s including exit, up to 15 s total while renewals remain unsaved. EOF on stdin also requests exit. |
 
-```jsonl
-{"v":"1","id":1,"method":"init","params":{"spec":"demo","target":"/plugins/demo","directory":"/data","providerOptions":{}}}
-{"v":"1","id":1,"type":"initialized","provides":["demo"],"hasConfig":false}
-```
+## Loading and recovery
 
-## Messages and time limits
+`init.params` carries the ordered `plugins` array of exact `spec`, resolved
+local `target` and optional second argument `options`, plus the project
+`directory`, user `config`, `prefer` map, `providerOptions` switches,
+`serial` flag and `heavyMb` RSS limit. Keep `plugins.json`, `plugins/` and
+`plugin-auth.json` in their existing formats. Never include a credentials
+file in an init frame.
 
-Rust owns the monotonic deadlines, including pipe writes and reading the full
-reply. A shorter caller deadline wins. A reply, event or partial write never
-extends a deadline. Only `abort` and shutdown may interrupt a pending call.
+Start imports concurrently. Before entering plugin code flush a `progress`
+frame with the init ID, zero-based index, phase (`import` or `config`) and
+`done: false`. Send `done: true` on completion or expiry. Run config hooks
+in list order on one shared object starting with the user's config over
+`{"provider":{}}`. No intermediate JSON conversion or separate batch timer.
+Use `prefer` to select among successful claimants of each provider, falling
+back to the last in list order. Return one ordered `plugins` entry per input,
+with `spec`, `provides`, `ok` and `reason` (null on success). A throw or
+asynchronous timeout fails only that entry.
 
-| Rust method | Bun success type | Limit | Meaning |
-| --- | --- | --- | --- |
-| `init` | `initialized` | 20 s from starting this child | Import the resolved target and invoke its plugin functions once. Return the declared provider IDs in `provides` and whether there is a config hook in `hasConfig`. |
-| `configure` | `configured` | 20 s per plugin, 40 s for the ordered pass | Run config hooks on a copy of `config`. Return the complete updated JSON object in `config`. |
-| `setProviderOptions` | `optionsSet` | 2 s | Replace all provider switches with `options` and invalidate cached listings. Acknowledge after the new values are visible. |
-| `abort` | none | 250 ms for cleanup | Signal cancellation of the named call, including work waiting to start. Ignore an already settled ID. |
-| `shutdown` | `stopped` | 2 s total through exit | Stop accepting work, cancel pending work, acknowledge and exit. Closing stdin also requests exit. |
+If startup exits, sends bad data or stops responding, reap the process tree
+through `moepie-core::proc` and try serial initialization. Only the active
+start frame **in the serial pass** can identify a fatal plugin. Skip it for
+this generation and start the survivors. Bound diagnosis to one serial pass
+and one final launch, all inside the original 120 s. Never blame the last
+concurrent starter. Never publish a partial list from a dead session.
 
-`error` shares the original deadline. The only unsolicited frame is `load`.
-It has no ID, reply or waiting period. It must never block control replies.
+During normal operation detach a cancelled ID and discard its late answer.
+On a timeout abort the call, then send one fresh probe. A `pong` keeps the host
+alive. Never use idle time as evidence of a hang. After a missed probe, broken
+pipe, protocol failure or exit, fail outstanding calls without replay and reap
+the tree. The next demand starts one shared replacement. Three consecutive
+failures without a successful ordinary call suspend restarts until reload or
+configuration change. Coalesce simultaneous starts. Gateway exit prevents
+restarts and drains active and retiring hosts.
 
-1. Start imports independently. `params.spec` identifies the exact installed
-   entry. `target` is its resolved local path and `directory` is the project
-   directory. Pass `params.options` through as the plugin's second argument
-   (absent or null means unset). `providerOptions` maps provider IDs to maps
-   of switch names and booleans. Changes use the full map on running hosts.
-2. Skip a failed or expired import for this generation. Discard anything it
-   returns later. Process successful imports in `plugins.json` order, regardless
-   of completion order. Start with the user's config over `{"provider":{}}`.
-   Call `configure` once for each `hasConfig` child, including plugins that
-   lose a provider choice. Give each the remaining batch time capped at 20 s.
-   Commit only a successful result. On a hook error keep the prior object and
-   continue. A timeout retires that child and discards its changes. Skip
-   unstarted hooks once the 40 s budget is spent. Rust keeps the final object
-   for provider discovery in E2. No child can rely on sharing JS object identity
-   or executable values with a different process.
-3. Rust uses `prefer` to select the serving spec among healthy claimants of
-   each provider ID, falling back to the last claimant in list order. Derive
-   conflicts from that selection. Never use arrival order. Keep `plugins.json`,
-   `plugins/` and `plugin-auth.json` in their existing formats. No credentials
-   file is part of `init`.
-4. `load` reports model utilization from `magpie.load`, independent of `init`.
-   `provider` is required. Missing or null `account` means provider-wide.
-   Otherwise accept only that provider's account key. `loads` maps up to 1,000
-   model IDs to percentages in [0, 10000] or -1 to clear. Keep omitted readings
-   until they age past five minutes. Keep at most 1,000 models per scope and
-   200 account scopes per provider. Accept readings only for providers served
-   by this child. Discard events from stale sessions or failed initialization.
+## Events, errors and diagnostics
 
-## Failure, cancellation and replacement
+Events are one-way with no ID or waiting period. They cannot extend a call.
 
-`error.code` is a closed set. Use `load_failed` for import or factory failure,
-`config_failed` for a rejected config hook, `invalid_state` for a valid method
-in the wrong phase, `cancelled` for cancellation and `internal` for other host
-failures. Keep timeout, child exit and protocol failure local to Rust. Never
-send an exception string, stack, raw line or request in an error. Only
-`config_failed` leaves the current child usable after a failed call.
+- `renewing.count` is the current number of sign-ins whose rotated credentials
+  have not been saved. E2 must increment before renewal and decrement after the
+  save. On shutdown stop admission and wait for zero, subject to the total cap.
+- `heavy.count` reports held RSS in MiB once. Check every minute after ten
+  minutes of uptime. Above the limit run a full GC and report only if still
+  above it. Use 512 MiB or half the container limit rounded down in MiB,
+  clamped to 128–512 MiB. Retire the old host, let admitted calls finish for
+  up to ten minutes and apply the same renewal grace. New calls start a fresh host.
+- `load` carries provider, optional account key and model percentages (0–10000,
+  -1 clears). Keep provider and account scopes distinct. Readings age out after
+  five minutes. Bound each scope at 1000 models and each provider at 200 accounts.
 
-On cancellation or timeout, settle the caller once and detach the ID immediately.
-Send `abort` best effort, even during `init`. Discard a racing result, including
-`cancelled`, and retire this child within the cleanup limit. A blocked writer
-cannot delay termination. For shutdown, the two-second limit includes cleanup.
-An unexpected exit, broken pipe, malformed frame, duplicate reply or unmatched
-ID fails only this session. Preserve an answer already delivered. Close the
-pipes, end the child tree through `moepie-core::proc` and reap it. On gateway
-exit do this for every session, including retiring ones.
+`error` shares the call deadline. Codes are `invalid_state`, `load_failed`,
+`config_failed`, `cancelled` and `internal`. Timeout, exit and protocol errors
+are local to Rust. Treat all reason text and stderr as private input. Before
+logging or display strip controls, suppress request bodies and account data,
+redact credentials and local paths with core outage rules, then clip to 2048
+UTF-8 bytes. Plugin names may be shown after the same checks. Route console
+output to stderr. Drain it line by line, dropping excess bytes after 4 MiB
+until the next LF. Never log wire bytes, options or parser exceptions.
 
-Never replay a failed call or restart in a loop. A failed startup waits for
-explicit reload or a changed installation/configuration. After a running child
-fails, the next demand may start one replacement. Coalesce concurrent starts.
-If that start fails, apply the failed-start rule. Use fresh pipes, repeat
-initialization with current settings and reject all traffic from the retired
-session. Disable, removal and gateway shutdown suppress restarts. A shutdown
-that interrupts another call discards any late reply for the detached ID.
+## E2 flow control reservation
 
-Reserve stdout for frames. Redirect plugin console output away from stdout.
-Drain and discard stderr, including child process output, without collecting
-unbounded lines. Log only locally assigned session and call numbers, known
-method, fixed outcome code and elapsed time. Never log specs, paths, options,
-config, account IDs, credentials, bodies, plugin text or parser diagnostics.
+Reserve `fetch`, `credit`, `head` and `chunk` for E2. A 512 KiB window per
+stream shares a 64 MiB budget, with at most 128 streams. Reserve another
+64 call slots for RPCs. Count retiring calls too so pending control messages
+stay bounded. Charge each frame its payload (up to 64 KiB) plus 2048 bytes
+of metadata. Grant credit as bytes drain. Wait at most one minute for a window.
+E1 does not send these frames.
 
 ## Coverage
 
-[The shared examples](../../tests/plugin-host/wire.ndjson) show one session
-through shutdown and a second cancelled during startup. The [Bun test](../../tests/plugin-host/wire.test.ts)
-checks the examples against [TypeScript](../../plugin-host/src/wire.ts).
-[The Rust tests](../../tests/unit-rust/tests/plugin_host.rs) round-trip the same
-frames through [Serde types](../../crates/moepie-core/src/plugins.rs) and reject
-bad versions, IDs, tags and unexpected error fields.
-
-Runtime coverage is pending. E1 must exercise `TestStuckPluginLoadHoldsNoOther`,
-`TestHostReadRejectsAnUnboundedLine`, `TestHostWriterFailureWakesWaiters`,
-`TestHostShutdownPreservesDeliveredAnswer` and the readings in `load_test.go`
-from 0.1.17, plus process, installation and upgrade cases. E2 owns
-`TestStuckModelListHoldsNoOther` and the fetch flow tests in `host_flow_test.go`.
+[The Bun test](../../tests/plugin-host/wire.test.ts) type-checks the shared
+examples. [Rust tests](../../tests/unit-rust/tests/plugin_host.rs) round-trip
+them and reject invalid versions, IDs, tags and extra error fields. Runtime
+coverage is pending. E2 owns `TestStuckModelListHoldsNoOther` and the fetch
+flow tests in `host_flow_test.go`.

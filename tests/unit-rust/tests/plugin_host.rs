@@ -4,7 +4,7 @@ use serde_json::Value;
 #[test]
 fn both_directions_round_trip_the_bun_examples() {
     let lines = include_str!("../../plugin-host/wire.ndjson").lines();
-    assert_eq!(lines.clone().count(), 12);
+    assert_eq!(lines.clone().count(), 20);
     for line in lines {
         let mut frame: Value = serde_json::from_str(line).unwrap();
         // Bun writes the clear sentinel as -1. Rust serializes every reading as f64.
