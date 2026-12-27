@@ -159,12 +159,11 @@ impl Checkout {
         next: &Auth,
         now: Timestamp,
     ) -> Result<(), Error> {
-        self.persist_after(local, db, next, now, || Ok(db.clone()))
+        self.persist_after((local, db), next, now, || Ok(db.clone()))
     }
     pub fn persist_after(
         &self,
-        local: &Codex,
-        db: &Arc<Library>,
+        (local, db): (&Codex, &Arc<Library>),
         next: &Auth,
         now: Timestamp,
         repin: impl FnOnce() -> Result<Arc<Library>, Error>,

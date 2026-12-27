@@ -41,7 +41,8 @@ pub(super) fn production(root: &Path, args: &[String], home: &Path) -> io::Resul
     {
         let rt = Runtime::with_codex(root, Arc::new(SystemClock), local)
             .map_err(|_| problem(Error::Storage))?;
-        return interactive(moepie_server::signin::codex::sign_ins(Arc::new(rt)), args);
+        let registry = moepie_server::signin::Registry::builtins(&rt);
+        return interactive(registry.sign_ins(Arc::new(rt)), args);
     }
     run(root, args)
 }

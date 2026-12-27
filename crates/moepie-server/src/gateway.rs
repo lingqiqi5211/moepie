@@ -106,7 +106,7 @@ pub(super) fn explicit(config: GatewayConfig, sockets: Sockets) -> io::Result<Ga
 
 pub struct Running {
     pub gateway: Gateway,
-    pub sign_in: Option<crate::signin::codex::Hosts>,
+    pub sign_in: Option<crate::signin::Hosts>,
     workers: Option<crate::refresh::Workers>,
 }
 impl Running {
@@ -160,7 +160,7 @@ impl Running {
             runtime.pin().connections.clients.clone(),
         )));
         let gateway = Gateway::listen(pin, sockets, client, services);
-        let sign_in = crate::signin::codex::Hosts::new(runtime.clone());
+        let sign_in = crate::signin::Hosts::new(runtime.clone());
         let mut workers = start(runtime.clone());
         workers.probes(
             runtime.clock.clone(),

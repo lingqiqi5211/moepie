@@ -13,7 +13,7 @@ use moepie_core::{
     logins::{Connection, Naming, Secret, Ticket, nonce, proxy::Choice},
 };
 use moepie_protocol::vendor::CODEX_ISSUER;
-pub use refresh::{Hosts, Reason};
+pub use refresh::Reason;
 use serde_json::{Value, json};
 use std::net::{Ipv4Addr, SocketAddr};
 
@@ -62,11 +62,10 @@ impl ChatGpt {
         )
     }
 }
-pub fn sign_ins(runtime: Arc<Runtime>) -> SignIns {
+pub(super) fn register(registry: &mut Registry, runtime: &Runtime) {
     if let Some(local) = runtime.codex.clone() {
-        Arc::new(ChatGpt::new(local, runtime.clock.clone())).sign_ins(runtime)
-    } else {
-        SignIns::new(runtime, Default::default())
+        let adapter = Arc::new(ChatGpt::new(local, runtime.clock.clone()));
+        registry.register(ID, adapter.clone(), Some(adapter));
     }
 }
 type Start = (Ticket, Option<Pending>);

@@ -22,28 +22,6 @@ impl Reason {
         }
     }
 }
-pub struct Hosts {
-    pub sign_ins: SignIns,
-    pub renewals: Arc<Renewals>,
-}
-impl Hosts {
-    pub(crate) fn new(runtime: Arc<Runtime>) -> Self {
-        let Some(local) = runtime.codex.clone() else {
-            return Self {
-                sign_ins: SignIns::new(runtime.clone(), Default::default()),
-                renewals: Renewals::new(runtime, Default::default()),
-            };
-        };
-        let adapter = Arc::new(ChatGpt::new(local, runtime.clock.clone()));
-        Self {
-            sign_ins: adapter.sign_ins(runtime.clone()),
-            renewals: adapter.renewals(runtime),
-        }
-    }
-    pub(crate) async fn shutdown(&self) {
-        tokio::join!(self.sign_ins.shutdown(), self.renewals.shutdown());
-    }
-}
 fn credential(auth: &Auth) -> Result<Credential, Error> {
     Ok(Credential {
         observed: auth.observed()?,
@@ -88,8 +66,7 @@ impl ChatGpt {
         &self,
         rt: Arc<Runtime>,
         guard: FileLock,
-        key: AccountKey,
-        observed: Observed,
+        (key, observed): (AccountKey, Observed),
         reason: Reason,
     ) -> Result<Arc<Credential>, Error> {
         let runtime = rt.clone();
@@ -122,7 +99,7 @@ impl ChatGpt {
             let now = rt.clock.now();
             match result {
                 Ok(next) => {
-                    old.persist_after(&local, &db, &next, now, || pin(&rt).map(|(_, db)| db))?;
+                    old.persist_after((&local, &db), &next, now, || pin(&rt).map(|(_, db)| db))?;
                     Ok(Arc::new(credential(&next)?))
                 }
                 Err(Error::Refused) => {

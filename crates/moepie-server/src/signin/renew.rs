@@ -177,7 +177,7 @@ async fn rotate(
     if let Some(chatgpt) = adapter.chatgpt() {
         let root = rt.root.clone();
         let guard = blocking(move || rotation_lock(&root, wait)).await?;
-        return chatgpt.rotate(rt, guard, key, observed, reason).await;
+        return chatgpt.rotate(rt, guard, (key, observed), reason).await;
     }
     let runtime = rt.clone();
     let (guard, previous) = blocking(move || {

@@ -70,10 +70,23 @@ pub enum Challenge {
         expires: Duration,
     },
 }
+/// An optional, attempt-specific snapshot. Recheck the local login before
+/// activating the committed key. This runs on a blocking thread without locks.
+pub trait Activation: Send + Sync {
+    fn activate(self: Box<Self>, key: &AccountKey) -> Result<(), Error>;
+}
+
 /// Trusted adapter. URLs and display codes are public only to the initiator.
 /// Never include the polling secret or PKCE verifier in either. Decode saved
 /// identity locally, without IO, while the two writer locks are held.
 pub trait Adapter: Send + Sync {
+    fn prepare_activation(
+        &self,
+        _root: &std::path::Path,
+        _target: &AccountKey,
+    ) -> Result<Option<Box<dyn Activation>>, Error> {
+        Ok(None)
+    }
     fn local_codex(&self) -> Option<&moepie_core::accounts::codex::Codex> {
         None
     }
@@ -137,6 +150,7 @@ struct Attempt {
     result: Mutex<Option<Result<Receipt, Error>>>,
 }
 struct Work {
+    activation: Option<Box<dyn Activation>>,
     local: Option<moepie_core::accounts::codex::Pending>,
     ticket: Ticket,
     net: Network,
@@ -247,8 +261,15 @@ impl SignIns {
         let work = blocking(move || {
             runtime.reload().map_err(|_| Error::Storage)?;
             let frame = runtime.pin();
-            let (ticket, local) = if let Some(codex) = adapter.local_codex() {
-                super::codex::prepare(&runtime, codex, target, revision, input.proxy.map(proxy))?
+            let (ticket, local, activation) = if let Some(codex) = adapter.local_codex() {
+                let (ticket, local) = super::codex::prepare(
+                    &runtime,
+                    codex,
+                    target,
+                    revision,
+                    input.proxy.map(proxy),
+                )?;
+                (ticket, local, None)
             } else {
                 let library = frame.accounts.clone().ok_or(Error::Storage)?;
                 let revision = match revision {
@@ -260,13 +281,14 @@ impl SignIns {
                         .ok_or(Error::Missing)?
                         .revision(),
                 };
-                (
-                    Ticket::begin(library, target, revision, input.proxy.map(proxy))?,
-                    None,
-                )
+                let ticket =
+                    Ticket::begin(library, target.clone(), revision, input.proxy.map(proxy))?;
+                let activation = adapter.prepare_activation(&runtime.root, &target)?;
+                (ticket, None, activation)
             };
             let net = Network::new(frame.connections.clients.clone(), ticket.route());
             Ok(Work {
+                activation,
                 local,
                 ticket,
                 net,
@@ -618,12 +640,22 @@ impl Attempt {
                     self.claim()
                 });
             }
-            work.ticket.with_naming(work.adapter.naming()).commit(
+            let mut receipt = work.ticket.with_naming(work.adapter.naming()).commit(
                 connection,
                 work.runtime.clock.now(),
                 |r| work.adapter.seat(r),
                 || self.claim(),
-            )
+            )?;
+            if let Some(activation) = work.activation
+                && activation.activate(&receipt.key).is_err()
+            {
+                receipt.warning = Some(if receipt.warning.is_some() {
+                    Warning::ProxyNotSavedAndNotActivated
+                } else {
+                    Warning::NotActivated
+                });
+            }
+            Ok(receipt)
         })
         .await
     }

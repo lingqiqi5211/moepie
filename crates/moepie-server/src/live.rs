@@ -338,15 +338,16 @@ fn assemble(
         now,
         defaults: settings.group_defaults(),
     };
+    let views: Vec<Arc<dyn moepie_core::accounts::Source>> = codex_view
+        .iter()
+        .map(|view| view.clone() as Arc<dyn moepie_core::accounts::Source>)
+        .collect();
     let accounts = Library::with_views(
         root,
         clock.clone(),
         &providers,
         now,
-        (
-            old.and_then(|frame| frame.accounts.as_deref()),
-            codex_view.clone(),
-        ),
+        (old.and_then(|frame| frame.accounts.as_deref()), &views),
     )
     .map(Arc::new);
     let (signed_in, account_deadline, account_problem) =

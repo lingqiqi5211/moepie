@@ -34,6 +34,12 @@ pub struct Connection {
 pub enum Warning {
     #[error("Signed in, but the workspace proxy could not be saved.")]
     ProxyNotSaved,
+    #[error("Signed in, but the local login could not be activated.")]
+    NotActivated,
+    #[error(
+        "Signed in, but the workspace proxy could not be saved and the local login could not be activated."
+    )]
+    ProxyNotSavedAndNotActivated,
 }
 
 pub struct Receipt {

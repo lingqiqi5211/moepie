@@ -140,7 +140,7 @@ impl Library {
         now: Timestamp,
         previous: Option<&Self>,
     ) -> Option<Self> {
-        Self::with_views(root, clock, providers, now, (previous, None))
+        Self::with_views(root, clock, providers, now, (previous, &[]))
     }
 
     pub fn with_views(
@@ -148,7 +148,7 @@ impl Library {
         clock: Arc<dyn Clock>,
         providers: &ProviderSet,
         now: Timestamp,
-        (previous, codex): (Option<&Self>, Option<Arc<codex::View>>),
+        (previous, views): (Option<&Self>, &[Arc<dyn Source>]),
     ) -> Option<Self> {
         let sources: Vec<Arc<dyn Source>> = providers
             .providers
@@ -159,12 +159,11 @@ impl Library {
                     && (p.id != codex::ID || codex::eligible(providers))
             })
             .map(|p| -> Arc<dyn Source> {
-                if p.id == codex::ID
-                    && let Some(view) = &codex
-                {
-                    return view.clone();
-                }
-                Arc::new(StoredSource(p.id.clone()))
+                views
+                    .iter()
+                    .find(|view| view.provider() == p.id)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(StoredSource(p.id.clone())))
             })
             .collect();
         if sources.is_empty() {
