@@ -24,6 +24,40 @@ impl Screen {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
     }
 }
+#[test]
+fn quota_aliases_never_start_an_account_login() {
+    let (h, _) = setup(TWO, |_| {});
+    let mut unavailable = Vec::new();
+    for name in ["quota", "quotas", "account", "accounts"] {
+        let cli = parse([name, "add", "pool"].into_iter().map(Into::into).collect()).unwrap();
+        let Command::Management(command) = cli.command else {
+            panic!()
+        };
+        if matches!(name, "account" | "accounts") {
+            assert!(matches!(command, Commands::Account { .. }));
+        } else if command
+            .execute(h.home(), NOW)
+            .unwrap_err()
+            .to_string()
+            .contains("not available in this release")
+        {
+            unavailable.push(name);
+        }
+    }
+    assert_eq!(unavailable, ["quota", "quotas"]);
+    for name in ["quota", "quotas", "account", "accounts"] {
+        for flag in ["help", "--help", "-h"] {
+            let help = parse(vec![name.into(), flag.into()]).unwrap_err();
+            assert_eq!(help.code, 0);
+            assert!(help.text.contains("Usage:"));
+            assert_eq!(
+                help.text.contains("accounts add"),
+                matches!(name, "account" | "accounts")
+            );
+        }
+    }
+    assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), TWO);
+}
 #[tokio::test]
 async fn interrupt_during_paste_cancels_without_saving() {
     let (h, rt) = setup("[]", |_| {});

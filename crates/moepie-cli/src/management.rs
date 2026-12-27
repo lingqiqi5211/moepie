@@ -83,8 +83,14 @@ pub enum Commands {
         args: Vec<String>,
     },
     /// Sign in to a subscription with accounts add <agent>.
-    #[command(alias = "accounts", alias = "quota", alias = "quotas")]
+    #[command(alias = "accounts")]
     Account {
+        #[arg(allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Subscription quotas are not available in this release.
+    #[command(alias = "quotas", hide = true)]
+    Quota {
         #[arg(allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -143,7 +149,7 @@ impl Commands {
             Self::Account { args } if args.first().is_some_and(|s| s == "add") => {
                 accounts::run(root, &args)
             }
-            Self::Account { .. } => Err(failure(
+            Self::Account { .. } | Self::Quota { .. } => Err(failure(
                 1,
                 "Subscription accounts and quotas are not available in this release.",
             )),
