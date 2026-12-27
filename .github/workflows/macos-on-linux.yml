@@ -88,8 +88,12 @@ jobs:
           bad=0
           part() { echo "=== $1"; shift; "$@" || { bad=1; echo "=== failed"; }; }
           part vet go vet ./...
-          part native go test -count=1 -timeout 5m ./... -run "^($(cat /work/native.txt))$"
+          # No window server here, so internal/gui is only vetted and built. The
+          # skipped tests look at or end other processes, which works on a Mac.
+          part native go test -count=1 -timeout 5m $(go list ./... | grep -v '/internal/gui$') \
+            -run "^($(cat /work/native.txt))$" -skip '^TestRunningNeedsNoPs$'
           part files go test -count=1 -timeout 5m ./internal/proc/ ./internal/update/ ./internal/sessions/ ./internal/usage/ \
+            -skip '^Test(EnvOfChild|EndTreesEndsWhatItStarted)$' \
             -run '^Test(Tree|EnvOfChild$|CommandContextTimeoutWithChild$|EndTrees|Relaunch|Install|MoveAside|CopyAll|UsageSameSizeAndMtimeRewrite$|LogGrowingRewriteThenAppend$|LogFileInfoPreservesIdentity$)'
           part app make app VERSION=ci
           part plist plutil -lint moepie.app/Contents/Info.plist
