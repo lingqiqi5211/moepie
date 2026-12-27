@@ -24,14 +24,19 @@ A missing file is an enabled, empty store. A gateway with no previous facts can
 publish a valid backup as `Recovered` on startup or when the backup appears.
 It marks the affected pools unavailable until it has usable data. If a previously
 read primary becomes unreadable, `Stale` keeps only the public login facts.
+A recovered frame watches the backup while the primary remains damaged. Changing
+or losing that backup retires its private handles, even when a replacement frame
+is discarded. Reacquire `saved` and `get` after recovery. Identical bytes can
+return in a new generation. A stale primary never switches to a backup.
 
 A `watch::Receiver<()>` signals that readers should take another snapshot.
 Changes may coalesce. Publish before signaling, including after a successful
 private credential change. Failed edits and unchanged reloads send nothing.
 Read the clock outside the store. A deadline takes effect on the next snapshot
-even without a file change. The server keeps all nonempty pools in the group
-index so disabled accounts still have a refusal reason. Polling checks the
-file digest, discovery setting and local publications to refresh membership.
+even without a file change. The server also refreshes the group index on an
+account deadline. Local-only channels stay in automatic groups as idle members
+and leave bare model lookup. Direct requests retain disabled-account reasons.
+Polling checks the file digest, discovery setting and local publications.
 A change to a provider setting becomes visible with its next `ProviderSet`.
 
 Each library caches one snapshot for the last provider `Arc`, until a publication,
@@ -47,6 +52,14 @@ path supplies configured caps. Actual usage, budgets and busy state are separate
 | Registered provider with no accounts | Insert the provider with an empty vector. |
 | Accounts all off | Retain the ordered rows with `disabled` set. |
 | Accounts all at their cap | Retain enabled rows. Supply caps and separate allowance readings so the planner can explain each hold. |
+
+For G1 and routing, call `moepie_gateway::live::Subscriptions::effective_mode(p, row)`
+and `Subscriptions::enabled(p, row)` with the provider from the same generation.
+`Account::mode` and `Account::enabled()` reflect the stored preference. Only
+Antigravity uses per-login modes for routing. Claude follows its channel's
+`switchOnly` flag. Both policies require the matching provider and agent.
+Codex keeps routing when `switchOnly` is set. Expiry and quota checks remain
+separate. The active login's stored pause takes effect when a spare wakes.
 
 Copy the login ID, agent, user and plan, effective weight, user model restriction
 and observed list separately. Convert hard expiry to milliseconds. Pause, lapse
@@ -148,6 +161,13 @@ and private operations run off the async executor. Validate under the owning
 file lock and publish only committed changes. Preserve unrelated settings and
 unknown JSON, including unknown account types. Keep the legacy wire format.
 
+Provider preferences resolve the account first, release the login locks and
+wait for the provider file. Under the provider revision lock, reacquire the
+login locks, verify discovery and recheck the provider, ID, agent and user.
+Hold those locks through the provider write. `contention` checks concurrent
+login edits, identity replacement, discovery changes and same-size file changes
+with the original modification time.
+
 Login writes take `logins.json.lock` at the logical file name, read again,
 check all replacements, project the result and publish after atomic replacement.
 This uses `fs_store::FileLock`, including its process-local fallback on volumes
@@ -197,4 +217,8 @@ Build `tests/unit-rust/tests/accounts/oracle.go` with Go 1.24 or newer and set
 `cargo test --offline --locked -p moepie-unit-tests --test accounts -- --include-ignored --nocapture`.
 `MOEPIE_ACCOUNT_SEED` defaults to 53919. The reader compares all exported
 `savedLogin` fields after the expected ID, order and deadline changes. Rust also
-checks a field the old decoder ignores. The test uses generated files only.
+checks a field the old decoder ignores. An additional fixed sample covers null
+scalars, map values, model array items and window caps with the same Go reader.
+`compat` also checks type errors, empty keys, Unicode IDs and channel routing.
+`channels` exercises bare, grouped and qualified requests against a competing
+key provider. The tests use generated files only.
