@@ -1,0 +1,62 @@
+name: macOS on a Mac
+
+# Smoke checks on a real Mac, whenever GitHub has one. Nothing waits for them:
+# the macos job in test.yml is the check a release needs. This one adds what
+# has no stand-in there: windows, the tray, other processes and Intel.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Only the newest push is worth a Mac.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: smoke (macos-15-intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: macOS native smoke
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          # Pick native tests from tracked Darwin files, including new ones.
+          # An empty list must fail rather than accidentally run the full suite.
+          native=$(git grep -h -E '^func Test[[:alnum:]_]+\(' -- '*_darwin_test.go' |
+            sed -E 's/^func (Test[[:alnum:]_]+)\(.*/\1/' | sort -u | paste -sd'|' -)
+          test -n "$native"
+          # ./... compiles every package's tests, but executes only Darwin cases.
+          go test -count=1 -timeout 5m ./... -run "^($native)$"
+          go test -count=1 -timeout 5m ./internal/proc/ ./internal/update/ ./internal/sessions/ ./internal/usage/ \
+            -run '^Test(Tree|EnvOfChild$|CommandContextTimeoutWithChild$|EndTrees|Relaunch|Install|MoveAside|CopyAll|UsageSameSizeAndMtimeRewrite$|LogGrowingRewriteThenAppend$|LogFileInfoPreservesIdentity$)'
+
+      - name: macOS app smoke
+        timeout-minutes: 15
+        run: |
+          make app VERSION=ci
+          plutil -lint moepie.app/Contents/Info.plist
+          moepie.app/Contents/MacOS/moepie --version
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 make app VERSION=ci
+          test "$(lipo -archs moepie.app/Contents/MacOS/moepie)" = "arm64"
+          codesign --force --sign - moepie.app
+          codesign --verify --strict moepie.app
