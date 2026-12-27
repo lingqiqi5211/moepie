@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/yetone/magpie/internal/lazyre"
 	"hash/fnv"
 	"net/http"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tidwall/gjson"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -137,8 +137,9 @@ func tailOf(from provider.Protocol, body []byte) []byte {
 // toolLoop is a conversation's newest exchange and how many turns in a row
 // it was made.
 type toolLoop struct {
-	calls []Part // the turn's calls, for the notice to name
-	turns int
+	calls   []Part // the turn's calls, for the notice to name
+	turns   int
+	refusal string
 }
 
 // toolLoopOf is the loop msgs end in, when their last toolLoopRepeats
@@ -156,7 +157,34 @@ func toolLoopOf(msgs []Message) (toolLoop, bool) {
 	if n < toolLoopRepeats {
 		return toolLoop{}, false
 	}
-	return toolLoop{calls: last.calls, turns: n}, true
+	return toolLoop{calls: last.calls, turns: n, refusal: toolRefusal(last.calls, last.said)}, true
+}
+
+var customToolName = lazyre.New(`^[a-zA-Z0-9_-]+$`)
+
+// Codex can refuse a custom tool in plain text, without an error flag
+// (#7099). Only after finding a loop, recognize the complete diagnostic
+// for a call in its newest turn. Never quote a snippet of arbitrary
+// output in the log or in a reply the agent can send on its next turn.
+func toolRefusal(calls, said []Part) string {
+	const prefix = "unsupported custom tool call: "
+	for _, p := range said {
+		if p.Kind != ToolResult || p.CallID == "" || len(p.Images) != 0 || len(p.Audio) != 0 {
+			continue
+		}
+		name, ok := strings.CutPrefix(p.Text, prefix)
+		if !ok || name == "" || len(name) > 64 || !customToolName.MatchString(name) {
+			continue
+		}
+		// A function call to exec_command can carry the refusal
+		// of exec too, as in the original #7099 regression test.
+		for _, c := range calls {
+			if c.ID == p.CallID && (name == c.Name || name == "exec" && c.Name == "exec_command") {
+				return prefix + name
+			}
+		}
+	}
+	return ""
 }
 
 // exchange is one turn of tool use: the assistant's calls and the results
@@ -164,6 +192,7 @@ func toolLoopOf(msgs []Message) (toolLoop, bool) {
 type exchange struct {
 	sum   uint64
 	calls []Part
+	said  []Part
 }
 
 // exchanges are the turns of tool use msgs end in, oldest first, back to
@@ -245,7 +274,7 @@ func exchangeOf(asked, said []Part) (exchange, bool) {
 		h.Write([]byte(k))
 		h.Write([]byte{0xfe})
 	}
-	return exchange{sum: h.Sum64(), calls: calls}, true
+	return exchange{sum: h.Sum64(), calls: calls, said: said}, true
 }
 
 // steadyArgs is a call's arguments with their keys in one order, as two
@@ -315,11 +344,18 @@ func (l toolLoop) called() string {
 
 // why is what the Routing, Usage and Sessions views say of the turn.
 func (l toolLoop) why() string {
+	if l.refusal != "" {
+		return fmt.Sprintf("tool loop: the client refused the call %d turns in a row (%s; %s); answered by magpie, sent nowhere", l.turns, l.refusal, l.called())
+	}
 	return fmt.Sprintf("tool loop: the same tool call got the same result %d turns in a row (%s); answered by magpie, sent nowhere", l.turns, l.called())
 }
 
 // notice is what the agent shows the user, as the turn's answer.
 func (l toolLoop) notice() string {
+	if l.refusal != "" {
+		return fmt.Sprintf("This turn was stopped before it reached the model. The client refused the same tool call %d times in a row: %s (%s). Ask the agent to use a tool the client supports.",
+			l.turns, l.refusal, l.called())
+	}
 	return fmt.Sprintf("magpie stopped this turn before it reached the model: the agent ran the same tool call %d times in a row and got the same result every time (%s). The model is stuck repeating it, and each further turn would spend your quota with no progress, so this turn was sent nowhere. Tell the agent how to go on and the conversation continues; Settings › Models › Replies › Stop looping replies turns this check off.",
 		l.turns, l.called())
 }

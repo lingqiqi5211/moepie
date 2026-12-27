@@ -1686,6 +1686,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	now := time.Now()
 	d := fallbackCooldown
 	why := failureOf(c, status, body)
+	if imageCountLimitRefused(status, body) {
+		// The provider is fine for fewer images (#10284); only this request
+		// exceeds its cap, so a group may try a sibling without cooling it.
+		return Rest{Why: why, Status: status, By: "off", Until: now}
+	}
 	if c.retryDeclined && remoteSessionCap(c.p, status, body) {
 		// Existing conversations can still use the key (#10166).
 		return Rest{Why: why, Status: status, By: "off", Until: now}

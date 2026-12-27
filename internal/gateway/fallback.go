@@ -1895,6 +1895,20 @@ func modelRetired(status int, body []byte) bool {
 // AuthError "Invalid API key." for a key it doesn't take.
 var zenModelGone = lazyre.New(`(^|[\s:"])Model [^"\s]+ is not supported("|\s*$)`)
 
+// imageCountLimitWords are a member's per-request image-count cap (e.g.
+// FreePi's "at most 16 new images and 64 in total per request", #10284),
+// not a generic invalid-request, image-format, or context-overflow refusal.
+var imageCountLimitWords = lazyre.New(`(?i)\btoo many\s+(?:new\s+|total\s+)?(?:images?|pictures?|photos?)\b|\b(?:at most|up to|no more than|more than|over|exceed(?:s|ed)?|max(?:imum)?(?:\s+of)?)\s+\d+\s+(?:[a-z]+\s+){0,3}(?:images?|pictures?|photos?)\b|\b(?:maximum|max)\s+(?:number of\s+)?(?:images?|pictures?|photos?)\s+(?:per\s+(?:request|message|turn|prompt)|count|limit|is|allowed|supported)\b|\b(?:images?|pictures?|photos?)\b[^.!?\r\n]{0,30}\b(?:count|number)\b[^.!?\r\n]{0,25}\b(?:limit|max(?:imum)?|exceed(?:s|ed)?|over)\b|\b(?:images?|pictures?|photos?)\b[^.!?\r\n]{0,30}\b(?:exceed(?:s|ed)?|over)\b[^.!?\r\n]{0,25}\b(?:maximum|max)\b[^.!?\r\n]{0,20}\b(?:count|number|limit)\b|\b(?:number|count)\s+of\s+(?:images?|pictures?|photos?)\b[^.!?\r\n]{0,30}\b(?:exceed(?:s|ed)?|over|limit|max(?:imum)?|too (?:high|large|many))\b|图片(?:数量|个数|张数)[^。！？.!?\r\n]{0,20}(?:超过|超出|过多|最多|上限|限制)|最多[^。！？.!?\r\n]{0,12}\d+\s*张?图片`)
+
+// imageCountLimitRefused identifies an upstream per-request image-count cap
+// that a sibling provider with a higher cap may accept (#10284).
+func imageCountLimitRefused(status int, body []byte) bool {
+	if status != http.StatusBadRequest && status != http.StatusRequestEntityTooLarge && status != http.StatusUnprocessableEntity || tooLong(status, string(wordsOf(body))) {
+		return false
+	}
+	return imageCountLimitWords.MatchString(strings.TrimPrefix(provider.APIError(body, ""), ": "))
+}
+
 // refusedWords are how a vendor says it won't take requests from this
 // client at all — WorkBuddy's "Illegal API invocation from an unapproved
 // channel" to a chat opening with another agent's own system prompt — a
@@ -2168,6 +2182,10 @@ func retryable(status int, body []byte) bool {
 	case status >= 400 && provider.EdgeBlocked(body):
 		// the vendor's firewall blocked this address (Alibaba Cloud's 405
 		// in front of zcode.z.ai): another provider goes another way
+		return true
+	case imageCountLimitRefused(status, raw):
+		// An upstream image-count cap is specific to this member (#10284):
+		// a sibling may accept the same images without resting this one.
 		return true
 	case status >= 400 && status < 500 && failure(status, raw) == failCredit:
 		// out of credit, as failure reads it, whatever the status: another
@@ -2754,11 +2772,15 @@ type holdWriter struct {
 	wantWhole bool
 
 	// emptyFails: a routing group's member stands behind the try, and a
-	// reply of it that ends having said nothing at all fails it, for that
-	// member to answer instead (emptyEnded, #6712); spoke says the held
-	// reply has said something, read whole (wantWhole) past its first
-	// content
+	// reply of it that ends having said nothing — reasoning at most, no
+	// text and no call — fails it, for that member to answer instead
+	// (emptyEnded, #6712, #7446); spoke says the held reply has said
+	// something, read whole (wantWhole) past its first content
 	emptyFails, spoke bool
+
+	// canned reads the held reply's text for a filter's canned line
+	// said as all of it (cannedRefusals, #10389)
+	canned cannedRead
 
 	// over, when another candidate stands behind the try, reads what
 	// passes before its answer begins for a refusal to hand to the next
@@ -3190,8 +3212,12 @@ func (h *holdWriter) scan() {
 			break
 		}
 		h.scanned += end
-		switch kind, status, msg := streamEvent(rest[:end]); kind {
+		kind, status, msg := streamEvent(rest[:end])
+		switch kind {
 		case eventLead:
+			continue
+		case eventBlank:
+			h.spoke = true
 			continue
 		case eventBuffering:
 			h.buffered = true
@@ -3217,10 +3243,28 @@ func (h *holdWriter) scan() {
 			h.failure, h.failMsg, h.refused = status, msg, true
 			return
 		case eventEmptyEnd:
-			if h.emptyFails && !h.spoke && !h.thinking {
-				// nothing said, not even reasoning, and the reply over:
-				// its usage and terminator may follow, which nobody gets
+			if h.emptyFails && !h.spoke {
+				// nothing said, reasoning at most (#7446), and the reply
+				// over: its usage and terminator may follow, which nobody
+				// gets
 				h.failure, h.failMsg = http.StatusBadGateway, emptyEnded
+				if h.stop != nil {
+					h.stop()
+				}
+				return
+			}
+		}
+		if !h.wantWhole {
+			// a word-list filter's canned line, said as the whole reply
+			// (cannedRefusals, #10389): held while the text so far
+			// begins one, and refused when the reply ends on it, as the
+			// filter's own finish code is — for an agent on any protocol
+			switch h.canned.read(rest[:end], kind == eventEmptyEnd) {
+			case cannedSoFar:
+				h.spoke = true
+				continue
+			case cannedWhole:
+				h.failure, h.failMsg, h.refused = refusedStatus, cannedNote(h.canned.said()), true
 				if h.stop != nil {
 					h.stop()
 				}
@@ -3882,9 +3926,17 @@ const (
 	eventThinking     // reasoning, before anything is said: a refusal may yet end it
 	// eventEmptyEnd is a reply's end as it ends a whole turn — a stop,
 	// not a cut at its length nor a filter's — in an event that says
-	// nothing itself. The hold reads one only before anything was said
-	// (scan): such a reply answered nothing at all (#6712, emptyEnded)
+	// nothing itself, reasoning at most. The hold reads one only before
+	// anything was said (scan): such a reply answered nothing (#6712,
+	// #7446, emptyEnded)
 	eventEmptyEnd
+	// eventBlank is text that says nothing: a lone space or newline, as a
+	// relay's reply can begin with before it fails in its stream
+	// (aixjjxjfjffj on X). Held as a reply's frames are, so an error after
+	// it still fails the try and the next one is asked; it has said
+	// something all the same, so a reply that ends after it is no empty
+	// one (scan)
+	eventBlank
 )
 
 // emptyEnded is what a try whose reply ended with nothing in it at all —
@@ -4081,6 +4133,28 @@ func (p streamPart) said() bool {
 	return strings.Contains(p.Type, "call") || strings.Contains(p.Type, "tool") || strings.HasPrefix(p.Type, "mcp_")
 }
 
+// blankText is text that is there and says nothing: spaces, newlines.
+func blankText(s string) bool { return s != "" && strings.TrimSpace(s) == "" }
+
+// blank tells whether a part's text, all it says, is blank (blankText): a
+// text block or output_text part, or a message item of nothing else.
+func (p streamPart) blank() bool {
+	switch p.Type {
+	case "text", "output_text":
+		return blankText(p.Text)
+	case "message":
+		some := false
+		for _, c := range p.Content {
+			if c.Refusal != "" || c.Text != "" && !blankText(c.Text) {
+				return false
+			}
+			some = some || c.Text != ""
+		}
+		return some
+	}
+	return false
+}
+
 // streamEvent says what one server-sent event of a reply is, in any of the
 // protocols an agent speaks: the start of a reply, its content, or an
 // error — with the status that error stands for.
@@ -4200,6 +4274,15 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 		(typ == "response.output_text.delta" || typ == "response.reasoning_summary_text.delta" || typ == "response.reasoning_text.delta") && string(v.Delta) == `""`,
 		(typ == "response.output_text.done" || typ == "response.reasoning_summary_text.done" || typ == "response.reasoning_text.done") && v.Text != nil && *v.Text == "":
 		return eventLead, 0, ""
+	// text that says nothing, before anything else was said: held as the
+	// frames are, for an error after it to fail the try (eventBlank)
+	case typ == "content_block_start" && v.ContentBlock.blank(),
+		typ == "content_block_delta" && anthropicDeltaBlank(v.Delta),
+		(typ == "response.output_item.added" || typ == "response.output_item.done") && v.Item.blank(),
+		(typ == "response.content_part.added" || typ == "response.content_part.done") && v.Part.blank(),
+		typ == "response.output_text.delta" && blankJSON(v.Delta),
+		typ == "response.output_text.done" && v.Text != nil && blankText(*v.Text):
+		return eventBlank, 0, ""
 	case typ == "message_delta":
 		var d struct {
 			StopReason  string          `json:"stop_reason"`
@@ -4235,7 +4318,7 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 		if r, ok := filterReasons[v.PromptFeedback.BlockReason]; ok {
 			return refusal(r)
 		}
-		thinks := false
+		thinks, blank := false, false
 		for _, c := range *v.Candidates {
 			for _, p := range c.Content.Parts {
 				var part struct {
@@ -4246,19 +4329,30 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 					thinks = true // its reasoning, said to nobody yet
 					continue
 				}
+				if json.Unmarshal(p, &part) == nil && blankText(part.Text) {
+					blank = true
+					continue
+				}
 				if json.Unmarshal(p, &part) != nil || part.Text != "" || !bytes.Contains(p, []byte(`"text"`)) {
 					return eventContent, 0, "" // text, or a call
 				}
 			}
+			if blank && c.FinishReason != "" {
+				return eventContent, 0, "" // the reply's end, as it was
+			}
 			if r, ok := filterReasons[c.FinishReason]; ok {
 				return refusal(r)
 			}
-			if !thinks && endsEmptyGemini(c.FinishReason) {
+			if endsEmptyGemini(c.FinishReason) {
+				// thought text with it is no answer (#7446)
 				return eventEmptyEnd, 0, ""
 			}
 			if c.FinishReason != "" {
 				return eventContent, 0, ""
 			}
+		}
+		if blank {
+			return eventBlank, 0, ""
 		}
 		if thinks {
 			return eventThinking, 0, ""
@@ -4287,10 +4381,14 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 		return eventLead, 0, ""
 	case typ == "" && v.Choices != nil:
 		// a Chat chunk: the first says only who speaks
-		thinks := false
+		thinks, blank := false, false
 		for _, c := range *v.Choices {
 			for k, x := range c.Delta {
 				if k == "role" || x == nil || x == "" {
+					continue
+				}
+				if t, ok := x.(string); ok && k == "content" && blankText(t) {
+					blank = true
 					continue
 				}
 				if k != "reasoning_content" && k != "reasoning" {
@@ -4302,6 +4400,9 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 				continue
 			}
 			if c.FinishReason != nil {
+				if blank && *c.FinishReason != "error" {
+					return eventContent, 0, "" // the reply's end, as it was
+				}
 				if r, ok := filterReasons[*c.FinishReason]; ok {
 					return refusal(r)
 				}
@@ -4313,11 +4414,15 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 					// stood as a success
 					return eventError, streamStatus(finishFailed), finishFailed
 				}
-				if !thinks && endsEmptyChat(*c.FinishReason) {
+				if endsEmptyChat(*c.FinishReason) {
+					// reasoning with it is no answer (#7446)
 					return eventEmptyEnd, 0, ""
 				}
 				return eventContent, 0, ""
 			}
+		}
+		if blank {
+			return eventBlank, 0, ""
 		}
 		if thinks {
 			return eventThinking, 0, ""
@@ -4389,6 +4494,22 @@ func anthropicDeltaSays(raw json.RawMessage) bool {
 		return false
 	}
 	return true
+}
+
+// anthropicDeltaBlank tells whether an Anthropic content_block_delta is
+// text that says nothing (blankText).
+func anthropicDeltaBlank(raw json.RawMessage) bool {
+	var d struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	return json.Unmarshal(raw, &d) == nil && d.Type == "text_delta" && blankText(d.Text)
+}
+
+// blankJSON tells whether raw is a JSON string of blank text (blankText).
+func blankJSON(raw json.RawMessage) bool {
+	var t string
+	return json.Unmarshal(raw, &t) == nil && blankText(t)
 }
 
 // errorCode is an error's code, or its type when it has none.
@@ -4758,6 +4879,11 @@ func readWhole(b []byte) (msg string, refused, empty bool) {
 	none := func(ps []streamPart) bool {
 		return !slices.ContainsFunc(ps, streamPart.said)
 	}
+	// answersNone: nothing said but reasoning, which answers nothing
+	// (#7446); a refusal's "nothing said" above still counts it
+	answersNone := func(ps []streamPart) bool {
+		return !slices.ContainsFunc(ps, func(p streamPart) bool { return p.said() && !p.thought() })
+	}
 	if r, ok := filterReasons[v.StopReason]; ok && r == "refusal" && none(v.Content) {
 		return refusedDetail(r, v.StopDetails), true, false
 	}
@@ -4779,23 +4905,28 @@ func readWhole(b []byte) (msg string, refused, empty bool) {
 			return refusedNote(r), true, false
 		}
 	}
+	if line, ok := wholeCanned(b); ok {
+		// a word-list filter's canned line, the whole of the reply
+		// (cannedRefusals, #10389), as the stream's is read (scan)
+		return cannedNote(line), true, false
+	}
 	switch {
 	case endsEmptyAnthropic(v.StopReason):
-		empty = none(v.Content)
+		empty = answersNone(v.Content)
 	case len(v.Choices) > 0:
 		empty = true
 		for _, c := range v.Choices {
 			m := c.Message
-			if !endsEmptyChat(c.FinishReason) || m.Content != nil && m.Content != "" || len(m.ToolCalls) > 0 || m.ReasoningContent != "" || m.Reasoning != "" {
+			if !endsEmptyChat(c.FinishReason) || m.Content != nil && m.Content != "" || len(m.ToolCalls) > 0 {
 				empty = false
 			}
 		}
 	case v.Status == "completed" && v.Output != nil:
-		empty = none(v.Output)
+		empty = answersNone(v.Output)
 	case len(v.Candidates) > 0:
 		empty = true
 		for _, c := range v.Candidates {
-			if !endsEmptyGemini(c.FinishReason) || slices.ContainsFunc(c.Content.Parts, geminiPartSays) {
+			if !endsEmptyGemini(c.FinishReason) || slices.ContainsFunc(c.Content.Parts, geminiPartAnswers) {
 				empty = false
 			}
 		}
@@ -4803,13 +4934,15 @@ func readWhole(b []byte) (msg string, refused, empty bool) {
 	return "", false, empty
 }
 
-// geminiPartSays tells whether a Gemini part has anything in it: text,
-// reasoning, or anything that isn't text (a call, an image).
-func geminiPartSays(p json.RawMessage) bool {
+// geminiPartAnswers tells whether a Gemini part answers anything: text
+// that isn't thought, or anything that isn't text (a call, an image).
+// Thought text answers nothing (#7446).
+func geminiPartAnswers(p json.RawMessage) bool {
 	var part struct {
-		Text string `json:"text"`
+		Text    string `json:"text"`
+		Thought bool   `json:"thought"`
 	}
-	return json.Unmarshal(p, &part) != nil || part.Text != "" || !bytes.Contains(p, []byte(`"text"`))
+	return json.Unmarshal(p, &part) != nil || part.Text != "" && !part.Thought || !bytes.Contains(p, []byte(`"text"`))
 }
 
 // errorReply says whether a reply that came whole under a success status
