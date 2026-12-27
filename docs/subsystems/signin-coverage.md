@@ -1,0 +1,125 @@
+# Sign-in and credential renewal
+
+`moepie_server::signin` hosts interactive sign-in and renewal for adapters
+that use `logins.json`. Construct one `SignIns` and one `Renewals` per gateway
+runtime. Keep both across provider reloads. Await both `shutdown()` calls
+before dropping the runtime. The management routes, vendor registrations and
+request-path calls are still pending. The CLI dispatches `accounts add <agent>`
+to `management::accounts::run`. Its production registry is empty until the
+built-in adapters land. Tests supply a loopback adapter to `accounts::add`.
+Bun owns plugin secrets, renewal and `plugin-auth.json` independently.
+
+## Calling the hosts
+
+Pass a trusted session and the authorized `AccountKey` in `Scope`. Management
+uses `start(scope, revision, input)` with an existing ID. Only local CLI `add`
+uses an empty ID. Use the same scope and returned login ID for `status`,
+`submit`, `cancel` and `warning`. Cancel before changing method or proxy.
+The host accepts one active attempt per scope and keeps at most 256 attempts.
+A new start removes finished entries 15 minutes after their original deadline.
+
+Implement `Adapter::begin`, `exchange` and `identify` using the supplied
+`Network`. It uses the pinned outbound clients, checks certificates, rejects
+redirects and allows 30 seconds and 1 MiB per response. The adapter owns PKCE,
+vendor messages, device polling responses and workspace identity. Return only
+safe challenges to the initiating session. Keep raw callback addresses,
+tokens, polling secrets, proxy URLs and vendor errors out of diagnostics.
+`Adapter::seat` decodes the stable identity from a saved row without IO.
+`Connection` carries that identity, a final disambiguated workspace name and
+private fields. The store owns the local ID. Supply matching public provider
+and storage agent names for this login path.
+
+Browser sign-in lasts ten minutes. A busy or reserved port leaves paste
+available. The listener and paste share one sender. The callback must match
+the exact redirect and state, including the original host spelling. This is
+stricter than accepting other loopback aliases. Paste makes no HTTP request.
+Device mode opens no port, polls at least a second apart, adds five seconds
+on `SlowDown` and honors the shorter of the supplied lifetime and 15 minutes.
+
+`Ticket` checks the provider revision and the source's saved rows, including
+hidden siblings. A changed source requires a restart. An explicit proxy edit
+passes the provider save checks before either file changes. Lock the provider
+first, then check the rows and claim the commit atomically against cancellation
+inside the login writer. A late cancel cannot reverse a winning commit. Failed
+login writes publish nothing. If the account commits and the proxy write then
+fails, return `connected` with the saved ID. Read `Warning::ProxyNotSaved`
+separately. `AccountLogin.failure` is reserved for `failed`.
+
+### Choosing a proxy
+
+Use `moepie_core::logins::proxy::Route::choose(provider, Some(user), None)`
+with a verified final workspace name for ordinary requests and renewal. Pass
+`route.choice()` to outbound clients. Omitted choices inherit workspace,
+provider, then global settings and leave the provider file alone. An explicit
+account ID must resolve on this provider before copying its setting. Display
+only `route.label()`.
+
+| Explicit choice | Saved under the trimmed lower-case final name |
+| --- | --- |
+| Provider | Remove this name from both maps. |
+| Direct or custom | Store `direct` or the checked URL in `accounts.accountProxies`. |
+| Global | Store `global` in the private v2 `accounts.accountProxySources` map. The next request uses the current global proxy. |
+
+An edit clears the other map's entry for that name. Preserve siblings and
+unknown fields. Reject ambiguous normalized keys, conflicting stored choices
+and invalid values when resolving a route. The old map alone cannot express
+an explicit global choice when a provider proxy exists.
+
+### Rotating credentials
+
+After admission call `Renewals::renew` with the stable key and `Observed`
+from the credential in use. `Refresh::inspect` checks the seat, eligibility
+and current credential locally. It must reject revoked, held and access-only
+credentials. `Refresh::refresh` returns raw auth, optional plan and the new
+credential for that seat. Use the same credential bytes for observations in
+both paths. Never log an observation or a checkout.
+
+Up to 128 distinct `(AccountKey, Observed)` pairs can wait. Concurrent
+callers share success or failure. Completion removes the entry. Losing a
+waiter leaves the worker running. Acquire `logins.json.renew.lock` with a
+60-second limit, reload and check out again. Reuse a newer credential for the
+same seat. Only this coordination lock spans the network exchange (45 seconds
+maximum) and persistence. Missing OS locking or a timeout stops renewal.
+
+Call `SavedLogins::renew` with the original row. On conflict, retry the write
+once only if both checkouts have `Discovery::Enabled`, the same runtime,
+provider, ID, agent, seat and byte-identical raw row. A confirmed backup can
+rotate only in its own generation. Never repeat the exchange or use `save`
+as a fallback. See [account storage](accounts-coverage.md).
+
+## Offline coverage
+
+Run `cargo test --locked --offline -p moepie-unit-tests --test signin --test signin_security`.
+`signin_security` uses a fake executable on Unix. Its ignored
+`github_temporary_keychain` requires a GitHub-hosted Mac and names a new
+temporary keychain explicitly. No Windows credential or Linux Secret Service
+backend belongs to this host.
+
+The following references use 0.1.17 and the device and proxy changes in
+`75456ba9fe`. Go names omit `Test`. Rust names are under `signin` unless marked.
+
+| Reference | Check or remaining owner |
+| --- | --- |
+| `CodexSignInGoesOnWithItsPortTaken`, `CallbackBlockedTellsReservedFromBusy` | `flows::busy_port_paste_is_exact_scoped_single_use_and_never_fetched` uses an occupied random port. `reserved_1455_does_not_require_a_socket` injects permission denial. |
+| `CodexSignInFromPastedAddress`, `PastedAddressAndCallbackFinishOnce`, `LoopbackSignInsTakePastedAddress`, `SignInIgnoresAForeignCallback` | The busy-port case checks exact state, scope, replay, duplicate parameters and no fetch. `browser_listener_validates_host_and_state_then_closes` uses real loopback HTTP. |
+| `CanceledSignInAddsNoAccount`, `CanceledDeviceSignInAddsNoAccount`, `CodexDeviceSignInCanceled` | `cancel_switch_to_device_and_drop_late_callback`, `cancel_before_device_approval_and_restart_with_new_state`, `approval_rechecks_both_files_and_cancellation_while_waiting_for_login_lock`. |
+| `CodexSignInByDeviceCode`, `CodexDeviceSignInLifetime`, `DevicePollKeepsItsFloor` | `browser_and_device_keep_their_distinct_deadlines`, `device_expiration_and_callback_refusal_clear_challenges` and `cli::headless_add_uses_device_or_stdin_and_redacts_bad_input`. B1 owns actual Codex messages and `CodexDeviceSignInOff`. |
+| `SignInGoesThroughItsProxy`, `DeviceSignInGoesThroughItsProxy`, `NewAccountKeepsTheProxiesSet` | `proxy_records_all_stages_for_both_workspaces`, `save::global_follows_reload_and_changes_only_final_seat`, `choices_omit_inherit_copy_and_reject_ambiguous_data`, `renew::renewal_uses_the_verified_workspace_proxy_after_reload` and `both_hosts_keep_certificate_checks_beside_an_opted_out_provider`. |
+| `SaveKeepsAccountIDs`, `ClaudeTeamSeatBesidePersonal`, `CodexTeamWorkspaceBesidePersonal` | `save::other_workspace_added_by_final_name`, `claims_and_conflicts_precede_every_write`, `refuses_ambiguous_targets_and_untrusted_fields_before_claim`. B1 and D1 resolve vendor-specific seats. |
+| Conditional writes and terminal state | `invalid_provider_edit_is_rejected_before_claim`, `failed_login_never_publishes_and_failed_proxy_returns_warning`, `proxy_disk_failure_stays_connected_and_returns_private_warning`, `cli::interrupt_during_paste_cancels_without_saving`. |
+| `CodexRefreshWaitsForAnotherMagpie`, `ChatGPTAPIRefreshWaitsForAnotherMagpie` | `renew::killed_owner_releases_lock_and_two_processes_spend_once`, `bounded_lock_and_identity_check_precede_network`, `twenty_callers_share_success_and_failure_and_shutdown_drains`. |
+| `renewSaved`, `RevokedCodexRefreshedFirst` | `unrelated_write_retries_persistence_only_and_caller_can_leave`, `conflicts_cannot_retarget_or_repair_a_replaced_backup`, `shutdown_drains_a_blocked_persistence_even_after_the_waiter_leaves`. B1/B2 classify vendor failures and decide when to refresh. |
+| `SecurityKeychainAnswers`, `SecurityKeychainExits`, `KeychainText` | `signin_security::fake_security_attributes_json_and_write_commands`, `fake_security_exits_and_deadlines_are_distinct_and_redacted` check hex JSON, arguments, timestamps, cancellation, locked, missing, timeout and redaction. B1 owns Codex key names, prompting policy and fallback. |
+
+### Adapter and integration tests still due
+
+| Reference | Owner and reason |
+| --- | --- |
+| `ImportBoxFinishesThePastedSignIn`, `ImportBoxFinishesAPastedClaudeCode`, `ImportTellsAddressesFromAccounts` | D4, the management UI and D1 choose the input type. This host accepts only the callback for the named attempt. |
+| `SignInRevokedWords`, `RevokedSideLoginMarkedTillSignedInAgain`, `RevokedSignInLeavesOthersMarks`, `UpsertLoginKeepsRevokedMarkForTheSameSignIn` | Vendor adapters own refusal classification, imported credential comparison and lapse reporting. The host checks changed rows and clears prior marks on verified sign-in. |
+| `CodexSignInSignsInWhenSignedOut`, `CodexLoginSavedBeforeWorkspaces`, `ChatGPTSignOutGoesThroughItsProxy` | B1 owns Codex workspace lookup, local login and sign-out. |
+| `ClaudeSignInAddsAnAccount`, `ClaudeSignInByPaste`, `ClaudeSignInByPastedAddress`, `ClaudeSavedAccountDir`, `ClaudeSignInOverStaleCredentials`, `ClaudeSignInGoesThroughItsProxy`, `ClaudeSignInBridgesASOCKSProxy` | D1 owns Claude's code format, local state and proxy bridge. D2 covers `ClaudeSignInThroughMiseWrapper` and `ClaudeSignInWrapperThatNeverStarts` with real child processes. |
+| `CopilotSignInPollKeepsFailing`, `CopilotSignInPollHiccup`, `CopilotSignInUserHangs` | D3 classifies vendor responses and selects polling behavior. |
+| `PluginSignInGoesThroughItsProxy`, `DevinCLIGoesThroughItsProxy` | E2 and the plugin adapters own external CLI behavior and plugin storage. |
+| `SignInDoneOnceTheAccountIsBack`, `SignInCanceledWhileTheAccountComesBack` | B1, D1 and E2 must confirm rediscovery of removed Codex, Claude and plugin accounts. The host publishes each successful local write before reporting `connected`. |
+| `LoginUsageEachAccount`, `LoginUsageMixedCache`, `LoginUsageSharedWithUsagePage`, `LoginUsageReadOnceAtATime`, `LoginUsageViaWaitsForReadingsThroughTheOld`, `UsageClaudeViaWaitsForRunsThroughTheOld`, `CodexUsedUpKnownAsksTheVendorNothing`, `CodexSignInAgainReadsUsageAfresh` | F1 and vendor readers own usage sampling, invalidation and sharing. Usage reads and token rotations have separate lifetimes. |
