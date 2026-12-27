@@ -1,0 +1,104 @@
+# Codex login and storage
+
+## Entry points
+
+The `serve` process and `accounts add codex` explicitly supply `host_codex`.
+`Paths` supplies the home directory. The primary directory is `CODEX_HOME` when
+set, otherwise `.codex` under that home. Portable and container installations
+can supply either path. `MOEPIE_TEST_NO_HOST_ACCOUNTS` in a sandbox child
+turns off both host entry points, including the platform credential backend.
+Changing `HOME` alone would still leave the macOS login keychain accessible.
+Use `Codex::isolated` and `ChatGpt::fixture` with synthetic identities, a fake
+`security` executable and a random IPv4 loopback endpoint in tests.
+
+`Runtime::with_codex` collects local facts outside the publication lock.
+`Library::with_views` projects the resulting `Source` without file or network
+access under the account lock. Disabled discovery or unreadable settings stop
+local discovery. A conflicting, disabled or reserved provider prevents implicit
+registration. A valid local account or saved bookmark can supply an in-memory
+account-only provider. Only a successful explicit addition can insert that
+provider into `v2/providers.json`. The insert checks absence again under lock.
+
+`Registry::builtins` supplies the CLI and gateway hosts. Use one gateway's
+`Running::sign_in` across reloads. After admission, call `Codex::checkout`
+on a blocking thread with the current library, `AccountKey` and clock. Keep
+`auth.account_id`, `auth.access()` and `auth.observed()` private. For an
+eligible renewal call `Renewals::renew_for` with that key, observation and
+`Reason::{Expiry, Unauthorized, Scheduled, Forced}`. Recheck the complete
+seat before retrying the request. A rejected access-only credential goes to
+`reject_access_only` with the observation from that request. It must never
+reach the token endpoint. B2 owns requests, usage and retry decisions. B3 owns
+scheduling, credits and app notifications. F2 can call the blocking `switch`,
+`forget` and `import_access_only` methods with a checked library.
+
+## Login, switching and renewal
+
+The browser grant uses S256, the exact `localhost:1455/auth/callback` redirect
+and a ten-minute clock. An unavailable socket leaves paste enabled. The device
+grant opens no listener. It accepts `user_code` or `usercode` and numeric or
+string intervals, waits at least a second, and stops at fifteen minutes even
+if a poll is in flight. The first 404 suggests browser login. Poll 403 and 404
+remain pending and reset the run of five transport errors. Approval exchanges
+one authorization code and verifier with `/deviceauth/callback`.
+
+The identity is the normalized email and full workspace ID. A display suffix
+only disambiguates labels. A returning seat keeps its saved name, ID and
+preferences when its plan changes. A verified new primary login starts with
+`on=false`. A new additional login starts enabled. The account and proxy use
+the same final name. A partial legacy row reserves its existing name and ID.
+
+`Pending` captures the directories, storage modes, local credentials and
+removal markers before authorization. `claim_codex` runs the ticket checks
+before claiming against cancellation. The host releases the provider and
+account locks for local IO and checks both files again before commit. An
+existing local seat goes back to its home. A different seat leaves an occupied
+primary alone. A refused write cannot create a bookmark. Compensation can undo
+only the exact write the attempt observed. A separate proxy failure after a
+successful account commit returns `ProxyNotSaved`.
+
+Switching saves the latest outgoing credentials and transfers the incoming
+on/off deadline under `logins.json.renew.lock`. It rechecks the target, old
+bookmark, directory and storage bytes before replacement. Forgetting the last
+primary removes only a verified login. Removing an additional directory writes
+its credential digest to `codex-homes-removed.json` and leaves its login in
+place. A new sign-in there has a different digest.
+
+The same cross-process lock covers refresh. A waiter that finds a newer token
+for the same seat reuses it. A permanent refusal marks only the rejected
+generation in `codex-signin-gone.json` or the saved row. A successful exchange
+writes the original storage location and updates the bookmark. A late conflict
+returns `Recovery` and retains a private `codex-recovery-*.json` containing the
+rotated login. Do not retry with the spent token. An external program can
+still race the last read and the write. No lock spans independent applications.
+
+| `cli_auth_credentials_store` | Read and write behavior |
+| --- | --- |
+| Missing or `file` | Read and atomically replace private `auth.json`. |
+| `keyring` | Use `Codex Auth` and `cli\|` plus the first 16 hex digits of the canonical directory's SHA-256. Unknown access stops the write. |
+| `auto` | Prefer the item. Only a confirmed missing item allows a new login to try creation and then the verified file after another missing check. Refresh stays at its original location. |
+| `ephemeral` | No persistent login can be selected. |
+| Invalid config, unknown backend or `secret_auth_storage` with system storage | Leave uncertain storage alone. Some modes allow reading a fallback file. An API key never counts as a signed-out ChatGPT login. |
+
+## Offline comparisons
+
+Run `cargo test --offline --locked -j2 -p moepie-unit-tests --test codex_signin -- --test-threads=1` in the isolated runner. The references below are Go tests from
+0.1.17 (`53919f2f82`) and #54 (`75456ba9fe`), omitting `Test`. They identify
+source comparisons. The Rust tests use synthetic data and loopback responses.
+See [shared host coverage](signin-coverage.md) for callback, cancellation,
+proxy and locking tests and [account coverage](accounts-coverage.md) for A1.
+
+| Go reference | Rust test or remaining owner |
+| --- | --- |
+| `CodexSignInGoesOnWithItsPortTaken`, `CodexSignInFromPastedAddress`, `SignInIgnoresAForeignCallback`, `PastedAddressAndCallbackFinishOnce`, `CanceledSignInAddsNoAccount` | `network::grants::browser_pkce_checks_state_exact_redirect_and_exchanges_once` and shared `signin::flows` exercise occupied ports, paste, state, replay and late callbacks. |
+| #54 `CodexSignInByDeviceCode`, `CodexDeviceSignInLifetime`, `CodexDeviceSignInCanceled`, `CodexDeviceSignInOff` | `network::grants::device_*` covers both code spellings, first 404, pending 403/404, five consecutive failures, recovery and expiry during a real poll. Shared `signin` covers cancellation and clock limits. |
+| #54 `NewAccountKeepsTheProxiesSet`, `SignInGoesThroughItsProxy`, `DeviceSignInGoesThroughItsProxy`, `SaveKeepsAccountIDs` | `workspaces::same_email_team_seats_keep_proxies_preferences_and_siblings_after_relogin` and shared proxy tests check final-name ownership, inherited choices and sibling bytes. |
+| `CodexSignInSignsInWhenSignedOut`, `CodexHomeEnvSignIn`, `CodexOtherHomeSameAccountListedOnce`, `CodexHeldFolderAccountRemoved`, `CodexHeldInOtherFolderSignedOutThenSignedInAgain` | `first_login_only_commits_after_claim_and_checks_provider_and_local_generation`, `discovery_is_opt_in_and_never_creates_a_provider_on_disk`, `workspaces::other_home_removal_tracks_only_its_generation_and_relogin_writes_that_home`. B2 owns `CodexOtherHomeAccountReadsQuota`. |
+| `CodexWorkspacesOfOneEmail`, `CodexTeamWorkspaceBesidePersonal`, `CodexLoginSavedBeforeWorkspaces`, `CodexSignInPlan`, `CodexLogins`, `CodexDuplicateLoginsCollapse` | `workspaces`, discovery and `signing_in_does_not_normalize_an_unrelated_legacy_workspace` check full identity, naming, changed plan, duplicate directories, hidden and incomplete rows. Session attribution in `CodexWorkspaceSessionIdentities` belongs to usage accounting. |
+| `CodexKeychainAccountIsCodexs`, `CodexSignedInInKeychain`, `CodexKeychainAskedSeldom`, `CodexKeychainPromptWaitedFor`, `CodexKeychainRetry` | `security::keychain_canonical_name_single_prompt_stat_refusal_and_retry` uses four concurrent readers and a delayed fake executable. |
+| `CodexKeychainFallback`, `CodexStoreNotReadIsLeftAlone`, `CodexSignInKnown` | `security::auto_falls_back_only_when_missing_and_keeps_uncertain_files_read_only`, `security::disabled_unreadable_or_conflicting_settings_never_start_security`, `conflicting_provider_and_api_key_do_not_become_chatgpt`. |
+| `CodexKeychainRefreshWritesItem`, `CodexKeychainSwitch`, `CodexKeychainSignOut`, `CodexSignOutLastAccount`, `ForgetAccountSignsCodexOut` | `security::keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable`, `switching_saves_latest_bytes_and_signing_out_does_not_restore_a_sibling`. |
+| `CodexAccessOnlyNeverRefreshed`, `CodexAccessOnlyRunOutLapses`, `CodexAccessOnlyNotSwitchedTo`, `CodexImportAccessOnly` | `access_only_reimport_keeps_id_and_never_switches_or_steals_a_home`, `workspaces::access_only_expiry_is_inclusive_and_never_spends_an_embedded_refresh_token`. D4 owns ordinary file imports. |
+| `CodexRefreshNeverUndoesASwitch`, `SavedRefreshOfCodexOwnRenewsCodexOwn`, `CodexRefreshWaitsForAnotherMagpie`, `CodexRefreshOutlivesItsCaller`, `CodexRefreshSaysWhy` | `late_rotation_keeps_the_new_token_private_without_restoring_the_old_login`, `network::separate_processes_spend_a_local_refresh_token_once`, `network::rotate_once_across_waiters_and_keep_current_on_permanent_failure`, shared `signin::renew`. |
+| `CodexUsageRenewsTokenCalledExpired`, `CodexUsageExpiredOnce`, `CodexUsageOther401NotRenewed`, `CodexUsageRevokedRefreshedFirst`, `CodexUsageRevokedSignedOutTillSignedInAgain`, `CodexUsageRevokedAfterRefreshSignedOut`, `CodexUsageOtherFailuresMarkNobody` | B2 classifies usage responses and requests one retry. B1 classifies the token endpoint only. |
+| `SpendExpiringCodexResetsSkipsLapsedAccessOnly`, `SpendExpiringCodexResetsRenewsExpiredToken`, `SpendExpiringCodexResets`, `CodexResetsUntilUnread`, `CodexSwitchedWhenUsedUp`, `CodexSwitchedBackWhenItHasRoom` | B3 owns scheduled renewal, quota-based selection and app follow-up. |
+| `ChatGPTSignOutGoesThroughItsProxy` | SIWC remote revoke, dispatched by `logins.go` for `ChatGPTAPIID` and implemented in `chatgpt_api.go`. |
