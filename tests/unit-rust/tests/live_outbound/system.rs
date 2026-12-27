@@ -113,8 +113,155 @@ fn scutil_uses_enabled_entries_only_and_never_fetches_pac() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn linux_uses_only_environment() {
+    let clients = Clients::with_proxies(
+        "",
+        Proxies {
+            https: "env:82".into(),
+            ..Default::default()
+        },
+    );
+    let target = "https://public.test".parse().unwrap();
+    assert_eq!(
+        clients.proxy(&target, None, &[]).unwrap().unwrap().port(),
+        Some(82)
+    );
+    assert!(
+        Clients::default()
+            .proxy(&target, None, &[])
+            .unwrap()
+            .is_none()
+    );
     assert!(Monitor::automatic().is_none());
     assert!(read().await.unwrap().address.is_empty());
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn automatic_outside_runtime_stays_idle_and_exits_on_drop() {
+    assert!(tokio::runtime::Handle::try_current().is_err());
+    let monitor = Monitor::automatic().unwrap();
+    let mut status = monitor.status.clone();
+    drop(monitor);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            assert!(timeout(WAIT, status.changed()).await.unwrap().is_err());
+            assert!(status.borrow().read_at.is_none());
+        });
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn cancelled_tool_leaves_no_process_or_zombie() {
+    use moepie_core::proc::Command as Tool;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("group");
+    let output = file.clone();
+    let (monitor, task) = Monitor::worker(
+        move || {
+            let tool = Tool::new("/bin/sh")
+                .env_clear()
+                .arg("-c")
+                .arg(r#"/bin/sleep 30 & echo $$ $! > "$1"; wait"#)
+                .arg("fixture")
+                .arg(&output);
+            async move {
+                // Make the outer read deadline win even on a very fast spawn.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let _ = tool.output(READ).await;
+                panic!("the outer timeout should cancel the tool future")
+            }
+        },
+        |_| async { panic!() },
+    );
+    let worker = tokio::spawn(task);
+    let mut status = monitor.status.clone();
+    let start = Instant::now();
+    monitor.ready().await;
+    assert!(start.elapsed() < Duration::from_secs(4));
+    let ids = std::fs::read_to_string(file).unwrap();
+    let ids: Vec<u32> = ids
+        .split_whitespace()
+        .map(|id| id.parse().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    // Signal zero checks existence (including zombies) without sending a signal.
+    let present = async || {
+        let out = Tool::new("/bin/sh")
+            .env_clear()
+            .arg("-c")
+            .arg(r#"kill -0 "$1" 2>/dev/null || kill -0 "$2" 2>/dev/null"#)
+            .arg("fixture")
+            .arg(ids[0].to_string())
+            .arg(ids[1].to_string())
+            .output(WAIT)
+            .await
+            .unwrap();
+        out.status.success()
+    };
+    assert!(present().await);
+    let _ = timeout(READ, status.wait_for(|s| s.failed))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(start.elapsed() >= READ);
+    timeout(Duration::from_secs(2), async {
+        while present().await {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("fixture group still present after cancellation");
+    drop(monitor);
+    worker.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn probe_crossing_read_expiry_refreshes_without_a_second_wake() {
+    let mut settings = [windows(1, "127.0.0.1:91", ""), windows(1, "relay:82", "")].into_iter();
+    let (monitor, task) =
+        Monitor::worker(move || ready(settings.next()), |_| std::future::pending());
+    let worker = tokio::spawn(task);
+    monitor.ready().await;
+    assert!(monitor.status.borrow().down);
+    advance(Duration::from_millis(14_900)).await;
+    let start = Instant::now();
+    monitor.ready().await;
+    assert_eq!(start.elapsed(), Duration::from_millis(300));
+    assert_eq!(port(&monitor), Some(82));
+    drop(monitor);
+    worker.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_waiters_share_the_pre_probe_deadline() {
+    let mut initial = Some(windows(1, "127.0.0.1:91", ""));
+    let (monitor, task) = Monitor::worker(
+        move || {
+            let first = initial.take();
+            async move {
+                if first.is_none() {
+                    std::future::pending::<()>().await;
+                }
+                first
+            }
+        },
+        |_| std::future::pending(),
+    );
+    let worker = tokio::spawn(task);
+    monitor.ready().await;
+    advance(Duration::from_millis(14_900)).await;
+    let start = Instant::now();
+    tokio::join!(monitor.ready(), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(monitor.status.borrow().started, Some(start));
+        monitor.ready().await;
+    });
+    assert_eq!(start.elapsed(), Duration::from_secs(2));
+    drop(monitor);
+    worker.await.unwrap();
 }
 
 #[test]

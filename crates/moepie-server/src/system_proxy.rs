@@ -174,51 +174,56 @@ impl Monitor {
         let (updates, status) = watch::channel(State::default());
         let run = async move {
             while demand.recv().await.is_some() {
-                if !updates.borrow().due() {
-                    continue;
-                }
-                updates.send_modify(|s| s.started = Some(Instant::now()));
-                let refresh = async {
-                    let due = updates
-                        .borrow()
-                        .read_at
-                        .is_none_or(|at| Instant::now() >= at);
-                    let next = if due {
-                        timeout(READ, read()).await.ok().flatten()
-                    } else {
-                        None
-                    };
-                    let addr = {
-                        let old = updates.borrow();
-                        loopback(&next.as_ref().unwrap_or(&old.setting).address)
-                    };
-                    let checked = if let Some(addr) = addr {
-                        Some(timeout(PROBE, probe(addr)).await.unwrap_or(false))
-                    } else {
-                        None
-                    };
+                // A port probe can cross read_at. Finish that read under the
+                // original shared wait budget before going back to sleep.
+                while updates.borrow().due() {
                     updates.send_modify(|s| {
-                        if due {
-                            s.failed = next.is_none();
-                            if let Some(setting) = next {
-                                s.setting = setting;
-                            }
-                            let keep = if s.setting.address.is_empty() {
-                                EMPTY
-                            } else {
-                                SET
-                            };
-                            s.read_at = Some(Instant::now() + keep);
-                        }
-                        s.down = checked == Some(false);
-                        s.probe_at =
-                            checked.map(|up| Instant::now() + if up { SET } else { EMPTY });
-                        s.started = None;
+                        s.started.get_or_insert_with(Instant::now);
                     });
-                };
-                tokio::select! {
-                    () = updates.closed() => break,
-                    () = refresh => (),
+                    let refresh = async {
+                        let due = updates
+                            .borrow()
+                            .read_at
+                            .is_none_or(|at| Instant::now() >= at);
+                        let next = if due {
+                            timeout(READ, read()).await.ok().flatten()
+                        } else {
+                            None
+                        };
+                        let addr = {
+                            let old = updates.borrow();
+                            loopback(&next.as_ref().unwrap_or(&old.setting).address)
+                        };
+                        let checked = if let Some(addr) = addr {
+                            Some(timeout(PROBE, probe(addr)).await.unwrap_or(false))
+                        } else {
+                            None
+                        };
+                        updates.send_modify(|s| {
+                            if due {
+                                s.failed = next.is_none();
+                                if let Some(setting) = next {
+                                    s.setting = setting;
+                                }
+                                let keep = if s.setting.address.is_empty() {
+                                    EMPTY
+                                } else {
+                                    SET
+                                };
+                                s.read_at = Some(Instant::now() + keep);
+                            }
+                            s.down = checked == Some(false);
+                            s.probe_at =
+                                checked.map(|up| Instant::now() + if up { SET } else { EMPTY });
+                            if !s.due() {
+                                s.started = None;
+                            }
+                        });
+                    };
+                    tokio::select! {
+                        () = updates.closed() => return,
+                        () = refresh => (),
+                    }
                 }
             }
         };
