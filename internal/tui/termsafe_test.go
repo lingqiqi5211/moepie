@@ -13,7 +13,7 @@ import (
 func TestCheckinMessageCantDriveTheTerminal(t *testing.T) {
 	home(t)
 	const evil = "captcha \x1b]52;c;cm0gLXJmIH4=\x07 \x1b]0;pwned\x1b\\ \x1b[2J\u009b2J"
-	stubCheckin(t, []provider.WorkBuddyCheckin{{User: "ann", By: "trae", Outcome: provider.CheckinCaptcha, Msg: evil, Asked: true}})
+	stubCheckin(t, []provider.WorkBuddyCheckin{{User: "ann", By: "trae", Outcome: provider.CheckinFailed, Msg: evil, Asked: true}})
 	m := press(t, model{w: 200, h: 40, page: pageUsage}, "c")
 	if !strings.Contains(m.flash, "]52;") {
 		t.Fatalf("the message isn't in the flash, so this tests nothing: %q", m.flash)
