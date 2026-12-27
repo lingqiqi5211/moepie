@@ -7,7 +7,7 @@ use moepie_core::{
 };
 use moepie_server::{
     live::Runtime,
-    management::login::LoginState,
+    management::login::{LoginInput, LoginMethod, LoginProxy, LoginState},
     signin::{Registry, Scope, SignIns},
 };
 use serde_json::json;
@@ -50,7 +50,12 @@ exec '{}' --exact login::opener"#,
     );
     let script = r#"
 [ "$PWD" = "$CLAUDE_CONFIG_DIR" ] || exit 6
-[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_BASE_URL:-}${ANTHROPIC_API_KEY:-}${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}" ] || exit 7
+[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_BASE_URL:-}${ANTHROPIC_API_KEY:-}${ALL_PROXY:-}" ] || exit 7
+if [ MODE = routed ]; then
+  [ "$HTTPS_PROXY" = 'http://127.0.0.1:PORT/' ] && [ "$http_proxy" = "$HTTPS_PROXY" ] || exit 7
+else
+  [ -z "${HTTPS_PROXY:-}${https_proxy:-}" ] || exit 7
+fi
 if [ "$*" = 'auth status --json' ]; then
   printf '%s\n' '{"loggedIn":true,"email":"test@example.invalid","orgId":"personal"}'
   exit 0
@@ -175,6 +180,97 @@ async fn browser_and_printed_code_are_single_use_and_never_fetched() {
                     .starts_with("signin-"))
         );
     }
+}
+
+#[tokio::test]
+async fn canceled_after_cli_success_cannot_commit_a_pending_provider() {
+    use moepie_core::fs_store::FileLock;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (host, scope) = fixture(root, listener.local_addr().unwrap().port(), "first-late");
+    let before = fs::read(root.join("v2/providers.json")).unwrap();
+    let id = host.add(scope.clone(), None).await.unwrap().login_id;
+    let guard = FileLock::take(&root.join("v2/providers.json.lock"), Duration::ZERO).unwrap();
+    host.submit(&scope, &id, "sample#only-this-attempt")
+        .unwrap();
+    // The external flow has yielded the connection, but the common writer
+    // cannot claim the attempt while the provider lock is held.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.status(&scope, &id).unwrap().sign_in_url.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        host.cancel(&scope, &id).unwrap().state,
+        LoginState::Canceled
+    ));
+    drop(guard);
+    host.wait_done(&scope, &id).await.unwrap();
+    assert!(matches!(
+        host.status(&scope, &id).unwrap().state,
+        LoginState::Canceled
+    ));
+    assert_eq!(get(root.join("logins.json")), json!([]));
+    assert_eq!(fs::read(root.join("v2/providers.json")).unwrap(), before);
+    assert!(!root.join("home/.credentials.json").exists());
+    assert!(futures_util::poll!(Box::pin(listener.accept())).is_pending());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn reauth_uses_the_selected_proxy_and_saves_it_only_on_success() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (host, mut scope) = fixture(root, addr.port(), "routed");
+    scope.target = key("original");
+    let mut saved = super::accounts::row("a");
+    saved["id"] = "original".into();
+    saved["user"] = "test@example.invalid".into();
+    saved["profile"] = json!({"accountUuid":"synthetic-uuid","emailAddress":"test@example.invalid","organizationUuid":"personal"});
+    put(root.join("logins.json"), &json!([saved]));
+    let path = root.join("v2/providers.json");
+    let before = fs::read(&path).unwrap();
+    let provider = ProviderFile::open(&path).unwrap();
+    let revision = provider.snapshot().get("claude").unwrap().revision();
+    let url = format!("http://{addr}");
+    for cancel in [true, false] {
+        let input = LoginInput {
+            method: LoginMethod::Browser,
+            proxy: Some(LoginProxy::Custom { url: url.clone() }),
+        };
+        let start = host
+            .start(scope.clone(), revision.clone(), input)
+            .await
+            .unwrap();
+        assert_eq!(start.proxy_label, "custom");
+        let id = &start.login_id;
+        assert_eq!(fs::read(&path).unwrap(), before);
+        if cancel {
+            host.cancel(&scope, id).unwrap();
+        } else {
+            host.submit(&scope, id, "sample#only-this-attempt").unwrap();
+        }
+        host.wait_done(&scope, id).await.unwrap();
+        if cancel {
+            assert_eq!(fs::read(&path).unwrap(), before);
+        } else {
+            let done = host.status(&scope, id).unwrap();
+            assert!(matches!(done.state, LoginState::Connected));
+            assert_eq!(done.account_id, "original");
+            let set = provider.reload().unwrap();
+            let raw = &set.get("claude").unwrap().accounts["accountProxies"];
+            let choices: serde_json::Value = serde_json::from_str(raw.get()).unwrap();
+            assert_eq!(choices, json!({"test@example.invalid":url}));
+        }
+    }
+    assert!(!root.join("home/.credentials.json").exists());
+    assert!(futures_util::poll!(Box::pin(listener.accept())).is_pending());
+    host.shutdown().await;
 }
 
 #[tokio::test]
