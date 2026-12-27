@@ -168,6 +168,54 @@ async fn oversized_console_lines_are_drained_and_redacted() {
     }
 }
 #[tokio::test]
+async fn shutdown_is_bounded_with_an_unread_stderr_pipe() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let s = TestSandbox::new();
+    let launch = env(&s).launch(path(), Arc::new(|_| {})).unwrap();
+    let file = s.path("blocked.ts");
+    fs::write(
+        &file,
+        "export default ()=>{console.log('x'.repeat(4200000));return {}}",
+    )
+    .unwrap();
+    let mut child = (launch.command)()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let init = json!({"v":"1","id":1,"method":"init","params":{"plugins":[{"spec":"blocked","target":file}],"directory":s.home(),"serial":false,"heavyMb":0,"prefer":{},"config":{},"providerOptions":{}}});
+    input
+        .write_all(format!("{init}\n").as_bytes())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let line = output.next_line().await.unwrap().unwrap();
+            if matches!(serde_json::from_str::<FromHost>(&line).unwrap(), FromHost::Initialized { plugins, .. } if plugins[0].ok) {break;}
+        }
+    }).await.unwrap();
+    // Hold the read end open without consuming a single byte. The host must
+    // still acknowledge shutdown and exit on its own before Rust's deadline.
+    input
+        .write_all(b"{\"v\":\"1\",\"id\":2,\"method\":\"shutdown\"}\n")
+        .await
+        .unwrap();
+    let result = timeout(SHUTDOWN_TIMEOUT, child.wait()).await;
+    if result.is_err() {
+        child.kill().await.unwrap();
+    }
+    assert!(result.unwrap().unwrap().success());
+    let line = output.next_line().await.unwrap().unwrap();
+    assert!(
+        matches!(serde_json::from_str::<FromHost>(&line).unwrap(), FromHost::Stopped {id,..} if id.get()==2)
+    );
+}
+
+#[tokio::test]
 async fn cached_runtime_uses_the_proxy_process_name() {
     let s = TestSandbox::new();
     let mut runtime = Runtime::new(

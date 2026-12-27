@@ -1,6 +1,6 @@
 import { Renewals, watchMemory } from "./lifetime.ts";
 import { Loader } from "./loader.ts";
-import { protectPipes, readFrames, send } from "./pipes.ts";
+import { drainLogs, protectPipes, readFrames, send } from "./pipes.ts";
 import type { ToHost } from "./wire.ts";
 
 protectPipes();
@@ -14,7 +14,7 @@ export const renewals = new Renewals((count) => send({ v: "1", type: "renewing",
 async function stop(id?: number) {
   if (closing) return;
   closing = true;
-  await renewals.close();
+  await Promise.all([renewals.close(), drainLogs()]);
   if (id) await send({ v: "1", type: "stopped", id });
   process.exit(0);
 }

@@ -343,8 +343,9 @@ impl Session {
         let _ = self
             .send(ToHost::Shutdown { v: Version::V1, id }, normal)
             .await;
+        let mut end;
         loop {
-            let end = if self.renewing > 0 { hard } else { normal };
+            end = if self.renewing > 0 { hard } else { normal };
             if Instant::now() >= end {
                 break;
             }
@@ -359,6 +360,6 @@ impl Session {
                 _ => break,
             }
         }
-        self.reap().await
+        self.reap_until(end).await
     }
 }

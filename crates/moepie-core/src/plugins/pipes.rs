@@ -196,9 +196,13 @@ impl Session {
         Ok(())
     }
 
-    pub async fn reap(mut self) -> Result<(), Failure> {
+    pub async fn reap(self) -> Result<(), Failure> {
+        self.reap_until(Instant::now() + SHUTDOWN_TIMEOUT).await
+    }
+
+    pub async fn reap_until(mut self, end: Instant) -> Result<(), Failure> {
         self.child.kill().await.map_err(|_| Failure::Sweep)?;
-        let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut self.stderr).await;
+        let _ = timeout_at(end, &mut self.stderr).await;
         Ok(())
     }
 }

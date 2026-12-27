@@ -34,6 +34,19 @@ function childOptions(value: Record<string, unknown> = {}) {
   return options;
 }
 
+// Bun can acknowledge an empty write before earlier writes reach the pipe.
+// An empty line queues behind them and the Rust reader discards it. Never
+// depend on a reader being present during shutdown (including stdin EOF).
+export function drainLogs(): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1000);
+    process.stderr.write("\n", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 export function protectPipes() {
   const log = (...args: unknown[]) => {
     // A structured value may be a request, an account or the plugin's entire environment.
