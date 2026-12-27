@@ -724,6 +724,33 @@ fn rule_facts_for_all_protocols() {
     }
 }
 #[test]
+fn pin_provider_case_preserves_the_listed_target_during_cooldown() {
+    let mut f = Fixture::build(
+        vec![provider("P", &["x"]), provider("p", &["x"])],
+        json!({"groups":[{"id":"pair","members":["P/x","p/x"]}]}),
+        Preferences::default(),
+    );
+    let id = f.generation.providers.get("P").unwrap().keys[0].legacy_fingerprint();
+    let upper = format!("P/{id}");
+    let lower = format!("p/{id}");
+    f.cool("P", 60);
+    let select = |model: &str, pin: &str| {
+        let q = Query {
+            pin,
+            ..query(model)
+        };
+        plan(&f.generation, &mut Scheduler::default(), &f.view(), &q)
+            .map(|p| p.order[0].provider.id.clone())
+            .map_err(|e| e.status)
+    };
+    assert_eq!(select("pair", &lower), Ok("p".into()));
+    assert_eq!(
+        [select("p/x", &upper), select("pair", &upper)],
+        [Err(404), Err(429)]
+    );
+}
+
+#[test]
 fn unknown_and_pinned_cooldown() {
     let mut f = Fixture::sample(json!([]));
     let e = f.refusal("claude-opus");

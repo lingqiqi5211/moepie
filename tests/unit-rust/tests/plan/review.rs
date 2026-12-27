@@ -1,6 +1,50 @@
 use super::*;
 use serde_json::value::to_raw_value;
 
+#[test]
+fn pin_provider_case_never_falls_through_to_a_login_or_label() {
+    let mut other = provider("other", &["m"]);
+    other.keys[0].label = Some("Aa/target".into());
+    let mut f = Fixture::build(
+        vec![provider("Aa", &["m"]), provider("aA", &["m"]), other],
+        json!({}),
+        Preferences::default(),
+    );
+    let mut named = login("first");
+    named.user = "Aa/target".into();
+    let mut slash = login("second");
+    slash.user = "org/user".into();
+    f.readings
+        .accounts
+        .insert("Aa".into(), vec![named, slash, login("target")]);
+    let select = |model: &str, pin: &str, who: Option<&Identity>| {
+        let mut v = f.view();
+        v.identity = who;
+        let q = Query {
+            pin,
+            ..query(model)
+        };
+        plan(&f.generation, &mut Scheduler::default(), &v, &q)
+            .map(|p| p.order.into_iter().map(|c| c.row.key).collect::<Vec<_>>())
+    };
+    assert_eq!(select("Aa/m", "Aa/target", None).unwrap(), ["Aa@target"]);
+    assert_eq!(select("Aa/m", "org/user", None).unwrap(), ["Aa@second"]);
+    for (model, pin) in [
+        ("Aa/m", "AA/target"),
+        ("Aa/m", "aA/target"),
+        ("other/m", "Aa/target"),
+    ] {
+        assert_eq!(select(model, pin, None).unwrap_err().status, 404);
+    }
+    let mut who = identity();
+    who.accounts = vec!["Aa/first".into()];
+    let hidden = select("Aa/m", "Aa/target", Some(&who)).unwrap_err();
+    let missing = select("Aa/m", "Aa/missing", Some(&who)).unwrap_err();
+    assert_eq!((hidden.status, missing.status), (404, 404));
+    assert_eq!(hidden.message, missing.message);
+    assert!(!hidden.message.contains("target"));
+}
+
 fn fallback() -> ProviderSettings {
     let mut a = provider("a", &["x"]);
     a.routing

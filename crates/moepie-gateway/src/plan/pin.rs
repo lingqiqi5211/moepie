@@ -27,12 +27,50 @@ fn decoded(raw: &str) -> Option<String> {
     Some(String::from_utf8(out).ok()?.trim().to_owned())
 }
 
+// Resolve before visibility, eligibility and cooldown checks. A hidden or
+// resting provider must never transfer its pin to a different provider.
+enum Prefix<'a> {
+    Name,
+    Provider(&'a str),
+    Ambiguous,
+}
+fn prefix<'a>(want: &str, directory: &'a Directory) -> Prefix<'a> {
+    let Some((p, id)) = want.split_once('/') else {
+        return Prefix::Name;
+    };
+    if id.trim().is_empty() {
+        return Prefix::Name;
+    }
+    if let Some(exact) = directory.providers.get(p) {
+        return Prefix::Provider(&exact.id);
+    }
+    let mut matches = directory
+        .providers
+        .keys()
+        .filter(|s| s.eq_ignore_ascii_case(p));
+    match (matches.next(), matches.next()) {
+        (None, _) => Prefix::Name,
+        (Some(only), None) => Prefix::Provider(only),
+        _ => Prefix::Ambiguous,
+    }
+}
+
 pub(super) struct Pin<'a> {
+    prefix: Prefix<'a>,
     raw: String,
     want: String,
     view: &'a View<'a>,
     scope: Scope<'a>,
     held: bool,
+}
+
+fn stable(c: &Credential, id: &str) -> bool {
+    match c {
+        // Match the account library's uniqueness rule, keeping the stored ID intact.
+        Credential::Account { id: actual, .. } => actual.to_lowercase() == id.to_lowercase(),
+        Credential::Key(k) => k.legacy_fingerprint().eq_ignore_ascii_case(id),
+        Credential::None => false,
+    }
 }
 
 impl<'a> Pin<'a> {
@@ -42,9 +80,11 @@ impl<'a> Pin<'a> {
             return None;
         }
         let who = view.identity.filter(|w| w.restricted() || w.limited());
+        let want = decoded(raw).unwrap_or_else(|| raw.into());
         Some(Self {
+            prefix: prefix(&want, view.directory),
             raw: raw.into(),
-            want: decoded(raw).unwrap_or_else(|| raw.into()),
+            want,
             view,
             scope: Scope::new(g, who),
             held: who.is_some(),
@@ -69,6 +109,16 @@ impl<'a> Pin<'a> {
         if key == want || key == self.raw {
             return true;
         }
+        match self.prefix {
+            Prefix::Provider(p) => {
+                return p == provider
+                    && want
+                        .split_once('/')
+                        .is_some_and(|(_, id)| stable(c, id.trim()));
+            }
+            Prefix::Ambiguous => return false,
+            Prefix::Name => (),
+        }
         let name = match c {
             Credential::Account { user, .. } => user.as_str(),
             Credential::Key(k) => k.label.as_deref().unwrap_or_default(),
@@ -81,29 +131,14 @@ impl<'a> Pin<'a> {
         {
             return true;
         }
-        let id = match want.split_once('/') {
-            Some((p, id)) if p.eq_ignore_ascii_case(provider) => id.trim(),
-            Some(_) => return false,
-            None => want,
-        };
-        if id.is_empty() {
-            return false;
-        }
-        match c {
-            // Match the account library's uniqueness rule, keeping the stored ID intact.
-            Credential::Account { id: actual, .. } => actual.to_lowercase() == id.to_lowercase(),
-            Credential::Key(k) => {
-                k.legacy_fingerprint().eq_ignore_ascii_case(id)
-                    || provider == want
-                        && k.enabled_at(self.view.planning.now)
-                        && self.view.directory.providers[provider]
-                            .enabled_keys(self.view.planning.now)
-                            .take(2)
-                            .count()
-                            == 1
-            }
-            Credential::None => false,
-        }
+        !want.contains('/') && !want.is_empty() && stable(c, want)
+            || provider == want
+                && matches!(c, Credential::Key(k) if k.enabled_at(self.view.planning.now))
+                && self.view.directory.providers[provider]
+                    .enabled_keys(self.view.planning.now)
+                    .take(2)
+                    .count()
+                    == 1
     }
     pub fn stopped(&self, provider: &str, key: &str, c: &Credential) -> bool {
         if !self.matches(provider, key, c) {

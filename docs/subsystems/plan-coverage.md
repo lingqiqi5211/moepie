@@ -45,6 +45,15 @@ checks these login and routing key cases, including a literal percent escape.
 `pin_unicode_login_id_never_switches_after_quota_failure` checks a restricted
 caller and a single upstream attempt on 429.
 
+`pin_provider_case_*` tests use a shared fingerprint, a cooling member and
+names that look like pins. The whole provider directory determines the prefix
+before scope checks. An exact provider wins. Without one, only a unique
+ASCII case-insensitive match is accepted. An ambiguous prefix fails closed.
+A known prefix followed by `/` and a nonempty ID always selects by ID,
+even when the ID is absent or hidden. For a user or key named that way,
+send its own listed `pin`. A name with an unknown prefix, such as `org/user`,
+still works as a name.
+
 The following cases follow upstream `bd86391015fb`. Names omit `Test`.
 
 | Go case | Rust regression |

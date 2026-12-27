@@ -203,6 +203,59 @@ async fn accounts_remote_pin_round_trip() {
 }
 
 #[tokio::test]
+async fn pin_provider_case_uses_only_the_listed_provider() {
+    use axum::{Json, Router, http::Uri};
+    use std::sync::Mutex;
+    let h = shared();
+    let peer = socket().await;
+    let at = address(&peer);
+    let file = ProviderFile::open(&h.path("v2/providers.json")).unwrap();
+    for id in ["P", "p"] {
+        let mut p = ProviderSettings::new(id);
+        p.endpoints.chat = Some(format!("http://{at}/{id}/v1"));
+        p.models.push("m".into());
+        p.add_key(FIRST, None).unwrap();
+        file.insert(p).unwrap();
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let app = Router::new().fallback(move |uri: Uri| async move {
+        sink.lock().unwrap().push(uri.path().to_owned());
+        Json(json!({"id":"r","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}))
+    });
+    let task = tokio::spawn(async move { axum::serve(peer, app).await.unwrap() });
+    let s = TestServer::start(&h, environment()).await;
+    let rows = reply(s.request(Method::GET, PATH), 200).await;
+    let pin = |provider: &str| {
+        let row = rows["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["provider"] == provider)
+            .unwrap();
+        row["pin"].as_str().unwrap()
+    };
+    let ask = |pin: &str| {
+        s.request(Method::POST, CHAT)
+            .header("x-magpie-account", pin)
+            .json(&json!({"model":"p/m","messages":[{"role":"user","content":"ping"}]}))
+    };
+    let wrong = ask(pin("P")).send().await.unwrap();
+    assert_eq!(
+        wrong.status(),
+        404,
+        "upstream paths: {:?}",
+        seen.lock().unwrap()
+    );
+    assert!(seen.lock().unwrap().is_empty());
+    expect(ask(pin("p")), 200).await;
+    assert_eq!(*seen.lock().unwrap(), ["/p/v1/chat/completions"]);
+    s.end().await;
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
 async fn accounts_held_reader_and_hidden_prices() {
     let h = shared();
     let peer = socket().await;
