@@ -126,14 +126,20 @@ func Filtered(f func(path string, data []byte) []byte, fn func() error) error {
 
 // WriteAtomic writes data to path via a temp file + rename so a crash can
 // never leave a half-written config behind. File mode and group are
-// preserved. When path is a symlink (a config kept in a dotfiles repo) the
-// file it points at is written and the link stays; a file with other hard
-// links or a file bind mount is written in place, see writeInPlace. Once
-// written, temp files earlier writes of path left behind go, see removeStaleTemps.
+// preserved, but for a file with a key to magpie's gateway in it, which is
+// its user's alone to read (keyed.go). When path is a symlink (a config kept
+// in a dotfiles repo) the file it points at is written and the link stays; a
+// file with other hard links or a file bind mount is written in place, see
+// writeInPlace. Once written, temp files earlier writes of path left behind
+// go, see removeStaleTemps.
 // rename puts the written temp file in place; a test stands in for it.
 var rename = steady.Rename
 
 func WriteAtomic(path string, data []byte) error {
+	return writeAtomic(path, data, asItIs)
+}
+
+func writeAtomic(path string, data []byte, who privacy) error {
 	path, err := Target(path)
 	if err != nil {
 		return err
@@ -145,6 +151,12 @@ func WriteAtomic(path string, data []byte) error {
 	// A file that already holds these bytes is left alone: a new mtime
 	// wakes every watcher of it, and a rename swaps the file under an
 	// agent reading it, for nothing (#3870).
+	st, statErr := os.Stat(path)
+	mine := who == mineOnly || holdsKey(data)
+	if mine && statErr == nil {
+		// before the new text is in it, and when it has that text already
+		tighten(path, st)
+	}
 	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
 		return nil
 	}
@@ -169,10 +181,15 @@ func WriteAtomic(path string, data []byte) error {
 			return err
 		}
 	}
-	mode := fs.FileMode(0o644)
-	st, statErr := os.Stat(path)
+	mode, alone := fs.FileMode(0o644), mine || who != asItIs && statErr != nil
+	if alone {
+		mode = 0o600
+	}
 	if statErr == nil {
 		mode = st.Mode().Perm()
+		if mine {
+			mode = ownMode(st)
+		}
 	}
 	dir := filepath.Dir(path)
 	// a folder an agent's variable names is never made again once gone
@@ -182,10 +199,10 @@ func WriteAtomic(path string, data []byte) error {
 			return err
 		}
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := makeDir(dir, who != asItIs); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	tmp, err := createTemp(path, alone)
 	if err != nil {
 		return err
 	}
@@ -236,6 +253,9 @@ func WriteAtomic(path string, data []byte) error {
 	return nil
 }
 
+// tempPattern names the temp file made beside path.
+func tempPattern(path string) string { return "." + filepath.Base(path) + ".*.tmp" }
+
 // writeInPlace writes data into f, opened for writing, and closes it: for
 // a file bind mount or a file that has other names too (a hard link, as Orca
 // keeps omp's models.yml in its overlay), where a new file renamed over one name would
@@ -252,7 +272,7 @@ func WriteAtomic(path string, data []byte) error {
 // its owner and all its names.
 func writeInPlace(f *os.File, data []byte) error {
 	path := f.Name()
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	tmp, err := createTemp(path, holdsKey(data))
 	if err != nil {
 		f.Close()
 		return err
@@ -380,8 +400,8 @@ func Remove(path string) error {
 }
 
 // Atomically runs fn, which may write the files at paths in several steps,
-// and puts each of them back as it was — its bytes and mode, or its absence
-// — when fn fails, so an edit that fails part way leaves no file half made.
+// and puts each of them back as it was — its bytes and mode (ownModeOf), or
+// its absence — when fn fails, so an edit that fails part way leaves no file half made.
 // A file that can't be read beforehand is left to fn as it is.
 func Atomically(fn func() error, paths ...string) error {
 	type saved struct {
@@ -407,7 +427,7 @@ func Atomically(fn func() error, paths ...string) error {
 		if err != nil {
 			continue
 		}
-		before = append(before, saved{p, b, st.Mode().Perm(), true})
+		before = append(before, saved{p, b, ownModeOf(st, b), true})
 	}
 	err := fn()
 	if err == nil {

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yetone/magpie/internal/appdir"
 )
 
 // The transcript has a message only once it ends, so on its own the
@@ -72,7 +74,7 @@ type tapStream struct {
 // nil, with no tap, where that can't be done. path maps a path of the
 // helper's to Claude Code's (shim.path).
 func newTap(path func(string) string) (*tap, []string) {
-	dir, err := os.MkdirTemp("", tapPrefix+strconv.Itoa(os.Getpid())+"-")
+	dir, err := appdir.MkdirTemp("", tapPrefix+strconv.Itoa(os.Getpid())+"-")
 	if err != nil {
 		return nil, nil
 	}

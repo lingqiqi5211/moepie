@@ -12,7 +12,6 @@ package cli
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -22,6 +21,8 @@ import (
 
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/termsafe"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 const statuslineUsage = `usage: magpie statusline [<provider|account>…]
@@ -76,9 +77,9 @@ func statusline(stdin io.Reader, only []string, base string, now time.Time) stri
 		}
 		if getJSON(client, base+"/v1/magpie/route?session="+url.QueryEscape(in.SessionID), &route) && route.Route != nil {
 			if m := route.Route.Model; m != "" {
-				parts = append(parts, "→ "+m)
+				parts = append(parts, "→ "+termsafe.Text(m))
 			} else if route.Route.Asked != "" {
-				parts = append(parts, "→ "+route.Route.Asked)
+				parts = append(parts, "→ "+termsafe.Text(route.Route.Asked))
 			}
 		}
 	}
@@ -168,5 +169,5 @@ func statuslineCard(q provider.Quota, now time.Time) string {
 			cells = append(cells, fmt.Sprintf("%s %.0f%%", n, w.Used))
 		}
 	}
-	return strings.Join(cells, " ")
+	return termsafe.Text(strings.Join(cells, " "))
 }

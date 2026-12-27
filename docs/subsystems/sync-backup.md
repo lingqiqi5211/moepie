@@ -31,6 +31,14 @@ clone a working tree or synchronize arbitrary files.
 - [`backup.go`](../../internal/gui/backup.go), the Settings form in
   [`app.js`](../../internal/gui/assets/app.js) and
   [`webdav_cli.go`](../../webdav_cli.go) reach the same sync operations.
+- A redirect on the server's own origin is followed as it is. One to
+  another origin is followed for a read alone, as a WebDAV drive answers one
+  with a signed address of its storage, and with no sign-in, header of the
+  user's or `Referer` (`redirect.Bare` in
+  [`redirect.go`](../../internal/redirect/redirect.go)). Any other request
+  isn't sent on: Go would resend a PUT's body with a 307 and turn it into a
+  GET with a 302, whose 200 read as uploaded. WebDAV's error names the
+  address it points to. `TestDAVSignInStaysAtItsServer`.
 
 ## What stays on each computer
 

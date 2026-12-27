@@ -2,13 +2,14 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/termsafe"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 // The web search APIs, from the terminal: magpie search (#419).
@@ -177,13 +178,13 @@ func quotaLine(q gateway.SearchKeyQuota) string {
 	var line string
 	switch {
 	case !q.Known:
-		line = amber.Render("unknown") + muted.Render(" · "+q.Err)
+		line = amber.Render("unknown") + muted.Render(" · "+termsafe.Text(q.Err))
 	case q.Unlimited:
 		line = fmt.Sprintf("%s used · no limit", thousands(q.Used))
 	default:
 		line = fmt.Sprintf("%s / %s used", thousands(q.Used), thousands(q.Limit))
 		if q.Of == "plan" && q.Plan != "" {
-			line += muted.Render(" (" + q.Plan + " plan)")
+			line += muted.Render(" (" + termsafe.Text(q.Plan) + " plan)")
 		} else if q.Of == "plan" {
 			line += muted.Render(" (plan)")
 		}

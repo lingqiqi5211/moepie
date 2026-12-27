@@ -11,7 +11,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -19,7 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/gateway"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 const goroutinesUsage = `usage: magpie goroutines [<file>]
@@ -59,20 +60,10 @@ func goroutinesCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	if err := appdir.WriteNew(file, dump); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("%s is there already: name another file (magpie goroutines <file>)", file)
 		}
-		return err
-	}
-	if _, err := f.Write(dump); err != nil {
-		f.Close()
-		os.Remove(file)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(file)
 		return err
 	}
 	if abs, err := filepath.Abs(file); err == nil {

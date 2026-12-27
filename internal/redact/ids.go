@@ -3,6 +3,7 @@ package redact
 import (
 	"slices"
 	"strings"
+	"sync"
 )
 
 // An id a backend made (a UUID, 32 hex digits or more: a row's, a
@@ -32,7 +33,7 @@ import (
 // chose and the credentials named for one.
 func noIDs(s string, found []span) []span {
 	return slices.DeleteFunc(found, func(f span) bool {
-		if f.by == ByWord || f.by == ByYours {
+		if f.by == ByWord || f.yours() {
 			return false
 		}
 		l, r, ok := idAround(s, f.start, f.end)
@@ -213,9 +214,14 @@ func digestShaped(v string) bool {
 // bare "key".
 func credentialField(s string, at int) bool {
 	words := fieldWords(s, at)
-	if len(words) == 1 && words[0] == "key" && keyPhrase(s, at) {
-		return true // api key: …, Secret Key = …
+	if len(words) == 0 {
+		return saidCredential(s, at)
 	}
+	return credentialWords(words) || len(words) == 1 && words[0] == "key" && keyPhrase(s, at) // api key: …, Secret Key = …
+}
+
+// credentialWords says a name of these words (nameWords) is a credential's.
+func credentialWords(words []string) bool {
 	if len(words) < 2 && (len(words) == 0 || words[0] == "key") || elementField(words) {
 		return false
 	}
@@ -236,6 +242,81 @@ func credentialField(s string, at int) bool {
 	return true
 }
 
+// saidCredential is credentialField for a value named as a Chinese, Japanese
+// or Korean text does it: 密钥：…, API Key：…, token 是 …, 密钥为：….
+func saidCredential(s string, at int) bool {
+	head := s[max(0, at-maxLabel):at]
+	name := strings.TrimRight(head, labelJoints)
+	if !strings.ContainsAny(head[len(name):], labelSeps) {
+		return false
+	}
+	low := lowerASCII(name)
+	for _, n := range foldKeyNames() {
+		if of, ok := strings.CutSuffix(low, n); ok {
+			for _, w := range []string{"分页", "分頁", "翻页", "翻頁", "下一页", "下一頁", "缓存", "緩存", "快取", "幂等", "请求", "請求"} {
+				if strings.HasSuffix(of, w) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	i := len(name)
+	for i > 0 && strings.IndexByte(alnum+"_.-", name[i-1]) >= 0 {
+		i--
+	}
+	words := nameWords(name[i:])
+	return credentialWords(words) || len(words) == 1 && words[0] == "key" && keyPhrase(name, len(name))
+}
+
+// foldKeyNames are cjkKeyNames as lowerASCII has them.
+var foldKeyNames = sync.OnceValue(func() []string { return lowerAll(cjkKeyNames) })
+
+// cursorTokenWords says words (from nameWords) name a non-credential
+// pagination or continuation cursor token (continuationToken, nextPageToken,
+// NextContinuationToken, page_token, cursor_token, syncToken, resumeToken,
+// nextToken, prevPageToken) — never a credential token such as
+// page_access_token, session_resume_token, auth_next_token, or csrf_token (#10912).
+func cursorTokenWords(words []string) bool {
+	if len(words) < 2 || words[len(words)-1] != "token" {
+		return false
+	}
+	switch words[len(words)-2] {
+	case "page", "pagination", "next", "prev", "previous", "cursor", "continuation", "sync", "resume":
+	default:
+		return false
+	}
+	for _, w := range words[:len(words)-1] {
+		switch w {
+		case "access", "refresh", "auth", "authentication", "authorization", "authorisation",
+			"api", "apikey", "session", "bearer", "secret", "private", "priv",
+			"oauth", "jwt", "csrf", "xsrf", "login", "signin", "signing",
+			"verify", "verification", "reset", "recovery", "invite",
+			"password", "passwd", "pass", "passphrase", "key", "cookie",
+			"credential", "credentials", "id":
+			return false
+		}
+		if strings.Contains(w, "secret") || strings.Contains(w, "pass") ||
+			strings.Contains(w, "auth") || strings.Contains(w, "cookie") ||
+			strings.Contains(w, "cred") || strings.Contains(w, "key") {
+			return false
+		}
+	}
+	return true
+}
+
+// cursorTokenField says a field name holds a pagination/continuation cursor
+// rather than a credential token (#10912).
+func cursorTokenField(name string) bool {
+	return cursorTokenWords(nameWords(name))
+}
+
+// cursorTokenAt says the field whose value starts at s[at] is named for a
+// pagination/continuation cursor token (#10912).
+func cursorTokenAt(s string, at int) bool {
+	return cursorTokenWords(fieldWords(s, at))
+}
+
 // keyPhrase says the bare key whose value starts at s[at] is the second
 // word of a credential's name in words: api key, access key, secret key,
 // private key.
@@ -247,7 +328,7 @@ func keyPhrase(s string, at int) bool {
 	}
 	before = strings.TrimRight(before[:i], " ")
 	for _, w := range []string{"api", "access", "secret", "private", "signing", "license", "licence"} {
-		if strings.HasSuffix(before, w) && (len(before) == len(w) || !wordByte(before[len(before)-len(w)-1])) {
+		if t, ok := strings.CutSuffix(before, w); ok && (t == "" || t[len(t)-1] == '_' || !wordByte(t[len(t)-1])) { // __API Key__
 			return true
 		}
 	}

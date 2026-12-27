@@ -53,7 +53,8 @@ func modelCat(kind string) string {
 // spaces the model takes in with a word (and a Chinese name of what it
 // ran on into, zhTrim), and with what it gets wrong often left out
 // (modelTakes); and the Chinese names it missed (zhNameSpans: only
-// nicknames where the model finds names itself, o.NamesByModel).
+// nicknames where the model finds names itself, o.NamesByModel, and the
+// names a text declares, with their repeats: name_context.go).
 func modelSpans(s string, o Options) []span {
 	if o.Model == nil || !o.covers(catPersonal) && len(o.found[s]) == 0 {
 		return nil
@@ -97,7 +98,7 @@ func modelSpans(s string, o Options) []span {
 			a, b = zhTrim(s, a, b)
 		}
 		if a < b && utf8.ValidString(s[a:b]) && modelTakes(kind, s[a:b]) && modelFits(s, a, b, kind, o.args) && !(kind == "PERSON" && zhWordNotName(s, a, b)) {
-			out = append(out, span{a, b, kind, ByModel, f.Score, false})
+			out = append(out, span{a, b, kind, ByModel, f.Score, false, ""})
 		} else if kind == "SECRET" && a < b {
 			// a link it took for a secret: its pieces written as keys
 			out = append(out, linkKeys(s, a, b, f.Score)...)
@@ -111,6 +112,10 @@ func modelSpans(s string, o Options) []span {
 			}
 		}
 		out = append(out, zhNameSpans(s, person, o.NamesByModel)...)
+		if o.NamesByModel {
+			out = append(out, declaredChineseNameSpans(s)...)
+			out = append(out, requestChineseNameSpans(s, o.names)...)
+		}
 	}
 	return out
 }
@@ -140,13 +145,13 @@ func modelTakes(kind, v string) bool {
 	}
 	switch kind {
 	case "SECRET":
-		return len(v) >= 8 && !madeID(v) && !namesThing(v) && !versionValue(v)
+		return len(v) >= 8 && !madeID(v) && !namesThing(v) && !versionValue(v) && !mathValue(v) && !charClassValue(v) && !fileMode(v)
 	case "PERSON":
 		// (an ordinary Chinese word, 文案 or 关键词, is left where it is
 		// read: zhWordNotName)
 		return utf8.RuneCountInString(v) >= 2 && strings.IndexFunc(v, unicode.IsLetter) >= 0 && !snakeWord(v)
 	case "ACCOUNT":
-		return !madeID(v)
+		return !madeID(v) && !mathValue(v) && !charClassValue(v)
 	case "EMAIL":
 		// as the rule's: a file's name (icon@2x.png) or an example's is no
 		// address, nor a host's name with no @ (eu.stg.acme.io), nor a
@@ -274,6 +279,9 @@ func withModel(o Options, texts []string) Options {
 	if len(ask) == 0 {
 		return o
 	}
+	if o.Personal && o.NamesByModel {
+		o.names = declaredChineseNames(ask)
+	}
 	got := o.Model(ask)
 	o.found = make(map[string][]Found, len(ask))
 	for i, t := range ask {
@@ -350,7 +358,7 @@ func modelFits(s string, a, b int, kind string, args bool) bool {
 		}
 		return strings.Trim(v, digits) != "" || cued(s, a, accountCues)
 	case "PHONE":
-		if !numberLike(v) || countDigits(v) < 7 || epochNumber(v) || decimalRe.MatchString(v) || unicode.IsLetter(rune(v[0])) {
+		if !numberLike(v) || countDigits(v) < 7 || epochNumber(v) || decimalRe.MatchString(v) || mathValue(v) || unicode.IsLetter(rune(v[0])) {
 			return false
 		}
 		return strings.Trim(v, digits) != "" || v[0] == '0' || cued(s, a, phoneCues)
@@ -391,6 +399,9 @@ func modelFits(s string, a, b int, kind string, args bool) bool {
 			return numberNamedSecret(s, a)
 		}
 		if wordsOnly(v) && !assignedSecret(s, a) {
+			return false
+		}
+		if codeName(v) && !credentialAt(s, a) {
 			return false
 		}
 		return !hexRe.MatchString(v) || secretCued(s, a)
@@ -449,6 +460,22 @@ func codeName(v string) bool {
 	return false
 }
 
+// numberedName says v is a program's or a product's name in camel case
+// whose words a number joins: Fail2Ban, OAuth2Proxy, K8sClient, S3Bucket,
+// Win32Api, Base64Encoder, Neo4jDriver, i18nHelper. The local model took
+// Fail2Ban in "服务器上安没安装Fail2Ban这个软件" for a secret, and from
+// then on it went as {{SECRET_…}} wherever the user wrote it, as known
+// (Eiv92wa on X). A number there is one such names have (a digit, or a
+// width or a count as 32, 64, 256 and i18n's 18), with a word after it,
+// and each word written as one: a capital and two lower-case letters at
+// least, an acronym, or a letter after the number (K8s, log4j). A
+// number ends one only as a type's width (widths): after an acronym or a
+// letter (AtomicU64, Rust's in iwinux's `use std::sync::atomic::{AtomicU64,
+// Ordering}` on Discord, which went as {{SECRET_…}}), or after a word
+// that names such a type (ParseInt32, HmacSha256). What a password is
+// written with is in none of that: a year (Summer2026Prod), digits at
+// its end after a word (Welcome1, Password123), digits for letters
+// (P4ssword, Passw0rd), capitals at random (Pw7nK4xQ9rTe).
 func numberedName(v string) bool {
 	upper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
 	lower := func(c byte) bool { return c >= 'a' && c <= 'z' }
@@ -460,7 +487,7 @@ func numberedName(v string) bool {
 		number
 		letter
 	)
-	camel, numbers, prev := false, 0, 0
+	camel, numbers, prev, w := false, 0, 0, 0 // w: where the word before i starts
 	for i := 0; i < len(v); {
 		j := i
 		cur := 0
@@ -469,7 +496,15 @@ func numberedName(v string) bool {
 			for j < len(v) && digit(v[j]) {
 				j++
 			}
-			if i == 0 || j == len(v) || !nameNumbers[v[i:j]] || prev == letter {
+			if i == 0 || !nameNumbers[v[i:j]] || prev == letter {
+				return false
+			}
+			// at its end, only a type's width: after a letter or an
+			// acronym (AtomicU64, NonZeroU32, DecodeH264), or after a
+			// word that names a number's or a text's type (ParseInt32,
+			// HmacSha256, FromUtf8, EncodeBase64); never after another
+			// word (Welcome1, Monkey64)
+			if j == len(v) && !(widths[v[i:j]] && (prev == acronym || prev == capWord && widthWords[v[w:i]])) {
 				return false
 			}
 			numbers++
@@ -513,11 +548,30 @@ func numberedName(v string) bool {
 		default:
 			return false
 		}
-		prev, i = cur, j
+		prev, w, i = cur, i, j
 	}
 	return camel && numbers >= 1 && numbers <= 2
 }
 
+// widths are the numbers a type's name ends with: a width in bits (U64,
+// Int32, Float128, Utf8, Sha256), and a codec's or a standard's (H264,
+// H265, X509).
+var widths = map[string]bool{
+	"8": true, "16": true, "32": true, "64": true, "128": true, "256": true, "384": true, "512": true,
+	"264": true, "265": true, "509": true,
+}
+
+// widthWords are the words a width ends a name after: a number's type,
+// a text's encoding, a hash or a check (Int32, Uint8, Float64, Utf16,
+// Sha512, Base64, Crc32).
+var widthWords = map[string]bool{
+	"Int": true, "Uint": true, "Float": true, "Complex": true, "Decimal": true,
+	"Utf": true, "Sha": true, "Base": true, "Crc": true, "Fnv": true,
+}
+
+// nameNumbers are the numbers a name in camel case is written with:
+// one digit, a width or a size (Win32, Base64, Sha256, H264, X509), and
+// the counted letters of i18n, l10n and a11y.
 var nameNumbers = map[string]bool{
 	"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
 	"10": true, "11": true, "16": true, "18": true, "32": true, "64": true,
@@ -541,6 +595,30 @@ var (
 	hostNameRe     = lazyre.New(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$`)
 	agentVersionRe = lazyre.New(`^[A-Za-z][A-Za-z0-9.]*/\d+(?:\.\d+)+$`)
 	classFieldRe   = lazyre.New(`^[A-Z][A-Za-z0-9]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
+)
+
+// credentialAt says the value at s[a] is where a password or a key goes,
+// whatever it looks like: given a secret's name (assignedSecret) or
+// called one (secretCued, credCues: pw, auth, login), after a user's name
+// and a colon or a % with nothing between (curl -u user:password, a
+// Basic sign-in, smbclient -U user%password), or as a command's flag's
+// value (mysql -p X, redis-cli -a X, --pass X). A name in code goes as a
+// flag's value too (--host edge-1); it is masked there, as it was before
+// #7973, since which flag takes a password is the command's to say.
+func credentialAt(s string, a int) bool {
+	if assignedSecret(s, a) || secretCued(s, a) || cued(s, a, credCues) {
+		return true
+	}
+	if a >= 2 && (s[a-1] == ':' || s[a-1] == '%') && wordByte(s[a-2]) {
+		return true
+	}
+	before := strings.TrimRight(s[max(0, a-32):a], " \t\"'=")
+	return flagRe.MatchString(before[strings.LastIndexAny(before, " \t\"'")+1:])
+}
+
+var (
+	credCues = []string{"pw", "auth", "login", "cred"}
+	flagRe   = lazyre.New(`^--?[A-Za-z][A-Za-z0-9-]*$`)
 )
 
 // programWords says v, which the model took for a person's or a place's,
@@ -584,12 +662,12 @@ func wordsOnly(v string) bool { return wordsOnlyRe.MatchString(v) }
 // A list's comma before it is no assignment, whatever is further back:
 // 'jsonwebtoken', 'drizzle-orm' (secretCued takes the token in that).
 func assignedSecret(s string, a int) bool {
-	before := strings.ToLower(strings.TrimRight(s[max(0, a-64):a], " \t\"'`“「"))
+	before := unmark(strings.ToLower(strings.TrimRight(s[max(0, a-64):a], " \t\"'`“「")))
 	for _, sep := range []string{"=", ":", "：", " is", " was", "是", "为", "為"} {
 		if !strings.HasSuffix(before, sep) {
 			continue
 		}
-		name := strings.TrimRight(before[:len(before)-len(sep)], " \t\"'`:")
+		name := unmark(strings.TrimRight(before[:len(before)-len(sep)], " \t\"'`:"))
 		i := len(name)
 		for i > 0 && (wordByte(name[i-1]) || name[i-1] == '.' || name[i-1] == '-') {
 			i--
@@ -1142,7 +1220,7 @@ func secretCued(s string, at int) bool {
 func numberNamedSecret(s string, a int) bool {
 	before := strings.ToLower(s[max(0, a-40):a])
 	for {
-		t := strings.TrimRight(before, " \t\"'`=:：>“「")
+		t := unmark(strings.TrimRight(before, " \t\"'`=:：>“「"))
 		for _, sep := range []string{" is", " was", "是", "为", "為"} {
 			t = strings.TrimSuffix(t, sep)
 		}

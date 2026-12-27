@@ -431,6 +431,8 @@ try in `/v1/magpie/route` has `tier` and `tier_served`. The last column,
 words (`stop`, `tool_calls`, `end_turn`, a Responses reply's
 `completed`), empty when it said none. A request's row on the Requests
 page shows it as Upstream stop reason.
+A cell of the CSV that a spreadsheet would run as a formula, which a relay's
+reply, a vendor's error or a caller's model name can hold, begins with a `'`.
 
 **Output speed** (tok/s on the Usage and Routing pages, `magpie usage`) is
 output tokens over the time after the first token, summed per request: the
@@ -1057,7 +1059,9 @@ the providers they sign in to are in Add provider → From plugins.
 
 Sometimes two installed plugins sign in to the same provider id, for
 example a third-party plugin and your own copy of it. One of them serves
-that id: the one you picked, or else the one added last. Both plugins stay
+that id: the one you picked, or else the one added last, except that a
+third-party package added after a community plugin (`@magpie-community/`)
+doesn't take the id from it. Both plugins stay
 listed, and each row in Plugins › Installed says which one serves the
 provider. The other row has **Use for <provider>**, which switches the
 provider to it. `magpie plugin` prints the same thing, and

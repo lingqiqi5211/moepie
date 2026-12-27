@@ -44,16 +44,34 @@
     return tr;
   }
   const n = (v) => (v ? fmtN(v) : "0");
-  const cacheOf = (m) => [n((m.cache_read || 0) + (m.cache_write || 0)), "num", t("Cache read") + " " + n(m.cache_read || 0) + " · " + t("Cache write") + " " + n(m.cache_write || 0)];
+  // the 1-hour writes, among the writes, billed at their own rate, are
+  // named apart wherever there are any (ManTouMT, #9328), so the cost can
+  // be worked out from what the table says
+  const cacheOf = (m) => {
+    const cw = m.cache_write || 0, h = m.cache_write_1h || 0;
+    const writes = h > 0 ? t("Cache write 5m") + " " + n(cw - h) + " · " + t("Cache write 1h") + " " + n(h) : t("Cache write") + " " + n(cw);
+    return [n((m.cache_read || 0) + cw), "num", t("Cache read") + " " + n(m.cache_read || 0) + " · " + writes];
+  };
+  // a price per 1M tokens, the words' values: the 1-hour write's rate is
+  // said when the calls it is for have 1-hour writes
+  const rates = (pr) => ({ in: perM(pr?.input), out: perM(pr?.output), cr: perM(pr?.cache_read), cw: perM(pr?.cache_write), cw1h: perM(pr?.cache_write_1h ?? pr?.cache_write) });
   const nameOf = (m) => m.name || m.member;
 
   function fill(box, p) {
     box.drawnIn = inSum(1).join(" ");
     const dear = p.memberName || p.member;
-    const at = t("At {model}", { model: dear });
-    const lead = el("p", "sv-plead", t("Each call's tokens at its own model's list price, against the same tokens at {model}'s: {in} input, {out} output, {cr} cache read, {cw} cache write per 1M tokens.", {
-      model: dear + (p.memberProvider ? " (" + p.memberProvider + ")" : ""),
-      in: perM(p.price?.input), out: perM(p.price?.output), cr: perM(p.price?.cache_read), cw: perM(p.price?.cache_write),
+    const dearOf = dear + (p.memberProvider ? " (" + p.memberProvider + ")" : "");
+    const at = p.peakDiff ? t("At priciest then") : t("At {model}", { model: dear });
+    const oneHour = (p.members || []).some((m) => m.cache_write_1h > 0);
+    const leadKey = p.peakDiff
+      ? (oneHour
+        ? "Each call's tokens at its own model's list price, against the group's priciest member at each call's hour (base list price {model}: {in} input, {out} output, {cr} cache read, {cw} 5-minute cache write, {cw1h} 1-hour cache write per 1M tokens)."
+        : "Each call's tokens at its own model's list price, against the group's priciest member at each call's hour (base list price {model}: {in} input, {out} output, {cr} cache read, {cw} cache write per 1M tokens).")
+      : (oneHour
+        ? "Each call's tokens at its own model's list price, against the same tokens at {model}'s: {in} input, {out} output, {cr} cache read, {cw} 5-minute cache write, {cw1h} 1-hour cache write per 1M tokens."
+        : "Each call's tokens at its own model's list price, against the same tokens at {model}'s: {in} input, {out} output, {cr} cache read, {cw} cache write per 1M tokens.");
+    const lead = el("p", "sv-plead", t(leadKey, {
+      model: dearOf, ...rates(p.price),
     }));
     const tbl = el("table", "sv-ptbl sv-pmembers");
     tbl.append(head([[t("Model")], [t("In / out per 1M"), "num"], [t("Calls"), "num"], [t("Input"), "num"], [t("Output"), "num"], [t("Cache"), "num"], [t("Cost"), "num"], [at, "num"], [t("Difference"), "num"]]));
@@ -65,7 +83,7 @@
         body.append(row([name, ["—", "num"], [n(m.unpriced), "num"], ["—", "num"], ["—", "num"], ["—", "num"], ["—", "num", t(m.unpriced === 1 ? "{n} call had no known price and is not counted" : "{n} calls had no known price and are not counted", { n: m.unpriced })], ["—", "num"], ["—", "num"]], "unpriced"));
         continue;
       }
-      const price = m.price ? [perM(m.price.input) + " / " + perM(m.price.output), "num", t("{in} input, {out} output, {cr} cache read, {cw} cache write per 1M tokens", { in: perM(m.price.input), out: perM(m.price.output), cr: perM(m.price.cache_read), cw: perM(m.price.cache_write) })] : ["—", "num"];
+      const price = m.price ? [perM(m.price.input) + " / " + perM(m.price.output), "num", t(m.cache_write_1h > 0 ? "{in} input, {out} output, {cr} cache read, {cw} 5-minute cache write, {cw1h} 1-hour cache write per 1M tokens" : "{in} input, {out} output, {cr} cache read, {cw} cache write per 1M tokens", rates(m.price))] : ["—", "num"];
       const less = m.alone - m.cost;
       body.append(row([name, price, [n(m.calls), "num"], [n(m.in), "num"], [n(m.out), "num"], cacheOf(m), [cents(m.cost), "num"], [cents(m.alone), "num"], [cents(less), "num" + (less >= 0.00005 ? " less" : "")]]));
     }
@@ -78,6 +96,18 @@
     scroll.append(tbl);
     const parts = [lead, scroll];
     if (p.unpriced > 0) parts.push(el("p", "sv-pnote", t(p.unpriced === 1 ? "{n} call had no known price and is not counted" : "{n} calls had no known price and are not counted", { n: p.unpriced }) + "."));
+    // a member with peak hours costs twice what the table says in them, and
+    // a call then is weighed against the priciest member at that hour, which
+    // may be another (catalog.Peak, dear.at)
+    if (p.peakCalls > 0) parts.push(el("p", "sv-pnote", t(p.peakCalls === 1 ? "{n} call was made in peak hours, when {models} cost twice the list price; it is weighed against the group's priciest member at that hour." : "{n} calls were made in peak hours, when {models} cost twice the list price; each is weighed against the group's priciest member at that hour.", {
+      n: p.peakCalls, models: new Intl.ListFormat(intlLang()).format((p.peakMembers || []).map((m) => nameOf(m) + (m.provider ? " (" + m.provider + ")" : ""))),
+    })));
+    // a call on a model listed above the priciest member is weighed at its
+    // own price (dear.weigh), and one that cost more all the same says why:
+    // the sums over it say neither (iTialx on X, 12-24)
+    if (p.own > 0) parts.push(el("p", "sv-pnote", t(p.own === 1 ? "{n} call ran at a higher list price than {model}'s, for example on a model no longer in the group or past a long prompt's price step. It is weighed at its own price, so it saved nothing." : "{n} calls ran at a higher list price than {model}'s, for example on a model no longer in the group or past a long prompt's price step. Each is weighed at its own price, so it saved nothing.", { n: p.own, model: dearOf })));
+    const lost = window.savedLost?.(p);
+    if (lost) parts.push(el("p", "sv-pnote", lost));
     if ((p.recent || []).length) {
       const more = el("button", "text sv-pmore", t("Latest calls"));
       more.type = "button";

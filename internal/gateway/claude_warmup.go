@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/claudetui"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
@@ -46,7 +47,7 @@ func askClaude(ctx context.Context, configDir, model string) error {
 	if claudeTUIOnly() {
 		return askClaudeTUI(ctx, binary, configDir, model)
 	}
-	tmp, err := os.MkdirTemp("", "magpie-claude-")
+	tmp, err := appdir.MkdirTemp("", "magpie-claude-")
 	if err != nil {
 		return err
 	}
@@ -91,7 +92,7 @@ func askClaudeTUI(ctx context.Context, binary claudeCLI, configDir, model string
 			return claudeOnlyErr("Windows can't read " + dir + ", where Claude Code in WSL writes its transcripts")
 		}
 	}
-	tmp, err := os.MkdirTemp("", "magpie-claude-")
+	tmp, err := appdir.MkdirTemp("", "magpie-claude-")
 	if err != nil {
 		return err
 	}
@@ -177,7 +178,7 @@ func claudeUsage(ctx context.Context, configDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	tmp, err := os.MkdirTemp("", "magpie-claude-")
+	tmp, err := appdir.MkdirTemp("", "magpie-claude-")
 	if err != nil {
 		return "", err
 	}

@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -431,11 +430,6 @@ func agyDecode(raw string) string {
 // agyKeyWait bounds a background/default keyring operation.
 var agyKeyWait = 15 * time.Second
 
-// agyMacInteractiveLineMax is the maximum command line length macOS
-// `security -i` accepts safely per line (its internal fgets buffer is 4096
-// bytes including the trailing NUL, so lines >= 4096 bytes truncate or fail).
-const agyMacInteractiveLineMax = 4095
-
 // agyMacKeychain is the login keychain's generic password, through
 // `security` as go-keyring runs it: the item's access list names
 // `security`, so agy, which reads it through `security` too, still reads
@@ -466,9 +460,10 @@ func (k agyMacKeychain) Read(ctx context.Context) (string, error) {
 // Write updates the item in place (-U), its secret given on `security
 // -i`'s standard input, as go-keyring does, so it is never on a command
 // line another process can read. The value goes base64-encoded behind
-// go-keyring's prefix, which agy decodes. When a rollback payload would
-// exceed `security -i`'s 4095-byte line limit, it falls back to direct
-// argv invocation so the original sign-in is not truncated.
+// go-keyring's prefix, which agy decodes. When a payload exceeds
+// `security -i`'s 4095-byte line limit, it goes on `osascript`'s standard
+// input via securityPutLong (#9894), falling back to direct argv only if
+// osascript cannot run.
 func (k agyMacKeychain) Write(ctx context.Context, value string) error {
 	enc := "go-keyring-base64:" + base64.StdEncoding.EncodeToString([]byte(value))
 	if _, ok := ctx.Deadline(); !ok {
@@ -476,23 +471,18 @@ func (k agyMacKeychain) Write(ctx context.Context, value string) error {
 		ctx, cancel = context.WithTimeout(ctx, agyKeyWait)
 		defer cancel()
 	}
-	// service, user and the base64 text hold only [A-Za-z0-9+/=:-], so
-	// bare tokens match go-keyring's shellescape.Quote output cleanly.
-	line := fmt.Sprintf("add-generic-password -U -s %s -a %s -w %s\n", agyKeyService, k.user, enc)
-	var cmd *exec.Cmd
-	if len(line) <= agyMacInteractiveLineMax {
-		cmd = proc.CommandContext(ctx, "security", "-i")
-		cmd.Stdin = strings.NewReader(line)
+	line, ok := proc.SecurityLine(securityAddArgs(true, agyKeyService, k.user, enc)...)
+	var out []byte
+	var err error
+	if !ok {
+		out, err = securityPutLong(ctx, agyKeyService, k.user, enc)
 	} else {
-		cmd = proc.CommandContext(ctx, "security", "add-generic-password", "-U", "-s", agyKeyService, "-a", k.user, "-w", enc)
+		out, err = securityLineRun(ctx, line, enc)
 	}
-	var errOut bytes.Buffer
-	cmd.Stderr = &errOut
-	err := cmd.Run()
-	if err == nil && !agyMacHasSecurityError(errOut.String()) {
+	if err == nil {
 		return nil
 	}
-	return agyMacWriteError(ctx, err, errOut.String())
+	return agyMacWriteError(ctx, err, string(out)+" "+err.Error())
 }
 
 // agyMacHasSecurityError reports whether `security` stderr contains an actual

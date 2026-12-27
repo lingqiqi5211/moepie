@@ -1,9 +1,13 @@
 package update
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/yetone/magpie/internal/appdir"
 )
 
 // Where magpie runs from, as the update sees it: a magpie opened in a
@@ -18,6 +22,23 @@ import (
 // Desktop or a temporary folder (an exe opened from inside a zip); not a
 // folder inside them, the home folder or Documents. Tests set it.
 var downloadFolder = isDownloadFolder
+
+// installTarget is %LOCALAPPDATA%\Programs\magpie\magpie.exe, "" off
+// Windows; tests set it.
+var installTarget = installPath
+
+// othersFolder is appdir.OthersFolder; tests set it.
+var othersFolder = appdir.OthersFolder
+
+// present says whether p exists on disk, distinguishing not-exist from
+// other stat errors.
+func present(p string) (bool, error) {
+	_, err := os.Stat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
 
 // fileVersion is the version in an exe's resources, 0 when unknown; tests
 // set it.

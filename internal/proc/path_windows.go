@@ -80,7 +80,7 @@ func LoginPath() []string {
 				v = x
 			}
 			for _, d := range strings.Split(v, ";") {
-				if d = strings.TrimSpace(d); d != "" {
+				if d = strings.Trim(strings.TrimSpace(d), `"`); d != "" {
 					dirs = append(dirs, d)
 				}
 			}

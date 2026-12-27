@@ -42,6 +42,17 @@ const period = (p, cost, alone, n) => {
 const saved = { "7d": period("7d", 1.95, 8.25, 7), "30d": period("30d", 12.5, 63.8, 30), all: period("all", 40, 240, 9) };
 const none = { period: "30d", cost: 0, alone: 0, calls: 0, groups: [], days: days(30, 0, 0) };
 
+// a day that cost $1.48 more than on the priciest member, for its cached
+// input or its input at all, a day that saved $2, and the tooltip's
+// sentence of 200 calls
+const lost = {
+  en: { cache: "spent $13.58, $1.48 more because of cached input", input: "spent $13.58, $1.48 more because of input", saved: "saved $2.00, spent $1.00", why: "200 calls cost $1.83 more than they would have on the group's priciest member, because of their cached input." },
+  zh: { cache: "花 $13.58，因为缓存输入多花 $1.48", input: "花 $13.58，因为输入多花 $1.48", saved: "省 $2.00，花 $1.00", why: "200 次调用比用组内最贵的成员多花了 $1.83，因为缓存输入更贵。" },
+  "zh-TW": { cache: "花 $13.58，因為快取輸入多花 $1.48", input: "花 $13.58，因為輸入多花 $1.48", saved: "省 $2.00，花 $1.00", why: "200 次呼叫比用組內最貴的成員多花了 $1.83，因為快取輸入更貴。" },
+  ja: { cache: "$13.58 使用、キャッシュ入力の分 $1.48 多め", input: "$13.58 使用、入力の分 $1.48 多め", saved: "$2.00", why: "200 件の呼び出しは、キャッシュ入力の料金のため、グループ内で最も高いメンバーより $1.83 多くかかりました。" },
+  de: { cache: "$13.58 ausgegeben, $1.48 mehr wegen Eingabe aus dem Cache", input: "$13.58 ausgegeben, $1.48 mehr wegen der Eingabe", saved: "$2.00", why: "200 Aufrufe kosteten wegen ihrer Eingabe aus dem Cache $1.83 mehr als mit dem teuersten Mitglied der Gruppe." },
+};
+
 const words = {
   en: { k: "Saved by routing", sub: "80% less · Past 30 days", week: "Past 7 days" },
   zh: { k: "智能路由已省", sub: "少花 80% · 近 30 天", week: "近 7 天" },
@@ -289,6 +300,113 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.waitForTimeout(300); // its answer drawn, if it drew anything
     assert(seen.periods.length >= 1, "asked");
     assert.equal(await page.locator(".sv-side:visible, .sv-hero:visible, .sv-strip:visible").count(), 0);
+    assert.deepEqual(errors, []);
+  });
+
+  // iTialx on X, 12-24: their Nov 3 cost more than the priciest member alone,
+  // and its line left the chart over the top
+  for (const [what, list] of [
+    ["a day of a month", days(30, 60, 300).map((d, i) => (i === 12 ? { ...d, cost: 50 } : d))],
+    ["the only day", [{ day: dayOf(0), cost: 50, alone: 40 }]],
+    ["a day with nothing to weigh it by", [{ day: dayOf(1), cost: 50, alone: 0 }, { day: dayOf(0), cost: 0, alone: 0 }]],
+  ]) {
+    test(`${engine}: ${what} dearer than the priciest member alone stays inside the chart`, async (t) => {
+      const sum = (k) => list.reduce((n, d) => n + d[k], 0);
+      const cost = sum("cost"), alone = Math.max(sum("alone"), cost + 1);
+      const answer = (p) => ({ period: p || "30d", cost, alone, calls: 40, days: list,
+        groups: [{ id: "mix", name: "Mix", cost, alone, member: "b/dear", calls: 40, daily: list.map((d) => [d.cost, d.alone]) }] });
+      const { page, errors } = await open(t, engine, { name: "-over-" + list.length, answer });
+      const hero = page.locator("#view-groups .sv-hero");
+      await hero.locator(".sv-chart svg").waitFor({ timeout: boot });
+      const drawn = () => hero.locator(".sv-chart").evaluate((c) => {
+        const box = c.querySelector("svg").viewBox.baseVal;
+        const ys = (q) => (c.querySelector(q)?.getAttribute("points") || "").split(/[ ,]+/).filter((_, i) => i % 2).map(Number);
+        return { h: box.height, cost: ys(".sv-cost"), alone: ys(".sv-alone"), gap: ys(".sv-gap") };
+      });
+      const inside = async (whose) => {
+        const c = await drawn();
+        assert.equal(c.cost.length, Math.max(2, list.length), `${whose}: the cost's line drawn`);
+        for (const k of ["cost", "alone", "gap"]) for (const y of c[k]) assert(y >= 1 && y <= c.h - 1, `${whose}: ${k} at ${y}, outside 0 to ${c.h}`);
+        assert(Math.min(...c.cost) < Math.min(...c.alone), `${whose}: the dearer day still over the dashed line`);
+      };
+      await inside("every group");
+      await hero.locator('.sv-group[data-id="mix"]').click();
+      await page.waitForFunction(() => document.querySelector("#view-groups .sv-read")?.textContent.startsWith("Mix"));
+      await inside("a picked group");
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  for (const [lang, w] of Object.entries(lost)) {
+    test(`${engine} ${lang}: a day dearer than the priciest member alone says why, and so does the figure's tooltip`, async (t) => {
+      const list = [{ day: dayOf(2), cost: 13.58, alone: 12.1 }, { day: dayOf(1), cost: 13.58, alone: 12.1, input: true }, { day: dayOf(0), cost: 1, alone: 3 }];
+      let alone = 40;
+      const answer = (p) => ({ period: p || "30d", cost: 28.16, alone, calls: 40, days: list, moreCalls: 200, more: 1.83,
+        groups: [{ id: "mix", name: "Mix", cost: 28.16, alone, member: "b/dear", calls: 40, daily: list.map((d) => [d.cost, d.alone]) }] });
+      const { page, errors } = await open(t, engine, { lang, name: "-lost", answer });
+      const hero = page.locator("#view-groups .sv-hero"), read = hero.locator(".sv-read");
+      await hero.locator(".sv-chart svg").waitFor({ timeout: boot });
+      assert((await hero.locator(".sv-big").getAttribute("title")).endsWith(w.why), await hero.locator(".sv-big").getAttribute("title"));
+      const over = async (i) => {
+        const b = await hero.locator(".sv-chart").boundingBox();
+        await page.mouse.move(b.x + (b.width - 2) * (i / 2) + 1, b.y + b.height / 2);
+        return read.textContent();
+      };
+      for (const whose of ["every group", "a picked group"]) {
+        const said = [await over(0), await over(1), await over(2)];
+        for (const [i, v] of [w.cache, w.input, w.saved].entries()) assert(said[i].includes(v), `${whose}: ${said[i]}, not ${v}`);
+        said.forEach(noPlaceholder);
+        if (whose === "every group") {
+          await hero.locator('.sv-group[data-id="mix"]').click();
+          await page.waitForFunction(() => document.querySelector("#view-groups .sv-read")?.textContent.startsWith("Mix"));
+        }
+      }
+      // a period that nets no saving has no row to unfold: its line says it
+      alone = 28;
+      await page.evaluate(() => {
+        const now = Date.now;
+        Date.now = () => now() + 61e3;
+        window.dispatchEvent(new Event("focus"));
+      });
+      await hero.locator(".sv-none").waitFor();
+      assert((await hero.locator(".sv-none").getAttribute("title")).endsWith(w.why), await hero.locator(".sv-none").getAttribute("title"));
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  test(`${engine}: a picked group uses its own dailyInput reason instead of another group's day.input`, async (t) => {
+    const list = [
+      { day: dayOf(1), cost: 20, alone: 18, input: true },
+      { day: dayOf(0), cost: 2, alone: 10 },
+    ];
+    const answer = (p) => ({
+      period: p || "30d",
+      cost: 22,
+      alone: 28,
+      calls: 20,
+      days: list,
+      groups: [
+        { id: "cache-only", name: "CacheOnly", cost: 11, alone: 14, member: "a/dear", calls: 10, daily: [[10, 9], [1, 5]] },
+        { id: "with-input", name: "WithInput", cost: 11, alone: 14, member: "b/dear", calls: 10, daily: [[10, 9], [1, 5]], dailyInput: [true, false] },
+      ],
+    });
+    const { page, errors } = await open(t, engine, { lang: "en", name: "-group-input", answer });
+    const hero = page.locator("#view-groups .sv-hero"), read = hero.locator(".sv-read");
+    await hero.locator(".sv-chart svg").waitFor({ timeout: boot });
+    const overDay0 = async () => {
+      const b = await hero.locator(".sv-chart").boundingBox();
+      await page.mouse.move(b.x + 2, b.y + b.height / 2);
+      return read.textContent();
+    };
+    await hero.locator('.sv-group[data-id="cache-only"]').click();
+    await page.waitForFunction(() => document.querySelector("#view-groups .sv-read")?.textContent.startsWith("CacheOnly"));
+    const cacheSaid = await overDay0();
+    assert(cacheSaid.includes("more because of cached input"), `cache-only group should say cached input, got: ${cacheSaid}`);
+
+    await hero.locator('.sv-group[data-id="with-input"]').click();
+    await page.waitForFunction(() => document.querySelector("#view-groups .sv-read")?.textContent.startsWith("WithInput"));
+    const inputSaid = await overDay0();
+    assert(inputSaid.includes("more because of input") && !inputSaid.includes("cached input"), `with-input group should say input, got: ${inputSaid}`);
     assert.deepEqual(errors, []);
   });
 }

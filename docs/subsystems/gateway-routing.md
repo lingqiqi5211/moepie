@@ -792,7 +792,8 @@ RS256 alone, signed by a key from the issuer's discovery document's https
 audience and claims, and a `jti` traded once until it expires. A token is
 judged only against rules naming its `iss`, so it can't make magpie fetch
 from a URL of its choosing. Keys are cached an hour per issuer, read by
-one request at a time, asked again for an unknown `kid` at most every 10s,
+one request at a time and to the end even when its caller hangs up (a
+made-up token starts one too), asked again for an unknown `kid` at most every 10s,
 and the last good keys keep serving while the issuer is down; with none
 ever read nothing is let in. A matching token gets `access.IssueKey` under
 the rule's key, named `repo@ref (run N)`, living no longer than the rule,
@@ -805,7 +806,8 @@ only while magpie is shared and past the allow list, and a refused token
 counts against `tooManyAuthFails` as a wrong key does. A read-only key is
 refused it. Covered by `TestOIDCTokenTradedForKey`
 ([`oidc_keys_test.go`](../../internal/gateway/oidc_keys_test.go)),
-`TestMatchEachCheck`, `TestKeysCachedAndKept`, `TestUnreadKeysLetNothingIn`
+`TestMatchEachCheck`, `TestKeysCachedAndKept`,
+`TestHungUpCallerKeepsKeysRead`, `TestUnreadKeysLetNothingIn`
 and `TestAddRefuses` ([`oidc_test.go`](../../internal/oidc/oidc_test.go)).
 Not tried: a real GitHub Actions run against a shared magpie.
 
@@ -1131,7 +1133,15 @@ magpie's proxy settings as the vendor's own address does
 The key is sent only to that URL. Go keeps Brave's `X-Subscription-Token`
 and Exa's `x-api-key` across a redirect to another host, so `askSearchAPI`
 doesn't follow one. The 3xx is the error, and it names where the search
-was sent. magpie ships and lists no third-party search endpoint; the URL
+was sent. Requests that carry a vendor's credential follow a redirect only
+to the request's origin, or from http to https on its host
+(`redirect.Keep` in [`redirect.go`](../../internal/redirect/redirect.go);
+`provider.KeepsCredentials` is the same), covering model lists
+(`internal/catalog`: OpenAI's, Anthropic's, and Gemini's) and sign-in/site
+clients (`devin_images.go`, `factory.go`, `opencode_console.go`).
+[Setup sync](sync-backup.md) uses `redirect.Bare`. `TestAListsKeyStaysAtItsOrigin`,
+`TestSignInRequestsKeepTheirOrigin`, `TestDAVSignInStaysAtItsServer`.
+magpie ships and lists no third-party search endpoint; the URL
 is only ever the user's.
 
 A value the user set is never replaced by the vendor's default. In

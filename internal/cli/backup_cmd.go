@@ -3,7 +3,6 @@ package cli
 import (
 	"bufio"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/yetone/magpie/internal/backup"
 	"github.com/yetone/magpie/internal/edit"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 // backupCmd writes every provider, setting, profile and agent model, and
@@ -53,10 +53,9 @@ func backupCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := edit.WriteAtomic(file, data); err != nil {
+	if err := edit.WritePrivate(file, data); err != nil {
 		return err
 	}
-	os.Chmod(file, 0o600)
 	what := "with their keys"
 	if !keys {
 		what = "without keys"

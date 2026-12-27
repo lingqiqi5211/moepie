@@ -107,6 +107,10 @@ jobs:
           bun --version
           go test -v -count=1 ./internal/plugin/ -run '^(TestHostStartsPastAnOverlongStderrLine|TestDrainStderrKeepsTheChildGoing)$'
 
+      - name: Windows Claude workdir on shared drive
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 ./internal/gateway -run '^TestClaudeWorkDirOnASharedDrive$'
+
       - name: Production plugin flow
         if: runner.os == 'Linux' && matrix.check == 'test'
         timeout-minutes: 10
@@ -182,6 +186,37 @@ jobs:
       - name: Windows Installed apps entry
         if: runner.os == 'Windows'
         run: go test -v -count=1 ./internal/shortcut -run '^Test(Write|InstalledAppsEntry|OwnUninstall)'
+
+      # A drive other than the profile's lets every account in: magpie's
+      # folders there are its user's alone, and so is an agent's file with a
+      # key in it. The drive is a temporary folder with a drive's permissions.
+      - name: Windows folders on another drive
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 -timeout 5m ./internal/appdir ./internal/edit ./internal/update -run '^Test(KeepPrivate|MakePrivate|Temp|OnlyMine|Program|AddFromDownloads|CommandOfADownload|Tidy|Landing|PrivateFile|KeepFile|KeyedFile|KeyedTemp|PlainFileOnAnother|WriteKeepsPermissions|KeepKeyedLooks|PrivateFolder|NewPrivateFile)'
+
+      # The files with a secret in them that magpie makes where the user says
+      # or in Downloads are the user's alone on such a drive too.
+      - name: Windows private files on another drive
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 -timeout 5m ./internal/appdir ./internal/gui -run 'TheUsersAlone'
+
+      # magpie is first opened from a download folder: the window toolkit's
+      # DLLs come from Windows' own folder, never from beside the program.
+      - name: DLLs beside the program (Windows)
+        if: runner.os == 'Windows'
+        run: go test -count=1 -timeout 8m . ./internal/dllguard -run '^Test(PlantedDLLs|ImportsOnlySyscall)$'
+
+      # UAC elevation locks its temporary script against replacement while
+      # Windows asks the user (#8048).
+      - name: Windows elevation script lock
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 -timeout 2m ./internal/update -run '^TestHeldScript$'
+
+      # Desktop notifications never fall back to running PowerShell with
+      # notification text.
+      - name: Windows desktop notification toast
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 -timeout 2m ./internal/gui -run '^TestDesktopNotificationToastRunsNothing$'
 
   # The macOS smoke checks without a Mac: iDroid stands in for the system on
   # an ARM Linux machine. Everything fetched is pinned, and it gets no secret.

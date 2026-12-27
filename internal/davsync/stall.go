@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/yetone/magpie/internal/redirect"
 )
 
 // A sync is never given a time to end in: a backup of tens of MB to a
@@ -36,8 +38,10 @@ func (e *errStalled) Error() string {
 	return fmt.Sprintf("the server didn't answer in %s (%s)", e.after, e.method)
 }
 
-// syncClient is the client WebDAV and S3 are reached with.
-var syncClient = &http.Client{Transport: stallTransport{http.DefaultTransport}}
+// syncClient is the client WebDAV and S3 are reached with. A read the server
+// sends elsewhere (a cloud drive's own signed address) is followed with
+// nothing of the sync's sign-in, and nothing else is.
+var syncClient = &http.Client{Transport: stallTransport{http.DefaultTransport}, CheckRedirect: redirect.Bare}
 
 // stallTransport gives each request its watchdog: for a GET or a PUT one
 // put back each time bytes move, for the rest one that isn't.

@@ -250,9 +250,11 @@ func (ps *pairedRows) keptParts(f Filter) ([]*chunkPart, int) {
 }
 
 // pageKeyOf is the key of a page's cells until, read through pass, of
-// the settled chunks heatSettledKey names k.
+// the settled chunks heatSettledKey names k. Version "page-v2" includes
+// row-group keys and time bounds (g, fi, la) in pageDiskCell so entries
+// written before that fix are recomputed instead of loaded without them.
 func pageKeyOf(until time.Time, pass *cellPass, k string) string {
-	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "page-v1\x00%d\x00%t\x00%t\x00%s", until.UnixNano(), pass.names, pass.hours, k)))
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "page-v2\x00%d\x00%t\x00%t\x00%s", until.UnixNano(), pass.names, pass.hours, k)))
 }
 
 // pageAdvance is a page's cells before cut, from a page of the file's
@@ -346,7 +348,7 @@ func addCells(a, b *chunkPart) *chunkPart {
 		out.first = b.first
 	}
 	key := func(c pageCell) pageCell {
-		c.n, c.d = 0, Totals{}
+		c.first, c.last, c.n, c.d = 0, 0, 0, Totals{}
 		return c
 	}
 	later := make(map[pageCell]int, len(b.cells))
@@ -357,6 +359,12 @@ func addCells(a, b *chunkPart) *chunkPart {
 	out.cells = make([]pageCell, 0, len(a.cells)+len(b.cells))
 	for _, c := range a.cells {
 		if i, ok := later[key(c)]; ok {
+			if cells[i].n == 0 {
+				cells[i].first, cells[i].last = c.first, c.last
+			} else if c.n > 0 {
+				cells[i].first = min(cells[i].first, c.first)
+				cells[i].last = max(cells[i].last, c.last)
+			}
 			cells[i].n += c.n
 			cells[i].d.plus(&c.d)
 			continue
@@ -389,13 +397,19 @@ func (ps *pairedRows) cellsBefore(pass *cellPass, cut time.Time) *chunkPart {
 		for _, cell := range part.cells {
 			seq++
 			k := cell
-			k.n, k.d = 0, Totals{}
+			k.first, k.last, k.n, k.d = 0, 0, 0, Totals{}
 			i, ok := at[k]
 			if !ok {
 				i = len(out.cells)
 				at[k] = i
 				out.cells = append(out.cells, k)
 				last = append(last, 0)
+			}
+			if out.cells[i].n == 0 {
+				out.cells[i].first, out.cells[i].last = cell.first, cell.last
+			} else if cell.n > 0 {
+				out.cells[i].first = min(out.cells[i].first, cell.first)
+				out.cells[i].last = max(out.cells[i].last, cell.last)
 			}
 			out.cells[i].n += cell.n
 			out.cells[i].d.plus(&cell.d)
@@ -429,6 +443,9 @@ type pageDiskCell struct {
 	CallerName string `json:"cn,omitempty"`
 	Account    string `json:"ac,omitempty"`
 	Computer   string `json:"co,omitempty"`
+	Group      string `json:"g,omitempty"`
+	First      int64  `json:"fi,omitempty"`
+	Last       int64  `json:"la,omitempty"`
 	Source     uint8  `json:"s,omitempty"`
 	Bits       uint16 `json:"b,omitempty"`
 	Bucket     int32  `json:"u,omitempty"`
@@ -621,6 +638,7 @@ func pageDiskPart(e pageDiskEntry) *chunkPart {
 		part.cells[i] = pageCell{
 			provider: unique.Make(c.Provider), agent: unique.Make(c.Agent), model: unique.Make(c.Model), kind: unique.Make(c.Kind),
 			callerID: unique.Make(c.CallerID), callerName: unique.Make(c.CallerName), account: unique.Make(c.Account), computer: unique.Make(c.Computer),
+			group: unique.Make(c.Group), first: c.First, last: c.Last,
 			source: c.Source, bits: c.Bits, bucket: c.Bucket, n: c.N, d: c.D,
 		}
 	}
@@ -633,9 +651,18 @@ func pageDiskWrite(key string, cut, since time.Time, part *chunkPart) error {
 	e := pageDiskEntry{Key: key, Cut: cut, Since: since, At: time.Now(), Kept: part.kept, First: part.first, Cells: make([]pageDiskCell, len(part.cells))}
 	for i := range part.cells {
 		c := &part.cells[i]
+		var group string
+		var first, last int64
+		if c.bits&cellGrouped != 0 {
+			if c.group != (unique.Handle[string]{}) {
+				group = c.group.Value()
+			}
+			first, last = c.first, c.last
+		}
 		e.Cells[i] = pageDiskCell{
 			Provider: c.provider.Value(), Agent: c.agent.Value(), Model: c.model.Value(), Kind: c.kind.Value(),
 			CallerID: c.callerID.Value(), CallerName: c.callerName.Value(), Account: c.account.Value(), Computer: c.computer.Value(),
+			Group: group, First: first, Last: last,
 			Source: c.source, Bits: c.bits, Bucket: c.bucket, N: c.n, D: c.d,
 		}
 	}

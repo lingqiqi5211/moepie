@@ -114,6 +114,11 @@ type memberJSON struct {
 	// ProviderOff: its provider is switched off, so the group skips it
 	// until it is on again; Provider, Name, Icon and Model are still said
 	ProviderOff bool `json:"providerOff,omitempty"`
+	// Decides is true when this member is a decision model (System One /
+	// Decisions API), kept on memberInfo so a member whose provider is
+	// switched off or whose model is unexposed is still recognised as a
+	// decider by the Routing page's editor (#10483).
+	Decides bool `json:"decides,omitempty"`
 	// Of is the model's id without the effort the member is fixed at, and
 	// Effort that effort ("provider/model:low"); "" for one without
 	Of     string `json:"of,omitempty"`
@@ -365,10 +370,14 @@ func groupsState() groupsJSON {
 						break
 					}
 				}
+				m.Decides = effort == "" && p.DecidesModel(model)
 				gj.Ready = true
 			} else if pid, model, ok := strings.Cut(of, "/"); ok {
-				if p, err := provider.Find(pid); err == nil && !p.On() {
-					m.ProviderOff, m.Provider, m.Name, m.Icon, m.Model = true, p.ID, p.Name, p.Icon, model
+				if p, err := provider.Find(pid); err == nil {
+					m.Decides = effort == "" && p.DecidesModel(model)
+					if !p.On() {
+						m.ProviderOff, m.Provider, m.Name, m.Icon, m.Model = true, p.ID, p.Name, p.Icon, model
+					}
 				}
 			}
 			gj.Info = append(gj.Info, m)

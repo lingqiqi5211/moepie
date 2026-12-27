@@ -10,11 +10,39 @@ import (
 	"github.com/yetone/magpie/internal/appdir"
 )
 
+// installPath is %LOCALAPPDATA%\Programs\magpie\magpie.exe: the user's own
+// programs folder (FOLDERID_UserProgramFiles), where per-user installers
+// put their apps, which needs no administrator.
+func installPath() string {
+	local := appdir.Getenv("LOCALAPPDATA")
+	if local == "" {
+		if p, err := windows.KnownFolderPath(windows.FOLDERID_UserProgramFiles, 0); err == nil && p != "" {
+			return filepath.Join(p, "magpie", "magpie.exe")
+		}
+		return ""
+	}
+	return filepath.Join(local, "Programs", "magpie", "magpie.exe")
+}
+
 // isDownloadFolder: Downloads and Desktop, where they are kept (the
 // known folders, which OneDrive or the user may have moved) and under the
 // home folder, and any temporary folder, where Explorer opens an exe from
 // inside a zip. A folder of the user's own, even one inside these, isn't.
 func isDownloadFolder(dir string) bool {
+	if isLandingFolder(dir) {
+		return true
+	}
+	for _, t := range []string{os.TempDir(), appdir.Getenv("TEMP"), appdir.Getenv("TMP")} {
+		if inFolder(dir, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLandingFolder: Downloads and the Desktop alone, as isDownloadFolder
+// has them.
+func isLandingFolder(dir string) bool {
 	var dirs []string
 	if h, err := appdir.Home(); err == nil {
 		dirs = append(dirs, filepath.Join(h, "Downloads"), filepath.Join(h, "Desktop"))
@@ -26,11 +54,6 @@ func isDownloadFolder(dir string) bool {
 	}
 	for _, d := range dirs {
 		if samePath(dir, d) {
-			return true
-		}
-	}
-	for _, t := range []string{os.TempDir(), appdir.Getenv("TEMP"), appdir.Getenv("TMP")} {
-		if inFolder(dir, t) {
 			return true
 		}
 	}

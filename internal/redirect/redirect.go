@@ -10,8 +10,8 @@
 // to a subdomain, of the first host.
 //
 // So a client whose requests carry a credential takes one of the rules
-// here as its CheckRedirect (TestEveryClientHasARule names the ones that
-// don't, with why):
+// here as its CheckRedirect (verified across provider, catalog, davsync,
+// mcpauth, and gateway redirect tests):
 //
 //   - Keep, for a vendor's API: followed at its own origin only. Keyed
 //     gives any client the rule.
