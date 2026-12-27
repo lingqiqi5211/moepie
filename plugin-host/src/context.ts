@@ -4,7 +4,13 @@ import type { Config, ProviderOptions } from "./wire.ts";
 
 export type Hooks = {
   config?: (config: Config) => unknown;
-  auth?: { provider?: string; options?: { key: string; label: string; default?: boolean }[] };
+  auth?: {
+    provider?: string; options?: { key: string; label: string; default?: boolean }[];
+    methods?: { type: string; keyless?: boolean; authorize?: (...args: unknown[]) => unknown }[];
+    loader?: (get: () => Promise<unknown>, info: unknown) => Promise<{
+      baseURL?: string; headers?: Record<string,string>; fetch?: (url: string, init: RequestInit) => Promise<Response>;
+    }>;
+  };
 };
 
 function reportLoad(provider: string, loads: Record<string, unknown>, opts?: { account?: string }) {

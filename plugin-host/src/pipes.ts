@@ -95,7 +95,18 @@ export function valid(x: unknown): x is ToHost {
     }
     case "expire": return only("index", "phase") && uint(x.index) && (x.phase === "import" || x.phase === "config");
     case "setProviderOptions": return only("options") && switches(x.options);
-    case "ping": case "abort": case "shutdown": return only();
+    case "credit": return only("n") && uint(x.n) && x.n > 0 && x.n <= 524288;
+    case "upload": return only("offset", "data") && uint(x.offset) && typeof x.data === "string" && x.data.length <= 87384;
+    case "fetch": {
+      const p = x.params;
+      return only("params", "window", "body", "bodyBytes") && x.window === 524288 && object(p)
+        && fields(p, ["provider", "account", "model", "path", "method", "headers", "session", "proxy"])
+        && [p.provider, p.account, p.model, p.path, p.method, p.session, p.proxy].every(v => typeof v === "string")
+        && object(p.headers) && Object.values(p.headers).every(v => typeof v === "string")
+        && (x.body === undefined || typeof x.body === "string")
+        && (x.bodyBytes === undefined || (x.body === undefined && uint(x.bodyBytes) && x.bodyBytes > 0));
+    }
+    case "providers": case "ping": case "abort": case "shutdown": return only();
     default: return false;
   }
 }

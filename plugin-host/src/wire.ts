@@ -19,7 +19,17 @@ export type Init = {
   heavyMb: number;
 };
 
+export type Fetch = {
+  provider: string; account: string; model: string; path: string; method: string;
+  headers: Record<string, string>; session: string; proxy: string;
+};
+export type Provider = { id: string; spec: string; name: string };
+
 export type ToHost = Call & (
+  | { method: "providers" }
+  | { method: "fetch"; params: Fetch; window: number; body?: string; bodyBytes?: number }
+  | { method: "upload"; offset: number; data: string }
+  | { method: "credit"; n: number }
   | { method: "init"; params: Init }
   | { method: "expire"; index: number; phase: Phase }
   | { method: "ping" }
@@ -33,10 +43,16 @@ export type ErrorCode =
   | "load_failed"
   | "config_failed"
   | "cancelled"
+  | "unsupported" | "account_changed" | "invalid_request" | "proxy" | "refused" | "interrupted"
   | "internal";
 
 export type FromHost =
   | (Call & (
+      | { type: "providers"; providers: Provider[] }
+      | { type: "received"; nextOffset: number }
+      | { type: "head"; status: number; headers: Record<string, string> }
+      | { type: "chunk"; data: string }
+      | { type: "end" }
       | { type: "initialized"; plugins: Outcome[] }
       | { type: "progress"; index: number; phase: Phase; done: boolean }
       | { type: "pong" }
