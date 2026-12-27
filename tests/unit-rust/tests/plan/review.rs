@@ -73,6 +73,38 @@ fn pin_review_mixed_plan_omits_the_key_not_returned_by_keys_for() {
 }
 
 #[test]
+fn pin_review_all_plans_miss_and_only_the_named_key_returns() {
+    let mut p = ProviderSettings::from_preset("volcengine", None).unwrap();
+    p.models = vec!["fixture-new-model".into()];
+    p.add_key("coding", None).unwrap();
+    let id = p.add_key("agent", None).unwrap();
+    p.set_key_plan(&id, Some("agent")).unwrap();
+    let pin = format!("volcengine/{}", p.keys[1].legacy_fingerprint());
+    let f = Fixture::build(vec![p], json!({}), Preferences::default());
+    let plans = &f
+        .generation
+        .catalog
+        .listing("volcengine")
+        .unwrap()
+        .plan_models;
+    assert_eq!(plans.len(), 2);
+    assert!(
+        plans
+            .values()
+            .all(|ms| !ms.iter().any(|m| m == "fixture-new-model"))
+    );
+    let model = "volcengine/fixture-new-model";
+    assert_eq!(f.run(model).unwrap().order.len(), 2);
+    let q = Query {
+        pin: &pin,
+        ..query(model)
+    };
+    let got = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q).unwrap();
+    assert_eq!(got.order.len(), 1);
+    assert_eq!(got.order[0].row.key, format!("volcengine#{id}"));
+}
+
+#[test]
 fn pin_provider_case_never_falls_through_to_a_login_or_label() {
     let mut other = provider("other", &["m"]);
     other.keys[0].label = Some("Aa/target".into());
