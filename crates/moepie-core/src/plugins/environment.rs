@@ -85,6 +85,8 @@ impl Environment {
             "pipes.ts",
             "calls.ts",
             "provider.ts",
+            "projection.ts",
+            "models.ts",
             "wire.ts"
         );
         let pin = super::bun::pin(&env.cache, &exe)?;

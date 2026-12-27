@@ -1,21 +1,23 @@
 import type { Context } from "./context.ts";
+import { configured, list, project } from "./models.ts";
+import { methods, object, switches } from "./projection.ts";
 import type { ErrorCode, Fetch, Provider } from "./wire.ts";
 
 export class Refusal extends Error {
   constructor(readonly code: ErrorCode) { super(code); }
 }
 
-function configured(context: Context, id: string) {
-  const providers = context.config.provider;
-  const value = providers && typeof providers === "object" && !Array.isArray(providers) && providers[id];
-  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-
-export function providers(context: Context): Provider[] {
-  return Array.from(context.owners, ([id, { spec }]) => {
-    const { name } = configured(context, id);
-    return { id, spec, name: typeof name === "string" ? name : id };
-  });
+export async function providers(context: Context, signal: AbortSignal): Promise<Provider[]> {
+  const metadata = object(context.config.modelsDev);
+  return Promise.all(Array.from(context.owners, async ([id, { spec, hooks }]) => {
+    const auth = hooks.auth;
+    const timeout = AbortSignal.timeout(20000);
+    const { info, fellBack } = await list(context, id, metadata, undefined, AbortSignal.any([signal, timeout]));
+    signal.throwIfAborted();
+    return { id, spec, name: info.name, npm: info.npm, methods: methods(auth?.methods),
+      options: switches(auth?.options), models: project(info), fellBack, decide: info.decide, searches: info.searches,
+      usage: typeof auth?.usage === "function", checkin: typeof auth?.checkin === "function" };
+  }));
 }
 
 function payload(bytes?: Uint8Array<ArrayBuffer>) {
@@ -30,7 +32,7 @@ export async function request(context: Context, params: Fetch, bytes: Uint8Array
   if (!auth?.loader) throw new Refusal("unsupported");
   if (account || auth.methods?.length) throw new Refusal("account_changed");
   if (params.proxy && params.proxy !== "direct") throw new Refusal("proxy");
-  const info = configured(context, provider);
+  const { info } = configured(context, provider, object(context.config.modelsDev));
   const options = await auth.loader(async () => undefined, structuredClone(info));
   signal.throwIfAborted();
   const base = options.baseURL || info.api;

@@ -1,11 +1,15 @@
 import { changeAuth } from "./auth.ts";
 import { send } from "./pipes.ts";
+import { switches, type ObjectMap } from "./projection.ts";
 import type { Config, ProviderOptions } from "./wire.ts";
 
 export type Hooks = {
   config?: (config: Config) => unknown;
+  provider?: { id: string; models?: (info: ObjectMap, scope: { auth?: unknown }) => Promise<unknown> };
   auth?: {
-    provider?: string; options?: { key: string; label: string; default?: boolean }[];
+    provider?: string; options?: unknown;
+    usage?: (get: () => Promise<unknown>, info: ObjectMap) => Promise<unknown>;
+    checkin?: (get: () => Promise<unknown>, info: ObjectMap) => Promise<unknown>;
     methods?: { type: string; keyless?: boolean; authorize?: (...args: unknown[]) => unknown }[];
     loader?: (get: () => Promise<unknown>, info: unknown) => Promise<{
       baseURL?: string; headers?: Record<string,string>; fetch?: (url: string, init: RequestInit) => Promise<Response>;
@@ -49,19 +53,15 @@ function wrap(obj: object): object {
 
 export class Context {
   config: Config = { provider: {} };
+  readonly plugins: { spec: string; hooks: Hooks }[] = [];
   readonly owners = new Map<string, { spec: string; hooks: Hooks }>();
   constructor(public switches: ProviderOptions) {}
 
   values(provider: string) {
     const own = this.switches[provider];
-    const out: Record<string, boolean> = {};
-    const options = this.owners.get(provider)?.hooks.auth?.options;
-    if (!Array.isArray(options)) return out;
-    for (const o of options) {
-      if (Object.keys(out).length === 16) break;
-      if (!o || typeof o.key !== "string" || !/^[a-z0-9_-]{1,40}$/.test(o.key) || Object.hasOwn(out, o.key)) continue;
-      if (typeof o.label !== "string" || !o.label.trim()) continue;
-      out[o.key] = own?.[o.key] ?? (o.default === true);
+    const out: Record<string, boolean> = Object.create(null);
+    for (const o of switches(this.owners.get(provider)?.hooks.auth?.options)) {
+      out[o.key] = own?.[o.key] ?? o.default;
     }
     return out;
   }

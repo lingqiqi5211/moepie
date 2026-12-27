@@ -23,7 +23,13 @@ export type Fetch = {
   provider: string; account: string; model: string; path: string; method: string;
   headers: Record<string, string>; session: string; proxy: string;
 };
-export type Provider = { id: string; spec: string; name: string };
+export type Provider = {
+  id: string; spec: string; name: string; npm: string; usage: boolean; checkin: boolean;
+  decide: boolean; searches: boolean; fellBack: boolean;
+  methods: ReturnType<typeof import("./projection.ts").methods>;
+  options: ReturnType<typeof import("./projection.ts").switches>;
+  models: ReturnType<typeof import("./models.ts").project>;
+};
 
 export type ToHost = Call & (
   | { method: "providers" }

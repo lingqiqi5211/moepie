@@ -1,6 +1,8 @@
 //! Calls on a pinned generation. A stream keeps both permits until the consumer
 //! has seen the terminal frame or has dropped the body, even after a reload.
 mod dispatch;
+mod facts;
+pub use facts::{Method, Model, Provider, Switch};
 mod upload;
 
 use super::*;
@@ -17,14 +19,6 @@ pub const MAX_CALLS: usize = MAX_STREAMS + 64;
 pub const FRAME: usize = 64 << 10;
 pub const OVERHEAD: usize = 2048;
 const WINDOW_WAIT: Duration = Duration::from_secs(60);
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Provider {
-    pub id: String,
-    pub spec: String,
-    pub name: String,
-}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

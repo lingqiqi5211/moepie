@@ -145,7 +145,7 @@ export class Calls {
     this.active.set(id, call);
     try {
       if (frame.method === "providers") {
-        const result = providers(this.context);
+        const result = await providers(this.context, call.controller.signal);
         if (this.active.delete(id)) await send({ v, id, type: "providers", providers: result });
         return;
       }

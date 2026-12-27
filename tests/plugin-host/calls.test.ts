@@ -5,7 +5,11 @@ import { resolve } from "node:path";
 import type { Fetch, FromHost, ToHost } from "../../plugin-host/src/wire.ts";
 
 const source = `export default ({magpie}) => ({
-  auth: {provider: 'local', loader: async () => ({baseURL:'https://local.invalid', fetch: async (url, init) => {
+  provider: { id: 'local', async models() {
+    if (magpie.option('local','wait')) { magpie.load('local', {waiting:1}); return new Promise(() => {}); }
+    return { model: { api: { id:'native' }, serviceTiers:['priority'] } };
+  } },
+  auth: {provider: 'local', options:[{key:'wait',label:'Wait'}], loader: async () => ({baseURL:'https://local.invalid', fetch: async (url, init) => {
     if (url.endsWith('/fail')) throw new Error('fixture-private');
     if (url.endsWith('/broken')) return new Response(new ReadableStream({start(c) {c.error(new Error('fixture-private'))}}));
     if (url.endsWith('/oversize')) return new Response('no', {headers:{'x-large':'x'.repeat(65536)}});
@@ -57,6 +61,29 @@ async function run(react: (frame: FromHost, send: (msg: ToHost) => void) => void
     rmSync(cwd, { recursive: true, force: true, maxRetries: 20 });
   }
 }
+
+test("a stuck model hook holds neither option changes nor a sibling request", async () => {
+  const lists: number[] = [];
+  let body = "";
+  await run((f, send) => {
+    if (f.type === "initialized") send({ v: "1", id: 2, method: "setProviderOptions", options: {local: {wait: true}} });
+    if (f.type === "optionsSet") send({ v: "1", id: f.id + 1, method: "providers" });
+    if (f.type === "load" && f.loads.waiting) send({ ...fetch, id: 4, params: { ...params, path: "/echo" }, body: "YQ==" });
+    if (f.type === "chunk") body += f.data;
+    if (f.type === "end") {
+      send({ v: "1", id: 3, method: "abort" });
+      send({ v: "1", id: 5, method: "setProviderOptions", options: {} });
+    }
+    if (f.type === "providers") {
+      lists.push(f.id);
+      expect(f.providers[0]?.models[0]?.apiId).toBe("native");
+      expect(f.providers[0]?.models[0]?.serviceTiers).toEqual(["priority"]);
+      send({ v: "1", id: 7, method: "shutdown" });
+    }
+  });
+  expect(lists).toEqual([6]);
+  expect(body).toBe("YQ==");
+}, 8000);
 
 test("a full window permits other RPCs, returns exact credit and cancels the reader and signal", async () => {
   let spent = 0;

@@ -96,10 +96,12 @@ export class Loader {
       for (const [i, plugin] of plugins.entries()) await one(plugin, i);
     } else await Promise.all(plugins.map(one));
     const select = () => {
+      this.context.plugins.length = 0;
       this.context.owners.clear();
       for (const [i, outcome] of outcomes.entries()) {
         if (!outcome.ok) continue;
         for (const h of hooks[i]!) {
+          this.context.plugins.push({ spec: outcome.spec, hooks: h });
           const id = h.auth?.provider;
           if (typeof id !== "string" || !id) continue;
           if (!outcome.provides.includes(id)) outcome.provides.push(id);
