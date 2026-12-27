@@ -220,7 +220,7 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
         }
     }
 
-    fn set_aside(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn set_aside(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         if already_archived(path, bytes)? {
             return Ok(());
         }
