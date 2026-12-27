@@ -25,7 +25,8 @@ const DEST: &str = "http://192.0.2.2";
 const PRIVATE: &str = "vendor-poll-private";
 pub(super) struct Vendor {
     pub(super) url: String,
-    redirect: String,
+    pub(super) redirect: String,
+    pub(super) preferred: Method,
     ttl: Duration,
     calls: Arc<Mutex<Vec<String>>>,
     polls: AtomicUsize,
@@ -47,6 +48,7 @@ impl Vendor {
         Self {
             url,
             redirect: format!("http://{}/auth/callback", free.local_addr().unwrap()),
+            preferred: Method::Device,
             ttl: LIMIT,
             calls,
             polls: AtomicUsize::default(),
@@ -82,6 +84,9 @@ impl Vendor {
     }
 }
 impl Adapter for Vendor {
+    fn preferred(&self) -> Method {
+        self.preferred
+    }
     fn begin<'a>(
         &'a self,
         net: &'a Network,
