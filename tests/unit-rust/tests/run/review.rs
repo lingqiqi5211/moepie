@@ -614,7 +614,7 @@ async fn rate_is_not_quota() {
     assert_eq!(reply.status(), 429);
     assert!(reply.text().await.unwrap().contains("rate limit"));
 }
-fn seed_rests(r: &Rig, held: bool) {
+pub(super) fn seed_rests(r: &Rig, held: bool) {
     use moepie_core::outage::{Reason, Reply, Target, classify};
     let now = r.gateway.services().clock.now();
     for (i, k) in r
@@ -880,13 +880,17 @@ async fn restricted_pins_are_indistinguishable() {
             .json(&request("keep"))
     };
     assert_eq!(post("a@listed").send().await.unwrap().status(), 429);
-    let mut errors = vec![];
-    for pin in ["a@extra", "a@listed", "no-such-user"] {
+    // The held key may use both logins. Its own cap and plan refusals
+    // keep their status without naming any credential (pin_scope.go).
+    for (pin, status) in [("a@extra", 400), ("a@listed", 429), ("no-such-user", 404)] {
         let reply = post(pin).send().await.unwrap();
-        assert_eq!(reply.status(), 403, "{}", reply.text().await.unwrap());
-        errors.push(reply.text().await.unwrap());
+        assert_eq!(reply.status(), status, "{}", reply.text().await.unwrap());
+        let body = reply.text().await.unwrap();
+        assert!(
+            !body.contains("a@") && !body.contains("its accounts are"),
+            "{body}"
+        );
     }
-    assert!(errors.iter().all(|s| s == &errors[0] && !s.contains("a@")));
     assert_eq!(r.keys(), ["a1"]);
 }
 

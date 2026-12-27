@@ -131,6 +131,14 @@ impl Inventory<'_> {
     }
 }
 fn object(e: &Entry, catalog: &catalog::Snapshot) -> Value {
+    model_row(e, catalog.listing(&e.provider), None, false)
+}
+pub(super) fn model_row(
+    e: &Entry,
+    list: Option<&catalog::Listing>,
+    label: Option<&str>,
+    labelled: bool,
+) -> Value {
     let m = &e.model;
     let thinks = m.reasoning || m.always_thinks || !m.efforts.is_empty();
     let name = if m.plain.is_empty() {
@@ -160,8 +168,7 @@ fn object(e: &Entry, catalog: &catalog::Snapshot) -> Value {
     if e.published_output() > 0 {
         row["max_output_tokens"] = json!(e.published_output())
     }
-    let endpoints: Vec<_> = catalog
-        .listing(&e.provider)
+    let endpoints: Vec<_> = list
         .filter(|_| e.group.is_none() && !matches!(m.kind, Kind::Image | Kind::Video))
         .into_iter()
         .flat_map(|list| &list.protocols)
@@ -184,6 +191,12 @@ fn object(e: &Entry, catalog: &catalog::Snapshot) -> Value {
     }
     if !m.tiers.is_empty() {
         row["service_tiers"] = json!(m.tiers)
+    }
+    if let Some(label) = label {
+        if labelled {
+            row["display_name"] = json!(label);
+        }
+        row["magpie_label"] = json!(label);
     }
     row
 }
@@ -229,12 +242,12 @@ pub fn list(call: Call<'_>, source: &Inventory<'_>) -> Response {
         .iter()
         .zip(&labels)
         .map(|(e, label)| {
-            let mut row = object(e, source.catalog);
-            if labelled {
-                row["display_name"] = json!(label);
-            }
-            row["magpie_label"] = json!(label);
-            row
+            model_row(
+                e,
+                source.catalog.listing(&e.provider),
+                Some(label),
+                labelled,
+            )
         })
         .collect();
     if source.preferences.bare_model_ids && !relay {

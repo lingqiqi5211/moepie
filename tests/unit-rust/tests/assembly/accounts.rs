@@ -24,7 +24,7 @@ async fn key_request(s: &TestServer) {
     );
 }
 
-async fn wait_for_discovery(s: &TestServer, expected: Discovery) {
+pub(super) async fn wait_for_discovery(s: &TestServer, expected: Discovery) {
     timeout(Duration::from_secs(15), async {
         loop {
             let frame = s.runtime.pin();

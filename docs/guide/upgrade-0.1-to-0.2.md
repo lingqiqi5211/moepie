@@ -25,6 +25,24 @@ from `autostart on` or `daemon install`, especially if your terminal exports
 See [command reference](cli.md) for the current migration restrictions and
 [the changelog](../../CHANGELOG.md) for removals.
 
+## Update clients that select an account
+
+Version 0.2 drops the web routes `GET /api/providers` and
+`POST /api/login/{switch,on,off}` on port `3430`. Use `GET /v1/magpie/accounts`
+on the gateway (default port `3425`) to list accounts and API keys, including
+those without quota reports. Append `?provider=ID&models=1` for model IDs or
+`?models=full` for details. Treat `id` and `pin` as opaque strings.
+
+To use one account for a request, copy its `pin` into `X-Magpie-Account`.
+This leaves the default login and the account's enabled state unchanged.
+There is no public HTTP operation to switch the default login or toggle an
+account. Web sign-in and the `paseo-moepie` client update are separate work.
+
+Existing read-only gateway keys can read the list. A key with model, account
+or spending limits needs permission to read quotas and sees only its scope.
+See [public compatibility](../contracts/public-compat.md#account-discovery-and-selection-in-02)
+for the restrictions on testing a stopped account.
+
 ## Manage providers and keys from the terminal
 
 Run `moepie serve` to initialize the selected folder before using management

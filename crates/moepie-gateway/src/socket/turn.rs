@@ -328,7 +328,8 @@ fn post_headers(source: &HeaderMap, metadata: Option<&str>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (key, value) in source {
         let k = key.as_str();
-        if crate::lineage::allowed().any(|s| s == k)
+        if k == crate::codex::upstream::PIN
+            || crate::lineage::allowed().any(|s| s == k)
             || quirks::codex_header(k)
             || k.starts_with("x-bili-")
             || matches!(k, "anthropic-version" | "anthropic-beta")

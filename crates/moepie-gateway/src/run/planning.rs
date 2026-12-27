@@ -24,20 +24,11 @@ fn unavailable() -> NoRoute {
 impl Request {
     async fn readings(&mut self) -> Result<(), NoRoute> {
         let services = self.g.services();
-        if let Some(accounts) = &services.accounts {
-            self.readings = tokio::time::timeout(
-                Duration::from_secs(5),
-                accounts.readings(&self.frame.generation, self.now()),
-            )
+        self.readings = self
+            .frame
+            .account_readings(services.accounts.as_deref(), self.now())
             .await
-            .ok()
-            .flatten()
             .ok_or_else(unavailable)?;
-        } else if let Some(subscriptions) = &self.frame.subscriptions {
-            self.readings = subscriptions
-                .read(&self.frame.generation, self.now())
-                .ok_or_else(unavailable)?;
-        }
         if let Some(b) = &services.billing {
             self.readings.budgets.extend(
                 b.read(
@@ -53,7 +44,8 @@ impl Request {
     }
     pub(super) fn no_route(&self, e: NoRoute, protocol: Protocol) -> Response {
         let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-        let message = if self.g.identity.as_ref().is_some_and(|id| id.restricted())
+        let message = if !e.scoped_pin
+            && self.g.identity.as_ref().is_some_and(|id| id.restricted())
             && matches!(e.status, 403 | 429 | 503)
         {
             "no permitted route available".into()
@@ -218,7 +210,7 @@ impl Request {
                 continue;
             }
             match result {
-                Ok(_) if mode == Mode::Peek && ask.purpose != Purpose::Count => {
+                Ok(ref p) if !p.test_off && mode == Mode::Peek && ask.purpose != Purpose::Count => {
                     mode = Mode::Advance
                 }
                 Ok(mut p) => {

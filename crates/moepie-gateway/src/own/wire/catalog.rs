@@ -88,6 +88,7 @@ fn discover(g: Gateway, parts: axum::http::request::Parts, id: Option<&str>) -> 
                         crate::MESSAGES,
                         "/v1beta/models/{model}:generateContent",
                         crate::INTERACTIONS,
+                        "/v1/magpie/accounts",
                         "/v1/magpie/quotas",
                         "/v1/magpie/quotas/history",
                         "/v1/magpie/usage",

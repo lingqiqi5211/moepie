@@ -96,6 +96,9 @@ impl Drop for Frozen {
     }
 }
 
+#[path = "run/pin.rs"]
+mod pin;
+
 type Step = (u16, &'static str);
 const OK: Step = (
     200,
@@ -455,6 +458,14 @@ impl Rig {
             config.providers.providers.push(p);
         }
         edit(&mut config.providers.providers);
+        let left_probe = config.providers.providers[0].name == "pin-left-probe";
+        if left_probe {
+            let mut c = ProviderSettings::new("c");
+            c.models.push("other".into());
+            c.endpoints.chat = Some(format!("{base}/v1"));
+            c.add_key("c1", None).unwrap();
+            config.providers.providers.push(c);
+        }
         let frame = Frame::explicit(config);
         let mut g = Arc::try_unwrap(frame.generation).ok().unwrap();
         let mut prefs = moepie_core::catalog::Preferences {
@@ -523,6 +534,11 @@ impl Rig {
             ]}),
         )
         .unwrap();
+        let config = if left_probe {
+            serde_json::from_value(json!({"groups":[{"id":"left-probe","routing":"order","members":["a/n","b/m","c/other"]}]})).unwrap()
+        } else {
+            config
+        };
         g.groups = Arc::new(groups::Snapshot::build(input, config));
         Arc::new(Frame::new(
             Arc::new(g),

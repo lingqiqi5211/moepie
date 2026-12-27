@@ -64,6 +64,7 @@ pub(crate) fn routes(
         .route("/v1/magpie/limit", get(handle))
         .route("/v1/magpie/usage", get(handle))
         .route("/v1/magpie/usage/requests", get(handle).post(handle))
+        .route("/v1/magpie/accounts", get(handle))
         .route("/v1/magpie/quotas", get(handle))
         .route("/v1/magpie/quotas/history", get(handle))
         .route("/v1/magpie/quotas/cards", get(handle))
@@ -179,9 +180,25 @@ impl Input {
                     .await
                     .unwrap_or_else(|_| unavailable())
             }
+            "/v1/magpie/accounts" => self.accounts().await,
             "/api/chat" | "/api/generate" => self.conversation().await,
             _ => blocking(move || self.sync()).await,
         }
+    }
+    async fn accounts(self) -> Response {
+        let request = axum::http::Request::from_parts(self.parts, &[][..]);
+        let call = Call::authenticated(&request, &self.caller);
+        if let Err(reply) = quotas::authorize(call) {
+            return *reply;
+        }
+        let frame = self.host.gateway.pin();
+        let accounts = self.host.gateway.services().accounts.as_deref();
+        let readings = frame.account_readings(accounts, self.now).await;
+        blocking(move || {
+            let call = Call::authenticated(&request, &self.caller);
+            super::accounts::list(call, &frame.generation, readings.as_ref(), self.now)
+        })
+        .await
     }
     fn sync(self) -> Response {
         let Self {

@@ -17,6 +17,16 @@ pub(super) struct Lane<'a> {
     pub ask: &'a Ask<'a>,
 }
 
+impl Lane<'_> {
+    fn vendor(&self, prepared: &Prepared<'_>) -> Vendor {
+        if self.c.provider.is_remote() {
+            Vendor::Remote
+        } else {
+            prepared.encoding.vendor
+        }
+    }
+}
+
 pub(super) struct Ready<'a> {
     pub pass: hold::Passing,
     pub prepared: Prepared<'a>,
@@ -36,7 +46,7 @@ impl Ready<'_> {
             model: name.unwrap_or(&model.upstream),
             ..*lane.ask
         };
-        let mut reply = if continuing::eligible(&self, &ask) {
+        let mut reply = if !call.plan.test_off && continuing::eligible(&self, &ask) {
             continuing::open(self, call, lane, (&ask, name.is_none()), order)
         } else {
             let delivery = self.prepared.delivery;
@@ -178,11 +188,7 @@ impl Request {
         loop {
             let dest = prepared.delivery.dest;
             let target = prepared.backend.url();
-            let vendor = if c.provider.is_remote() {
-                Vendor::Remote
-            } else {
-                prepared.encoding.vendor
-            };
+            let vendor = lane.vendor(&prepared);
             self.row.effort = self.sent_effort(c, ask, &prepared);
             self.begin(c, &model.upstream, prepared.body.len());
             let rules = self.rules(
@@ -221,6 +227,7 @@ impl Request {
                         vendor,
                     }));
                 }
+                Err(f) if self.plan.test_off => return ResultOf::Failed(f),
                 Err(f) if c.provider.is_remote() && f.status == 508 => {
                     self.failed(&f, false);
                     return ResultOf::Looped;

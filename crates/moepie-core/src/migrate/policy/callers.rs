@@ -16,6 +16,7 @@ struct Legacy {
     off: bool,
     lan: bool,
     browser: bool,
+    read_only: bool,
     issues: bool,
     quotas: bool,
     issuer: String,
@@ -60,7 +61,7 @@ impl Legacy {
             }
         }
         let key = Key {
-            lan: self.lan || self.id == sharing_id,
+            lan: !self.read_only && (self.lan || self.id == sharing_id),
             id: self.id,
             name: if self.name.trim().is_empty() {
                 "Imported".into()
@@ -69,7 +70,8 @@ impl Legacy {
             },
             off: self.off,
             browser: self.browser,
-            issues: self.issues,
+            read_only: self.read_only,
+            issues: self.issues && !self.read_only,
             quotas: self.quotas,
             issuer: self.issuer,
             expires,
@@ -95,6 +97,7 @@ struct Seen {
     secrets: HashSet<String>,
     conflicts: HashSet<String>,
     sharing: usize,
+    marked: bool,
 }
 struct Item<'a> {
     raw: &'a RawValue,
@@ -149,10 +152,13 @@ impl Seen {
                 }
             }
         }
-        self.sharing += usize::from(sharing);
         let record = serde_json::from_str::<Legacy>(raw.get())
             .ok()
             .and_then(|key| key.record(links, sharing_id));
+        // A stripped read-only marker still rules out the settings mirror,
+        // but cannot compete with a key that can actually serve the LAN.
+        self.marked |= sharing;
+        self.sharing += usize::from(sharing && !record.as_ref().is_some_and(|r| r.key.read_only));
         Item {
             raw,
             record,
@@ -184,7 +190,7 @@ impl Seen {
 
 fn sharing(old: &Settings, seen: &Seen) -> Option<Record> {
     let secret = old.lan_key.as_str();
-    if seen.sharing != 0
+    if seen.marked
         || !old.lan_key_id.is_empty()
         || !old.gateway.lan
         || secret.is_empty()

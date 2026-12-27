@@ -282,14 +282,18 @@ impl Request {
                 self.reply_metrics(timing, usage);
                 let (status, fail) = match ended {
                     Ended::Complete => {
-                        if let Some(c) = self.current.take() {
+                        if !self.plan.test_off
+                            && let Some(c) = self.current.take()
+                        {
                             self.remember(&c, &usage);
                         }
                         (200, None)
                     }
                     Ended::Disconnected => (499, Some(trace::Failure::Gone)),
                     _ => {
-                        if let (Some(c), Some(f)) = (&self.current, failure) {
+                        if !self.plan.test_off
+                            && let (Some(c), Some(f)) = (&self.current, failure)
+                        {
                             self.late(c, vendor, f);
                         }
                         if let (Some(d), Some(k), Some(c)) = (

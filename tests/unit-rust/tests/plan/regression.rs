@@ -222,6 +222,19 @@ fn a_budget_holds_only_the_keys_that_would_have_served() {
         let provider = model.split_once('/').unwrap().0;
         f.readings.budgets.insert(provider.into(), capped());
         assert_eq!(refusal(&f, "team", out), before);
+        if status == 404 {
+            // Both unnamed keys have identical masks. Keep their distinct,
+            // reusable pins in the same order across the budget transition.
+            let providers = &f.generation.providers;
+            let b = providers.get("b").unwrap().keys[0].legacy_fingerprint();
+            let api = providers.get("volcengine").unwrap().keys[1].legacy_fingerprint();
+            assert_eq!(
+                before.1,
+                format!(
+                    "X-Magpie-Account: no account {out:?} serves this model; its accounts are b/{b}, volcengine/{api}"
+                )
+            );
+        }
         assert_eq!(refusal(&f, "team", serving).0, 429);
         // The key left out must not step in for the one the budget holds. The
         // provider asked by itself falls back to the group's other member.
