@@ -142,7 +142,7 @@ fn attempt(h: &TestSandbox) -> (Ticket, moepie_core::accounts::codex::Pending, C
 }
 #[test]
 fn first_login_only_commits_after_claim_and_checks_provider_and_local_generation() {
-    for race in ["cancel", "insert", "login", "config", "none"] {
+    for race in ["cancel", "insert", "login", "other-home", "config", "none"] {
         let h = home();
         let (ticket, pending, c) = attempt(&h);
         match race {
@@ -152,6 +152,7 @@ fn first_login_only_commits_after_claim_and_checks_provider_and_local_generation
                 providers(&h).insert(p).unwrap();
             }
             "login" => put(&h, ".codex", auth("ws-two", "external")),
+            "other-home" => put(&h, ".codex-other", auth("ws-one", "elsewhere")),
             "config" => {
                 fs::create_dir_all(h.path(".codex")).unwrap();
                 fs::write(
@@ -173,6 +174,12 @@ fn first_login_only_commits_after_claim_and_checks_provider_and_local_generation
             assert!(receipt.is_err(), "{race}");
             assert_eq!(fs::read(h.path("v2/providers.json")).unwrap(), before);
             assert!(!h.path("logins.json").exists());
+            if race == "other-home" {
+                assert_eq!(
+                    read(&h, ".codex-other/auth.json"),
+                    auth("ws-one", "elsewhere")
+                );
+            }
             if race == "login" {
                 assert_eq!(read(&h, ".codex/auth.json"), auth("ws-two", "external"));
             } else {
