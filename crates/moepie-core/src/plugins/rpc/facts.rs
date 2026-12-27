@@ -1,5 +1,40 @@
 //! Only declared facts cross the host boundary. Loader output is private to Bun.
 use super::*;
+use moepie_protocol::Protocol;
+
+pub fn model_protocol(provider: &str, npm: &str, api_id: &str) -> Protocol {
+    match npm {
+        "@ai-sdk/anthropic" | "@ai-sdk/google-vertex/anthropic" => Protocol::Messages,
+        "@ai-sdk/openai" | "@ai-sdk/azure" => Protocol::Responses,
+        "@ai-sdk/google" => Protocol::Gemini,
+        _ if npm == "@ai-sdk/github-copilot" || provider.starts_with("github-copilot") => {
+            let generation = api_id
+                .strip_prefix("gpt-")
+                .and_then(|tail| tail.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|s| s.parse::<u64>().ok());
+            if generation.is_some_and(|n| n >= 5) && !api_id.starts_with("gpt-5-mini") {
+                Protocol::Responses
+            } else {
+                Protocol::Chat
+            }
+        }
+        _ => Protocol::Chat,
+    }
+}
+
+impl Model {
+    pub fn native_id(&self) -> &str {
+        if self.api_id.is_empty() {
+            &self.id
+        } else {
+            &self.api_id
+        }
+    }
+
+    pub fn protocol(&self, provider: &str) -> Protocol {
+        model_protocol(provider, &self.npm, self.native_id())
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -2,7 +2,7 @@
 //! has seen the terminal frame or has dropped the body, even after a reload.
 mod dispatch;
 mod facts;
-pub use facts::{Account, Method, Model, Provider, Switch};
+pub use facts::{Account, Method, Model, Provider, Switch, model_protocol};
 pub mod login;
 mod readings;
 pub use readings::{Card, Outcome as CheckinOutcome, Reading, Resets, Reward, Target, Window};

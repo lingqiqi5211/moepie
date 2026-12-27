@@ -65,6 +65,21 @@ pub const CHATGPT: &str = "chatgpt.com";
 const AZURE_OPENAI: &str = ".openai.azure.com";
 const AZURE_AI: &str = ".services.ai.azure.com";
 
+/// OpenCode's SDK fallback, used only after the loader, model and provider URLs.
+pub fn plugin_sdk_base(npm: &str) -> Option<&'static str> {
+    Some(match npm {
+        "@ai-sdk/anthropic" => "https://api.anthropic.com/v1",
+        "@ai-sdk/openai" => OPENAI_BASE,
+        "@ai-sdk/google" => "https://generativelanguage.googleapis.com/v1beta",
+        "@ai-sdk/github-copilot" => "https://api.githubcopilot.com",
+        "@ai-sdk/xai" => "https://api.x.ai/v1",
+        "@ai-sdk/mistral" => "https://api.mistral.ai/v1",
+        "@ai-sdk/groq" => "https://api.groq.com/openai/v1",
+        "@ai-sdk/deepseek" => "https://api.deepseek.com/v1",
+        _ => return None,
+    })
+}
+
 pub fn azure(host: &str) -> bool {
     [AZURE_OPENAI, AZURE_AI, ".cognitiveservices.azure.com"]
         .iter()

@@ -1,5 +1,7 @@
 #[path = "../../plugin-host/rpc_flow.rs"]
 mod flow;
+#[path = "../../plugin-host/transport.rs"]
+mod transport;
 
 use moepie_core::plugins::{
     environment::Environment,
