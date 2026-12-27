@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/pii"
 	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/settings"
@@ -180,4 +181,127 @@ func (m *countingReader) Find(ctx context.Context, texts []string) ([][]redact.F
 		m.mu.Unlock()
 	}
 	return m.slowReader.Find(ctx, texts)
+}
+
+type cancelAwareReader struct {
+	fake
+	name    string
+	started chan struct{}
+	mu      sync.Mutex
+	block   bool
+}
+
+func (m *cancelAwareReader) Find(ctx context.Context, texts []string) ([][]redact.Found, error) {
+	m.mu.Lock()
+	block := m.block
+	m.block = false
+	m.mu.Unlock()
+	if block {
+		if m.started != nil {
+			close(m.started)
+		}
+		<-ctx.Done()
+		return nil, &pii.Partial{Missing: len(texts), Of: len(texts), Err: ctx.Err()}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, &pii.Partial{Missing: len(texts), Of: len(texts), Err: err}
+	}
+	out := make([][]redact.Found, len(texts))
+	for i, t := range texts {
+		if at := strings.Index(t, m.name); at >= 0 {
+			out[i] = []redact.Found{{Start: at, End: at + len(m.name), Label: "private_person", Score: 0.95}}
+		}
+	}
+	return out, nil
+}
+
+// A request canceled before the model finishes is never sent upstream and must
+// not poison redact.sentMemo: retrying the same text on the same route must
+// mask the model's PII hit and report it in hits.
+func TestCanceledRequestDoesNotPoisonSentMemo(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, ".config"))
+	if err := settings.Save(settings.Settings{Redact: true, RedactPersonal: true, RedactModelAuto: true, RedactModelName: pii.AstrLinkGuard}); err != nil {
+		t.Fatal(err)
+	}
+
+	hasPersonHit := func(hits []gwmw.Hit) bool {
+		for _, h := range hits {
+			if h.Kind == "PERSON" {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("mid-flight-cancel", func(t *testing.T) {
+		const name = "Camila Vance"
+		const text = "please contact " + name + " about invoice 42"
+		body := []byte(`{"model":"m","messages":[{"role":"user","content":"` + text + `"}]}`)
+		m := &cancelAwareReader{fake: fake{installed: true}, name: name, started: make(chan struct{}), block: true}
+		wasPicked, wasFetch, wasDisk := picked, fetch, onDisk
+		picked = func(settings.Settings) pii.Model { return m }
+		fetch = func(pii.Model, bool) {}
+		onDisk = func() bool { return true }
+		t.Cleanup(func() { picked, fetch, onDisk = wasPicked, wasFetch, wasDisk })
+
+		ctx, cancel := context.WithCancel(WithRoute(context.Background(), "cancel-mid"))
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			<-m.started
+			cancel()
+		}()
+		Masker{}.JSONHitsContext(ctx, body)
+		<-done
+
+		out, hits := Masker{}.JSONHitsContext(WithRoute(context.Background(), "cancel-mid"), body)
+		if strings.Contains(string(out), name) || !strings.Contains(string(out), "{{PERSON_") {
+			t.Fatalf("retry after mid-flight cancel leaked name: out=%s", out)
+		}
+		if !hasPersonHit(hits) {
+			t.Fatalf("retry after mid-flight cancel missing PERSON hit: hits=%+v", hits)
+		}
+	})
+
+	t.Run("pre-canceled-json-and-text", func(t *testing.T) {
+		const jsonName = "Darius Thorne"
+		const jsonText = "please contact " + jsonName + " about invoice 43"
+		jsonBody := []byte(`{"model":"m","messages":[{"role":"user","content":"` + jsonText + `"}]}`)
+		m := &cancelAwareReader{fake: fake{installed: true}, name: jsonName}
+		wasPicked, wasFetch, wasDisk := picked, fetch, onDisk
+		picked = func(settings.Settings) pii.Model { return m }
+		fetch = func(pii.Model, bool) {}
+		onDisk = func() bool { return true }
+		t.Cleanup(func() { picked, fetch, onDisk = wasPicked, wasFetch, wasDisk })
+
+		ctx, cancel := context.WithCancel(WithRoute(context.Background(), "cancel-pre"))
+		cancel()
+		Masker{}.JSONHitsContext(ctx, jsonBody)
+
+		out, hits := Masker{}.JSONHitsContext(WithRoute(context.Background(), "cancel-pre"), jsonBody)
+		if strings.Contains(string(out), jsonName) || !strings.Contains(string(out), "{{PERSON_") {
+			t.Fatalf("retry after pre-canceled JSON leaked name: out=%s", out)
+		}
+		if !hasPersonHit(hits) {
+			t.Fatalf("retry after pre-canceled JSON missing PERSON hit: hits=%+v", hits)
+		}
+
+		const textName = "Nadia Koster"
+		const textVal = "please contact " + textName + " about invoice 44"
+		m.name = textName
+		tctx, tcancel := context.WithCancel(WithRoute(context.Background(), "cancel-text"))
+		tcancel()
+		Masker{}.TextHitsContext(tctx, textVal)
+
+		tout, thits := Masker{}.TextHitsContext(WithRoute(context.Background(), "cancel-text"), textVal)
+		if strings.Contains(tout, textName) || !strings.Contains(tout, "{{PERSON_") {
+			t.Fatalf("retry after pre-canceled Text leaked name: out=%q", tout)
+		}
+		if !hasPersonHit(thits) {
+			t.Fatalf("retry after pre-canceled Text missing PERSON hit: hits=%+v", thits)
+		}
+	})
 }

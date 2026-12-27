@@ -14,9 +14,13 @@ import (
 // plainSentKey is a sent text's key made the plain way: HMAC-SHA-256 over
 // the header, written anew, and the text. The keys are on disk, so
 // sentKeyFor's are these forever.
-func plainSentKey(mac []byte, s string, what byte, o Options, _ bool) sentKey {
+func plainSentKey(mac []byte, s string, what byte, o Options, legacy bool) sentKey {
 	h := hmac.New(sha256.New, mac)
-	h.Write(appendSentHeader(nil, what, o))
+	if legacy {
+		h.Write(appendSentHeaderLegacy(nil, what, o))
+	} else {
+		h.Write(appendSentHeader(nil, what, o))
+	}
 	h.Write([]byte(s))
 	return sentKey(h.Sum(nil)[:16])
 }

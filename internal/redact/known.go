@@ -194,7 +194,7 @@ func noteScores(s string, found []span) {
 		scores = map[string]float64{}
 	}
 	if len(origins) >= maxValues {
-		origins = map[string]string{}
+		pruneOrigins()
 	}
 	for _, f := range found {
 		if f.end-f.start < minKnown {
@@ -202,8 +202,12 @@ func noteScores(s string, found []span) {
 		}
 		if f.yours() {
 			v := s[f.start:f.end]
-			if _, ok := origins[v]; !ok {
+			if origins[v] != ByYours {
 				origins[strings.Clone(v)] = ByYours
+				// Upgrading an existing value's origin to ByYours can
+				// disable built-in exemptions (e.g. noDocLinks), so
+				// invalidate Scrub's memoized results.
+				knownGen.Add(1)
 			}
 		}
 		if f.by == ByKnown {
@@ -535,6 +539,49 @@ func sentSpansOf(pl []sentPlace) []span {
 	return sp
 }
 
+// appendSentHeaderLegacy appends the header written by earlier releases
+// (origin/main), where sentKnown did not hash o.MinScore.
+func appendSentHeaderLegacy(b []byte, what byte, o Options) []byte {
+	b = strconv.AppendInt(b, int64(what), 10)
+	b = append(b, 0)
+	b = strconv.AppendQuote(b, o.Route)
+	b = append(b, 0)
+	b = strconv.AppendBool(b, o.Secrets)
+	b = append(b, 0)
+	b = strconv.AppendBool(b, o.Personal)
+	b = append(b, 0)
+	if what == sentModel {
+		// A name beside an app's word may stay in ordinary text, but is
+		// masked in tool arguments: modelFits reads this context too.
+		b = strconv.AppendBool(b, o.Model != nil)
+		b = append(b, 0)
+		b = strconv.AppendBool(b, o.NamesByModel)
+		b = append(b, 0)
+		b = strconv.AppendFloat(b, o.MinScore, 'g', -1, 64)
+		b = append(b, 0)
+		b = strconv.AppendBool(b, o.args)
+		b = append(b, 0)
+	}
+	if len(o.Kinds) > 0 {
+		kinds := make([]string, 0, len(o.Kinds))
+		for k, on := range o.Kinds {
+			if on {
+				kinds = append(kinds, k+"=true")
+			} else {
+				kinds = append(kinds, k+"=false")
+			}
+		}
+		slices.Sort(kinds)
+		for i, kv := range kinds {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			b = append(b, kv...)
+		}
+	}
+	return append(b, 0)
+}
+
 // appendSentHeader appends what a sent text's key hashes before the text.
 func appendSentHeader(b []byte, what byte, o Options) []byte {
 	b = strconv.AppendInt(b, int64(what), 10)
@@ -581,6 +628,15 @@ func appendSentHeader(b []byte, what byte, o Options) []byte {
 	return append(b, 0)
 }
 
+// sentLegacyHeaderSafe says a miss on the current sentKey may safely fall
+// back to an earlier release's header (appendSentHeaderLegacy): only for
+// sentKnown when MinScore is 0 (which includes rules-only runs and signed
+// turn history recovery), so distinct non-zero MinScore thresholds never
+// share cached entries.
+func sentLegacyHeaderSafe(what byte, o Options) bool {
+	return what == sentKnown && o.MinScore == 0
+}
+
 // sentKeyFor is s's key in sentMemo, by what is remembered of it and what
 // o masks. The keys are kept on disk: what they are made of never changes.
 func sentKeyFor(curKey []byte, s string, what byte, o Options, legacy bool) sentKey {
@@ -598,13 +654,22 @@ func sentPeek(what byte, s string, o Options) ([]span, bool) {
 	if !o.Secrets && !o.Personal {
 		return nil, false
 	}
-	sk := sentKeyFor(key(), s, what, o, false)
+	curKey := key()
+	sk := sentKeyFor(curKey, s, what, o, false)
 	sentMemo.Lock()
 	loadSent()
 	pl, ok := sentMemo.cur.get(sk)
 	if !ok {
 		if pl, ok = sentMemo.old.get(sk); ok {
 			sentAdd(sk, pl) // still in use: kept past the next turnover
+		}
+	}
+	if !ok && sentLegacyHeaderSafe(what, o) {
+		lk := sentKeyFor(curKey, s, what, o, true)
+		if pl, ok = sentMemo.cur.get(lk); !ok {
+			if pl, ok = sentMemo.old.get(lk); ok {
+				sentAdd(lk, pl) // still in use
+			}
 		}
 	}
 	var sp []span
@@ -618,20 +683,27 @@ func sentPeek(what byte, s string, o Options) ([]span, bool) {
 	return sp, true
 }
 
-// sentHad says s was masked under what by an earlier magpie.
+// sentHad says s was masked under what by an earlier magpie: kept under
+// the header of now or of before.
 func sentHad(what byte, s string, o Options) bool {
 	if !o.Secrets && !o.Personal || len(s) < minKnown {
 		return false
 	}
-	sk := sentKeyFor(key(), s, what, o, false)
+	curKey := key()
+	keys := []sentKey{sentKeyFor(curKey, s, what, o, false)}
+	if sentLegacyHeaderSafe(what, o) {
+		keys = append(keys, sentKeyFor(curKey, s, what, o, true))
+	}
 	sentMemo.Lock()
 	defer sentMemo.Unlock()
 	loadSent()
-	if _, ok := sentMemo.cur.get(sk); ok {
-		return true
-	}
-	if _, ok := sentMemo.old.get(sk); ok {
-		return true
+	for _, k := range keys {
+		if _, ok := sentMemo.cur.get(k); ok {
+			return true
+		}
+		if _, ok := sentMemo.old.get(k); ok {
+			return true
+		}
 	}
 	return false
 }
@@ -664,21 +736,38 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
 		// finds now, wherever it goes
 		return find()
 	}
-	sk := sentKeyFor(key(), s, what, o, false)
+	curKey := key()
+	sk := sentKeyFor(curKey, s, what, o, false)
 	sentMemo.Lock()
 	loadSent()
 	pl, ok := sentMemo.cur.get(sk)
+	legacy := false
 	if !ok {
 		if pl, ok = sentMemo.old.get(sk); ok {
 			sentAdd(sk, pl) // still in use: kept past the next turnover
 		}
 	}
+	if !ok && sentLegacyHeaderSafe(what, o) {
+		lk := sentKeyFor(curKey, s, what, o, true)
+		if pl, ok = sentMemo.cur.get(lk); !ok {
+			if pl, ok = sentMemo.old.get(lk); ok {
+				sentAdd(lk, pl) // still in use
+			}
+		}
+		legacy = ok
+	}
 	var sp []span
 	if ok {
 		sp = sentSpansOf(pl)
 	}
+	valid := ok && !slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end })
+	if valid && legacy {
+		if _, exists := sentMemo.cur.get(sk); !exists && sentAdd(sk, pl) {
+			sentChanged(sk)
+		}
+	}
 	sentMemo.Unlock()
-	if ok && !slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end }) {
+	if valid {
 		return sp
 	}
 	sp = find()

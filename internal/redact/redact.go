@@ -61,6 +61,10 @@ type Options struct {
 	// nothing yet, not that nothing is in them. Without it no message is
 	// remembered as having nothing in it while there is a model (cleanmemo.go).
 	Unread *atomic.Bool
+	// Canceled is set when the caller canceled the request (context.Canceled),
+	// so the request will not be sent to a vendor and neither sentMemo nor
+	// cleanMemo may record its results.
+	Canceled *atomic.Bool
 	// Route names where a request masked for a vendor may go (the gateway
 	// sets it: the providers a model, its fallbacks or a routing group's
 	// members are served by). A text sent on it before goes on it again
@@ -1061,8 +1065,26 @@ func makeRoom() {
 		delete(shapes, p)
 		delete(used, p)
 	}
+	pruneOrigins()
 	reindexKnown()
 	reindexShapes()
+}
+
+// pruneOrigins drops entries from origins whose value is no longer in
+// values; called with mu held.
+func pruneOrigins() {
+	if len(origins) == 0 {
+		return
+	}
+	live := make(map[string]struct{}, len(values))
+	for _, v := range values {
+		live[v] = struct{}{}
+	}
+	for v := range origins {
+		if _, ok := live[v]; !ok {
+			delete(origins, v)
+		}
+	}
 }
 
 // put is how o sends a value: as its placeholder, or as a made-up key of
@@ -1333,7 +1355,7 @@ func maskWith(raw string, o Options, put func(kind, v string) string, escaped bo
 	found = append(found, ruleSpans(s, o)...)
 	// after the rules', so where a rule finds the same value it keeps the
 	// kind it has always had
-	if o.sent {
+	if o.sent && !o.canceled() {
 		// the model was asked about raw
 		now := modelSpans(raw, o)
 		if len(now) > 0 {
@@ -1357,7 +1379,7 @@ func maskWith(raw string, o Options, put func(kind, v string) string, escaped bo
 	// secret (doclink.go), after the other finders so that a value known
 	// from elsewhere is no placeholder in a link of it either
 	found = noAnchors(s, noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found)))))
-	if o.sent {
+	if o.sent && !o.canceled() {
 		noteScores(raw, found) // what is masked for a vendor, not a preview
 	}
 	if len(extra) > 0 {

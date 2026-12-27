@@ -413,6 +413,10 @@ func (p *cleanPass) keep(signed []string) {
 // that it didn't read.
 func (o *Options) unread() bool { return o.Unread != nil && o.Unread.Load() }
 
+// canceled says the caller canceled this request, so it will not be sent
+// upstream and must not populate sentMemo or cleanMemo.
+func (o *Options) canceled() bool { return o.Canceled != nil && o.Canceled.Load() }
+
 // touch says something was found in the text o masks.
 func (o *Options) touch() {
 	if o.touched != nil {

@@ -51,13 +51,17 @@ func optionsCtx(ctx context.Context) redact.Options {
 		Actions: st.RedactActions, Allow: st.RedactAllow, Shape: st.RedactShape}
 	o.Route, _ = ctx.Value(routeKey{}).(string)
 	o.Unread = new(atomic.Bool)
+	o.Canceled = new(atomic.Bool)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		o.Canceled.Store(true)
+	}
 	ctx = pii.TellUnread(ctx, o.Unread)
 	if (st.Redact || st.RedactPersonal) && ModelWanted(st) {
 		// until the model is on disk the rules mask alone, and nothing is
 		// held back for a download (it is started here)
 		if m := picked(st); m.Installed() {
 			o.MinScore = pii.Threshold(st.RedactModelScore, m)
-			o.Model = model(ctx, m, o.MinScore, st.RedactModel)
+			o.Model = modelWithCancel(ctx, m, o.MinScore, st.RedactModel, o.Canceled)
 			o.NamesByModel = m.ID() == pii.AstrLinkGuard
 		} else {
 			fetch(m, st.RedactModel)
@@ -220,18 +224,35 @@ func waitFor(strict bool) time.Duration {
 // model's, and it is broken, not busy. On by default, it finds nothing
 // then: the rules mask alone.
 func model(ctx context.Context, m pii.Model, min float64, strict bool) redact.Model {
+	return modelWithCancel(ctx, m, min, strict, nil)
+}
+
+func modelWithCancel(ctx context.Context, m pii.Model, min float64, strict bool, canceled *atomic.Bool) redact.Model {
 	wait := waitFor(strict)
 	by := time.Now().Add(wait)
 	return func(texts []string) [][]redact.Found {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			if canceled != nil {
+				canceled.Store(true)
+			}
+			pii.SayUnread(ctx)
+			return make([][]redact.Found, len(texts))
+		}
 		if !strict {
 			// what is new in it first, a backlog a little a request
 			ctx = pii.Bounded(ctx)
 		}
-		ctx, cancel := context.WithDeadline(ctx, by)
+		dctx, cancel := context.WithDeadline(ctx, by)
 		defer cancel()
-		got, err := find(ctx, m, texts)
+		got, err := find(dctx, m, texts)
 		if err != nil {
-			pii.SayUnread(ctx)
+			pii.SayUnread(dctx)
+		}
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			if canceled != nil {
+				canceled.Store(true)
+			}
+			return make([][]redact.Found, len(texts))
 		}
 		var p *pii.Partial
 		switch {

@@ -217,6 +217,43 @@ type memberSpan struct {
 	k0, k1 int
 	kEsc   bool
 	v0, v1 int
+	occ    int // 1-based occurrence of this key within its enclosing object
+}
+
+// keyOccur counts how many times each key appears inside a single JSON object.
+// Up to 8 unique keys are tracked on the stack with zero heap allocations.
+type keyOccur struct {
+	small [8]string
+	n     int
+	more  map[string]int
+}
+
+func (o *keyOccur) next(k string) int {
+	if o.more != nil {
+		o.more[k]++
+		return o.more[k]
+	}
+	for i := 0; i < o.n; i++ {
+		if o.small[i] == k {
+			o.more = make(map[string]int, o.n+4)
+			for j := 0; j < o.n; j++ {
+				o.more[o.small[j]] = 1
+			}
+			o.more[k] = 2
+			return 2
+		}
+	}
+	if o.n < len(o.small) {
+		o.small[o.n] = k
+		o.n++
+		return 1
+	}
+	o.more = make(map[string]int, len(o.small)+8)
+	for j := 0; j < o.n; j++ {
+		o.more[o.small[j]] = 1
+	}
+	o.more[k] = 1
+	return 1
 }
 
 func (s *byteScanner) ws(i int) int {
@@ -509,23 +546,41 @@ func (s *byteScanner) pushKey(k string) int {
 	return prev
 }
 
+func (s *byteScanner) pushKeyOcc(k string, occ int) int {
+	prev := len(s.path)
+	s.path = appendKeyOcc(s.path, k, occ)
+	return prev
+}
+
 // appendKey is path with a leading '.' and the key k after it. Every
 // segment starts with '.' so root "" is always distinct from a root
 // member named "" (".") and from nested empty keys ("..messages.0").
-// A dot or a backslash in k goes escaped (\. and \\), so a key spelled
-// like a path (a top-level "messages.0.content.0.thinking") is never the
-// place it spells: read as that place, it took the exemption of what sits
-// there, and its value went to the vendor unmasked.
+// A dot, backslash, or '#' in k goes escaped (\., \\, \#), so a key spelled
+// like a path (a top-level "messages.0.content.0.thinking") or a duplicate
+// key suffix ("messages#2") is never the place it spells: read as that
+// place, it took the exemption of what sits there, and its value went to
+// the vendor unmasked.
 func appendKey(path []byte, k string) []byte {
 	path = append(path, '.')
-	if strings.IndexByte(k, '.') < 0 && strings.IndexByte(k, '\\') < 0 {
+	if strings.IndexByte(k, '.') < 0 && strings.IndexByte(k, '\\') < 0 && strings.IndexByte(k, '#') < 0 {
 		return append(path, k...)
 	}
 	for i := 0; i < len(k); i++ {
-		if k[i] == '.' || k[i] == '\\' {
+		if k[i] == '.' || k[i] == '\\' || k[i] == '#' {
 			path = append(path, '\\')
 		}
 		path = append(path, k[i])
+	}
+	return path
+}
+
+// appendKeyOcc is appendKey with an unescaped #<occ> suffix when occ > 1,
+// distinguishing duplicate member keys inside the same JSON object.
+func appendKeyOcc(path []byte, k string, occ int) []byte {
+	path = appendKey(path, k)
+	if occ > 1 {
+		path = append(path, '#')
+		path = strconv.AppendInt(path, int64(occ), 10)
 	}
 	return path
 }
@@ -549,11 +604,13 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 		}
 		var stack [16]memberSpan
 		members := stack[:0]
+		var seen keyOccur
 		var typ, role string
 		var hasThoughtSigCamel, hasThoughtSigSnake, hasSig, hasEnc, hasOpaque, hasReasonText, hasData bool
-		var rootDefSeen map[string]bool
-		var rootTextIsObj bool
-		lastInput := -1
+		var reasonTextOcc int
+		var rootDefSeen map[string]int
+		rootTextOcc := 0
+		lastInput, lastInputOcc := -1, 0
 		for {
 			if i >= len(s.in) || s.in[i] != '"' {
 				return i, false
@@ -567,6 +624,7 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 			if !ok {
 				return i, false
 			}
+			occ := seen.next(k)
 			i = s.ws(k1)
 			if i >= len(s.in) || s.in[i] != ':' {
 				return i, false
@@ -668,30 +726,35 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 			}
 			if k == "reasoning_text" {
 				hasReasonText = true
+				reasonTextOcc = occ
 			}
 			if depth == 0 {
 				if defKeySet[k] {
 					if k == "text" {
-						rootTextIsObj = vc == '{'
+						if vc == '{' {
+							rootTextOcc = occ
+						} else {
+							rootTextOcc = 0
+						}
 					} else {
 						if rootDefSeen == nil {
-							rootDefSeen = make(map[string]bool)
+							rootDefSeen = make(map[string]int)
 						}
-						rootDefSeen[k] = true
+						rootDefSeen[k] = occ
 					}
 				}
 				if k == "input" {
 					if vc == '[' {
-						lastInput = v0
+						lastInput, lastInputOcc = v0, occ
 					} else {
-						lastInput = -1
+						lastInput, lastInputOcc = -1, 0
 					}
 				}
 			}
 			// Only keep members that are containers (may hold nested objects)
 			// or can be marked as toolArgs/response.
 			if vc == '{' || vc == '[' || k == "input" || k == "arguments" || k == "action" || k == "operation" || k == "args" || k == "response" {
-				members = append(members, memberSpan{k0, k1, kEsc, v0, v1})
+				members = append(members, memberSpan{k0, k1, kEsc, v0, v1, occ})
 			}
 			i = s.ws(v1)
 			if i < len(s.in) && s.in[i] == ',' {
@@ -703,15 +766,15 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 				if depth == 0 {
 					for _, dk := range defKeys {
 						if dk == "text" {
-							if rootTextIsObj {
-								s.defs = append(s.defs, "."+dk)
+							if rootTextOcc > 0 {
+								s.defs = append(s.defs, string(appendKeyOcc(nil, dk, rootTextOcc)))
 							}
-						} else if rootDefSeen[dk] {
-							s.defs = append(s.defs, "."+dk)
+						} else if defOcc := rootDefSeen[dk]; defOcc > 0 {
+							s.defs = append(s.defs, string(appendKeyOcc(nil, dk, defOcc)))
 						}
 					}
 					if lastInput >= 0 {
-						s.scanDefItems(lastInput)
+						s.scanDefItems(lastInput, lastInputOcc)
 					}
 				}
 				if typ == "redacted_thinking" && hasData {
@@ -723,13 +786,13 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 					return endObj, true
 				}
 				if hasOpaque && hasReasonText {
-					prev := s.pushKey("reasoning_text")
+					prev := s.pushKeyOcc("reasoning_text", reasonTextOcc)
 					s.signed = append(s.signed, string(s.path))
 					s.path = s.path[:prev]
 				}
 				for _, m := range members {
 					k, _ := decodeTokenStr(s.in[m.k0:m.k1], m.kEsc)
-					prev := s.pushKey(k)
+					prev := s.pushKeyOcc(k, m.occ)
 					if toolArgs(typ, parentKey, k) || k == "response" && (parentKey == "functionResponse" || parentKey == "function_response") {
 						s.args = append(s.args, string(s.path))
 						s.path = s.path[:prev]
@@ -744,11 +807,11 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 					}
 					if s.in[m.v0] == '[' && depth == 2 {
 						switch {
-						case k == "content" && parentKey == "messages" && role == "assistant" && s.turnAt(".messages."):
+						case k == "content" && parentKey == "messages" && role == "assistant" && s.turnAt(".messages"):
 							if s.signedItem(n0) || s.redacted > red0 {
 								s.signTurn(m.v0, false)
 							}
-						case k == "parts" && parentKey == "contents" && role == "model" && s.turnAt(".contents."):
+						case k == "parts" && parentKey == "contents" && role == "model" && s.turnAt(".contents"):
 							if s.signedItem(n0) {
 								s.signTurn(m.v0, true)
 							}
@@ -795,11 +858,12 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 	}
 }
 
-func (s *byteScanner) scanDefItems(arrStart int) {
+func (s *byteScanner) scanDefItems(arrStart, inputOcc int) {
 	i := s.ws(arrStart + 1)
 	if i < len(s.in) && s.in[i] == ']' {
 		return
 	}
+	inputPath := string(appendKeyOcc(nil, "input", inputOcc))
 	past := s.past // the scan passes over them again
 	for n := 0; i < len(s.in); n++ {
 		if end, known := past.over(i); known > 0 {
@@ -807,7 +871,7 @@ func (s *byteScanner) scanDefItems(arrStart int) {
 		} else {
 			if s.in[i] == '{' {
 				if typ := s.directType(i); defItems[typ] {
-					s.defs = append(s.defs, ".input."+strconv.Itoa(n)+".tools")
+					s.defs = append(s.defs, inputPath+"."+strconv.Itoa(n)+".tools")
 				}
 			}
 			var ok bool
@@ -850,16 +914,32 @@ func (s *byteScanner) scanDefItems(arrStart int) {
 // reasoning are not a turn: OpenAI doesn't bind them to it.
 
 // turnAt says the scanner's path, less the key it is under now, is the
-// request's own messages or contents at an index: prefix and digits.
+// request's own messages or contents (including any duplicate-key #N suffix)
+// at an index: prefix, optional #<digits>, dot, and digits.
 func (s *byteScanner) turnAt(prefix string) bool {
 	p := s.path
 	if i := bytes.LastIndexByte(p, '.'); i >= 0 {
 		p = p[:i]
 	}
-	if !bytes.HasPrefix(p, []byte(prefix)) || len(p) == len(prefix) {
+	if !bytes.HasPrefix(p, []byte(prefix)) {
 		return false
 	}
-	for _, c := range p[len(prefix):] {
+	rest := p[len(prefix):]
+	if len(rest) > 0 && rest[0] == '#' {
+		rest = rest[1:]
+		n := 0
+		for n < len(rest) && rest[n] >= '0' && rest[n] <= '9' {
+			n++
+		}
+		if n == 0 {
+			return false
+		}
+		rest = rest[n:]
+	}
+	if len(rest) < 2 || rest[0] != '.' {
+		return false
+	}
+	for _, c := range rest[1:] {
 		if c < '0' || c > '9' {
 			return false
 		}
@@ -894,8 +974,12 @@ func (s *byteScanner) signedItem(n int) bool {
 type turnBlock struct {
 	typ            string
 	text, thinking bool   // a string under that key
+	textOcc        int    // occurrence of text key
+	thinkOcc       int    // occurrence of thinking key
 	input          bool   // a tool call's input (Anthropic)
+	inputOcc       int    // occurrence of input key
 	call           string // the key of a Gemini part's function call
+	callOcc        int    // occurrence of call key
 	sealed         bool   // signed itself
 	onlyText       bool   // a Gemini part with nothing but its text and a thought flag
 	onlyCall       bool   // a Gemini part with nothing but its function call and a thought flag
@@ -913,7 +997,9 @@ func (s *byteScanner) signTurn(arrStart int, gemini bool) {
 		b := turnBlock{onlyText: s.in[i] == '{', onlyCall: s.in[i] == '{'}
 		if s.in[i] == '{' {
 			var sig, data bool
+			var seen keyOccur
 			if !s.eachMember(i, func(k string, v0, v1 int) bool {
+				occ := seen.next(k)
 				str := s.in[v0] == '"'
 				full := str && v1-v0 > 2
 				switch k {
@@ -924,9 +1010,11 @@ func (s *byteScanner) signTurn(arrStart int, gemini bool) {
 					}
 				case "text":
 					b.text = str
+					b.textOcc = occ
 					b.onlyCall = false
 				case "thinking":
 					b.thinking = str
+					b.thinkOcc = occ
 					b.onlyText, b.onlyCall = false, false
 				case "signature":
 					sig = full
@@ -939,10 +1027,12 @@ func (s *byteScanner) signTurn(arrStart int, gemini bool) {
 					b.onlyText, b.onlyCall = false, false
 				case "input":
 					b.input = true
+					b.inputOcc = occ
 					b.onlyText, b.onlyCall = false, false
 				case "functionCall", "function_call":
 					if s.in[v0] == '{' && b.call == "" {
 						b.call = k
+						b.callOcc = occ
 					} else {
 						b.onlyCall = false
 					}
@@ -967,24 +1057,25 @@ func (s *byteScanner) signTurn(arrStart int, gemini bool) {
 	}
 	for n, b := range blocks {
 		var key, sub string
+		keyOcc := 1
 		switch {
 		case b.sealed:
 			continue // signed whole already
 		case gemini && b.onlyText && b.text:
-			key = "text"
+			key, keyOcc = "text", b.textOcc
 		case gemini && b.onlyCall && b.call != "":
-			key, sub = b.call, "args"
+			key, keyOcc, sub = b.call, b.callOcc, "args"
 		case !gemini && b.typ == "text" && b.text:
-			key = "text"
+			key, keyOcc = "text", b.textOcc
 		case !gemini && b.typ == "thinking" && b.thinking:
-			key = "thinking"
+			key, keyOcc = "thinking", b.thinkOcc
 		case !gemini && strings.HasSuffix(b.typ, "tool_use") && b.input:
-			key = "input"
+			key, keyOcc = "input", b.inputOcc
 		default:
 			continue
 		}
 		at := s.pushIndex(n)
-		s.pushKey(key)
+		s.pushKeyOcc(key, keyOcc)
 		if sub != "" {
 			s.pushKey(sub)
 		}
@@ -1478,6 +1569,7 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 		if i < len(w.in) && w.in[i] == '}' {
 			return i + 1, true
 		}
+		var seen keyOccur
 		for {
 			if i >= len(w.in) || w.in[i] != '"' {
 				return i, false
@@ -1496,7 +1588,7 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 			}
 			prev := len(w.path)
 			if w.ri.exact != nil {
-				w.path = appendKey(w.path, k)
+				w.path = appendKeyOcc(w.path, k, seen.next(k))
 			}
 			i, ok = w.value(w.ws(i+1), k, flags)
 			w.path = w.path[:prev]
@@ -1939,7 +2031,7 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
 		t, n := Mask(string(body), o)
 		return []byte(t), n, true
 	}
-	if pass != nil && !o.unread() {
+	if pass != nil && !o.unread() && !o.canceled() {
 		pass.keep(signed)
 	}
 	edits = append(edits, defEdits...)
@@ -1979,6 +2071,22 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
 // (13800138000 is in many).
 func maskSigned(s string, remask *remasker, curKey []byte, o Options) (string, int) {
 	ko := Options{Secrets: o.Secrets, Route: o.Route, keys: o.keys}
+	if o.canceled() {
+		at := func(a, b int) bool { return !couldBeTheVendors(s[a:b]) || putBackAt(curKey, s, a, b) }
+		var swaps []swap
+		if remask != nil {
+			swaps = remask.find(s, at)
+		}
+		known := slices.DeleteFunc(knownSpans(s, ko), func(f span) bool { return !at(f.start, f.end) })
+		n := 0
+		t := s
+		if len(swaps) > 0 {
+			n = 1
+			t, known = swapIn(s, swaps, known)
+		}
+		t, m := apply(t, known, o.put(), o)
+		return t, n + m
+	}
 	known, judged := sentPeek(sentSigned, s, ko)
 	if !judged && len(s) >= minKnown {
 		if _, before := sentPeek(sentSignedAsBefore, s, ko); before || asSentBefore(s, remask, ko) {

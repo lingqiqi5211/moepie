@@ -2,7 +2,13 @@ package redact
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -287,5 +293,240 @@ func TestUnicodeEscapedRedactedThinkingSignsTurn(t *testing.T) {
 	empty := `{"messages":[{"role":"assistant","content":[{"type":"redacted\u005fthinking","data":""},` + text + `]}]}`
 	if out, n := MaskJSON([]byte(empty), o); n == 0 || strings.Contains(string(out), email) {
 		t.Errorf("empty-data escaped redacted_thinking left email unmasked: n=%d out=%s", n, out)
+	}
+}
+
+// legacyOriginMainSentKey reproduces the exact origin/main sentKey HMAC for
+// sentKnown (empty Kinds, no MinScore field).
+func legacyOriginMainSentKey(mac []byte, s string, what byte, route string, secrets, personal bool) sentKey {
+	h := hmac.New(sha256.New, mac)
+	fmt.Fprintf(h, "%d\x00%q\x00%t\x00%t\x00\x00", what, route, secrets, personal)
+	h.Write([]byte(s))
+	return sentKey(h.Sum(nil)[:16])
+}
+
+// Upgrading from origin/main must keep hitting on-disk redact-sent entries
+// written under the legacy sentKnown header (empty hit, non-empty hit, and
+// short-password signed-turn recovery), while still keeping distinct non-zero
+// MinScore values strictly isolated.
+func TestLegacySentKnownUpgradeCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	mu.Lock()
+	oldKey, oldPath := keyOf, keyPath
+	mu.Unlock()
+	t.Cleanup(func() {
+		FlushSent()
+		SetSentPath("")
+		Forget()
+		mu.Lock()
+		keyOf, keyPath = oldKey, oldPath
+		mu.Unlock()
+	})
+	restartRedact(t, dir)
+	curKey := slices.Clone(key())
+
+	reloadSent := func(entries map[sentKey][]span) {
+		t.Helper()
+		FlushSent()
+		SetSentPath("")
+		Forget()
+		mu.Lock()
+		keyOf, keyPath = nil, filepath.Join(dir, "redact.key")
+		mu.Unlock()
+		if err := os.WriteFile(filepath.Join(dir, "redact-sent"), encodeSent(entries), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		SetSentPath(filepath.Join(dir, "redact-sent"))
+	}
+
+	// Verify legacy key encoding matches origin/main byte-for-byte and differs from current.
+	const probe = "legacy header compatibility probe text"
+	probeOpts := Options{Secrets: true, Route: "legacy-up"}
+	wantLegacy := legacyOriginMainSentKey(curKey, probe, sentKnown, "legacy-up", true, false)
+	if got := sentKeyFor(curKey, probe, sentKnown, probeOpts, true); got != wantLegacy {
+		t.Fatalf("legacy sentKey mismatch: got %x, want %x", got, wantLegacy)
+	}
+	if cur := sentKeyFor(curKey, probe, sentKnown, probeOpts, false); cur == wantLegacy {
+		t.Fatal("current sentKey should differ from legacy origin/main sentKey")
+	}
+
+	// 1. Legacy empty sentKnown record: a secret discovered later must not
+	// retroactively rewrite text that went out unmasked before the upgrade.
+	const emptySecret = "LegacyEmptySecret99"
+	const emptyText = "deployment notes mention " + emptySecret + " from earlier"
+	reloadSent(map[sentKey][]span{
+		legacyOriginMainSentKey(curKey, emptyText, sentKnown, "legacy-up", true, false): nil,
+	})
+	placeholder("SECRET", emptySecret)
+	if out, n := Mask(emptyText, Options{Secrets: true, Route: "legacy-up"}); n != 0 || out != emptyText {
+		t.Fatalf("legacy empty sentKnown miss: n=%d out=%q, want unchanged %q", n, out, emptyText)
+	}
+
+	// 2. Legacy non-empty sentKnown record: must replay the recorded span even
+	// when memory has no known values after restart.
+	const hitSecret = "LegacyMaskedVal88"
+	const hitText = "earlier text carried " + hitSecret + " masked"
+	a := strings.Index(hitText, hitSecret)
+	reloadSent(map[sentKey][]span{
+		legacyOriginMainSentKey(curKey, hitText, sentKnown, "legacy-up", true, false): {
+			{start: a, end: a + len(hitSecret), kind: "SECRET", by: ByKnown},
+		},
+	})
+	if out, n := Mask(hitText, Options{Secrets: true, Route: "legacy-up"}); n != 1 || strings.Contains(out, hitSecret) || !strings.Contains(out, "{{SECRET_") {
+		t.Fatalf("legacy non-empty sentKnown miss: n=%d out=%q", n, out)
+	}
+
+	// 3. Legacy short-password signed-turn recovery (asSentBefore + maskSignedAsBefore).
+	p := tag("PASSWORD", "pass")
+	asAgent := "I will sign in as demo with pass and list the tables."
+	vendor := strings.Replace(asAgent, "pass", p, 1)
+	reloadSent(map[sentKey][]span{
+		legacyOriginMainSentKey(curKey, vendor, sentKnown, "legacy-bridge", true, false): nil,
+	})
+	o := Options{Secrets: true, Personal: true, Route: "legacy-bridge"}
+	user := map[string]any{"role": "user", "content": "connect to " + iryssssURL + " and list the tables"}
+	turn := map[string]any{"role": "assistant", "content": []any{
+		map[string]any{"type": "thinking", "thinking": asAgent, "signature": "Eq1sig"},
+		map[string]any{"type": "text", "text": "Listing them."},
+	}}
+	next := map[string]any{"role": "user", "content": "go on"}
+	outSigned, _ := MaskJSON(signedBody(t, user, turn, next), o)
+	if !strings.Contains(string(outSigned), jsonText(vendor)) {
+		t.Fatalf("legacy signed turn recovery failed: want %q in %s", vendor, outSigned)
+	}
+
+	// 4. Non-zero MinScore thresholds must NOT fall back to legacy records or
+	// share cached entries with one another.
+	const scoreTok = "LegacyModelTok77"
+	const scoreText = "note about " + scoreTok + " here"
+	reloadSent(map[sentKey][]span{
+		legacyOriginMainSentKey(curKey, scoreText, sentKnown, "legacy-score", true, false): nil,
+	})
+	placeholder("SECRET", scoreTok)
+	noteScores(scoreTok, []span{{start: 0, end: len(scoreTok), kind: "SECRET", by: ByModel, score: 0.7}})
+
+	if out, n := Mask(scoreText, Options{Secrets: true, Route: "legacy-score", MinScore: 0.5}); n != 1 || strings.Contains(out, scoreTok) {
+		t.Fatalf("MinScore=0.5 reused legacy empty entry: n=%d out=%q", n, out)
+	}
+	if out, n := Mask(scoreText, Options{Secrets: true, Route: "legacy-score", MinScore: 0.9}); n != 0 || !strings.Contains(out, scoreTok) {
+		t.Fatalf("MinScore=0.9 reused 0.5 hit: n=%d out=%q", n, out)
+	}
+	if out, n := Mask(scoreText, Options{Secrets: true, Route: "legacy-score", MinScore: 0}); n != 0 || !strings.Contains(out, scoreTok) {
+		t.Fatalf("MinScore=0 should still hit legacy empty entry: n=%d out=%q", n, out)
+	}
+}
+
+// Duplicate JSON member keys in the same object must not share signed paths:
+// a thoughtSignature or signed assistant turn in one duplicate member must not
+// exempt secrets in another duplicate member or a literal "key#2" member.
+func TestDuplicateJSONKeysDoNotShareSignedPath(t *testing.T) {
+	Forget()
+	defer Forget()
+
+	const secret = "sk-proj-0000001AbCdEfGhIjKlMnOp07919"
+	const secret2 = "sk-proj-0000002XyZaBcDeFgHiJkLm07920"
+	opts := Options{Secrets: true, Personal: true}
+
+	// 1. Duplicate top-level "messages": first has thoughtSignature, second has a new API key.
+	body1 := []byte(`{"messages":[{"thoughtSignature":"sig1","text":"keep alice@acme-corp.io"}],"messages":[{"role":"user","content":"key ` + secret + `"}]}`)
+	out1, n1 := MaskJSON(body1, opts)
+	if n1 == 0 || bytes.Contains(out1, []byte(secret)) {
+		t.Fatalf("duplicate messages leaked secret in 2nd member: n=%d out=%s", n1, out1)
+	}
+	if !bytes.Contains(out1, []byte("keep alice@acme-corp.io")) {
+		t.Fatalf("1st signed messages member was unexpectedly rewritten: %s", out1)
+	}
+
+	// 2. Reversed order: first has user API key, second has signed assistant turn.
+	body2 := []byte(`{"messages":[{"role":"user","content":"key ` + secret + `"}],"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"plan","signature":"Eq1sig"},{"type":"text","text":"keep bob@acme-corp.io"}]}]}`)
+	out2, n2 := MaskJSON(body2, opts)
+	if n2 == 0 || bytes.Contains(out2, []byte(secret)) {
+		t.Fatalf("reversed duplicate messages leaked secret in 1st member: n=%d out=%s", n2, out2)
+	}
+	if !bytes.Contains(out2, []byte("keep bob@acme-corp.io")) {
+		t.Fatalf("2nd signed assistant turn was unexpectedly rewritten: %s", out2)
+	}
+
+	// 3. Nested duplicate keys and literal "a#2" key must all stay distinct.
+	body3 := []byte(`{"outer":{"a":{"thoughtSignature":"sig1","text":"keep carol@acme-corp.io"},"a":{"text":"key ` + secret + `"},"a#2":{"text":"key ` + secret2 + `"}}}`)
+	out3, n3 := MaskJSON(body3, opts)
+	if n3 < 2 || bytes.Contains(out3, []byte(secret)) || bytes.Contains(out3, []byte(secret2)) {
+		t.Fatalf("nested duplicate or literal #2 key leaked secret: n=%d out=%s", n3, out3)
+	}
+	if !bytes.Contains(out3, []byte("keep carol@acme-corp.io")) {
+		t.Fatalf("sealed nested first duplicate key was rewritten: %s", out3)
+	}
+}
+
+// Upgrading an existing known value's origin to ByYours must increment
+// knownGen so Scrub invalidates previously memoized exemption results.
+func TestOriginUpgradeInvalidatesScrubMemo(t *testing.T) {
+	Forget()
+	defer Forget()
+
+	const v = "doccnAbCdEfGh123456"
+	// First known as an ordinary SECRET (not ByYours).
+	placeholder("SECRET", v)
+	longDoc := "https://example.feishu.cn/docx/" + v + " " + strings.Repeat("padding words ", 30)
+	if len(longDoc) < scrubMemoMin {
+		t.Fatalf("test string too short for scrubMemo: %d < %d", len(longDoc), scrubMemoMin)
+	}
+	if got := Scrub(longDoc); got != longDoc {
+		t.Fatalf("initial Scrub should exempt doc link and memoize it: got %q", got)
+	}
+
+	// Now a user rule matches the same value as SECRET, upgrading origins[v] -> ByYours.
+	if out, n := Mask("token "+v, Options{Secrets: true, Rules: []Rule{{Kind: "SECRET", Regex: "(" + v + ")"}}}); n != 1 || strings.Contains(out, v) {
+		t.Fatalf("user-rule Mask failed: n=%d out=%q", n, out)
+	}
+
+	// Scrubbing the identical long string must NOT reuse the stale exemption cache.
+	got2 := Scrub(longDoc)
+	if strings.Contains(got2, v) || !strings.Contains(got2, "[REDACTED:SECRET]") {
+		t.Fatalf("Scrub reused stale memo after ByYours upgrade: %q", got2)
+	}
+}
+
+// makeRoom must prune evicted values from origins while preserving ByYours
+// origins for recently used values that remain in values.
+func TestMakeRoomPreservesLiveOriginsAndPrunesEvicted(t *testing.T) {
+	Forget()
+	defer Forget()
+
+	const oldV = "doccnEvictOrigin1111"
+	const keepV = "doccnKeepOrigin22222"
+	oldRule := []Rule{{Kind: "SECRET", Regex: "(" + oldV + ")"}}
+	keepRule := []Rule{{Kind: "SECRET", Regex: "(" + keepV + ")"}}
+	if _, n := Mask("a "+oldV, Options{Secrets: true, Rules: oldRule}); n != 1 {
+		t.Fatalf("seed oldV: n=%d", n)
+	}
+	if _, n := Mask("b "+keepV, Options{Secrets: true, Rules: keepRule}); n != 1 {
+		t.Fatalf("seed keepV: n=%d", n)
+	}
+	oldP := tag("SECRET", oldV)
+	keepP := tag("SECRET", keepV)
+
+	mu.Lock()
+	used[oldP] = 0
+	for i := len(values); i < maxValues; i++ {
+		p := fmt.Sprint("pad", i)
+		values[p], used[p] = "x", 1
+	}
+	clock += 2
+	touch(keepP)
+	makeRoom()
+	_, oldOriginLeft := origins[oldV]
+	keepOrigin := origins[keepV]
+	mu.Unlock()
+
+	if oldOriginLeft {
+		t.Errorf("origins retained evicted value %q", oldV)
+	}
+	if keepOrigin != ByYours {
+		t.Errorf("origins[%q] = %q, want %q", keepV, keepOrigin, ByYours)
+	}
+	// Surviving value must still override noDocLinks when replayed via ByKnown.
+	if out, n := Mask("see https://example.feishu.cn/docx/"+keepV, Options{Secrets: true}); n != 1 || strings.Contains(out, keepV) {
+		t.Fatalf("surviving ByYours value lost exemption override after makeRoom: n=%d out=%q", n, out)
 	}
 }

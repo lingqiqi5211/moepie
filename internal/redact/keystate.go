@@ -175,6 +175,9 @@ func (k *textKeys) setMAC(key []byte) {
 func (k *textKeys) sent(mac []byte, s string, what byte, o *Options, legacy bool) sentKey {
 	k.setMAC(mac)
 	k.start(headerOf(what, o, legacy), true, func(b []byte) []byte {
+		if legacy {
+			return appendSentHeaderLegacy(b, what, *o)
+		}
 		return appendSentHeader(b, what, *o)
 	})
 	k.text(s)
