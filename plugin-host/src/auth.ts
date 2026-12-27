@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 // OpenCode factories may call client.auth.set before init returns. Preserve the
 // 0.1.x exclusive-create lock across retiring hosts and re-read under the lock.
 const file = resolve("plugin-auth.json");
+export { file as authFile };
 const lock = file + ".lock";
 
 function steady<T>(attempt: () => T): T {
@@ -20,15 +21,19 @@ function steady<T>(attempt: () => T): T {
 
 function acquire() {
   const start = Date.now();
+  const marker = crypto.randomUUID();
   for (;;) {
     try {
-      closeSync(steady(() => openSync(lock, "wx", 0o600)));
-      return;
+      steady(() => writeFileSync(lock, marker, { flag: "wx", mode: 0o600 }));
+      return marker;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() - start > 20_000) throw e;
     }
     try {
-      if (Date.now() - statSync(lock).mtimeMs > 10_000) unlinkSync(lock);
+      if (Date.now() - statSync(lock).mtimeMs > 10_000) {
+        const owner = readFileSync(lock, "utf8");
+        if (Date.now() - statSync(lock).mtimeMs > 10_000 && readFileSync(lock, "utf8") === owner) unlinkSync(lock);
+      }
     } catch { /* another writer just finished */ }
     Bun.sleepSync(5);
   }
@@ -66,31 +71,62 @@ function recover() {
   throw new Error("Cannot read saved sign-ins");
 }
 
-export function changeAuth(id: string, body?: object) {
-  acquire();
+function failure(message: string, cause: unknown) {
+  const error = cause as NodeJS.ErrnoException | undefined;
+  return Object.assign(new Error(message), { code: error?.code, syscall: error?.syscall });
+}
+
+function state() {
+  let current: Buffer | undefined;
+  try { current = steady(() => readFileSync(file)); }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw failure("Cannot read saved sign-ins", e);
+  }
+  // Deletion is intentional in 0.1.x. Start empty and leave any old backup alone.
+  const own = current === undefined ? {} : parse(current);
+  return { current, healthy: !!own, all: own ?? recover() };
+}
+
+// Trusted host code only. Each read parses a new snapshot. Hooks see one slot.
+export function readAuth() { return state().all; }
+
+type Decision<T> = { result: T } | { result: T; id: string; body?: object };
+
+// A decision without an id is a pure refusal, even for a damaged primary.
+// A decision with an id and no body deletes the slot. No hooks run under lock.
+export function editAuth<T>(decide: (snapshot: Readonly<Record<string, unknown>>) => Decision<T>): T {
+  let marker: string;
+  try { marker = acquire(); } catch (error) { throw failure("Cannot lock saved sign-ins", error); }
   let failed = false;
   try {
-    let current: Buffer | undefined;
-    try { current = steady(() => readFileSync(file)); }
-    catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    }
-    // Deletion is intentional in 0.1.x. Start empty and leave any old backup alone.
-    const own = current === undefined ? {} : parse(current);
-    const all = own ?? recover();
+    const { current, healthy, all } = state();
+    const edit = decide(structuredClone(all));
+    if (!("id" in edit)) return edit.result;
+    const { id, body } = edit;
     const previous = Object.hasOwn(all, id) ? all[id] : undefined;
-    // A recovered value must be written back even if the requested edit is a no-op.
-    if (own && JSON.stringify(previous) === JSON.stringify(body)) return;
+    if (healthy && JSON.stringify(previous) === JSON.stringify(body)) return edit.result;
     if (body) Object.defineProperty(all, id, { value: body, enumerable: true, configurable: true });
     else delete all[id];
-    if (current !== undefined) save(own ? file + ".bak" : `${file}.bad-${crypto.randomUUID()}`, current);
-    save(file, JSON.stringify(all, null, 2) + "\n");
-  } catch (e) {
+    const bytes = JSON.stringify(all, null, 2) + "\n";
+    if (current !== undefined) save(healthy ? file + ".bak" : `${file}.bad-${crypto.randomUUID()}`, current);
+    save(file, bytes);
+    return edit.result;
+  } catch (error) {
     failed = true;
-    throw e;
+    if (error instanceof Error && error.message === "Cannot read saved sign-ins") throw error;
+    throw failure("Cannot update saved sign-ins", error);
   } finally {
-    // Retry only our own release. A stale lock must be rechecked on each attempt.
-    try { steady(() => unlinkSync(lock)); }
-    catch (e) { if (!failed) throw e; }
+    try {
+      steady(() => {
+        if (readFileSync(lock, "utf8") === marker) unlinkSync(lock);
+      });
+    } catch (error) { if (!failed) throw failure("Cannot unlock saved sign-ins", error); }
   }
+}
+
+export function changeAuth(id: string, body?: object) {
+  // Plugin objects can implement getters or toJSON. Serialize before taking the lock.
+  const copy = body && JSON.parse(JSON.stringify(body));
+  if (body && (!copy || typeof copy !== "object")) throw new Error("Invalid sign-in");
+  editAuth(() => ({ id, body: copy, result: undefined }));
 }
