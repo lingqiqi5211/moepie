@@ -96,6 +96,13 @@ type candidate struct {
 	// to (settings' Fallback) reached: the routing groups the user built
 	// around the model asked come before it (onlyEveryOnes)
 	everyOne bool
+	// retryDeclined is the upstream reply's hint on this try only.
+	retryDeclined bool
+}
+
+// The upstream can rule out another try (#10269).
+func (c candidate) retryInPlaceOff() bool {
+	return c.retryDeclined
 }
 
 // onlyEveryOnes says nothing in cs is the provider's own nor one of its
@@ -1235,22 +1242,27 @@ func asideOf(cs []candidate, q provider.Provider, fallback bool, from provider.P
 
 // restLast moves those resting after a recent failure behind the rest,
 // and a Codex account set to spend its credits last that has gone onto
-// them (creditsLast) behind both, those in their own order. Ahead of the
+// them (creditsLast) behind both, and one known to lack its model
+// (lacking) behind all, those in their own order. Ahead of the
 // resting, a model its plugin says is busier than the user's
 // settings.BusyLoad (busyOf) goes behind the ready ones: it answers, only
-// after a wait in its vendor's queue (axelburks on Discord).
+// after a wait in its vendor's queue (axelburks on Discord). An account
+// signed out (provider.SignedOut) goes behind them all, whatever else it
+// is: asked only when nothing else is left (signed_out.go).
 func restLast(out []candidate, pl planned) ([]candidate, planned) {
 	if len(out) == 1 {
 		if r, ok := restingOf(out[0]); ok {
 			pl.order[0].Rest = &r // tried all the same: there is no other
 		}
 		pl.order[0].CreditsLast = out[0].creditsLast(time.Now())
+		pl.order[0].SignedOut = provider.SignedOut()(out[0].p)
 		return out, pl
 	}
 	now := time.Now()
 	over := settings.Shared().BusyLoad
-	var ready, busy, resting, last []candidate
-	var wReady, wBusy, wResting, wLast []Weighed
+	signedOut := provider.SignedOut()
+	var ready, busy, resting, last, lack, lackResting, gone []candidate
+	var wReady, wBusy, wResting, wLast, wLack, wLackResting, wGone []Weighed
 	for i, c := range out {
 		r, isResting := restingOf(c)
 		if isResting {
@@ -1258,6 +1270,18 @@ func restLast(out []candidate, pl planned) ([]candidate, planned) {
 		}
 		load, isBusy := busyOf(c, over, now)
 		switch {
+		case signedOut(c.p):
+			// its sign-in is gone (signed_out.go): behind everything, kept
+			// for when nothing else is left
+			pl.order[i].SignedOut = true
+			gone, wGone = append(gone, c), append(wGone, pl.order[i])
+		case lacksModel(c, now) && isResting:
+			// of those, the resting go last too: when every candidate
+			// lacks the model, each is asked (and rested) in turn, not
+			// the same last one every time (#1235)
+			lackResting, wLackResting = append(lackResting, c), append(wLackResting, pl.order[i])
+		case lacksModel(c, now):
+			lack, wLack = append(lack, c), append(wLack, pl.order[i])
 		case c.creditsLast(now):
 			pl.order[i].CreditsLast = true
 			last, wLast = append(last, c), append(wLast, pl.order[i])
@@ -1270,8 +1294,8 @@ func restLast(out []candidate, pl planned) ([]candidate, planned) {
 			ready, wReady = append(ready, c), append(wReady, pl.order[i])
 		}
 	}
-	pl.order = append(append(append(wReady, wBusy...), wResting...), wLast...)
-	return append(append(append(ready, busy...), resting...), last...), pl
+	pl.order = slices.Concat(wReady, wBusy, wResting, wLast, wLack, wLackResting, wGone)
+	return slices.Concat(ready, busy, resting, last, lack, lackResting, gone), pl
 }
 
 // busyOf is the load c's plugin last reported for its model on c's own
@@ -1307,6 +1331,13 @@ func busyOf(c candidate, over int, now time.Time) (float64, bool) {
 func probeOne(cs []candidate) []candidate {
 	if len(cs) < 2 {
 		return cs
+	}
+	// one known to lack its model isn't asked while one that may have it
+	// is there, resting or not (lacking): its 404 told the agent, and the
+	// one that has the model never asked, was DD's on Discord
+	cs, lack := lackersApart(cs, time.Now())
+	if len(lack) > 0 {
+		return probeOne(cs)
 	}
 	soonest := -1
 	var until time.Time
@@ -1478,6 +1509,51 @@ func overloadResting(c candidate) bool {
 	return ok && !r.there && overloadRested(r) && time.Now().Before(r.asksAt(time.Now()))
 }
 
+// unservedHeld is, when every candidate of cs rests and at least one of
+// them because its vendor said it doesn't serve the model
+// (unservedRested), the rest of the first unserved one, and when the
+// first of them is asked again. After a first refusal it asks once more
+// to confirm (Rest.first); once confirmed, retries are answered here with
+// Retry-After rather than hammering the vendor (AlanOpsLab, plugins#2780:
+// 29 404 INVALID_MODEL_ID calls in a minute). Not another computer's
+// model (Rest.there): that magpie holds its own rests.
+func unservedHeld(cs []candidate) (Rest, time.Time, bool) {
+	var first Rest
+	var back time.Time
+	unsv := false
+	now := time.Now()
+	for _, c := range cs {
+		r, ok := restingOf(c)
+		if !ok || r.there {
+			return Rest{}, time.Time{}, false
+		}
+		at := r.asksAt(now)
+		if !now.Before(at) {
+			return Rest{}, time.Time{}, false
+		}
+		switch {
+		case unservedRested(r):
+			if !unsv {
+				first, unsv = r, true
+			}
+		case overloadRested(r), vendorTimed(r), r.Why == failQuota || r.Why == failCredit:
+		default:
+			return Rest{}, time.Time{}, false
+		}
+		if back.IsZero() || at.Before(back) {
+			back = at
+		}
+	}
+	return first, back, unsv
+}
+
+// unservedResting says c rests because its vendor said it doesn't serve
+// the model (unservedRested), and isn't back yet.
+func unservedResting(c candidate) bool {
+	r, ok := restingOf(c)
+	return ok && !r.there && unservedRested(r) && time.Now().Before(r.asksAt(time.Now()))
+}
+
 // overloadedFailure says a try's failure is its vendor too busy for the
 // request, as restAfterMarked reads it to rest the model on the account
 // (vendorOverloaded, restOverload).
@@ -1596,6 +1672,9 @@ var restingUntil = struct {
 	// slowAsks is, by restID, each model resting after slow starts
 	// (failSlow) that a request is asking now (takeSlowAsk)
 	slowAsks map[string]bool
+	// backAsks are the asks of what rested after a refusal, its rest over
+	// and nothing answered since, by the rest's key (back_ask.go)
+	backAsks map[string]*backAsk
 }{m: map[string]time.Time{}, note: map[string]Rest{}, lifted: map[string]time.Time{}}
 
 // takeSlowAsk holds, for the request about to ask c, c's one ask while
@@ -1683,8 +1762,9 @@ func restOf(id string) (Rest, bool) {
 }
 
 // quotaWords are how vendors say "out of quota" or "slow down" when their
-// status code doesn't: some answer 400 or 403 with it.
-var quotaWords = lazyre.New(`(?i)quota|insufficient|balance|credit|billing|out of budget|budget (exceeded|exhausted)|exceeded|rate.?limit|usage.?limit|limit.?reached|(?:hit|reached) your .*limit|limit.{0,24}resets|too many requests|overloaded|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限`)
+// status code doesn't: some answer 400 or 403 with it. AStudio's spent
+// points (pointsSpent) too.
+var quotaWords = lazyre.New(`(?i)quota|insufficient|balance|credit|billing|` + pointsSpent + `|out of budget|budget (exceeded|exhausted)|exceeded|rate.?limit|usage.?limit|limit.?reached|(?:hit|reached) your .*limit|limit.{0,24}resets|too many requests|overloaded|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限`)
 
 // quotaSaid is whether an error's words, with no status to go by, say
 // out of quota or slow down: quotaWords, unless they say the conversation
@@ -1811,6 +1891,22 @@ var zenModelGone = lazyre.New(`(^|[\s:"])Model [^"\s]+ is not supported("|\s*$)`
 // channel" to a chat opening with another agent's own system prompt — a
 // refusal of the provider, not of the request, another member may serve.
 var refusedWords = lazyre.New(`(?i)unapproved channel|illegal api invocation`)
+
+// scopeRefused says a key was refused for this request's endpoint only:
+// OpenAI's restricted key answers 401 "You have insufficient permissions
+// for this operation. Missing scopes: api.model.images.request" where it
+// lacks that endpoint's scope, and serves the endpoints it has. Rested
+// for it, every request on the key sat out, up to a day after a few
+// (longestKeyAuth), and anyone with a gateway key could set the owner's
+// key aside so by asking an endpoint it can't serve, again and again.
+func scopeRefused(status int, body []byte) bool {
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return false
+	}
+	return scopeWords.MatchString(provider.VendorWords(body))
+}
+
+var scopeWords = lazyre.New(`(?i)\bmissing scopes?\s*:`)
 
 // promptRefused says a vendor answered with that refusal: the agent's
 // prompt, not the account, is at fault.
@@ -1992,6 +2088,22 @@ func zdrRefused(status int, body []byte) bool {
 	return (status == 400 || status == 422) && zdrCoded.Match(body)
 }
 
+// retentionWords are Bedrock's 400 ValidationException for a model whose
+// maker requires human review (Claude Opus 5.6, Fable 5.1 and 5.2), asked
+// from an account whose data retention mode allows none: "data retention
+// mode 'default' is not available for this model".
+var retentionWords = lazyre.New(`(?i)data retention mode \S{1,40} is not available for this model`)
+
+// retentionRefused says Bedrock turned the request away for the account's
+// data retention mode, set in AWS for each Region (aws_review, or the
+// legacy provider_data_share, serves these models). The key and its other
+// models are as good as they were and this one answers as soon as the
+// mode is set, so nothing rests; the agent has AWS's words, and in a
+// group the next member is asked.
+func retentionRefused(status int, body []byte) bool {
+	return status == http.StatusBadRequest && retentionWords.Match(wordsOf(body))
+}
+
 // zdrHeader carries, from keepRetry to the routing loop and restAfter,
 // that a vendor's error was zdrRefused: the error the agent gets keeps
 // Command Code's words but, in Anthropic's shape or for the 400 whose
@@ -2028,7 +2140,7 @@ func elsewhere(left []candidate, c candidate) []candidate {
 // that failed this way: the vendor was busy, out of quota or failing, or
 // this key or provider can't serve it — not the request itself at fault.
 func retryable(status int, body []byte) bool {
-	if bodyArrivalTimeout(status, body) {
+	if bodyArrivalTimeout(status, body) || keyRefused(status, body) {
 		return true
 	}
 	raw := body
@@ -2065,7 +2177,10 @@ func retryable(status int, body []byte) bool {
 		return quotaWords.Match(body) || unservedWords.Match(body) || refusedWords.Match(body) || shapeWords.Match(body) || unsaidWords.Match(body) || regionWords.Match(body) || wrongEndpoint(status, body) ||
 			// a relay's own word that the provider behind it turned the
 			// request away (#4632): another member may answer
-			upstreamFailedWords.Match(body)
+			upstreamFailedWords.Match(body) ||
+			// the account's data retention mode at Bedrock: another
+			// member's model may need no such mode, or its account has it
+			retentionRefused(status, body)
 	}
 	return false
 }
@@ -2207,6 +2322,12 @@ func passing(status int, header http.Header, body []byte, again int) (time.Durat
 	case bodyArrivalTimeout(status, body):
 		return wait, again < lastRetries
 	case status == 408, status == 500, status == 502, status == 503, status == 504, status == 529:
+		if _, refused := policyRefusal(body); refused {
+			// a safety/safeguards refusal carried as a 502 (Claude Code's
+			// api_error_status 0 or an older remote magpie, #10216) is about
+			// the request's content, never a passing fault to retry in place
+			return 0, false
+		}
 		if bytes.Contains(body, []byte(didNotStream)) {
 			return 0, false
 		}
@@ -2219,11 +2340,15 @@ func passing(status int, header http.Header, body []byte, again int) (time.Durat
 			return wait, again < 1
 		}
 		return wait, again < lastRetries
-	case status == 429:
+	case status == 429 || concurrentLimit(status, body):
 		// a relay's 429 often says nothing of when (#503: "负载已饱和，请稍
-		// 后再试"); a plan used up or no money left won't clear in seconds,
-		// nor an account's token wall (walled)
-		return wait, again < rateRetries && failure(status, body) == failRate && !creditWords.Match(wordsOf(body)) && !walled(body)
+		// 后再试"), and a concurrency limit (such as Kimi Code's 403
+		// "You've reached your concurrent request limit") clears as soon as
+		// an in-flight request finishes; a plan used up or no money left
+		// won't clear in seconds, nor an account's token wall (walled);
+		// billing advice beside a limit per minute is not money spent
+		// (moneySaid, #7274)
+		return wait, again < rateRetries && failure(status, body) == failRate && !moneySaid(body) && !walled(body)
 	case regionRefused(status, wordsOf(body)):
 		// refused at the edge the connection reached, which a new
 		// connection a moment later may not be (#5182: answered 12s on);
@@ -2424,6 +2549,34 @@ func otherThanClaudeAccounts(left []candidate) []candidate {
 	return kept
 }
 
+// otherThanAnthropic is left without any candidate targeting Anthropic/Claude
+// or the same provider that just returned a safeguards/AUP refusal: local
+// Claude subscriptions, direct api.anthropic.com providers, and any provider
+// (remote magpie, Devin, Kiro, relay) serving a Claude model (#10216).
+func otherThanAnthropic(left []candidate, refused candidate, wires map[string]string) []candidate {
+	var kept []candidate
+	for _, x := range left {
+		if isAnthropicCandidate(x, refused, wires) {
+			continue
+		}
+		kept = append(kept, x)
+	}
+	return kept
+}
+
+func isAnthropicCandidate(x, refused candidate, wires map[string]string) bool {
+	if x.p.ID == refused.p.ID || x.claudeAccount() || x.p.Host() == "api.anthropic.com" {
+		return true
+	}
+	if anthropicModel.MatchString(x.model) {
+		return true
+	}
+	if up := provider.UpstreamNameIn(wires, x.p.ID, x.model); up != "" && anthropicModel.MatchString(up) {
+		return true
+	}
+	return false
+}
+
 // matesLast puts last, of the candidates left, the other keys or accounts
 // of the member c is of: what turns one of them away is in the request, so
 // it turns them all away the same, and the group is better spent on a
@@ -2457,6 +2610,7 @@ func matesLast(left []candidate, c candidate) {
 // for one.
 type holdWriter struct {
 	w       http.ResponseWriter
+	p       provider.Provider
 	hold    bool
 	header  http.Header
 	status  int
@@ -2469,6 +2623,7 @@ type holdWriter struct {
 	failure    int       // the status the stream's error stands for
 	failMsg    string
 	sharedPool bool // an OpenRouter upstream pool rejected this attempt
+	noRetry    bool // the vendor declined another try for this request
 
 	// turnedAway: the account is asked with the system prompt Antigravity
 	// answers with a 429 whatever quota it has left — Claude Code's, its
@@ -3402,7 +3557,7 @@ func (h *holdWriter) failed() bool {
 	if h.refused {
 		return !h.passing
 	}
-	return !h.passing && h.code() >= 400 && retryable(h.code(), h.errBody())
+	return !h.passing && h.code() >= 400 && retryableOn(h.p, h.code(), h.errBody())
 }
 
 // mayAskAgain tells whether a failure now is still held, for the request
@@ -3763,9 +3918,13 @@ const refusedStatus = http.StatusBadRequest
 // finishReason and blockReason.
 var filterReasons = map[string]string{
 	"refusal":                  "refusal",
+	"safeguards":               "safeguards",
 	"content_filter":           "content_filter",
 	"content-filter":           "content_filter",
 	"content_policy_violation": "content_filter",
+	// OpenAI's images API's code when its moderation refuses a prompt or
+	// an image: "Your request was rejected by the safety system" (#11111)
+	"moderation_blocked": "moderation_blocked",
 	// Factory's usage policy check, a 403 whose code droid 0.245.0 tells
 	// apart from an account's 403 the same way (the Factory plugin keeps
 	// the code on the error it hands magpie): handed on as its 403, the
@@ -4230,7 +4389,27 @@ func errorCode(raw json.RawMessage) string {
 	if c, ok := e.Code.(string); ok && c != "" {
 		return c
 	}
+	if c := errorCodeText(e.Code); len(c) > 3 {
+		// a vendor's own number, no HTTP status: SenseTime's 100041
+		// (#7050), which its type alone (invalid_request_error) doesn't
+		// tell from any other 400
+		return c
+	}
 	return e.Type
+}
+
+// errorCodeText is an error's code as text: a string as it is, a whole number
+// in decimal (SenseTime's "code":100041), "" for anything else.
+func errorCodeText(code any) string {
+	switch c := code.(type) {
+	case string:
+		return c
+	case float64:
+		if c == math.Trunc(c) && math.Abs(c) < 1e15 {
+			return strconv.FormatInt(int64(c), 10)
+		}
+	}
+	return ""
 }
 
 // policyCode is an error code that names the vendor's usage policy:
@@ -4248,6 +4427,83 @@ var sensitiveCode = lazyre.New(`SensitiveContentDetected$`)
 // its usage policy, rather than malformed.
 var flaggedWords = lazyre.New(`(?i)flagged|usage polic`)
 
+// moderationWords are how a vendor's own error message says its content
+// moderation turned the request's prompt or images away, where its code
+// says nothing of it or the code is gone (a drawing's error keeps the
+// message alone): a relay's 400 "image content moderation rejected (policy
+// violation 1/15)" (#11111, tianxia3111), OpenAI's moderation_blocked
+// "Your request was rejected by the safety system" and DALL·E's
+// content_policy_violation "Your request was rejected as a result of our
+// safety system", Azure's "Your task failed as a result of our safety
+// system", DashScope's DataInspectionFailed "Input data may contain
+// inappropriate content" and Ark's "the input text may contain sensitive
+// information" where a path kept no code, and a Chinese relay's
+// 内容审核未通过 / 图片审核不通过. Only words
+// that name the moderation refusing or the content as against a policy:
+// a 400 for a malformed request ("Invalid size", OpenAI's own `moderation`
+// parameter given a bad value) names neither, and still stops.
+var moderationWords = lazyre.New(`(?i)\bcontent[ _-]?moderation\b|\bmoderation[ _-]?(?:blocked|rejected|refused|failed|flagged)\b|\b(?:rejected|blocked|refused|flagged|filtered|failed) (?:by|as a result of|due to) (?:the |our )?(?:safety|moderation|content) (?:system|filters?|polic(?:y|ies))\b|\bcontent[ _-]?policy[ _-]?violation\b|\bmay contain (?:inappropriate content|sensitive information)\b|内容审核|审核(?:未|不)通过|(?:涉嫌|包含|含有)(?:违规|敏感)内容`)
+
+// moderationAccountWords name an account or key beside moderation words:
+// a vendor suspending the account over what it moderated, or a review of
+// who holds it (实名认证审核未通过), speaks of the account, which
+// moderationSaid leaves to the account's own reading.
+var moderationAccountWords = lazyre.New(`(?i)\baccount\b|\borganization\b|\bapi[ _-]?key\b|账号|账户|实名|认证`)
+
+// quotedWords are what a message quotes: a field's value, a stop
+// sequence, the request's own text, in double quotes, curly quotes,
+// backticks, or single quotes opened after no letter (so OpenAI's "safety
+// system" keeps its apostrophes).
+var quotedWords = lazyre.New("\"[^\"]*\"|“[^”]*”|`[^`]*`|(?:^|[^\\pL])'[^']*'")
+
+// moderationSaid says an error's message is the vendor's content
+// moderation refusing the request's content (moderationWords), and not an
+// account's ruling (moderationAccountWords). What the message quotes is
+// left out: a 400 saying a stop sequence "image content moderation
+// rejected" is invalid is about the field. The content is the request's,
+// not the account's: another member, another vendor, may take it, and
+// nobody rests for it.
+func moderationSaid(msg string) bool {
+	msg = quotedWords.ReplaceAllString(msg, " ")
+	return moderationWords.MatchString(msg) && !moderationAccountWords.MatchString(msg)
+}
+
+// anthropicSafeguardsWords are Anthropic's safeguards/AUP refusal messages
+// (Claude Code's "API Error: Opus 5.5's safeguards flagged this message
+// (https://www.anthropic.com/legal/aup)...", Anthropic's AUP URL in an
+// error message, or a relay's "This request was refused by Anthropic's...").
+// Matched only inside a parsed error object's own message, never in echoed
+// prompts or replies (#10216, oranguice).
+var (
+	safeguardsFlaggedWords = lazyre.New(`(?i)\bsafeguards flagged this message\b`)
+	anthropicAUPWords      = lazyre.New(`(?i)anthropic\.com/legal/aup\b`)
+	anthropicRefusedWords  = lazyre.New(`(?i)\b(?:this )?request was refused by anthropic(?:'s)?\b`)
+	// Anthropic API's 400 invalid_request_error for content filtering,
+	// optionally prefixed with a provider's name ("Claude: Output blocked...").
+	anthropicContentFilterWords = lazyre.New(`(?i)^(?:[^:\n]{1,60}:\s*)?output blocked by content filtering policy\.?$`)
+)
+
+// anthropicSafeguardsText reports whether an error's own message is
+// Anthropic's safeguards/AUP refusal.
+func anthropicSafeguardsText(msg string) bool {
+	return safeguardsFlaggedWords.MatchString(msg) ||
+		anthropicAUPWords.MatchString(msg) ||
+		anthropicRefusedWords.MatchString(msg)
+}
+
+// safeguardsAUPRefusal reports whether a policyRefusal note is Anthropic's
+// safeguards/AUP refusal, which skips all remaining Anthropic/Claude
+// candidates rather than spreading flags across clean Claude accounts (#10216).
+func safeguardsAUPRefusal(note string) bool {
+	return strings.HasPrefix(note, "safety filter: safeguards")
+}
+
+// magpieRefusedLine is the line another magpie ends its error with when
+// its member's safety filter refused the request and nobody there
+// answered it (refusalTold, refusedError): "magpie: <model> refused this
+// request (safety filter: <code>) via <provider>", in a 400 with no code
+// of its own. Its code is the submatch.
+var magpieRefusedLine = lazyre.New(`(?:^|\n)magpie: [^\n]* refused this request \(safety filter: ([^)\s]+)\) via `)
 // policyRefusal tells whether an error — an error object, a body holding
 // one, or a stream's error event — is the vendor's safety filter refusing
 // the request: Azure's content_filter, OpenAI's content_policy_violation,
@@ -4291,6 +4547,10 @@ func policyRefusal(raw []byte) (string, bool) {
 		}
 		return refusedNote(reason), true
 	}
+	if anthropicSafeguardsText(msg) {
+		msg, _, _ = strings.Cut(msg, "\nmagpie: ")
+		return note("safeguards")
+	}
 	switch r, ok := filterReasons[c]; {
 	case ok:
 		return note(r)
@@ -4303,6 +4563,18 @@ func policyRefusal(raw []byte) (string, bool) {
 		return note(c)
 	case strings.TrimSpace(msg) == highRiskRefusal:
 		return note("high risk")
+	case errorCodeText(code) == senseTimeRefusedCode && senseTimeRefusedWords.MatchString(msg):
+		return note(senseTimeRefusedCode)
+	case anthropicContentFilterWords.MatchString(strings.TrimSpace(msg)):
+		return note("content_filter")
+	case moderationSaid(msg):
+		// the vendor's moderation in its own message, with no code of it
+		// (#11111): a chat's group asks the next member, as for a code
+		return note("moderation")
+	}
+	if m := magpieRefusedLine.FindStringSubmatch(msg); m != nil {
+		msg, _, _ = strings.Cut(msg, "\nmagpie: ")
+		return note(m[1])
 	}
 	return "", false
 }
@@ -4340,6 +4612,24 @@ func nimScreened(raw []byte) (string, bool) {
 	}
 	return "", false
 }
+
+// senseTimeRefusedCode is the code SenseTime's content safety check
+// refuses a request's input or reply with, in an HTTP 400, at Raccoon
+// (商汤小浣熊) and SenseNova: {"error":{"code":100041,"message":
+// "Inappropriate input/output rejected for security reasons","param":null,
+// "type":"invalid_request_error"}} (#7050, Morphone0429; QingLong-C again
+// on 0.1.4656 through ZCode). The same request sent again was answered:
+// it is the request's content, not the account, so the group's next
+// member is asked and nobody rests. Read only from the error object's own
+// code, a number there, and only with senseTimeRefusedWords in its own
+// message: another vendor's 100041, or a 400 that quotes the words, is
+// not one.
+const senseTimeRefusedCode = "100041"
+
+// senseTimeRefusedWords are SenseTime's words beside senseTimeRefusedCode,
+// in the message as the vendor said it or as magpie keeps it, the
+// provider's name before it ("商汤小浣熊: Inappropriate input/output …").
+var senseTimeRefusedWords = lazyre.New(`(?i)\binappropriate input/output\b`)
 
 // highRiskRefusal is an error's whole message that is a refusal with no
 // code beside it (#2400, Jichao: what the agent showed, the vendor not
@@ -4682,6 +4972,12 @@ func streamStatus(msg string) int {
 		// "context_length_exceeded", whose "exceeded" read as a rate
 		// limit, and the same request was sent again and again (#1944)
 		return 400
+	case originGuess.MatchString(msg):
+		// a CDN's page for the server behind it failing (Cloudflare's
+		// "This typically indicates the origin is overloaded or
+		// misconfigured", #10287): its bad gateway, not a vendor
+		// overloaded, nor its "invalid … response" a request at fault
+		return http.StatusBadGateway
 	case strings.Contains(l, "overloaded"):
 		return 529
 	case demanded(wordsOf([]byte(msg))):

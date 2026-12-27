@@ -600,6 +600,9 @@ func affine(scope, mode string, rotate, spread, inOrder bool, in http.Header, fr
 		a.Why = "first"
 	case at < 0:
 		a.Why = "gone"
+	case signedOutBehind(pl.order, at):
+		// its sign-in is gone (signed_out.go), and another can answer
+		a.Why = "gone"
 	case mode == provider.AffinityStrict:
 		// whatever it is — resting, all but used up, past its cap
 		// (strictKeep) — it is the one asked (#1797)
@@ -912,7 +915,8 @@ func standsIn(order []Weighed, i int) bool {
 // restLast put it behind every such one, and spreading a conversation or
 // taking a turn never brings it forward past them.
 func lastBehind(order []Weighed, i int) bool {
-	return i > 0 && i < len(order) && order[i].CreditsLast && !order[0].CreditsLast
+	// and one signed out, behind them all, the same (signedOutBehind)
+	return i > 0 && i < len(order) && order[i].CreditsLast && !order[0].CreditsLast || signedOutBehind(order, i)
 }
 
 // busyBehind says whether order[i] is a model its plugin says is busy
@@ -1257,7 +1261,7 @@ func withoutKinds(body []byte, kinds ...string) ([]byte, bool) {
 // first sealed; a moment's wait costs far less. Strict needs none of it:
 // its one is the last left, asked again as the last one is.
 func keptAgain(aff *Affinity, c candidate, hw *holdWriter, asked bool) (time.Duration, bool) {
-	if asked || aff == nil || !aff.Kept || aff.Why == "strict" || c.rest != aff.Last {
+	if asked || aff == nil || !aff.Kept || aff.Why == "strict" || c.rest != aff.Last || c.retryInPlaceOff() {
 		return 0, false
 	}
 	if !hw.failed() || hw.turnedAway || hw.refused || hw.code() == http.StatusTooManyRequests || !busy(hw.code(), hw.errBody()) {

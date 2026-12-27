@@ -135,9 +135,11 @@ func copilotUnlapse(app copilotApp) {
 func copilotSessionDone(app copilotApp, err error) {
 	if err == nil {
 		copilotUnlapse(app)
+		copilotOutNote(app.User, false)
 		return
 	}
 	if copilotLapsedBy(app) {
 		copilotLapse(app)
+		copilotOutNote(app.User, true)
 	}
 }

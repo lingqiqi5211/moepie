@@ -199,8 +199,15 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		_, noted := noteMaskedUntil(r, what, hits, sent, 0, tries[0].p.ID, asked)
 		defer func() { noted(call.Provider, went) }()
 	}
+	asker := &backAsker{}
+	defer asker.let()
 	for i, c := range tries {
 		last := i == len(tries)-1
+		if asker.take(c) != nil && !last {
+			// another request is asking whether it is back (back_ask.go)
+			skipped = append(skipped, c.label()+": "+backAskedSaid)
+			continue
+		}
 		call.Provider, went = c.p.ID, c.model
 		base := strings.TrimRight(c.p.Base(provider.Chat), "/")
 		if base == "" {
@@ -260,6 +267,9 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			}
 			writeError(w, provider.Chat, code, msg)
 			return
+		}
+		if err == nil {
+			asker.answered()
 		}
 		s.record(call)
 		w.Header().Set("Content-Type", req.answerType(got))

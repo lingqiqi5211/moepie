@@ -68,9 +68,10 @@ type busyTry struct {
 func busy(status int, body []byte) bool {
 	switch {
 	case status == 408 || status == 500 || status == 502 || status == 503 || status == 504 || status == 529:
-		return failure(status, body) == failOther && !protectionRefused(status, body) &&
+		_, refused := policyRefusal(body)
+		return failure(status, body) == failOther && !protectionRefused(status, body) && !refused &&
 			!bytes.Contains(body, []byte(didNotStream))
-	case status == 429:
+	case status == 429 || concurrentLimit(status, body):
 		return failure(status, body) == failRate && !moneySaid(body) && !walled(body)
 	case demandRefused(status, wordsOf(body)):
 		// the vendor too busy for anyone just now under another status,
@@ -89,8 +90,12 @@ func moneySaid(body []byte) bool {
 }
 
 // noteBusy adds c to the members to ask again, once, with when its vendor
-// said it may be asked, or its rest for an overload ends.
+// said it may be asked, or its rest for an overload ends. One whose reply
+// rules out another try isn't (#10269).
 func noteBusy(list []busyTry, c candidate, header http.Header) []busyTry {
+	if c.retryInPlaceOff() {
+		return list
+	}
 	if slices.ContainsFunc(list, func(b busyTry) bool { return b.c.restKey() == c.restKey() && b.c.effort == c.effort }) {
 		return list
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -775,7 +774,8 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		}
 		m.Tiers = tiersOf(r.Tiers)
 		var pr *Price
-		if len(r.Price) > 0 && json.Unmarshal(r.Price, &pr) == nil && pr != nil && pr.sane() {
+		if len(r.Price) > 0 && json.Unmarshal(r.Price, &pr) == nil && pr != nil && pr.Within(PriceMost) &&
+			!slices.ContainsFunc(pr.Tiers, func(t Tier) bool { return t.Above <= 0 }) {
 			m.Price = pr
 		}
 		if codex != nil {
@@ -1064,12 +1064,19 @@ func Decorate(live []Model, known []Model) []Model {
 	return out
 }
 
-// sane reports whether a price another magpie sent is one a vendor could
-// charge: no part below zero or out of range, and tiers of a size.
-func (p Price) sane() bool {
+// PriceMost is the most a vendor could charge for a million tokens, in
+// USD. A price told by another computer (another magpie, a relay, a
+// plugin's vendor) with a part above it is no price: 1e307 is a number,
+// but a call's cost at it isn't one, and a page with such a cost in it
+// can't be written as JSON at all.
+const PriceMost = 1e6
+
+// Within reports whether each part of a price, its tiers' too, is a number
+// from 0 to most.
+func (p Price) Within(most float64) bool {
 	ok := func(vs ...float64) bool {
 		for _, v := range vs {
-			if math.IsNaN(v) || v < 0 || v > 1e6 {
+			if !(v >= 0 && v <= most) { // NaN is neither
 				return false
 			}
 		}
@@ -1079,7 +1086,7 @@ func (p Price) sane() bool {
 		return false
 	}
 	for _, t := range p.Tiers {
-		if t.Above <= 0 || !ok(t.Input, t.Output, t.CacheRead, t.CacheWrite, t.CacheWrite1h) {
+		if !ok(t.Input, t.Output, t.CacheRead, t.CacheWrite, t.CacheWrite1h) {
 			return false
 		}
 	}

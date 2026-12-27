@@ -1067,6 +1067,11 @@ func aiStudioThinking(r *Request, model string) map[string]any {
 	return tc
 }
 
+// creditMost is the most credits one request is believed to have cost: a
+// figure past it is none a plan has, and a sum of two such is no number,
+// which the Usage page's answer can't be written with.
+const creditMost = 1e12
+
 type cUsage struct {
 	PromptTokens        int `json:"prompt_tokens"`
 	CompletionTokens    int `json:"completion_tokens"`
@@ -1128,7 +1133,7 @@ func (u cUsage) usage() Usage {
 	if u.CompletionTokensDetails != nil {
 		out.Reasoning = u.CompletionTokensDetails.ReasoningTokens
 	}
-	if c := u.Credit; c != nil && *c >= 0 {
+	if c := u.Credit; c != nil && *c >= 0 && *c <= creditMost {
 		out.Credits = c
 	}
 	if d := u.MagpieDeferred; d != nil && d.PromptTokens+d.CompletionTokens > 0 {

@@ -33,8 +33,9 @@ type firstToken struct {
 	pend                     []byte
 	// flow: how many bytes of content events had come by each time, one
 	// mark a millisecond, from the first content on
-	flow []flowMark
-	sum  int
+	flow    []flowMark
+	sum     int
+	onFirst func(int64)
 }
 
 // flowMark is how many bytes of content events had come by at.
@@ -92,6 +93,9 @@ func (f *firstToken) see(b []byte) {
 		}
 		if f.first == 0 {
 			f.first = d
+			if f.onFirst != nil {
+				f.onFirst(max(d.Milliseconds(), 1))
+			}
 		}
 		f.mark(d, len(ev))
 		if text {

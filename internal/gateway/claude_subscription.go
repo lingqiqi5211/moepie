@@ -3028,8 +3028,9 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 	// and a reply in words is asked for the call, so every message but one
 	// calling a client's tool goes on into the next, as after Claude Code's
 	// own call, and the text the model writes is left out.
-	theirs := false // this message calls a client's tool
-	inside := false // a message goes on after Claude Code's own call
+	theirs := false           // this message calls a client's tool
+	inside := false           // a message goes on after Claude Code's own call
+	syntheticRefusal := false // a <synthetic> assistant error carrying stop_reason "refusal"
 	// what the messages before cost, as each message's usage counts only
 	// itself and the client keeps the last it is told
 	var before, this Usage
@@ -3146,7 +3147,7 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 	begin := func(id, model string, u cliUsage) {
 		own, theirs, stopped, shown = map[int]bool{}, false, false, false
 		if inside || cut {
-			inside, cut = false, false
+			inside, cut, syntheticRefusal = false, false, false
 			before, this = before.plus(this, false), Usage{}
 			r.emit(Event{Kind: KUsage, Usage: usage(u)})
 			return
@@ -3220,9 +3221,10 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 	}
 	line := func(b []byte) {
 		var envelope struct {
-			Type    string `json:"type"`
-			Subtype string `json:"subtype"`
-			IsError bool   `json:"is_error"`
+			Type       string `json:"type"`
+			Subtype    string `json:"subtype"`
+			IsError    bool   `json:"is_error"`
+			StopReason string `json:"stop_reason"`
 			// Claude Code's session, on its init message
 			SessionID string `json:"session_id"`
 			Result    string `json:"result"`
@@ -3365,7 +3367,8 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			// this and no message_stop, the CLI waiting on its next input:
 			// the reply ends here, or it would wait with it (#177)
 			waiting := r.schema && inside
-			inside = false
+			synthRefused := syntheticRefusal
+			inside, syntheticRefusal = false, false
 			switch {
 			case envelope.IsError:
 				cut = false
@@ -3393,7 +3396,21 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 						provider.NoteClaudeSignInFailure(user, r.loginVersion, text)
 					}
 				}
-				r.emit(Event{Kind: KError, Text: text, Status: envelope.APIErrorStatus, Code: errKind, RequestID: reqID})
+				status, code := envelope.APIErrorStatus, errKind
+				if anthropicSafeguardsText(text) {
+					if status == 0 {
+						status = refusedStatus
+					}
+					code = "safeguards"
+				} else if synthRefused || envelope.StopReason == "refusal" {
+					if status == 0 {
+						status = refusedStatus
+					}
+					if code == "" || code == "invalid_request" {
+						code = "refusal"
+					}
+				}
+				r.emit(Event{Kind: KError, Text: text, Status: status, Code: code, RequestID: reqID})
 				r.endSegment()
 			case cut:
 				failed("and Claude Code ended the turn without asking again")
@@ -3406,6 +3423,11 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 				r.endSegment()
 			}
 			return
+		}
+		if envelope.Type == "assistant" && whole.Model == "<synthetic>" {
+			if whole.StopReason == "refusal" {
+				syntheticRefusal = true
+			}
 		}
 		if envelope.Type == "assistant" {
 			// a failure says how it failed here, before its result
@@ -5790,6 +5812,12 @@ func bridgeFailed(name, msg string, status int) (int, string) {
 		// it again; the account's own refusal, read as restricted
 		// (claudeAccountOff)
 		return http.StatusForbidden, msg
+	case name == "Claude Code" && anthropicSafeguardsText(msg):
+		// Anthropic's safeguards/AUP refusal told by Claude Code with
+		// api_error_status 0 (#10216, oranguice): as a 502 it was retried
+		// in place seven times on the same account and sent across every
+		// other Claude channel in the group
+		return refusedStatus, msg
 	case name == "Claude Code" && tooLong(400, msg):
 		return 400, msg + " (Claude Code's own check, before Anthropic was asked: it holds a conversation to its own limit for the account, " +
 			"200K once Anthropic has said the account needs extra usage for long context. " +

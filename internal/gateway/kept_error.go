@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -39,8 +40,28 @@ func errorShape(proto provider.Protocol) int {
 // the agent compact). Every other byte is the vendor's. A body not in the client's
 // shape is rebuilt in it, as before.
 func writeVendorErrorFrom(w http.ResponseWriter, proto, upstream provider.Protocol, p provider.Provider, res *http.Response, msg string, body []byte) int {
-	if h, ok := w.(*holdWriter); ok && bodyArrivalTimeout(res.StatusCode, body) {
-		h.arrivalError = append([]byte(nil), body...)
+	if at := carriedStatus(res.StatusCode, body); at != res.StatusCode && res.StatusCode >= 500 {
+		// a relay's 503 for an allowance used up (poolSpent) is told as
+		// the 429 it stands for, which Codex doesn't ask again; the words
+		// keep the relay's own status
+		r := *res
+		r.StatusCode, r.Status = at, fmt.Sprintf("%d %s", at, http.StatusText(at))
+		res = &r
+	}
+	if h, ok := w.(*holdWriter); ok {
+		// the agent's shape may drop the code that alone says the account
+		// isn't active: the held words keep it, as the agent is told it
+		if accountInactive(res.StatusCode, body) && !accountInactive(res.StatusCode, []byte(msg)) {
+			msg += inactiveNamed
+		}
+		h.noRetry = strings.EqualFold(strings.TrimSpace(res.Header.Get("X-Should-Retry")), "false")
+		if h.noRetry && remoteSessionCap(p, res.StatusCode, body) {
+			// The SDK should not retry a new conversation either.
+			h.header.Set("X-Should-Retry", "false")
+		}
+		if bodyArrivalTimeout(res.StatusCode, body) {
+			h.arrivalError = append([]byte(nil), body...)
+		}
 	}
 	if status, ok := writeKeptError(w, proto, upstream, p, res, msg, body); ok {
 		return status

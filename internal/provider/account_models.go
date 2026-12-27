@@ -24,11 +24,22 @@ import (
 // by that id, or by the vendor's own one a list kept from before has.
 func (p Provider) AccountServes(ref, model string) bool {
 	ms, ok := p.AccountModels[accountKey(ref)]
-	if !ok || len(ms) == 0 || slices.Contains(ms, model) || codexOwnHidden(p, model) {
+	if !ok || len(ms) == 0 || slices.Contains(ms, model) || p.servesUnlisted(model) {
 		return true
 	}
 	own := p.OwnModelID(model)
 	return own != model && slices.Contains(ms, own)
+}
+
+// servesUnlisted says p serves model though no list of its can name it:
+// codex-auto-review on a Codex account (codexOwnHidden), the vendor's
+// decision model beside its chat models (decisionUnlisted), and Codex's
+// dictation model (CodexTranscriber). An account's list lets each through
+// (listServes), and a routing group keeps it as a member (unpicked,
+// unlistedInLive): the provider's own list leaves it out, never the
+// vendor's serving.
+func (p Provider) servesUnlisted(model string) bool {
+	return codexOwnHidden(p, model)
 }
 
 // codexOwnHidden says model is one a Codex account serves that its list
