@@ -11,6 +11,8 @@ pub mod clock;
 pub mod fs_store;
 #[doc(hidden)]
 pub mod gateway_settings;
+#[doc(hidden)]
+pub mod logins;
 pub mod migrate;
 pub mod outage;
 pub mod plugins;
@@ -18,4 +20,7 @@ pub mod pricing;
 pub mod proc;
 pub mod providers;
 pub mod routes;
+#[cfg(unix)]
+#[doc(hidden)]
+pub mod secrets;
 pub mod usage;

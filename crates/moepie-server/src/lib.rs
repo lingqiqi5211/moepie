@@ -18,6 +18,8 @@ pub mod refresh;
 #[doc(hidden)]
 pub mod serve;
 #[doc(hidden)]
+pub mod signin;
+#[doc(hidden)]
 pub mod tls;
 #[doc(hidden)]
 pub mod wsl;

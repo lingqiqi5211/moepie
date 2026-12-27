@@ -358,6 +358,68 @@ impl Library {
         renewal: Option<&SavedLogin>,
         edit: impl FnOnce(&mut Records) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.write_checked(now, renewal, edit, || Ok(()))
+    }
+
+    /// Interactive sign-in checks the final seat against the rows read under
+    /// this lock. `claim` must atomically win against cancellation, without IO.
+    pub(crate) fn sign_in(
+        &self,
+        provider: &str,
+        now: Timestamp,
+        prepare: impl FnOnce(&str, &[SavedLogin]) -> Result<(Option<usize>, Box<RawValue>), Error>,
+        claim: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<AccountKey, Error> {
+        let source = self.source(provider)?;
+        self.write_checked(
+            now,
+            None,
+            |rows| {
+                let saved = source_rows(rows, source.as_ref())?;
+                let (index, record) = prepare(source.agent(), &saved)?;
+                let previous = index
+                    .map(|i| saved.get(i).ok_or(Error::Conflict))
+                    .transpose()?;
+                let item = Replacement {
+                    previous,
+                    record: &record,
+                    state: None,
+                };
+                let key = rows
+                    .replace(source.as_ref(), &[item])?
+                    .pop()
+                    .ok_or(Error::Conflict)?;
+                let i = rows.index(source.agent(), &key.id)?;
+                rows.0[i].signed_in()?;
+                Ok(key)
+            },
+            claim,
+        )
+    }
+
+    pub(crate) fn sign_in_root(&self) -> &Path {
+        &self.disk.root
+    }
+
+    /// Capture a single source including hidden seats, which must not be
+    /// overwritten by a new connection with the same name.
+    pub(crate) fn sign_in_rows(&self, provider: &str) -> Result<Vec<SavedLogin>, Error> {
+        let source = self.source(provider)?;
+        let _writer = locked(&self.writers);
+        self.check()?;
+        let _lock = self.disk.lock()?;
+        self.check()?;
+        let file = self.disk.current()?;
+        source_rows(&file.rows, source.as_ref())
+    }
+
+    fn write_checked<T>(
+        &self,
+        now: Timestamp,
+        renewal: Option<&SavedLogin>,
+        edit: impl FnOnce(&mut Records) -> Result<T, Error>,
+        claim: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<T, Error> {
         let _writer = locked(&self.writers);
         self.check()?;
         let _lock = self.disk.lock()?;
@@ -391,6 +453,7 @@ impl Library {
             return Err(Error::InvalidData);
         }
         self.check()?;
+        claim()?;
         self.disk.commit(&loaded, &bytes)?;
         self.publish(facts);
         Ok(result)
@@ -444,16 +507,19 @@ fn valid(value: &str) -> bool {
         && !value.contains(char::is_control)
 }
 
+fn source_rows(rows: &Records, source: &dyn Source) -> Result<Vec<SavedLogin>, Error> {
+    rows.0
+        .iter()
+        .filter(|row| row.agent() == source.agent())
+        .map(|row| row.saved(source.provider()))
+        .collect()
+}
+
 fn project(rows: &Records, source: &dyn Source, now: Timestamp) -> Result<Vec<Login>, Error> {
     if !valid(source.provider()) {
         return Err(Error::InvalidData);
     }
-    let saved = rows
-        .0
-        .iter()
-        .filter(|row| row.agent() == source.agent())
-        .map(|row| row.saved(source.provider()))
-        .collect::<Result<Vec<_>, _>>()?;
+    let saved = source_rows(rows, source)?;
     let logins = source.logins(&saved, now)?;
     let mut ids = HashSet::new();
     for login in &logins {

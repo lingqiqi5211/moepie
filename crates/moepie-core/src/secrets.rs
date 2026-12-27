@@ -1,0 +1,154 @@
+//! The macOS generic-password interface. Other Unix targets can only supply
+//! a test executable. Never expose a command, argument or process output.
+use crate::{logins::Secret, proc::Command as Tool};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum Error {
+    #[error("no keychain item")]
+    Missing,
+    #[error("keychain access refused")]
+    Refused,
+    #[error("keychain locked or interaction not allowed")]
+    Locked,
+    #[error("keychain timed out")]
+    Timeout,
+    #[error("keychain unavailable")]
+    Unavailable,
+}
+pub struct Security {
+    program: PathBuf,
+    keychain: Option<PathBuf>,
+    ask: Duration,
+    wait: Duration,
+}
+impl Security {
+    #[cfg(target_os = "macos")]
+    pub fn system() -> Self {
+        Self {
+            program: "/usr/bin/security".into(),
+            keychain: None,
+            ask: Duration::from_secs(120),
+            wait: Duration::from_secs(10),
+        }
+    }
+    /// CI can exercise a newly created, explicitly named temporary keychain.
+    #[cfg(target_os = "macos")]
+    #[doc(hidden)]
+    pub fn isolated(path: &Path) -> Result<Self, Error> {
+        if !path.is_absolute() {
+            return Err(Error::Unavailable);
+        }
+        Ok(Self {
+            keychain: Some(path.to_owned()),
+            ..Self::system()
+        })
+    }
+    #[doc(hidden)]
+    pub fn fixture(program: &Path, ask: Duration, wait: Duration) -> Result<Self, Error> {
+        if !program.is_absolute() {
+            return Err(Error::Unavailable);
+        }
+        Ok(Self {
+            program: program.into(),
+            keychain: None,
+            ask,
+            wait,
+        })
+    }
+    pub async fn find(&self, service: &str, account: &str) -> Result<Secret, Error> {
+        let out = self.execute(service, account, Action::Find).await?;
+        let text = out.trim_ascii();
+        Ok(Secret(decode(text).unwrap_or_else(|| text.to_vec())))
+    }
+    /// Read attributes only. Asking for the password here would trigger UI.
+    pub async fn stat(&self, service: &str, account: &str) -> Result<String, Error> {
+        let out = self.execute(service, account, Action::Stat).await?;
+        String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| line.split_once("\"mdat\"<timedate>="))
+            .map(|(_, date)| date.trim())
+            .find(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or(Error::Unavailable)
+    }
+    pub async fn put(&self, service: &str, account: &str, secret: &Secret) -> Result<(), Error> {
+        let value = std::str::from_utf8(&secret.0).map_err(|_| Error::Unavailable)?;
+        self.execute(service, account, Action::Put(value))
+            .await
+            .map(drop)
+    }
+    pub async fn remove(&self, service: &str, account: &str) -> Result<(), Error> {
+        match self.execute(service, account, Action::Remove).await {
+            Ok(_) | Err(Error::Missing) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    async fn execute(
+        &self,
+        service: &str,
+        account: &str,
+        action: Action<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        if service.trim().is_empty() || account.trim().is_empty() {
+            return Err(Error::Unavailable);
+        }
+        let command = Tool::new(&self.program);
+        let command = match action {
+            Action::Find | Action::Stat => command.arg("find-generic-password"),
+            Action::Put(_) => command.args(["add-generic-password", "-U"]),
+            Action::Remove => command.arg("delete-generic-password"),
+        }
+        .args(["-s", service, "-a", account]);
+        let mut command = match action {
+            Action::Find => command.arg("-w"),
+            Action::Put(value) => command.args(["-w", value]),
+            _ => command,
+        };
+        if let Some(path) = &self.keychain {
+            command = command.arg(path);
+        }
+        let limit = if matches!(action, Action::Find) {
+            self.ask
+        } else {
+            self.wait
+        };
+        let out = command.output(limit).await.map_err(|e| match e.kind() {
+            ErrorKind::TimedOut => Error::Timeout,
+            _ => Error::Unavailable,
+        })?;
+        // security exits with the low byte of the OSStatus.
+        match out.status.code() {
+            Some(0) => Ok(out.stdout),
+            Some(44) => Err(Error::Missing),
+            Some(51 | 128) => Err(Error::Refused),
+            Some(36) => Err(Error::Locked),
+            _ => Err(Error::Unavailable),
+        }
+    }
+}
+enum Action<'a> {
+    Find,
+    Stat,
+    Put(&'a str),
+    Remove,
+}
+// security can print UTF-8 JSON as hex. Preserve ordinary all-hex passwords
+// unless the decoded value is itself valid JSON, as in the existing reader.
+fn decode(text: &[u8]) -> Option<Vec<u8>> {
+    if text.is_empty() || !text.len().is_multiple_of(2) || !text.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let decoded = text
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    serde_json::from_slice::<serde::de::IgnoredAny>(&decoded).ok()?;
+    Some(decoded)
+}
