@@ -89,7 +89,11 @@ The gateway deliberately omits the raw selector from traces, including the
 upstream `Route.Pinned` field. A selector can contain a login or an internal
 routing key. `pin_review_unnamed_hint_is_a_reusable_scoped_pin` checks that a
 visible unnamed key is suggested by its listed pin. The masked label remains
-for display only.
+for display only. Go lists visible hints in `order` then `left` order. The
+Rust gateway sorts and deduplicates the final visible strings on a 404 so
+that moving a key to `left` under a budget cannot change the reply.
+`a_budget_holds_only_the_keys_that_would_have_served` checks the entire
+message and both distinct pins. Routing order and eligibility stay unchanged.
 
 | Upstream behavior | Regression |
 | --- | --- |

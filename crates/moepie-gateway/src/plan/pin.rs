@@ -203,10 +203,14 @@ impl<'a> Pin<'a> {
                 }
                 _ => label,
             };
-            if !shown.is_empty() && !have.contains(&shown) {
+            if !shown.is_empty() {
                 have.push(shown);
             }
         }
+        // A budget can move a credential from order to left. That must not
+        // change the visible list in a missing-account response.
+        have.sort_unstable();
+        have.dedup();
         let echo = !self.held
             || self.view.identity.is_some_and(|w| w.quotas) && !self.want.contains(['#', '@']);
         let asked = if echo {
