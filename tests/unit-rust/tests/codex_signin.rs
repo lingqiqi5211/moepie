@@ -12,6 +12,15 @@ use moepie_unit_tests::TestSandbox;
 use serde_json::{Value, json, value::to_raw_value};
 use std::{fs, sync::Arc};
 
+#[path = "codex_signin/network.rs"]
+mod network;
+#[test]
+fn helper_program() {
+    if let Some(role) = moepie_unit_tests::role() {
+        network::worker(&role)
+    }
+}
+
 fn home() -> TestSandbox {
     let h = TestSandbox::new();
     Inputs::initialize(h.home(), GatewaySettings::default()).unwrap();
