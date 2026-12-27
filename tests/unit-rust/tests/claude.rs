@@ -16,6 +16,8 @@ mod proxy;
 mod proxy_env;
 #[path = "claude/readings.rs"]
 mod readings;
+#[path = "claude/refresh.rs"]
+mod refresh;
 #[path = "claude/removal.rs"]
 mod removal;
 #[path = "claude/runtime.rs"]
