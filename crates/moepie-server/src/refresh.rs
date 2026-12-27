@@ -69,6 +69,13 @@ impl Workers {
             problems,
         }
     }
+    pub(crate) fn plugins(
+        &self,
+        runtime: Arc<Runtime>,
+        client: reqwest::Client,
+    ) -> Option<crate::plugins::Serving> {
+        crate::plugins::Serving::start(runtime, self.wake.clone(), client)
+    }
     pub fn changed(&self) {
         self.wake.notify_one();
     }
@@ -394,7 +401,13 @@ impl Lists {
             } else {
                 continue;
             };
-            if !p.enabled {
+            if !p.enabled
+                || frame
+                    .plugins
+                    .projection
+                    .as_ref()
+                    .is_some_and(|d| d.owns(&p.id))
+            {
                 continue;
             }
             let cache = LiveCache::new(&dir, &p.id);

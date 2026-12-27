@@ -44,7 +44,7 @@ pub enum Version {
 }
 
 // Options and configuration can contain credentials. Do not derive Debug on payloads.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plugin {
     pub spec: String,
@@ -53,7 +53,7 @@ pub struct Plugin {
     pub options: Option<Config>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Init {
     pub plugins: Vec<Plugin>,

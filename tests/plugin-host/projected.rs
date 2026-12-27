@@ -142,6 +142,10 @@ fn reused_home_and_label_do_not_reuse_preferences_or_proxy() {
             .accounts["local"][0]
             .clone()
     };
+    let initial = project(&s, &managed(&a, "same"), providers.clone());
+    let replaced = project(&s, &managed(&b, "same"), providers.clone());
+    assert_eq!(initial.proxies(&providers)["local"]["local"], "direct");
+    assert_eq!(replaced.proxies(&providers)["local"]["local"], "");
     let old = row("", "same");
     assert_eq!(old.login.key.pin(), "local/legacy");
     assert!(!old.enabled());
@@ -232,6 +236,9 @@ fn only_public_keyless_methods_can_supply_a_seat_when_discovery_is_disabled() {
     Arc::get_mut(&mut publication).unwrap().providers[0]
         .methods
         .push(keyless);
+    let providers = set(vec![p.clone()]);
+    let projection = project(&s, &publication, providers.clone());
+    assert_eq!(projection.proxies(&providers)["local"]["local"], "direct");
     let allowed = pool(&publication, &p);
     assert_eq!(allowed.len(), 1);
     assert!(allowed[0].login.active && allowed[0].enabled());

@@ -1,0 +1,284 @@
+//! One reload owner per serving runtime. A listing is never awaited in the
+//! HTTP path. Configuration changes cancel the old ask before retiring Bun.
+use super::*;
+use moepie_core::{
+    accounts::discovery_disabled,
+    fs_store,
+    plugins::{Host, Init, ProviderOptions, bun, listed::Listed, rpc, store::Store},
+};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, SystemTime},
+};
+use tokio::{
+    sync::broadcast,
+    time::{Instant, MissedTickBehavior},
+};
+
+const FIRST: Duration = Duration::from_secs(60);
+const SOON: Duration = Duration::from_secs(300);
+const EVERY: Duration = Duration::from_secs(3600);
+
+type Stamp = Option<(SystemTime, u64)>;
+fn stamp(path: &Path) -> Stamp {
+    let file = path.metadata().ok()?;
+    Some((file.modified().ok()?, file.len()))
+}
+
+#[derive(Default, serde::Deserialize)]
+struct Settings {
+    #[serde(rename = "pluginOptions")]
+    options: Option<ProviderOptions>,
+}
+
+struct Files {
+    init: Init,
+    targets: Vec<Stamp>,
+    disabled: bool,
+    auth: Stamp,
+    logins: Stamp,
+}
+impl Files {
+    fn read(store: &Store) -> io::Result<Self> {
+        let root = &store.runtime.env.root;
+        let mut init = store.init(root, Default::default())?;
+        let policy = if init.plugins.is_empty() {
+            Ok(true)
+        } else {
+            discovery_disabled(root)
+        };
+        if policy.is_err() {
+            // Unknown policy must also retire a previously admitted generation.
+            init.plugins.clear();
+        } else if !init.plugins.is_empty() {
+            let settings = fs_store::read(&root.join("settings.json")).and_then(|bytes| {
+                let Some(bytes) = bytes else {
+                    return Ok(Settings::default());
+                };
+                Ok(serde_json::from_slice::<Settings>(
+                    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+                )?)
+            });
+            match settings {
+                Ok(settings) => init.provider_options = settings.options.unwrap_or_default(),
+                Err(_) => init.plugins.clear(),
+            }
+        }
+        let disabled = policy.unwrap_or(true) || init.plugins.is_empty();
+        let targets = init
+            .plugins
+            .iter()
+            .map(|p| stamp(Path::new(&p.target)))
+            .collect();
+        let (auth, logins) = if disabled {
+            (None, None)
+        } else {
+            (
+                stamp(&root.join("plugin-auth.json")),
+                stamp(&root.join("logins.json")),
+            )
+        };
+        Ok(Self {
+            init,
+            targets,
+            disabled,
+            auth,
+            logins,
+        })
+    }
+
+    async fn inspect(store: &Arc<Store>) -> Option<Self> {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || Self::read(&store))
+            .await
+            .ok()?
+            .ok()
+    }
+}
+
+struct Worker {
+    runtime: Arc<Runtime>,
+    wake: Arc<Notify>,
+    stop: watch::Receiver<bool>,
+    store: Arc<Store>,
+    host: Host,
+    files: Files,
+    listing: Listed,
+    changes: Option<broadcast::Receiver<rpc::Change>>,
+    fallback: BTreeSet<(String, String, String)>,
+    pending: bool,
+    stale: bool,
+    next: Instant,
+    first: bool,
+}
+
+impl Worker {
+    fn publish(&self) {
+        let stopped = self.stop.borrow();
+        if *stopped || self.stop.has_changed().is_err() {
+            return;
+        }
+        let rows = self.listing.current();
+        let update = (!rows.providers.is_empty()).then_some(rows);
+        self.runtime.plugins.current.send_replace(update);
+        self.wake.notify_one();
+    }
+
+    fn start(&mut self) {
+        if self.pending || self.files.init.plugins.is_empty() {
+            return;
+        }
+        let frame = self.runtime.pin();
+        let proxies = frame
+            .plugins
+            .projection
+            .as_ref()
+            .map(|d| d.proxies(&frame.generation.providers))
+            .unwrap_or_default();
+        self.pending = self.listing.start(&self.host, proxies, None);
+        self.stale = false;
+    }
+
+    fn answered(&mut self) {
+        let current = self.listing.current();
+        self.changes = current
+            .providers
+            .iter()
+            .find_map(|p| current.serving(&p.id)?.0.changes().ok());
+        let mut fallback = BTreeSet::new();
+        for p in &current.providers {
+            let mut note = |key: &str, failed| {
+                if failed || current.kept.contains(&(p.id.clone(), key.to_owned())) {
+                    fallback.insert((p.spec.clone(), p.id.clone(), key.to_owned()));
+                }
+            };
+            note("", p.fell_back);
+            for a in &p.accounts {
+                note(&a.key, a.fell_back);
+            }
+        }
+        let delay = if self.first {
+            FIRST
+        } else if !fallback.is_subset(&self.fallback) {
+            SOON
+        } else {
+            EVERY
+        };
+        self.first = false;
+        self.fallback = fallback;
+        self.next = Instant::now() + delay;
+        self.publish();
+    }
+
+    async fn poll(&mut self) {
+        let Some(files) = Files::inspect(&self.store).await else {
+            return;
+        };
+        let options = files.init.provider_options != self.files.init.provider_options;
+        if options {
+            self.files
+                .init
+                .provider_options
+                .clone_from(&files.init.provider_options);
+        }
+        let restart = files.init != self.files.init
+            || files.disabled != self.files.disabled
+            || files.targets != self.files.targets;
+        let account_change = self.files.auth != files.auth || self.files.logins != files.logins;
+        if restart || options {
+            self.listing.invalidate(&files.init);
+            self.pending = false;
+            self.changes = None;
+            self.publish();
+            if restart {
+                self.first = true;
+                let _ = self.host.reload(files.init.clone()).await;
+            } else if self
+                .host
+                .set_provider_options(files.init.provider_options.clone())
+                .await
+                .is_err()
+            {
+                // Never combine an unacknowledged switch with the old directory.
+                let _ = self.host.reload(files.init.clone()).await;
+            }
+            self.stale = true;
+        } else if account_change
+            || Instant::now() >= self.next
+            || (self.changes.is_some() && !self.listing.current().answered())
+        {
+            self.stale = true;
+        }
+        self.files = files;
+        if self.stale {
+            self.start();
+        }
+    }
+
+    async fn run(&mut self) {
+        if !self.files.init.plugins.is_empty() {
+            self.publish();
+            self.start();
+        }
+        let mut beat = tokio::time::interval(Duration::from_secs(1));
+        beat.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = beat.tick() => self.poll().await,
+                result = self.listing.finish(), if self.pending => {
+                    self.pending = false;
+                    if result.is_ok() || matches!(result,Err(moepie_core::plugins::listed::Error::Publish(_))) {
+                        self.answered();
+                    } else {
+                        self.next = Instant::now() + FIRST;
+                    }
+                }
+                event = async { self.changes.as_mut().unwrap().recv().await }, if self.changes.is_some() => {
+                    if matches!(event,Err(broadcast::error::RecvError::Closed)) { self.changes = None; }
+                    self.stale = true;
+                }
+            }
+        }
+    }
+}
+
+pub(super) async fn listen(
+    runtime: Arc<Runtime>,
+    env: Environment,
+    client: reqwest::Client,
+    wake: Arc<Notify>,
+    mut stop: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let store = Arc::new(Store::new(bun::Runtime::new(env, client)));
+    let files = loop {
+        tokio::select! { biased;
+            _ = stop.changed() => return Ok(()),
+            read = Files::inspect(&store) => if let Some(files) = read { break files },
+        }
+        tokio::select! {
+            _ = stop.changed() => return Ok(()),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => (),
+        }
+    };
+    let listing = Listed::new(&runtime.root, &files.init);
+    let host = store.host(files.init.clone(), Arc::new(|_| {})).await?;
+    let mut worker = Worker {
+        runtime,
+        wake,
+        stop: stop.clone(),
+        store,
+        host,
+        files,
+        listing,
+        changes: None,
+        fallback: Default::default(),
+        pending: false,
+        stale: false,
+        next: Instant::now() + FIRST,
+        first: true,
+    };
+    tokio::select! { biased; _ = stop.changed() => (), _ = worker.run() => () }
+    worker.runtime.plugins.current.send_replace(None);
+    worker.listing.settle();
+    worker.host.shutdown().await.map_err(io::Error::other)
+}

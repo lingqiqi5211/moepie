@@ -45,6 +45,7 @@ impl Connections {
 pub struct Frame {
     pub generation: Arc<Generation>,
     pub accounts: Option<Arc<Library>>,
+    pub(crate) plugins: crate::plugins::View,
     account_problem: Option<Discovery>,
     account_deadline: Option<Timestamp>,
     account_changes: Option<tokio::sync::watch::Receiver<()>>,
@@ -87,6 +88,7 @@ pub struct Runtime {
     pub(crate) root: PathBuf,
     pub(crate) clock: Arc<dyn Clock>,
     zone: TimeZone,
+    pub(crate) plugins: crate::plugins::Directory,
     slot: RwLock<Arc<Frame>>,
     published: tokio::sync::watch::Sender<()>,
 }
@@ -110,16 +112,18 @@ impl Runtime {
         Self::in_zone(root, clock, TimeZone::system())
     }
     pub fn in_zone(root: &Path, clock: Arc<dyn Clock>, zone: TimeZone) -> Result<Self, Problem> {
+        let plugins = crate::plugins::Directory::default();
         for _ in 0..4 {
             let now = clock.now();
             let inputs = Inputs::read(root, now)?;
-            let frame = assemble(inputs, now, &zone, (root, &clock), None)?;
+            let frame = assemble(inputs, now, &zone, (root, &clock, &plugins), None)?;
             if frame.version.unchanged(clock.now())? {
                 frame.report_accounts(None);
                 return Ok(Self {
                     root: root.to_owned(),
                     clock,
                     zone,
+                    plugins,
                     slot: RwLock::new(Arc::new(frame)),
                     published: tokio::sync::watch::channel(()).0,
                 });
@@ -154,7 +158,8 @@ impl Runtime {
             let now = self.clock.now();
             // A local edit publishes the new file digest immediately. The group
             // snapshot still belongs to the previous membership until reassembly.
-            let accounts_changed = old.account_deadline.is_some_and(|at| now >= at)
+            let accounts_changed = old.plugins.changed()
+                || old.account_deadline.is_some_and(|at| now >= at)
                 || old
                     .account_changes
                     .as_ref()
@@ -169,12 +174,19 @@ impl Runtime {
             let data = Inputs::read(&self.root, now)?;
             let changed = accounts_changed || !old.version.same_contents(&data.version);
             let frame = if changed {
-                assemble(data, now, &self.zone, (&self.root, &self.clock), Some(&old))?
+                assemble(
+                    data,
+                    now,
+                    &self.zone,
+                    (&self.root, &self.clock, &self.plugins),
+                    Some(&old),
+                )?
             } else {
                 Frame {
                     version: data.version,
                     generation: old.generation.clone(),
                     accounts: old.accounts.clone(),
+                    plugins: old.plugins.clone(),
                     account_problem: old.account_problem,
                     account_deadline: old.account_deadline,
                     account_changes: old.account_changes.clone(),
@@ -187,7 +199,7 @@ impl Runtime {
                     metadata_problem: data.sources.problem.is_some(),
                 }
             };
-            if !frame.version.unchanged(self.clock.now())? {
+            if frame.plugins.changed() || !frame.version.unchanged(self.clock.now())? {
                 continue;
             }
             let next = Arc::new(frame);
@@ -210,12 +222,14 @@ impl Runtime {
 }
 
 fn assemble(
-    data: Inputs,
+    mut data: Inputs,
     now: Timestamp,
     zone: &TimeZone,
-    (root, clock): (&Path, &Arc<dyn Clock>),
+    (root, clock, directory): (&Path, &Arc<dyn Clock>, &crate::plugins::Directory),
     old: Option<&Frame>,
 ) -> Result<Frame, Problem> {
+    let configured = data.providers.clone();
+    let plugins = directory.project(&mut data, root, clock, now);
     let settings = data.settings;
     let prefs = &settings.preferences;
     let providers = data.providers;
@@ -246,7 +260,7 @@ fn assemble(
     let accounts = Library::for_gateway(
         root,
         clock.clone(),
-        &providers,
+        &configured,
         now,
         old.and_then(|frame| frame.accounts.as_deref()),
     )
@@ -277,6 +291,7 @@ fn assemble(
             problem => Some(problem),
         }
     });
+    plugins.groups(&mut signed_in, &mut account_deadline);
     let groups = Arc::new(groups::Snapshot::build_with_accounts(
         inputs,
         data.groups,
@@ -299,6 +314,7 @@ fn assemble(
     });
     Ok(Frame {
         generation,
+        plugins,
         account_problem,
         account_deadline,
         account_changes: accounts.as_ref().map(|store| store.subscribe()),

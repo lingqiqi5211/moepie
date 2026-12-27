@@ -2,6 +2,8 @@
 mod gateway;
 #[path = "support/keyed.rs"]
 mod keyed;
+#[path = "../../plugin-host/serving.rs"]
+mod serving;
 
 use axum::Router;
 use moepie_core::{

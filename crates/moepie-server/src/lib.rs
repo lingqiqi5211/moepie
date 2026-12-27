@@ -13,6 +13,7 @@ pub mod management;
 mod openapi;
 #[doc(hidden)]
 pub mod outbound;
+mod plugins;
 #[doc(hidden)]
 pub mod refresh;
 #[doc(hidden)]

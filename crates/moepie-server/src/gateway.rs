@@ -107,12 +107,14 @@ pub(super) fn explicit(config: GatewayConfig, sockets: Sockets) -> io::Result<Ga
 pub struct Running {
     pub gateway: Gateway,
     workers: Option<crate::refresh::Workers>,
+    plugins: Option<crate::plugins::Serving>,
 }
 impl Running {
     pub(crate) fn from_catalog(config: GatewayConfig, sockets: Sockets) -> io::Result<Self> {
         Ok(Self {
             gateway: explicit(config, sockets)?,
             workers: None,
+            plugins: None,
         })
     }
     pub async fn open(runtime: Arc<Runtime>, sockets: Sockets) -> io::Result<Self> {
@@ -142,6 +144,7 @@ impl Running {
                 active.generation.clone(),
                 Some(active.connections.clients.clone()),
             );
+            frame.plugins = active.plugins.projection.clone();
             frame.subscriptions = active
                 .accounts
                 .as_ref()
@@ -157,8 +160,9 @@ impl Running {
         services.transport = Some(Arc::new(Transport::new(
             runtime.pin().connections.clients.clone(),
         )));
-        let gateway = Gateway::listen(pin, sockets, client, services);
+        let gateway = Gateway::listen(pin, sockets, client.clone(), services);
         let mut workers = start(runtime.clone());
+        let plugins = workers.plugins(runtime.clone(), client);
         workers.probes(
             runtime.clock.clone(),
             Arc::new(Probes {
@@ -169,6 +173,7 @@ impl Running {
         Ok(Self {
             gateway,
             workers: Some(workers),
+            plugins,
         })
     }
     pub(crate) fn prune(&mut self, keys: moepie_core::access::KeyStore) {
@@ -179,7 +184,10 @@ impl Running {
     /// Call after stopping admission and draining HTTP bodies and sockets.
     pub async fn shutdown(self) -> io::Result<()> {
         let services = self.gateway.services();
-        finish(
+        if let Some(plugins) = &self.plugins {
+            plugins.stop();
+        }
+        let drain = finish(
             async {
                 if let Some(pool) = &services.transport {
                     pool.shutdown().await;
@@ -192,8 +200,16 @@ impl Running {
                 Ok(())
             },
             services.shutdown(),
-        )
-        .await
+        );
+        let Some(plugins) = self.plugins else {
+            return drain.await;
+        };
+        // A credential already exchanged may take 15 s to save. Do not put
+        // the host under the independent 10 s worker deadline.
+        match tokio::join!(drain, plugins.finish()) {
+            (Err(a), Err(b)) => Err(io::Error::new(a.kind(), format!("{a}, {b}"))),
+            (result, host) => result.and(host),
+        }
     }
 }
 

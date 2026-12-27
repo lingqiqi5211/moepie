@@ -268,6 +268,35 @@ impl Projection {
         self.accounts.as_ref()
     }
 
+    /// Keep provider and per-user settings pinned to the same public seat.
+    /// A malformed account proxy must not fall through to a different route.
+    pub fn proxies(&self, providers: &ProviderSet) -> rpc::Proxies {
+        use crate::logins::proxy::Route;
+        let mut choices = rpc::Proxies::new();
+        for (id, seats) in &self.channels {
+            let Some(p) = providers.get(id) else { continue };
+            let raw = &self.publication.providers[seats.index];
+            let mut routes = std::collections::BTreeMap::new();
+            let route = |user: Option<&str>| match Route::choose(p, user, None) {
+                Ok(r) => r.choice().unwrap_or_default().to_owned(),
+                Err(_) => "invalid".to_owned(),
+            };
+            routes.insert(String::new(), route(None));
+            if let Some(rows) = self.accounts.as_ref().and_then(|s| s.accounts.get(id)) {
+                for row in rows {
+                    if let Some(index) = seats.position(&row.login.key.id) {
+                        routes.insert(
+                            raw.accounts[index].key.clone(),
+                            route(Some(&row.login.user)),
+                        );
+                    }
+                }
+            }
+            choices.insert(raw.id.clone(), routes);
+        }
+        choices
+    }
+
     /// Lookup only. The plan already applied the on/off, pin and cap policy.
     /// Keep the exact binding even for a permitted one-off disabled account.
     pub fn target(&self, key: &AccountKey) -> Option<(&Arc<Snapshot>, rpc::Target)> {

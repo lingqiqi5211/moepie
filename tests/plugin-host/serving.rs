@@ -1,0 +1,203 @@
+//! The actual server owns publication, reload, cancellation and shutdown.
+use super::*;
+use moepie_core::{
+    access,
+    fs_store::{Access, write_atomic},
+    gateway_settings::{GatewaySettings, Inputs},
+    providers::{ProviderFile, ProviderStore},
+    usage::{Ledger, SqliteLedger},
+};
+use moepie_server::{
+    assembly::{Environment, GatewayServer},
+    live::Runtime,
+};
+use std::fs;
+use tokio::{
+    sync::oneshot,
+    time::{sleep, timeout},
+};
+
+fn install(s: &TestSandbox, version: i32, off: bool) {
+    let plugin = json!({"spec":s.path("fixture.ts"),"off":off,"options":{"version":version}});
+    let data = json!({"plugins":[plugin]}).to_string();
+    write_atomic(&s.path("plugins.json"), data.as_bytes(), Access::Private).unwrap();
+}
+fn policy(s: &TestSandbox, disabled: Value) {
+    let data = json!({"noAccountDiscovery":disabled}).to_string();
+    write_atomic(&s.path("settings.json"), data.as_bytes(), Access::Private).unwrap();
+}
+struct Service {
+    base: String,
+    token: String,
+    stop: oneshot::Sender<()>,
+    job: JoinHandle<std::io::Result<()>>,
+    metadata: JoinHandle<std::io::Result<()>>,
+    runtime: Arc<Runtime>,
+}
+impl Service {
+    async fn start(s: &TestSandbox) -> Self {
+        Inputs::initialize(
+            s.home(),
+            GatewaySettings {
+                proxy: "direct".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut p = ProviderSettings::new("example-local");
+        p.account_only = true;
+        p.accounts = serde_json::from_value(json!({
+            "accountModels":{"person":["saved-1","saved-2"],"API key":["free-2"]},
+            "accountProxies":{"person":"direct", "API key":"direct"}
+        }))
+        .unwrap();
+        ProviderFile::open(&s.path("v2/providers.json"))
+            .unwrap()
+            .insert(p)
+            .unwrap();
+        let keys = KeyStore::create(&s.path("v2").join(access::FILE_NAME)).unwrap();
+        let key = keys.add("client", NewKey::Generated).unwrap();
+        keyed::edit(&keys, &key, Edit::Quotas(true), SystemClock.now());
+        let runtime = Arc::new(Runtime::open(s.home(), Arc::new(SystemClock)).unwrap());
+        let mut vars = s.environment();
+        let bun = std::env::var_os("MOEPIE_TEST_BUN").unwrap_or_else(|| "bun".into());
+        vars.push(("MAGPIE_BUN".into(), bun));
+        runtime.configure_plugins(s.path("my-cache"), vars).unwrap();
+        let (api, metadata) = listen(Router::new()).await;
+        let server = GatewayServer::open(
+            runtime.clone(),
+            Environment {
+                addr: "127.0.0.1:0".into(),
+                metadata: Some(api),
+                wsl: Some(Arc::new(|| Ok(Default::default()))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let addr = server.control().address().unwrap();
+        assert!(addr.ip().is_loopback() && !matches!(addr.port(), 3425 | 3430));
+        let (stop, done) = oneshot::channel();
+        let job = tokio::spawn(server.run(async {
+            let _ = done.await;
+        }));
+        Self {
+            base: format!("http://{addr}/v1"),
+            token: key.secret().to_owned(),
+            stop,
+            job,
+            metadata,
+            runtime,
+        }
+    }
+    async fn close(self) {
+        self.stop.send(()).unwrap();
+        timeout(Duration::from_secs(20), self.job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        self.metadata.abort();
+    }
+    async fn wait_for(&self, model: Option<&str>) {
+        timeout(Duration::from_secs(15), async {
+            loop {
+                let frame = self.runtime.pin();
+                let catalog = &frame.generation.catalog;
+                let found = match model {
+                    Some(name) => catalog.lookup(&format!("example-local/{name}")).is_some(),
+                    None => catalog.lookup("example-local/forbidden").is_none(),
+                };
+                if found {
+                    break;
+                }
+                sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await
+        .expect("server did not publish the expected plugin models");
+    }
+    fn post(&self, name: &str, stream: bool) -> reqwest::RequestBuilder {
+        client().post(format!("{}/chat/completions",self.base)).header("x-api-key",&self.token)
+            .json(&json!({"model":format!("example-local/{name}"), "stream":stream, "messages":[{"role":"user","content":"test"}]}))
+    }
+    async fn ask(&self, name: &str) -> reqwest::Response {
+        self.post(name, false).send().await.unwrap()
+    }
+    async fn verify(&self, name: &str) {
+        self.wait_for(Some(name)).await;
+        let reply = self.ask(name).await;
+        let status = reply.status();
+        let body = reply.text().await.unwrap();
+        assert!(!body.contains("synthetic-"));
+        assert_eq!(status, 200, "{body}");
+        let data: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(data["choices"][0]["message"]["content"], name);
+        assert!(!self.ask("forbidden").await.status().is_success());
+    }
+}
+
+#[tokio::test]
+async fn server_starts_idle_reloads_and_switches_between_private_and_keyless() {
+    let s = TestSandbox::new();
+    let saved =
+        json!({"example-local":{"type":"api","accountId":"person","key":"synthetic-saved"}})
+            .to_string();
+    fs::write(s.path("plugin-auth.json"), &saved).unwrap();
+    fs::write(s.path("fixture.ts"), include_bytes!("serving.ts")).unwrap();
+    let service = Service::start(&s).await;
+    sleep(Duration::from_millis(1100)).await;
+    assert!(!s.path("my-cache").exists());
+    install(&s, 1, false);
+    service.verify("saved-1").await;
+    assert!(s.path("my-cache/plugin-host/v1/main.ts").is_file());
+    let mut old = service.post("saved-1", true).send().await.unwrap();
+    assert_eq!(old.status(), 200);
+    let first = old.chunk().await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("saved-1"));
+    install(&s, 2, false);
+    service.verify("saved-2").await;
+    let cancelled = s.path("cancelled.txt");
+    assert!(!cancelled.exists());
+    drop(old);
+    timeout(Duration::from_secs(5), async {
+        while fs::read_to_string(&cancelled).as_deref().ok() != Some("saved-1") {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("retiring plugin did not cancel the stream");
+    assert!(!service.ask("saved-1").await.status().is_success());
+    policy(&s, json!(true));
+    service.verify("free-2").await;
+    assert!(!service.ask("saved-2").await.status().is_success());
+    policy(&s, json!("broken"));
+    service.wait_for(None).await;
+    assert!(!service.ask("free-2").await.status().is_success());
+    policy(&s, json!(false));
+    service.verify("saved-2").await;
+    install(&s, 2, true);
+    service.wait_for(None).await;
+    assert!(!service.ask("saved-2").await.status().is_success());
+    service.close().await;
+    let db = SqliteLedger::open(&s.path("v2")).unwrap();
+    let page = db
+        .requests(&Default::default(), &Default::default())
+        .unwrap();
+    db.close().unwrap();
+    let rows: Vec<_> = page
+        .items
+        .iter()
+        .map(|v| &v.record)
+        .filter(|v| v.provider == "example-local")
+        .collect();
+    assert_eq!(rows.iter().filter(|v| v.status == 499).count(), 1);
+    let replies: Vec<_> = rows.into_iter().filter(|v| v.status == 200).collect();
+    assert_eq!(replies.len(), 4);
+    assert!(replies.iter().all(|v| (v.input, v.output) == (6, 4)));
+    assert_eq!(
+        fs::read_to_string(s.path("plugin-auth.json")).unwrap(),
+        saved
+    );
+    assert!(!s.path("logins.json").exists());
+}

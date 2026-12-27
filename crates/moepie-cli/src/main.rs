@@ -81,6 +81,38 @@ fn run(cmd: Command) -> io::Result<()> {
             }
             let env = serve::environment(opts.tls, platform::system(), serve::variables)?;
             let (runtime, _lease) = installation(|i| i.open())?;
+            let paths = paths()?;
+            let root = paths.data_root()?;
+            let user = User {
+                paths: &paths,
+                root: &root,
+                os: Os::current(),
+                ops: &System { paths: &paths },
+            };
+            // The plugin child does not inherit the CLI's environment or
+            // proxy secrets. Routing is selected per operation by the host.
+            let vars = [
+                "PATH",
+                "HOME",
+                "USERPROFILE",
+                "SystemRoot",
+                "TEMP",
+                "TMP",
+                "TMPDIR",
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_DATA_HOME",
+                "XDG_STATE_HOME",
+                "MAGPIE_BUN",
+                "SSL_CERT_FILE",
+                "SSL_CERT_DIR",
+                "NODE_EXTRA_CA_CERTS",
+                "NODE_USE_SYSTEM_CA",
+            ]
+            .into_iter()
+            .filter_map(|name| env::var_os(name).map(|value| (name.into(), value)))
+            .collect();
+            runtime.configure_plugins(user.cache(), vars)?;
             run_gateway(serve::run(runtime, env))
         }
         Command::ImportLegacy { .. } | Command::Rollback => installation(|i| i.explicit(&cmd)),
