@@ -40,10 +40,10 @@ fn field<T: DeserializeOwned + Default>(fields: &JsonFields, key: &str) -> Resul
 }
 
 fn map<T: DeserializeOwned>(fields: &JsonFields, key: &str) -> Result<HashMap<String, T>, Error> {
-    let entries: std::collections::BTreeMap<String, T> = field(fields, key)?;
+    let entries: std::collections::BTreeMap<String, Option<T>> = field(fields, key)?;
     Ok(entries
         .into_iter()
-        .map(|(k, v)| (normalized(&k), v))
+        .filter_map(|(k, v)| v.map(|value| (normalized(&k), value)))
         .collect())
 }
 
@@ -54,10 +54,10 @@ pub(super) fn apply(
 ) -> Result<Vec<Account>, Error> {
     let names = map::<String>(&p.accounts, "accountNames")?;
     let weights = map::<i64>(&p.accounts, "accountWeights")?;
-    let lists = map::<Vec<String>>(&p.accounts, "accountModels")?;
+    let lists = map::<Vec<Option<String>>>(&p.accounts, "accountModels")?;
     let modes = map::<String>(&p.accounts, "accountModes")?;
     let caps = map::<i64>(&p.billing, "accountCaps")?;
-    let windows = map::<HashMap<String, i64>>(&p.billing, "accountWindowCaps")?;
+    let windows = map::<HashMap<String, Option<i64>>>(&p.billing, "accountWindowCaps")?;
     let switch = field::<bool>(&p.accounts, "switchOnly")?;
     let default = mode(&field::<String>(&p.accounts, "defaultMode")?).unwrap_or(if switch {
         Mode::Switch
@@ -82,6 +82,7 @@ pub(super) fn apply(
             .get(&user)
             .into_iter()
             .flatten()
+            .filter_map(|(k, v)| Some((k, v.as_ref()?)))
             .filter(|(k, v)| !k.trim().is_empty() && (1..=100).contains(*v))
             .map(|(k, v)| (normalized(k), *v as u8))
             .collect();
@@ -92,8 +93,7 @@ pub(super) fn apply(
             weight: weights.get(&user).copied().unwrap_or(1).clamp(1, 1000) as i32,
             models: lists
                 .get(&user)
-                .cloned()
-                .map(models)
+                .map(|items| models(items.iter().flatten().cloned().collect()))
                 .filter(|v| !v.is_empty()),
             mode: modes.get(&user).and_then(|v| mode(v)).unwrap_or(default),
         });
@@ -112,7 +112,10 @@ pub(super) fn update(root: &Path, login: &Login, setting: Setting) -> Result<boo
     let mut entries: JsonFields = field(if billing { &p.billing } else { &p.accounts }, key)?;
     let mut value = value;
     if let Setting::WindowCap { window, .. } = setting {
-        let mut overrides = field::<JsonFields>(&entries, &user_key(&entries, &user))?;
+        let mut overrides = match entries.keys().find(|k| normalized(k) == user) {
+            Some(key) => field::<JsonFields>(&entries, key)?,
+            None => JsonFields::new(),
+        };
         set(&mut overrides, &normalized(&window), value)?;
         value = if overrides.is_empty() {
             None
@@ -147,14 +150,6 @@ fn problem(e: ProviderError) -> Error {
         ProviderError::NotFound => Error::NotFound,
         _ => Error::Write,
     }
-}
-
-fn user_key(entries: &JsonFields, user: &str) -> String {
-    entries
-        .keys()
-        .find(|k| normalized(k) == user)
-        .cloned()
-        .unwrap_or_default()
 }
 
 fn set(entries: &mut JsonFields, key: &str, value: Option<Box<RawValue>>) -> Result<(), Error> {

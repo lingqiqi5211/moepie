@@ -11,29 +11,54 @@ type Fields = BTreeMap<String, Box<RawValue>>;
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Legacy {
+    #[serde(deserialize_with = "nullable")]
     id: String,
+    #[serde(deserialize_with = "nullable")]
     agent: String,
+    #[serde(deserialize_with = "nullable")]
     user: String,
+    #[serde(deserialize_with = "nullable")]
     order: i64,
+    #[serde(deserialize_with = "nullable")]
     plan: String,
     #[serde(deserialize_with = "timestamp")]
     seen: Option<Timestamp>,
+    #[serde(deserialize_with = "nullable")]
     on: bool,
+    #[serde(deserialize_with = "nullable")]
     paused: bool,
+    #[serde(deserialize_with = "nullable")]
     off_until: String,
+    #[serde(deserialize_with = "nullable")]
     lapsed: String,
+    #[serde(deserialize_with = "nullable")]
     hidden: String,
     // Validate legacy types even when only the adapter interprets them.
+    #[serde(deserialize_with = "nullable")]
     access_sku: String,
+    #[serde(deserialize_with = "nullable")]
     home: String,
+    #[serde(deserialize_with = "nullable")]
     first: bool,
+    #[serde(deserialize_with = "nullable")]
     project: String,
+    #[serde(deserialize_with = "nullable")]
     agy_unified: String,
     #[serde(deserialize_with = "timestamp")]
     renewed: Option<Timestamp>,
+    #[serde(deserialize_with = "nullable")]
     access_only: bool,
+    #[serde(deserialize_with = "nullable")]
     refused: String,
+    #[serde(deserialize_with = "nullable")]
     held: bool,
+}
+
+// Go's encoding/json leaves scalar fields at their zero value for null.
+fn nullable<'de, T: Deserialize<'de> + Default, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<T, D::Error> {
+    Option::<T>::deserialize(input).map(Option::unwrap_or_default)
 }
 
 fn timestamp<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Timestamp>, D::Error> {
@@ -64,7 +89,11 @@ fn put(map: &mut Fields, key: &str, value: impl Serialize) -> Result<(), Error> 
 
 impl Row {
     fn parse(raw: Box<RawValue>) -> Result<Self, Error> {
-        let data = decode(&raw)?;
+        let data = match raw.get().as_bytes().first() {
+            Some(b'{') => decode(&raw)?,
+            _ if raw.get() == "null" => Legacy::default(),
+            _ => return Err(Error::InvalidData),
+        };
         Ok(Self { data, raw })
     }
 
@@ -302,15 +331,15 @@ impl Records {
                 .map(|old| self.checked(source, old))
                 .transpose()?;
             let row = replacement(source, item)?;
-            let id = row.id();
+            let id = row.id().to_lowercase();
             if index.is_none() && !inserted.insert(normalized(&row.data.user)) {
                 return Err(Error::Conflict);
             }
-            if !ids.insert(id.to_lowercase())
+            if !ids.insert(id.clone())
                 || index.is_none()
                     && self.0.iter().any(|r| {
                         r.agent() == source.agent()
-                            && (r.id().eq_ignore_ascii_case(&id)
+                            && (r.id().to_lowercase() == id
                                 || normalized(&r.data.user) == normalized(&row.data.user))
                     })
             {
@@ -348,7 +377,7 @@ fn replacement(source: &dyn Source, item: &Replacement<'_>) -> Result<Row, Error
     if let Some(old) = item.previous {
         let id = &old.login.key.id;
         if let Some(value) = fields.get("id") {
-            let supplied = decode::<String>(value)?;
+            let supplied = decode::<Option<String>>(value)?.unwrap_or_default();
             if !supplied.is_empty() && supplied != *id {
                 return Err(Error::Conflict);
             }

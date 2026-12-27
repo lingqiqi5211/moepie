@@ -161,7 +161,7 @@ impl Subscriptions {
             .as_ref()
             .is_none_or(|(old, _)| !Arc::ptr_eq(old, &snapshot))
         {
-            let rows = Self::project(&snapshot);
+            let rows = Self::project(&snapshot, generation);
             *cached = Some((snapshot, rows));
         }
         let (snapshot, rows) = cached.as_ref()?;
@@ -173,10 +173,17 @@ impl Subscriptions {
         })
     }
 
-    fn project(snapshot: &Snapshot) -> Readings {
+    fn project(snapshot: &Snapshot, generation: &Generation) -> Readings {
         let mut out = Readings::default();
         for (provider, rows) in &snapshot.accounts {
             let pool = out.accounts.entry(provider.clone()).or_default();
+            // 0.1.x KeptToAgent: Codex's switchOnly only affects config writes.
+            // Claude uses the channel flag. Only Antigravity has per-login modes.
+            let switch_only = generation
+                .providers
+                .get(provider)
+                .and_then(|p| p.accounts.get("switchOnly"))
+                .is_some_and(|v| v.get() == "true");
             for row in rows {
                 let l = &row.login;
                 pool.push(Account {
@@ -184,7 +191,11 @@ impl Subscriptions {
                     agent: l.agent.clone(),
                     user: l.user.clone(),
                     plan: l.plan.clone(),
-                    disabled: !row.enabled(),
+                    disabled: match (provider.as_str(), l.agent.as_str()) {
+                        ("claude", "claude") => switch_only || !l.enabled(),
+                        ("antigravity", "antigravity") => !row.enabled(),
+                        _ => !l.enabled(),
+                    },
                     expires_ms: l.expires.map(|at| at.as_millisecond()),
                     models: row.models.clone(),
                     listed: l.listed.clone(),

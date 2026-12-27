@@ -23,6 +23,11 @@ async fn random_legacy_readback() {
         cases.push(case);
     }
     eprintln!("seed={seed} 128 files, 512 rows: {:?}", generator.counts);
+    let extra = home.path("nullable");
+    fs::create_dir(&extra).unwrap();
+    let case = null_case(&extra);
+    actual.push(round_trip(&extra, &case));
+    cases.push(case);
     fs::write(home.path("cases.json"), serde_json::to_vec(&cases).unwrap()).unwrap();
     let output = home
         .command(oracle)
@@ -40,6 +45,31 @@ async fn random_legacy_readback() {
     for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
         assert_eq!(*a, b, "seed={seed}, case {i}");
     }
+}
+
+fn null_case(root: &Path) -> Value {
+    json!({
+        "After":root.join("logins.json"),
+        "Before":[{"agent":"pool","user":"North","id":null,"order":null,
+            "plan":null,"seen":null,"on":null,"paused":null,"offUntil":null,
+            "lapsed":null,"hidden":null,"accessSku":null,"home":null,"first":null,
+            "project":null,"agyUnified":null,"renewed":null,"accessOnly":null,
+            "refused":null,"held":null,"auth":null,"profile":null,"unknown":{"preserve":42}},
+            {"agent":"pool","user":"South","unknown":{"preserve":42}}],
+        "Names":{"north":null},"Modes":{"north":null},"Weights":{"north":null},
+        "Models":{"north":null,"south":[null,"model"]},"Caps":{"north":null},
+        "Windows":{"north":null,"south":{"week":null}}
+    })
+}
+
+#[test]
+fn explicit_nulls_match_zero_values_and_round_trip() {
+    let home = TestSandbox::new();
+    let actual = round_trip(home.home(), &null_case(home.home()));
+    assert_eq!(actual[0][1], "North");
+    assert_eq!(actual[0][2], false);
+    assert_eq!(actual[0][8], 1);
+    assert_eq!(actual[1][9], json!(["model"]));
 }
 
 struct Generator {

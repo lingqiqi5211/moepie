@@ -217,14 +217,15 @@ impl Login {
         }
         self.on |= self.active || self.first;
     }
+    /// Account state before applying the channel's routing policy.
+    pub fn enabled(&self) -> bool {
+        self.on && !self.paused && self.lapsed.is_none()
+    }
 }
 
 impl Account {
     pub fn enabled(&self) -> bool {
-        self.login.on
-            && !self.login.paused
-            && self.login.lapsed.is_none()
-            && self.mode != Mode::Switch
+        self.login.enabled() && self.mode != Mode::Switch
     }
 }
 
