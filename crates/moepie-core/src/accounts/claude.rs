@@ -7,6 +7,7 @@ mod identity;
 mod location;
 mod locks;
 mod process;
+mod proxy;
 mod readings;
 mod runs;
 mod switch;
@@ -175,6 +176,7 @@ impl Claude {
         let snapshot = self.home.snapshot().await?;
         let present = rows.iter().any(|r| !r.hidden);
         let Some(data) = snapshot.current()? else {
+            self.sync_proxy(None).await;
             return Ok(Arc::new(View {
                 present,
                 ..View::default()
@@ -185,6 +187,10 @@ impl Claude {
             return Err(Error::Conflict);
         }
         let active = self.keep(&rows, data)?;
+        if let Some(key) = &active {
+            let row = self.visible(key)?;
+            self.sync_proxy(Some((&owner, &row.login.user))).await;
+        }
         Ok(Arc::new(View {
             present: present || active.is_some(),
             active,

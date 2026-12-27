@@ -83,6 +83,7 @@ impl Claude {
             self.sync_dir(&fresh, &dir).await?.0
         };
         let target = record(&fresh)?;
+        let owner = identity(&target)?;
         if identity::lapsed(&target) {
             return Err(Error::Unavailable);
         }
@@ -99,6 +100,8 @@ impl Claude {
                 locks.check()?;
                 self.keep(&rows, old)?;
                 if same {
+                    drop(locks);
+                    self.sync_proxy(Some((&owner, &fresh.login.user))).await;
                     return Ok(());
                 }
             }
@@ -111,7 +114,9 @@ impl Claude {
             return Err(Error::Conflict);
         }
         self.home.install(&snapshot, &latest, &locks).await?;
+        drop(locks);
         self.invalidate(&row.login.key);
+        self.sync_proxy(Some((&owner, &fresh.login.user))).await;
         dir.clear().await?;
         Ok(())
     }
