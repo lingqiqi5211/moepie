@@ -592,7 +592,9 @@ impl Store for Library {
                 }
                 continue;
             };
-            let rows = match preferences::apply(p, logins, now) {
+            let rows = match codex::legacy::validate(p, logins)
+                .and_then(|()| preferences::apply(p, logins, now))
+            {
                 Ok(rows) => rows,
                 Err(_) if self.gateway => {
                     unavailable.insert(id.to_owned());
@@ -786,8 +788,7 @@ impl SavedLogins for Scoped {
             (None, Some(self.source.agent())),
             |rows| {
                 let i = rows.checked(self.source.as_ref(), previous)?;
-                rows.0.remove(i);
-                Ok(())
+                rows.remove(i)
             },
             || Ok(()),
         )

@@ -1,5 +1,6 @@
 //! Only explicitly selected directories may touch Codex's local storage.
 mod identity;
+pub(crate) mod legacy;
 mod login;
 pub use login::Pending;
 mod operations;

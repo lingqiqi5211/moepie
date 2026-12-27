@@ -169,7 +169,11 @@ pub fn naming(rows: &[Workspace<'_>], seat: &str, base: &str) -> Result<String, 
         return Ok(existing.user.into());
     }
     let taken = |name: &str| rows.iter().any(|x| normalized(x.user) == normalized(name));
-    if !taken(base) {
+    if !taken(base)
+        && !rows
+            .iter()
+            .any(|r| legacy::original(r.user).is_some_and(|s| normalized(s) == normalized(base)))
+    {
         return Ok(base.into());
     }
     let (_, workspace) = seat.split_once('\n').ok_or(Error::Conflict)?;

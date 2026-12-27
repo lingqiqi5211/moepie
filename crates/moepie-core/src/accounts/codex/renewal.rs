@@ -65,6 +65,7 @@ impl Codex {
             }
             found.ok_or(Error::Missing)?
         };
+        legacy::checked(db.sign_in_root(), &user)?;
         let auth = if let Some(i) = held {
             let entry = &before.entries[i];
             let local = entry.auth()?.ok_or(Error::Conflict)?;

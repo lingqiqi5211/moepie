@@ -261,6 +261,9 @@ impl Ticket {
     }
 
     fn proxy(&self, p: &mut ProviderSettings, index: usize, name: &str) -> Result<(), Error> {
+        if self.local_seats.is_some() {
+            crate::accounts::codex::legacy::check(p, name)?;
+        }
         self.route.apply(p, name)?;
         if p.revision() != self.revision {
             p.validate_update(index).map_err(|_| Error::Revision)?;

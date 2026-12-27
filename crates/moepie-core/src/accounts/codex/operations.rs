@@ -81,6 +81,7 @@ impl Codex {
             }
         }
         let user = View::capture(&before).name(&rows, &auth.seat, &auth.user)?;
+        legacy::checked(root, &user)?;
         let id = existing
             .map(|row| row.login.key.id.clone())
             .unwrap_or_else(|| local_id(&auth.seat));
@@ -142,6 +143,7 @@ impl Codex {
         let root = db.sign_in_root();
         let rows = db.sign_in_rows(ID)?;
         let want = target(&rows, key)?;
+        legacy::checked(root, &want.login.user)?;
         let auth = usable(want)?;
         match before.holder(&auth.seat)? {
             Some(0) => return Ok(()),
@@ -154,6 +156,7 @@ impl Codex {
         if let Some(current) = main.auth()? {
             let old = unique(&rows, &current.seat)?;
             let user = View::capture(before).name(&rows, &current.seat, &current.user)?;
+            legacy::checked(root, &user)?;
             let mut patch = json!({"agent":ID,"user":user,"auth":current.raw,"plan":current.plan,"seen":now.to_string(),"home":"","accessOnly":false});
             if old.is_none() {
                 patch["id"] = json!(projection::local_id(&current.seat))
@@ -230,6 +233,7 @@ impl Codex {
         self.remember_local(db, key, &before, now)?;
         let rows = db.sign_in_rows(ID)?;
         let old = target(&rows, key)?;
+        legacy::checked(root, &old.login.user)?;
         let seat = saved_seat(old)?;
         let handle = db.saved(ID)?;
         if self.capture(root, now, true)? != before
