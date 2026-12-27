@@ -76,6 +76,8 @@ impl Pending {
                 FromHost::Head {
                     status,
                     mut headers,
+                    sign_in,
+                    shape_refused,
                     ..
                 },
             ) if (200..600).contains(&status) => {
@@ -89,19 +91,31 @@ impl Pending {
                     return Err(Failure::Protocol.into());
                 }
                 headers.retain(|key, _| {
-                    !matches!(
-                        key.to_ascii_lowercase().as_str(),
-                        "content-length"
-                            | "content-encoding"
-                            | "transfer-encoding"
-                            | "connection"
-                            | "set-cookie"
-                            | "authorization"
-                            | "proxy-authorization"
-                    )
+                    let lower = key.to_ascii_lowercase();
+                    !lower.starts_with("x-magpie-")
+                        && !matches!(
+                            lower.as_str(),
+                            "content-length"
+                                | "content-encoding"
+                                | "transfer-encoding"
+                                | "connection"
+                                | "set-cookie"
+                                | "authorization"
+                                | "proxy-authorization"
+                                | "cookie"
+                                | "x-api-key"
+                                | "x-goog-api-key"
+                        )
                 });
                 self.phase = Phase::Stream;
-                Ok(Message::Head(status, headers))
+                Ok(Message::Head(
+                    status,
+                    headers,
+                    Advice {
+                        sign_in,
+                        shape_refused: shape_refused && status >= 400,
+                    },
+                ))
             }
             (Phase::Stream, FromHost::Chunk { data, .. })
                 if !data.is_empty() && data.len() <= FRAME.div_ceil(3) * 4 =>

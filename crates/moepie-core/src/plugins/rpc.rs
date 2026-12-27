@@ -100,7 +100,7 @@ impl Capacity {
 enum Message {
     Reply(Box<FromHost>),
     Received,
-    Head(u16, BTreeMap<String, String>),
+    Head(u16, BTreeMap<String, String>, Advice),
     Chunk(Vec<u8>),
     End,
 }
@@ -125,7 +125,26 @@ impl Ticket {
     }
 }
 
+/// Plugin-only hints are consumed separately from forwarded headers. Use the
+/// gateway's existing response bytes without polling, buffering or replaying.
+#[derive(Clone, Copy, Default)]
+pub struct Advice {
+    pub sign_in: Option<SignIn>,
+    pub shape_refused: bool,
+}
+impl Advice {
+    pub fn outcome(self, status: u16, prefix: &[u8]) -> Option<SignIn> {
+        self.sign_in.or_else(|| match status {
+            401 if crate::outage::plugin_model_only_401(status, prefix) => Some(SignIn::Kept),
+            401 => Some(SignIn::Expired),
+            200..=299 => Some(SignIn::Renewed),
+            _ => None,
+        })
+    }
+}
+
 pub struct Response {
+    pub advice: Advice,
     pub status: u16,
     pub headers: BTreeMap<String, String>,
     pub body: Body,
@@ -288,10 +307,11 @@ impl Snapshot {
         })
         .await
         .map_err(|_| Failure::Timeout)??;
-        let Message::Head(status, headers) = head else {
+        let Message::Head(status, headers, advice) = head else {
             return Err(Failure::Protocol.into());
         };
         Ok(Response {
+            advice,
             status,
             headers,
             body: Body {

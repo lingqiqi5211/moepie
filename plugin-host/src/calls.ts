@@ -102,10 +102,14 @@ class Call {
       response.headers.forEach((value, key) => {
         size += Buffer.byteLength(key) + Buffer.byteLength(value) + 4;
         if (++count > 256 || size > maximum) throw new Refusal("interrupted");
-        if (!/^(?:content-length|content-encoding|transfer-encoding|connection|set-cookie|cookie|authorization|proxy-authorization|x-api-key|x-goog-api-key|x-magpie-sign-in)$/i.test(key)) headers[key] = value;
+        if (!key.startsWith("x-magpie-") && !/^(?:content-length|content-encoding|transfer-encoding|connection|set-cookie|cookie|authorization|proxy-authorization|x-api-key|x-goog-api-key)$/i.test(key)) headers[key] = value;
       });
       if (response.status < 200 || response.status > 599) throw new Refusal("interrupted");
-      await send({ v: "1", id: this.id, type: "head", status: response.status, headers });
+      const said = response.headers.get("x-magpie-sign-in")?.trim().toLowerCase();
+      const signIn = said === "expired" || said === "kept" || said === "renewed" ? said : undefined;
+      const shape = response.status >= 400 && response.headers.get("x-magpie-shape-refused") === "1";
+      await send({ v: "1", id: this.id, type: "head", status: response.status, headers,
+        ...(signIn ? { signIn } : {}), ...(shape ? { shapeRefused: true } : {}) });
       if (reader) await this.chunks(reader);
       signal.throwIfAborted();
     } catch (error) {

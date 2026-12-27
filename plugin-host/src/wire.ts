@@ -84,7 +84,7 @@ export type FromHost =
       | { type: "checkin"; reward: ReturnType<typeof import("./projection.ts").reward> }
       | { type: "providers"; providers: Provider[] }
       | { type: "received"; nextOffset: number }
-      | { type: "head"; status: number; headers: Record<string, string> }
+      | { type: "head"; status: number; headers: Record<string, string>; signIn?: "expired" | "kept" | "renewed"; shapeRefused?: boolean }
       | { type: "chunk"; data: string }
       | { type: "end" }
       | { type: "initialized"; plugins: Outcome[] }

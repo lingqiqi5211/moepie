@@ -214,7 +214,7 @@ pub enum ErrorCode {
     Internal,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SignIn {
     Expired,
@@ -300,6 +300,10 @@ pub enum FromHost {
         id: Id,
         status: u16,
         headers: BTreeMap<String, String>,
+        #[serde(rename = "signIn", skip_serializing_if = "Option::is_none")]
+        sign_in: Option<SignIn>,
+        #[serde(rename = "shapeRefused", default)]
+        shape_refused: bool,
     },
     Chunk {
         v: Version,
