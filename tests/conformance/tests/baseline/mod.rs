@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::{CHAT, Cases, Gateway, Target, Upstream, expect, object};
 
 mod content;
+mod ledger;
 mod policy;
 mod protocols;
 mod socket;
