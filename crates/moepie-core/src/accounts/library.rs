@@ -367,7 +367,7 @@ impl Library {
         &self,
         provider: &str,
         now: Timestamp,
-        prepare: impl FnOnce(&[SavedLogin]) -> Result<(Option<usize>, Box<RawValue>), Error>,
+        prepare: impl FnOnce(&str, &[SavedLogin]) -> Result<(Option<usize>, Box<RawValue>), Error>,
         claim: impl FnOnce() -> Result<(), Error>,
     ) -> Result<AccountKey, Error> {
         let source = self.source(provider)?;
@@ -376,7 +376,7 @@ impl Library {
             None,
             |rows| {
                 let saved = source_rows(rows, source.as_ref())?;
-                let (index, record) = prepare(&saved)?;
+                let (index, record) = prepare(source.agent(), &saved)?;
                 let previous = index
                     .map(|i| saved.get(i).ok_or(Error::Conflict))
                     .transpose()?;
@@ -385,9 +385,13 @@ impl Library {
                     record: &record,
                     state: None,
                 };
-                rows.replace(source.as_ref(), &[item])?
+                let key = rows
+                    .replace(source.as_ref(), &[item])?
                     .pop()
-                    .ok_or(Error::Conflict)
+                    .ok_or(Error::Conflict)?;
+                let i = rows.index(source.agent(), &key.id)?;
+                rows.0[i].signed_in()?;
+                Ok(key)
             },
             claim,
         )

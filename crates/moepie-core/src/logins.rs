@@ -1,7 +1,7 @@
 //! Private sign-in inputs shared by the interactive and gateway hosts.
 mod commit;
 pub mod proxy;
-pub use commit::{Connection, Receipt, Ticket, Warning};
+pub use commit::{Connection, Naming, Receipt, Ticket, Warning, Workspace};
 
 /// Deliberately has no Debug, Display or serialization implementation.
 pub struct Secret(pub Vec<u8>);

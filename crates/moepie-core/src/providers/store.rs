@@ -20,6 +20,12 @@ pub struct ProviderFile {
     current: Mutex<Arc<ProviderSet>>,
 }
 
+enum Write {
+    Changed,
+    Replace,
+    Unchanged,
+}
+
 impl ProviderFile {
     /// Explicit first use. Never replace a file, even an unreadable one.
     pub fn create(path: &Path) -> Result<Self, ProviderError> {
@@ -70,18 +76,56 @@ impl ProviderFile {
 
     fn change(
         &self,
-        edit: impl FnOnce(&mut ProviderSet) -> Result<bool, ProviderError>,
+        edit: impl FnOnce(&mut ProviderSet) -> Result<Write, ProviderError>,
     ) -> Result<Arc<ProviderSet>, ProviderError> {
         // Serialize reloads too. A slow reader must not publish a stale
         // generation over a write that just finished.
         let _lock = lock(&self.path)?;
         let (mut set, bytes) = load(&self.path)?;
-        if edit(&mut set)? {
-            save(&self.path, Some(&bytes), &set)?;
-        } else {
-            replace(&self.path, Some(&bytes), &bytes)?;
+        match edit(&mut set)? {
+            Write::Changed => save(&self.path, Some(&bytes), &set)?,
+            Write::Replace => replace(&self.path, Some(&bytes), &bytes)?,
+            Write::Unchanged => {}
         }
         Ok(self.publish(set))
+    }
+
+    /// A sign-in can learn the final proxy owner only inside the login lock.
+    /// Check the revision before entering it, even for an inherited route.
+    pub(crate) fn update_if_changed(
+        &self,
+        id: &str,
+        revision: &str,
+        edit: impl FnOnce(&mut ProviderSettings, usize) -> Result<(), ProviderError>,
+    ) -> Result<(), ProviderError> {
+        self.update_inner(id, revision, Write::Unchanged, edit)?;
+        Ok(())
+    }
+
+    fn update_inner(
+        &self,
+        id: &str,
+        revision: &str,
+        unchanged: Write,
+        edit: impl FnOnce(&mut ProviderSettings, usize) -> Result<(), ProviderError>,
+    ) -> Result<Arc<ProviderSet>, ProviderError> {
+        self.change(|set| {
+            let index = checked_index(set, id, revision)?;
+            let p = &mut set.providers[index];
+            edit(p, index)?;
+            if p.id != id {
+                return Err(ProviderError::Id.at(format!("providers[{index}].id")));
+            }
+            if matches!(unchanged, Write::Unchanged) && p.revision() == revision {
+                return Ok(Write::Unchanged);
+            }
+            p.validate_update(index)?;
+            if p.revision() == revision {
+                return Ok(unchanged);
+            }
+            p.generation = fresh_id()?;
+            Ok(Write::Changed)
+        })
     }
 }
 
@@ -117,7 +161,7 @@ impl ProviderStore for ProviderFile {
             provider.check_tls_save()?;
             provider.generation = fresh_id()?;
             set.providers.push(provider);
-            Ok(true)
+            Ok(Write::Changed)
         })
     }
 
@@ -127,27 +171,14 @@ impl ProviderStore for ProviderFile {
         revision: &str,
         edit: impl FnOnce(&mut ProviderSettings) -> Result<(), ProviderError>,
     ) -> Result<Arc<ProviderSet>, ProviderError> {
-        self.change(|set| {
-            let index = checked_index(set, id, revision)?;
-            let p = &mut set.providers[index];
-            edit(p)?;
-            if p.id != id {
-                return Err(ProviderError::Id.at(format!("providers[{index}].id")));
-            }
-            p.validate_update(index)?;
-            if p.revision() == revision {
-                return Ok(false);
-            }
-            p.generation = fresh_id()?;
-            Ok(true)
-        })
+        self.update_inner(id, revision, Write::Replace, |p, _| edit(p))
     }
 
     fn delete(&self, id: &str, revision: &str) -> Result<Arc<ProviderSet>, ProviderError> {
         self.change(|set| {
             let index = checked_index(set, id, revision)?;
             set.providers.remove(index);
-            Ok(true)
+            Ok(Write::Changed)
         })
     }
 }

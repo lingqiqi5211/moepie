@@ -6,13 +6,22 @@ use super::{
 use crate::{
     accounts::{AccountKey, Library, SavedLogin},
     clock::Timestamp,
-    providers::{JsonFields, ProviderError, ProviderFile, ProviderSet, ProviderStore, store},
+    providers::{JsonFields, ProviderError, ProviderFile, ProviderSettings, ProviderStore},
 };
 use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-/// The adapter supplies the stable seat and final (disambiguated) workspace name.
+/// A pure naming function sees only this source's workspace identities.
+/// It runs synchronously under both locks. No storage handles or credentials.
+pub struct Workspace<'a> {
+    pub seat: String,
+    pub user: &'a str,
+    pub hidden: bool,
+}
+pub type Naming = fn(&[Workspace<'_>], &str, &str) -> Result<String, Error>;
+
+/// The adapter supplies the stable seat and proposed workspace name.
 /// The account store supplies the local ID. Never take one from the OAuth reply.
 pub struct Connection {
     pub seat: String,
@@ -37,6 +46,7 @@ pub struct Ticket {
     revision: String,
     original: [u8; 32],
     route: Route,
+    naming: Option<Naming>,
 }
 
 fn digest(rows: &[SavedLogin]) -> [u8; 32] {
@@ -105,7 +115,13 @@ impl Ticket {
             revision,
             original: digest(&rows),
             route,
+            naming: None,
         })
+    }
+
+    pub fn with_naming(mut self, naming: Option<Naming>) -> Self {
+        self.naming = naming;
+        self
     }
 
     pub fn route(&self) -> &Route {
@@ -124,57 +140,31 @@ impl Ticket {
         let id = &self.target.provider;
         let path = self.library.sign_in_root().join("v2/providers.json");
         let file = ProviderFile::open(&path).map_err(problem)?;
-        let set = file.snapshot();
-        let (index, p) = set
-            .providers
-            .iter()
-            .enumerate()
-            .find(|(_, p)| p.id == *id)
-            .ok_or(Error::Revision)?;
-        if p.revision() != self.revision {
-            return Err(Error::Revision);
-        }
-        let mut next = p.clone();
-        self.route.apply(&mut next, &connection.user)?;
-        let save = || {
-            self.library.sign_in(
+        let mut result = None;
+        let saved = file.update_if_changed(id, &self.revision, |p, index| {
+            let mut issue = None;
+            let row = self.library.sign_in(
                 id,
                 now,
-                |rows| {
-                    self.prepare(rows, &mut connection, seat)
-                        .map_err(|_| crate::accounts::Error::Conflict)
+                |agent, rows| {
+                    let prepared =
+                        self.prepare(agent, rows, &mut connection, seat)
+                            .and_then(|record| {
+                                self.proxy(p, index, &connection.user)?;
+                                Ok(record)
+                            });
+                    prepared.map_err(|e| {
+                        issue = Some(e);
+                        crate::accounts::Error::Conflict
+                    })
                 },
                 || {
                     claim()
                         .then_some(())
                         .ok_or(crate::accounts::Error::Conflict)
                 },
-            )
-        };
-        if p.revision() == next.revision() {
-            // ProviderFile::update rewrites the file even on no change. For an
-            // inherited route, take the same revision lock without a write.
-            let path = store::target(&path).map_err(problem)?;
-            let _guard = store::lock(&path).map_err(problem)?;
-            let bytes = store::read(&path)
-                .map_err(problem)?
-                .ok_or(Error::Revision)?;
-            let set = ProviderSet::parse(&bytes).map_err(problem)?;
-            if set.get(id).is_none_or(|p| p.revision() != self.revision) {
-                return Err(Error::Revision);
-            }
-            return Ok(Receipt {
-                key: save()?,
-                warning: None,
-            });
-        }
-        // The update closure saves the login before ProviderFile validates its
-        // candidate. Reject known configuration errors before entering it.
-        next.validate_update(index).map_err(|_| Error::Revision)?;
-        let mut result = None;
-        let saved = file.update(id, &self.revision, |p| {
-            p.accounts = next.accounts;
-            result = Some(save());
+            );
+            result = Some(row.map_err(|e| issue.unwrap_or_else(|| e.into())));
             if matches!(result, Some(Err(_))) {
                 return Err(ProviderError::Conflict);
             }
@@ -189,29 +179,54 @@ impl Ticket {
         }
     }
 
+    fn proxy(&self, p: &mut ProviderSettings, index: usize, name: &str) -> Result<(), Error> {
+        self.route.apply(p, name)?;
+        if p.revision() != self.revision {
+            p.validate_update(index).map_err(|_| Error::Revision)?;
+        }
+        Ok(())
+    }
+
     fn prepare(
         &self,
+        agent: &str,
         rows: &[SavedLogin],
         new: &mut Connection,
         seat: impl Fn(&SavedLogin) -> Result<String, Error>,
     ) -> Result<(Option<usize>, Box<RawValue>), Error> {
-        let name = normalize(&new.user);
         if digest(rows) != self.original
             || new.seat.trim().is_empty()
-            || name.is_empty()
+            || new.user.trim().is_empty()
             || new.user.chars().any(char::is_control)
             || new.fields.contains_key("id")
         {
             return Err(Error::Conflict);
         }
+        let existing = rows
+            .iter()
+            .map(|row| {
+                Ok(Workspace {
+                    seat: seat(row)?,
+                    user: &row.login.user,
+                    hidden: row.hidden,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        if let Some(resolve) = self.naming {
+            new.user = resolve(&existing, &new.seat, &new.user)?;
+        }
+        let name = normalize(&new.user);
+        if name.is_empty() || new.user.chars().any(char::is_control) {
+            return Err(Error::Conflict);
+        }
         let mut index = None;
-        for (i, row) in rows.iter().enumerate() {
-            let same_name = normalize(&row.login.user) == name;
-            if seat(row)? == new.seat {
+        for (i, row) in existing.iter().enumerate() {
+            let same_name = normalize(row.user) == name;
+            if row.seat == new.seat {
                 if index.is_some()
                     || !same_name
-                    || row.hidden
-                    || (!self.target.id.is_empty() && row.login.key != self.target)
+                    || (!self.target.id.is_empty()
+                        && (row.hidden || rows[i].login.key != self.target))
                 {
                     return Err(Error::Conflict);
                 }
@@ -221,7 +236,7 @@ impl Ticket {
             }
         }
         let fields = &mut new.fields;
-        for (key, value) in [("agent", &self.target.provider), ("user", &new.user)] {
+        for (key, value) in [("agent", agent), ("user", new.user.as_str())] {
             fields.insert(key.into(), to_raw_value(value).map_err(|_| Error::Storage)?);
         }
         if index.is_none() {
@@ -229,9 +244,6 @@ impl Ticket {
                 "on".into(),
                 to_raw_value(&true).map_err(|_| Error::Storage)?,
             );
-        }
-        for key in ["lapsed", "refused", "hidden"] {
-            fields.insert(key.into(), to_raw_value("").map_err(|_| Error::Storage)?);
         }
         Ok((index, to_raw_value(fields).map_err(|_| Error::Storage)?))
     }

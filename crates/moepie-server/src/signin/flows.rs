@@ -12,7 +12,7 @@ use crate::{
 use moepie_core::{
     accounts::{AccountKey, SavedLogin},
     clock::Timestamp,
-    logins::{Connection, Error, Receipt, Secret, Ticket, Warning, nonce, proxy::Choice},
+    logins::{Connection, Error, Naming, Receipt, Secret, Ticket, Warning, nonce, proxy::Choice},
 };
 use std::{
     collections::HashMap,
@@ -84,6 +84,10 @@ pub trait Adapter: Send + Sync {
     ) -> Operation<'a, Poll>;
     fn identify<'a>(&'a self, net: &'a Network, token: Secret) -> Operation<'a, Connection>;
     fn seat(&self, row: &SavedLogin) -> Result<String, Error>;
+    /// Explicit opt-in for providers whose distinct seats can share a name.
+    fn naming(&self) -> Option<Naming> {
+        None
+    }
 }
 fn proxy(input: LoginProxy) -> Choice {
     match input {
@@ -527,7 +531,7 @@ impl Attempt {
         // Never drop a running blocking writer. Cancellation still competes
         // with claim while it waits for either writer lock. Shutdown drains it.
         blocking(move || {
-            work.ticket.commit(
+            work.ticket.with_naming(work.adapter.naming()).commit(
                 connection,
                 work.runtime.clock.now(),
                 |r| work.adapter.seat(r),

@@ -27,6 +27,11 @@ pub(super) struct Vendor {
     pub(super) url: String,
     pub(super) redirect: String,
     pub(super) preferred: Method,
+    pub(super) paste_only: bool,
+    pub(super) identity: &'static str,
+    pub(super) user: &'static str,
+    pub(super) begin_gate: Semaphore,
+    pub(super) beginning: Semaphore,
     ttl: Duration,
     calls: Arc<Mutex<Vec<String>>>,
     polls: AtomicUsize,
@@ -49,6 +54,11 @@ impl Vendor {
             url,
             redirect: format!("http://{}/auth/callback", free.local_addr().unwrap()),
             preferred: Method::Device,
+            paste_only: false,
+            identity: "alpha",
+            user: "Test",
+            begin_gate: Semaphore::new(20),
+            beginning: Semaphore::new(0),
             ttl: LIMIT,
             calls,
             polls: AtomicUsize::default(),
@@ -62,7 +72,7 @@ impl Vendor {
         let a: Arc<dyn Adapter> = self.clone();
         [("pool".into(), a)].into()
     }
-    fn host(self: &Arc<Self>, rt: &Arc<Runtime>) -> SignIns {
+    pub(super) fn host(self: &Arc<Self>, rt: &Arc<Runtime>) -> SignIns {
         SignIns::new(rt.clone(), self.registry())
     }
     async fn send(&self, net: &Network, path: &str) -> Result<(), Error> {
@@ -94,6 +104,8 @@ impl Adapter for Vendor {
         state: &'a str,
     ) -> Operation<'a, Challenge> {
         Box::pin(async move {
+            self.beginning.add_permits(1);
+            self.begin_gate.acquire().await.unwrap().forget();
             self.send(net, "/begin").await?;
             let url = format!("{}/authorize?state={state}", self.url);
             Ok(match method {
@@ -101,7 +113,7 @@ impl Adapter for Vendor {
                     url,
                     redirect: self.redirect.clone(),
                     link_only: true,
-                    paste_only: false,
+                    paste_only: self.paste_only,
                     verifier: Secret(b"pkce-private".to_vec()),
                 },
                 Method::Device => Challenge::Device {
@@ -143,27 +155,45 @@ impl Adapter for Vendor {
             self.send(net, "/identity").await?;
             self.entered.add_permits(1);
             self.gate.acquire().await.unwrap().forget();
-            Ok(connection("alpha", "Test"))
+            Ok(connection(self.identity, self.user))
         })
     }
     fn seat(&self, row: &SavedLogin) -> Result<String, Error> {
         seat(row)
     }
+    fn naming(&self) -> Option<moepie_core::logins::Naming> {
+        if self.identity != "ws-two" {
+            return None;
+        }
+        Some(|rows, seat, name| {
+            if let Some(saved) = rows.iter().find(|r| r.seat == seat) {
+                return Ok(saved.user.into());
+            }
+            if rows.iter().any(|r| r.user == name) {
+                return Ok(format!("{name} · {seat}"));
+            }
+            Ok(name.into())
+        })
+    }
 }
-fn scope() -> Scope {
+pub(super) fn scope() -> Scope {
     Scope {
         session: "owner".into(),
         target: key("a"),
     }
 }
-fn callback(v: &Vendor, a: &AccountLogin) -> String {
+pub(super) fn callback(v: &Vendor, a: &AccountLogin) -> String {
     format!(
         "{}?code=code-private&{}",
         v.redirect,
         a.sign_in_url.as_ref().unwrap().split_once('?').unwrap().1
     )
 }
-async fn browser(host: &SignIns, rt: &Runtime, proxy: Option<LoginProxy>) -> AccountLogin {
+pub(super) async fn browser(
+    host: &SignIns,
+    rt: &Runtime,
+    proxy: Option<LoginProxy>,
+) -> AccountLogin {
     host.start(
         scope(),
         revision(rt),
@@ -175,7 +205,7 @@ async fn browser(host: &SignIns, rt: &Runtime, proxy: Option<LoginProxy>) -> Acc
     .await
     .unwrap()
 }
-async fn finish(host: &SignIns, id: &str) -> AccountLogin {
+pub(super) async fn finish(host: &SignIns, id: &str) -> AccountLogin {
     timeout(LIMIT, async {
         loop {
             let reply = host.status(&scope(), id).unwrap();
@@ -531,6 +561,7 @@ async fn cancel_before_device_approval_and_restart_with_new_state() {
     let first = browser(&host, &rt, None).await;
     host.cancel(&scope(), &first.login_id).unwrap();
     let second = browser(&host, &rt, None).await;
+    assert!(first.callback_blocked.is_none() && second.callback_blocked.is_none());
     assert_ne!(first.sign_in_url, second.sign_in_url);
     assert!(
         host.submit(&scope(), &second.login_id, &callback(&v, &first))
