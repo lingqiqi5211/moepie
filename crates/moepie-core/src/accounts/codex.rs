@@ -2,7 +2,10 @@
 mod identity;
 mod login;
 pub use login::Pending;
+mod operations;
 mod projection;
+mod renewal;
+pub use renewal::{Checkout, renewable};
 mod storage;
 use super::{AccountKey, Error as AccountError, Library, Login, SavedLogin, Source, normalized};
 use crate::{

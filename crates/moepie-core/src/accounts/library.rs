@@ -67,6 +67,12 @@ impl PartialEq for Recovery {
 #[derive(PartialEq)]
 pub(super) struct Generation(Discovery, [u8; 32], Option<Recovery>);
 
+impl Generation {
+    pub(super) fn primary(&self) -> bool {
+        self.0 == Discovery::Enabled && self.2.is_none()
+    }
+}
+
 struct Published {
     facts: Facts,
     recovery: Option<Recovery>,
