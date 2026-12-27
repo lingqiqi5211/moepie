@@ -27,6 +27,50 @@ impl Outbound for Local {
         Ok(ClientBuilder::new().no_proxy())
     }
 }
+#[tokio::test]
+async fn grant_selects_its_own_route_after_inference_bypass() {
+    #[derive(Default)]
+    struct Routes(Mutex<Vec<String>>);
+    impl Outbound for Routes {
+        fn client(&self, _: &Url, _: Option<&str>) -> Result<ClientBuilder, FetchError> {
+            Err(FetchError::Denied)
+        }
+        fn for_request<'a>(
+            &'a self,
+            at: &'a Url,
+            proxy: Option<&'a str>,
+        ) -> crate::catalog::ClientFuture<'a> {
+            Box::pin(async move {
+                assert!(proxy.is_none());
+                self.0.lock().unwrap().push(at.path().into());
+                if at.path() == "/token" {
+                    return Err(FetchError::Denied);
+                }
+                Local.shared(at, proxy)
+            })
+        }
+    }
+    let mut r = Rig::new().await;
+    let routes = Arc::new(Routes::default());
+    r.client.http = routes.clone();
+    let tail = "/endpoints/openapi/chat/completions";
+    let req = Request::new(Method::POST, format!("{}{tail}", r.root).parse().unwrap());
+    let result = r
+        .client
+        .send_at(
+            &ProviderSettings::new("fixture"),
+            req,
+            Default::default(),
+            InferenceEndpoint {
+                vertex: &r.v,
+                base: &r.root,
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(VertexError::Network)));
+    assert_eq!(*routes.0.lock().unwrap(), [tail, "/token"]);
+}
+
 struct TestTime(AtomicI64);
 impl Clock for TestTime {
     fn now(&self) -> jiff::Timestamp {

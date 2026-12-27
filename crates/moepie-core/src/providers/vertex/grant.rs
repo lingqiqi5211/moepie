@@ -160,7 +160,8 @@ impl VertexClient {
     ) -> Result<T, Error> {
         let at = Url::parse(at).map_err(|_| Error::Address)?;
         let mut req = self
-            .client(&at, proxy)?
+            .client(&at, proxy)
+            .await?
             .post(at)
             .header("accept", "application/json");
         if let Some(token) = token {

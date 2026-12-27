@@ -96,13 +96,14 @@ impl VertexClient {
         self.clock = clock;
         self
     }
-    pub(super) fn client(
+    pub(super) async fn client(
         &self,
         at: &Url,
         proxy: Option<&str>,
     ) -> Result<reqwest::Client, VertexError> {
         self.http
-            .shared(at, proxy)
+            .for_request(at, proxy)
+            .await
             .map(crate::catalog::DirectClient::into_client)
             .map_err(|_| VertexError::Network)
     }
@@ -143,12 +144,7 @@ impl VertexClient {
             return Err(VertexError::Address);
         }
         let proxy = provider.proxy.as_deref();
-        let client = self
-            .http
-            .for_request(request.url(), proxy)
-            .await
-            .map_err(|_| VertexError::Network)?
-            .into_client();
+        let client = self.client(request.url(), proxy).await?;
         Self::apply_headers(provider, &mut request, ids)?;
         let token = self.access(vertex, proxy).await?;
         request
