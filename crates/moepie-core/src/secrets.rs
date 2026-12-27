@@ -1,6 +1,6 @@
 //! The macOS generic-password interface. Other Unix targets can only supply
 //! a test executable. Never expose a command, argument or process output.
-use crate::{logins::Secret, proc::Command};
+use crate::{logins::Secret, proc::Command as Tool};
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -97,7 +97,7 @@ impl Security {
         if service.trim().is_empty() || account.trim().is_empty() {
             return Err(Error::Unavailable);
         }
-        let command = Command::new(&self.program);
+        let command = Tool::new(&self.program);
         let command = match action {
             Action::Find | Action::Stat => command.arg("find-generic-password"),
             Action::Put(_) => command.args(["add-generic-password", "-U"]),
