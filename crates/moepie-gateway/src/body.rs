@@ -58,6 +58,17 @@ impl IntoResponse for Error {
     }
 }
 
+impl Room {
+    /// Charge an additional upload buffer before allocating it. Never queue a
+    /// second reservation behind the payload that the same caller still owns.
+    pub fn reserve_upload(
+        self: &Arc<Self>,
+        bytes: usize,
+    ) -> Result<impl Send + Sync + use<>, Error> {
+        self.reserve(bytes)
+    }
+}
+
 struct Buffer {
     data: Vec<u8>,
     _allocation: Option<Allocation>,
