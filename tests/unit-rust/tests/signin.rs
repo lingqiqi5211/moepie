@@ -13,6 +13,52 @@ use moepie_unit_tests::TestSandbox;
 use serde_json::{Value, json, value::to_raw_value};
 use std::{fs, sync::Arc, time::Duration};
 
+#[path = "support/tls_vendor.rs"]
+mod tls_vendor;
+#[tokio::test]
+async fn both_hosts_keep_certificate_checks_beside_an_opted_out_provider() {
+    use moepie_server::{
+        management::login::{LoginInput, LoginMethod},
+        signin::{Scope, SignIns},
+    };
+    use std::sync::atomic::Ordering::SeqCst;
+    let tls = tls_vendor::Vendor::start().await;
+    let (h, rt) = setup(TWO, |_| {});
+    let mut relay = ProviderSettings::new("relay");
+    relay.endpoints.chat = Some(tls.base.clone());
+    relay.add_keys(&["fixture-key"], None).unwrap();
+    relay.models.push("m".into());
+    tls_vendor::opt_in(&mut relay);
+    provider(&h).insert(relay).unwrap();
+    rt.reload().unwrap();
+    let mut adapter = flows::Vendor::fake().await;
+    adapter.url = tls.base.clone();
+    let sign = SignIns::new(rt.clone(), Arc::new(adapter).registry());
+    let input = LoginInput {
+        method: LoginMethod::Device,
+        proxy: None,
+    };
+    let scope = Scope {
+        session: "one".into(),
+        target: key("a"),
+    };
+    assert!(matches!(
+        sign.start(scope, revision(&rt), input).await,
+        Err(Error::Network)
+    ));
+    let renew = renew::service(rt, format!("{}/token", tls.base), Duration::from_secs(10));
+    let old = moepie_core::logins::Observed::new("alpha".into(), b"old").unwrap();
+    assert!(matches!(
+        renew.renew(key("a"), old).await,
+        Err(Error::Network)
+    ));
+    assert!(tls.accepts.load(SeqCst) >= 2);
+    assert_eq!(tls.requests.load(SeqCst), 0);
+    assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), TWO);
+    sign.shutdown().await;
+    renew.shutdown().await;
+    tls.finish().await;
+}
 #[path = "signin/cli.rs"]
 mod cli;
 #[path = "signin/flows.rs"]

@@ -59,7 +59,7 @@ impl Refresh for Fake {
         })
     }
 }
-fn service(rt: Arc<Runtime>, url: String, wait: Duration) -> Arc<Renewals> {
+pub(super) fn service(rt: Arc<Runtime>, url: String, wait: Duration) -> Arc<Renewals> {
     let adapter: Arc<dyn Refresh> = Arc::new(Fake(url));
     Renewals::with_wait(rt, [("pool".into(), adapter)].into(), wait)
 }
@@ -169,6 +169,25 @@ async fn twenty_callers_share_success_and_failure_and_shutdown_drains() {
     }
 }
 #[tokio::test]
+async fn shutdown_drains_a_blocked_persistence_even_after_the_waiter_leaves() {
+    let (h, rt) = setup(TWO, |_| {});
+    let up = Upstream::start(200).await;
+    let host = up.host(rt);
+    let waiter = run(host.clone());
+    up.wait().await;
+    let lock = FileLock::take(&h.path("logins.json.lock"), LIMIT).unwrap();
+    waiter.abort();
+    let _ = waiter.await;
+    up.complete();
+    let mut drain = Box::pin(host.shutdown());
+    assert!(futures_util::poll!(&mut drain).is_pending());
+    assert_eq!(fs::read_to_string(h.path("logins.json")).unwrap(), TWO);
+    drop(lock);
+    timeout(LIMIT, drain).await.unwrap();
+    assert_eq!(up.count.load(SeqCst), 1);
+    assert_eq!(rows(&h)[0]["auth"]["token"], "fresh");
+}
+#[tokio::test]
 async fn unrelated_write_retries_persistence_only_and_caller_can_leave() {
     let (h, rt) = setup(TWO, |_| {});
     let up = Upstream::start(200).await;
@@ -266,6 +285,8 @@ async fn bounded_lock_and_identity_check_precede_network() {
     let up = Upstream::start(200).await;
     let host = service(rt, up.url.clone(), Duration::ZERO);
     let guard = rotation_lock(h.home(), LIMIT).unwrap();
+    assert!(h.path("logins.json.renew.lock").is_file());
+    up.complete();
     assert!(matches!(
         host.renew(key("a"), old()).await,
         Err(Error::Busy)
@@ -354,6 +375,7 @@ async fn killed_owner_releases_lock_and_two_processes_spend_once() {
     fs::write(h.path("target-url"), &up.url).unwrap();
     let mut holder = h.helper("hold").spawn().unwrap();
     ready(&h.path("hold.ready")).await;
+    assert!(h.path("logins.json.renew.lock").is_file());
     let mut one = h.helper("one").spawn().unwrap();
     let mut two = h.helper("two").spawn().unwrap();
     ready(&h.path("one.ready")).await;
@@ -361,7 +383,9 @@ async fn killed_owner_releases_lock_and_two_processes_spend_once() {
     holder.kill().await.unwrap();
     up.wait().await;
     let ordinary = FileLock::take(&h.path("logins.json.lock"), Duration::ZERO).unwrap();
+    let providers = FileLock::take(&h.path("v2/providers.json.lock"), Duration::ZERO).unwrap();
     assert!(rotation_lock(h.home(), Duration::ZERO).is_err());
+    drop(providers);
     drop(ordinary);
     up.complete();
     for child in [&mut one, &mut two] {
