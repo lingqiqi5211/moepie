@@ -313,7 +313,11 @@ impl Clients {
         self.child_proxy(url, None).await
     }
 
-    pub(super) async fn child_proxy(&self, url: &Url, choice: Option<&str>) -> Result<Option<Url>, FetchError> {
+    pub(super) async fn child_proxy(
+        &self,
+        url: &Url,
+        choice: Option<&str>,
+    ) -> Result<Option<Url>, FetchError> {
         self.pending_proxy(url, choice)
             .await?
             .map(checked_proxy)

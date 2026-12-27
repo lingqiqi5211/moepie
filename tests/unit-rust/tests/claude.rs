@@ -9,6 +9,11 @@ mod locking;
 #[cfg(unix)]
 #[path = "claude/login.rs"]
 mod login;
+#[cfg(unix)]
+#[path = "claude/proxy.rs"]
+mod proxy;
+#[path = "claude/readings.rs"]
+mod readings;
 #[path = "claude/runtime.rs"]
 mod runtime;
 #[path = "claude/usage.rs"]

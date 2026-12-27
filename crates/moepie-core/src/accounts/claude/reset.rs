@@ -27,8 +27,15 @@ pub(super) fn reset(
     local: &TimeZone,
     span: Duration,
 ) -> Option<Timestamp> {
-    let (text, zone) = match text.trim().strip_suffix(')').and_then(|s| s.rsplit_once('(')) {
-        Some((s, tz)) => (s.trim(), TimeZone::get(tz).unwrap_or_else(|_| local.clone())),
+    let (text, zone) = match text
+        .trim()
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once('('))
+    {
+        Some((s, tz)) => (
+            s.trim(),
+            TimeZone::get(tz).unwrap_or_else(|_| local.clone()),
+        ),
         None => (text.trim(), local.clone()),
     };
     let parts = RESET.captures(text)?;
@@ -36,22 +43,33 @@ pub(super) fn reset(
     if !(1..=12).contains(&hour) {
         return None;
     }
-    let hour = hour % 12 + if parts[6].eq_ignore_ascii_case("pm") { 12 } else { 0 };
+    let hour = hour % 12
+        + if parts[6].eq_ignore_ascii_case("pm") {
+            12
+        } else {
+            0
+        };
     let minutes = parts.get(5).map_or("0", |m| m.as_str()).parse().ok()?;
     let time = Time::new(hour, minutes, 0, 0).ok()?;
     let today = zone.to_datetime(now).date();
     let latest = now.checked_add(span + Duration::from_secs(7200)).ok()?;
     let mut past = None;
     if let Some(month) = parts.get(1) {
-        let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-            .iter().position(|m| m.eq_ignore_ascii_case(month.as_str()))? as i8 + 1;
+        let month = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ]
+        .iter()
+        .position(|m| m.eq_ignore_ascii_case(month.as_str()))? as i8
+            + 1;
         let day = parts[2].parse().ok()?;
         if let Some(year) = parts.get(3) {
             let date = Date::new(year.as_str().parse().ok()?, month, day).ok()?;
             return readings(&zone, date, time).next();
         }
         for year in today.year() - 1..=today.year() + 1 {
-            let Ok(date) = Date::new(year, month, day) else { continue };
+            let Ok(date) = Date::new(year, month, day) else {
+                continue;
+            };
             for t in readings(&zone, date, time) {
                 if t < now {
                     past = Some(t);
@@ -63,7 +81,13 @@ pub(super) fn reset(
     } else {
         let yesterday = today.yesterday().ok()?;
         let tomorrow = today.tomorrow().ok()?;
-        for day in [yesterday.yesterday().ok()?, yesterday, today, tomorrow, tomorrow.tomorrow().ok()?] {
+        for day in [
+            yesterday.yesterday().ok()?,
+            yesterday,
+            today,
+            tomorrow,
+            tomorrow.tomorrow().ok()?,
+        ] {
             for t in readings(&zone, day, time) {
                 if t < now {
                     past = Some(t);

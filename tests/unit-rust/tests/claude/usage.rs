@@ -1,7 +1,9 @@
-use moepie_core::accounts::claude::usage::{parse, UsageError};
 use jiff::{Timestamp, tz::TimeZone};
+use moepie_core::accounts::claude::usage::{UsageError, parse};
 
-fn at(s: &str) -> Timestamp { s.parse().unwrap() }
+fn at(s: &str) -> Timestamp {
+    s.parse().unwrap()
+}
 
 #[test]
 fn usage_scopes_overages_and_week_only() {
@@ -29,30 +31,89 @@ fn usage_scopes_overages_and_week_only() {
     let only = parse("Current week: 75% used", now, &TimeZone::UTC).unwrap();
     assert_eq!(only.len(), 1);
     assert_eq!(only[0].name, "7 days");
-    for text in ["", "You are currently using your subscription to power your Claude Code usage."] {
+    for text in [
+        "",
+        "You are currently using your subscription to power your Claude Code usage.",
+    ] {
         assert_eq!(parse(text, now, &TimeZone::UTC), Err(UsageError::Temporary));
     }
     for message in ["401", "hit your limit", "Not logged in", "forbidden"] {
-        assert_eq!(parse(&format!("{text}\n{message}"), now, &TimeZone::UTC), Err(UsageError::Denied));
+        assert_eq!(
+            parse(&format!("{text}\n{message}"), now, &TimeZone::UTC),
+            Err(UsageError::Denied)
+        );
     }
-    assert_eq!(parse("permission denied", now, &TimeZone::UTC), Err(UsageError::Invalid));
+    assert_eq!(
+        parse("permission denied", now, &TimeZone::UTC),
+        Err(UsageError::Invalid)
+    );
 }
 
 #[test]
 fn resets_follow_the_reported_zone_window_and_clock_changes() {
     for (when, window, reset, expected) in [
         ("2026-10-05T12:00Z", "session", "11am", "2026-10-05T11:00Z"),
-        ("2026-10-05T12:00Z", "week", "11am (UTC)", "2026-10-06T11:00Z"),
+        (
+            "2026-10-05T12:00Z",
+            "week",
+            "11am (UTC)",
+            "2026-10-06T11:00Z",
+        ),
         ("2026-10-05T12:00Z", "session", "7pm", "2026-10-05T19:00Z"),
-        ("2026-10-05T12:00Z", "session", "7:01pm", "2026-10-04T19:01Z"),
-        ("2026-10-05T12:00Z", "session", "Oct 5, 7:01pm", "2025-10-05T19:01Z"),
-        ("2026-10-05T12:00Z", "week", "Jan 2, 2027 at 9AM", "2027-01-02T09:00Z"),
-        ("2027-01-01T00:00:05Z", "week", "Dec 31, 11:59pm", "2026-12-31T23:59Z"),
-        ("2026-12-31T22:00Z", "week", "Jan 1 at 3pm", "2027-01-01T15:00Z"),
-        ("2026-11-01T05:20Z", "week", "1:30am (America/New_York)", "2026-11-01T05:30Z"),
-        ("2026-11-01T06:20Z", "week", "Nov 1, 1:30am (America/New_York)", "2026-11-01T06:30Z"),
-        ("2026-04-04T15:10Z", "week", "Apr 5, 1:45am (Australia/Lord_Howe)", "2026-04-04T15:15Z"),
-        ("2026-09-06T03:31Z", "week", "12:30am (America/Santiago)", "2026-09-07T03:30Z"),
+        (
+            "2026-10-05T12:00Z",
+            "session",
+            "7:01pm",
+            "2026-10-04T19:01Z",
+        ),
+        (
+            "2026-10-05T12:00Z",
+            "session",
+            "Oct 5, 7:01pm",
+            "2025-10-05T19:01Z",
+        ),
+        (
+            "2026-10-05T12:00Z",
+            "week",
+            "Jan 2, 2027 at 9AM",
+            "2027-01-02T09:00Z",
+        ),
+        (
+            "2027-01-01T00:00:05Z",
+            "week",
+            "Dec 31, 11:59pm",
+            "2026-12-31T23:59Z",
+        ),
+        (
+            "2026-12-31T22:00Z",
+            "week",
+            "Jan 1 at 3pm",
+            "2027-01-01T15:00Z",
+        ),
+        (
+            "2026-11-01T05:20Z",
+            "week",
+            "1:30am (America/New_York)",
+            "2026-11-01T05:30Z",
+        ),
+        (
+            "2026-11-01T06:20Z",
+            "week",
+            "Nov 1, 1:30am (America/New_York)",
+            "2026-11-01T06:30Z",
+        ),
+        (
+            "2026-04-04T15:10Z",
+            "week",
+            "Apr 5, 1:45am (Australia/Lord_Howe)",
+            "2026-04-04T15:15Z",
+        ),
+        (
+            "2026-09-06T03:31Z",
+            "week",
+            "12:30am (America/Santiago)",
+            "2026-09-07T03:30Z",
+        ),
     ] {
         let line = format!("Current {window}: 2% used · resets {reset}");
         let got = parse(&line, at(when), &TimeZone::UTC).unwrap();

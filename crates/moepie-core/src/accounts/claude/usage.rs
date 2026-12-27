@@ -8,14 +8,18 @@ use std::{sync::LazyLock, time::Duration};
 
 const SESSION: Duration = Duration::from_secs(5 * 3600);
 const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
-const UNAVAILABLE: &str = "You are currently using your subscription to power your Claude Code usage";
+const UNAVAILABLE: &str =
+    "You are currently using your subscription to power your Claude Code usage";
 
 static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
 static DENIED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(401|403)\b|not (logged|signed) in|signed out|sign-in (has )?expired|unauthorized|forbidden|authentication (failed|required)|invalid (access )?token|(session|usage) limit|hit your limit").unwrap()
 });
 static LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^Current (session|week(?: \(([^)]+)\))?):\s*([0-9.]+)% used(?:\s*·\s*resets (.+))?$").unwrap()
+    Regex::new(
+        r"^Current (session|week(?: \(([^)]+)\))?):\s*([0-9.]+)% used(?:\s*·\s*resets (.+))?$",
+    )
+    .unwrap()
 });
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -40,7 +44,12 @@ pub struct Window {
 }
 
 impl Window {
-    pub(super) fn new(scope: &str, span: Duration, used: f64, resets_at: Option<Timestamp>) -> Self {
+    pub(super) fn new(
+        scope: &str,
+        span: Duration,
+        used: f64,
+        resets_at: Option<Timestamp>,
+    ) -> Self {
         let name = if span == SESSION {
             "5 hours".into()
         } else if scope.is_empty() {
@@ -79,9 +88,16 @@ struct ResultLine {
 }
 
 pub(super) fn result(bytes: &[u8]) -> Result<String, UsageError> {
-    let item = serde_json::from_slice::<ResultLine>(bytes).ok().or_else(|| {
-        serde_json::from_slice::<Vec<ResultLine>>(bytes).ok()?.into_iter().rev().find(|r| r.kind == "result")
-    }).ok_or(UsageError::Invalid)?;
+    let item = serde_json::from_slice::<ResultLine>(bytes)
+        .ok()
+        .or_else(|| {
+            serde_json::from_slice::<Vec<ResultLine>>(bytes)
+                .ok()?
+                .into_iter()
+                .rev()
+                .find(|r| r.kind == "result")
+        })
+        .ok_or(UsageError::Invalid)?;
     if DENIED.is_match(&item.result) {
         return Err(UsageError::Denied);
     }
@@ -93,7 +109,11 @@ pub(super) fn result(bytes: &[u8]) -> Result<String, UsageError> {
 
 fn window(line: &str, now: Timestamp, local: &TimeZone) -> Option<Window> {
     let parts = LINE.captures(line.trim())?;
-    let span = if &parts[1] == "session" { SESSION } else { WEEK };
+    let span = if &parts[1] == "session" {
+        SESSION
+    } else {
+        WEEK
+    };
     let mut scope = parts.get(2).map_or("", |m| m.as_str().trim());
     if scope.to_ascii_lowercase().ends_with(" only") {
         scope = scope[..scope.len() - 5].trim();
@@ -105,7 +125,9 @@ fn window(line: &str, now: Timestamp, local: &TimeZone) -> Option<Window> {
     if !used.is_finite() || scope.len() > 100 || scope.chars().any(char::is_control) {
         return None;
     }
-    let resets_at = parts.get(4).and_then(|s| reset(s.as_str(), now, local, span));
+    let resets_at = parts
+        .get(4)
+        .and_then(|s| reset(s.as_str(), now, local, span));
     Some(Window::new(scope, span, used, resets_at))
 }
 
@@ -122,15 +144,28 @@ pub fn parse(text: &str, now: Timestamp, local: &TimeZone) -> Result<Vec<Window>
         }
     }
     if text.to_ascii_lowercase().contains("using your overages") {
-        let resets_at = out.iter().filter(|w| w.used >= 100.0).filter_map(|w| w.resets_at).max();
+        let resets_at = out
+            .iter()
+            .filter(|w| w.used >= 100.0)
+            .filter_map(|w| w.resets_at)
+            .max();
         out.push(Window {
-            name: "Extra usage".into(), model: String::new(), span: Duration::ZERO,
-            used: 100.0, resets_at, not_read_since: None, display: Some("In use"),
+            name: "Extra usage".into(),
+            model: String::new(),
+            span: Duration::ZERO,
+            used: 100.0,
+            resets_at,
+            not_read_since: None,
+            display: Some("In use"),
         });
     }
     if !out.is_empty() {
         Ok(out)
-    } else if text.is_empty() || text.lines().any(|s| s.trim().trim_end_matches('.') == UNAVAILABLE) {
+    } else if text.is_empty()
+        || text
+            .lines()
+            .any(|s| s.trim().trim_end_matches('.') == UNAVAILABLE)
+    {
         Err(UsageError::Temporary)
     } else {
         Err(UsageError::Invalid)

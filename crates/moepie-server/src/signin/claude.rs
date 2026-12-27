@@ -95,6 +95,55 @@ impl Adapter for Login {
     }
 }
 
+/// A single F1 read. Pin the provider and resolve the saved account's
+/// route only after the run has verified its owner and directory.
+pub async fn read_usage(
+    runtime: &crate::live::Runtime,
+    key: &AccountKey,
+    zone: &moepie_core::clock::TimeZone,
+) -> Result<claude::Reading, claude::usage::UsageError> {
+    use claude::usage::UsageError::Invalid;
+    let login = runtime.claude.as_ref().ok_or(Invalid)?;
+    let frame = runtime.pin();
+    let generation = &frame.generation;
+    if key.provider != claude::ID
+        || !frame.skipped.is_empty()
+        || !claude::eligible(&generation.providers)
+        || generation
+            .settings
+            .provider_off_until
+            .get(claude::ID)
+            .is_some_and(|at| *at > runtime.clock.now())
+    {
+        return Err(Invalid);
+    }
+    let clients = &frame.connections.clients;
+    let provider = generation.providers.get(claude::ID).ok_or(Invalid)?;
+    login
+        .accounts
+        .read_usage(key, zone, |run| async move {
+            let result = async {
+                let route =
+                    moepie_core::logins::proxy::Route::choose(provider, Some(run.user()), None)
+                        .map_err(|_| Invalid)?;
+                let proxy = ChildProxy::resolve(
+                    clients,
+                    &target().map_err(|_| Invalid)?,
+                    &route,
+                    login.cli.loopback,
+                )
+                .await
+                .map_err(|_| Invalid)?;
+                let result = login.cli.usage(&run, |cmd| proxy.apply(cmd)).await;
+                proxy.close().await;
+                result
+            }
+            .await;
+            (run, result)
+        })
+        .await
+}
+
 fn target() -> Result<Url, Error> {
     Url::parse(&format!(
         "https://{}/cai/oauth/authorize",

@@ -1,0 +1,181 @@
+use super::accounts::{key, put, row, setup};
+use moepie_core::{
+    accounts::{
+        Library,
+        claude::{Claude, Limit, Location, Purpose, View, usage::UsageError},
+    },
+    clock::{Clock, TimeZone},
+};
+use moepie_unit_tests::ManualClock;
+use serde_json::json;
+use std::sync::Arc;
+
+#[tokio::test]
+async fn switched_mid_read_drops_other_seats_result_and_keeps_original_time() {
+    let (tmp, _) = setup();
+    let root = tmp.path();
+    let clock = Arc::new(ManualClock::at("2026-01-01T12:00:00Z"));
+    let library =
+        Arc::new(Library::new(root, clock.clone(), vec![Arc::new(View::default())]).unwrap());
+    let h = Claude::new(
+        library,
+        Location::home(root, Some(&root.join("home")), None).unwrap(),
+        clock.clone(),
+    )
+    .unwrap();
+    let select = |id: &str| {
+        put(root.join("home/.credentials.json"), &row(id)["auth"]);
+        put(
+            root.join("home/.claude.json"),
+            &json!({"oauthAccount":row(id)["profile"]}),
+        );
+    };
+    select("a");
+    let at = clock.now();
+    let read = h
+        .read_usage(&key("a"), &TimeZone::UTC, |run| async move {
+            assert!(run.active());
+            (
+                run,
+                Ok("Current session: 5% used · resets 2pm (UTC)".into()),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(read.sampled, at);
+    clock.advance(jiff::SignedDuration::from_secs(600));
+    for _ in 0..2 {
+        let kept = h
+            .read_usage(&key("a"), &TimeZone::UTC, |run| async move {
+                (run, Ok(String::new()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(kept.sampled, at);
+        assert_eq!(kept.windows[0].used, 5.);
+    }
+    let late = h
+        .read_usage(&key("a"), &TimeZone::UTC, |run| async move {
+            select("b");
+            (run, Ok("Current session: 100% used".into()))
+        })
+        .await;
+    assert!(late.is_err());
+    let kept = h.kept(&key("a")).unwrap();
+    assert_eq!(kept.sampled, at);
+    assert_eq!(kept.windows[0].used, 5.);
+    assert!(h.kept(&key("b")).is_none());
+    let missing = h
+        .read_usage(&key("b"), &TimeZone::UTC, |run| async move {
+            (run, Err(UsageError::Temporary))
+        })
+        .await;
+    assert!(matches!(missing, Err(UsageError::Temporary)));
+}
+
+#[tokio::test]
+async fn newer_limits_win_and_denial_does_not_serve_a_cached_value() {
+    let (_tmp, h) = setup();
+    let a = key("a");
+    let reply = h.prepare_run(&a, Purpose::Reply).await.unwrap();
+    let late = h
+        .read_usage(&a, &TimeZone::UTC, |run| async move {
+            reply
+                .observe_limits(&[
+                    Limit {
+                        kind: "five_hour",
+                        used: 0.42,
+                        resets: None,
+                    },
+                    Limit {
+                        kind: "seven_day_opus",
+                        used: 0.61,
+                        resets: None,
+                    },
+                ])
+                .unwrap();
+            reply.finish(false).await.unwrap();
+            (run, Ok("Current session: 100% used".into()))
+        })
+        .await;
+    assert!(late.is_err());
+    let kept = h.kept(&a).unwrap();
+    assert!(kept.partial);
+    assert_eq!(kept.windows[0].used, 42.);
+    assert_eq!(kept.windows[1].model, "opus");
+    assert_eq!(kept.allowance(kept.sampled).limits.len(), 2);
+    let denied = h
+        .read_usage(&a, &TimeZone::UTC, |run| async move {
+            (run, Ok("401 not signed in".into()))
+        })
+        .await;
+    assert!(matches!(denied, Err(UsageError::Denied)));
+    assert!(h.kept(&a).is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn isolated_usage_reads_through_the_accounts_proxy_and_cleans_up() {
+    use super::accounts::executable;
+    use moepie_core::{
+        accounts::claude::{self, Cli},
+        gateway_settings::{GatewaySettings, Inputs},
+        providers::{ProviderFile, ProviderStore},
+    };
+    use moepie_server::{live::Runtime, signin::claude::read_usage};
+    use serde_json::value::to_raw_value;
+    let (tmp, _) = setup();
+    let root = tmp.path();
+    Inputs::initialize(root, GatewaySettings::default()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut provider = claude::provider();
+    provider.proxy = Some("direct".into());
+    provider.accounts.insert(
+        "accountProxies".into(),
+        to_raw_value(&json!({"me@example.invalid":format!("http://{addr}")})).unwrap(),
+    );
+    ProviderFile::open(&root.join("v2/providers.json"))
+        .unwrap()
+        .insert(provider)
+        .unwrap();
+    let exe=executable(root,"fake-usage",&r#"
+[ "$1" = -p ] && [ "$2" = /usage ] && [ "$3" = --output-format ] && [ "$4" = json ] || exit 2
+[ "$PWD" != "$CLAUDE_CONFIG_DIR" ] && [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] || exit 3
+[ -z "${ANTHROPIC_API_KEY:-}${CLAUDE_CODE_OAUTH_TOKEN:-}${BROWSER:-}${ALL_PROXY:-}" ] || exit 4
+[ "$HTTPS_PROXY" = http://PROXY_ADDR/ ] && [ "$HTTP_PROXY" = "$HTTPS_PROXY" ] || exit 5
+[ "$DISABLE_TELEMETRY" = 1 ] && [ "$ENABLE_CLAUDEAI_MCP_SERVERS" = 0 ] || exit 6
+printf '%s\n' '{"type":"result","result":"Current week (all models): 24% used · resets Jan 3 at 8pm (UTC)"}'
+"#.replace("PROXY_ADDR",&addr.to_string()));
+    let cli = Cli {
+        root: root.into(),
+        executable: exe,
+        opener: root.join("absent"),
+        security: None,
+        loopback: true,
+    };
+    let home = Location::home(root, Some(&root.join("home")), None).unwrap();
+    let clock = Arc::new(ManualClock::at("2026-01-01T12:00:00Z"));
+    let runtime = Runtime::with_local_accounts(root, clock.clone(), None, home, cli).unwrap();
+    let before = std::fs::read(root.join("v2/providers.json")).unwrap();
+    let reading = read_usage(&runtime, &key("a"), &TimeZone::UTC)
+        .await
+        .unwrap();
+    assert_eq!(reading.sampled, clock.now());
+    assert_eq!(reading.windows[0].used, 24.);
+    assert_eq!(reading.windows[0].name, "7 days");
+    assert_eq!(
+        std::fs::read(root.join("v2/providers.json")).unwrap(),
+        before
+    );
+    assert!(
+        std::fs::read_dir(root.join("claude-accounts"))
+            .unwrap()
+            .all(|f| !f
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("usage-"))
+    );
+    assert!(futures_util::poll!(Box::pin(listener.accept())).is_pending());
+}
