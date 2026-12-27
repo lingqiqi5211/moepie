@@ -82,8 +82,15 @@ key may list accounts. A key restricted by models, accounts or budget also
 needs permission to read quotas. The response only includes accounts and
 models in scope.
 
-Pass a row's `pin` as `X-Magpie-Account` on a model request. A pin selects a
-credential for that request only. With a regular route available, an
+Pass a row's `pin` unchanged as `X-Magpie-Account` on a model request.
+`provider` and `id` keep the original text. To support ASCII headers and
+avoid choosing another login, `pin` escapes literal `%`, non-ASCII and
+non-printable bytes. For example, the IDs `next`, `%6Eext` and `Étage`
+produce `a/next`, `a/%256Eext` and `a/%C3%89tage` under provider `a`.
+A literal `+` stays unchanged. A single raw UTF-8 header is also accepted.
+Repeated headers or invalid wire bytes return 400 after authorization.
+
+A pin selects a credential for that request only. With a regular route available, an
 unrestricted caller can test a stopped credential once. A failed test leaves
 normal routing and cooldowns unchanged. Read-only keys cannot send model
 requests. A restricted key cannot test a stopped credential.

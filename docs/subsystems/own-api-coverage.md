@@ -62,6 +62,19 @@ sanitized 503 for a failed source within the caller's query and permissions.
 Unrelated or hidden providers do not cause this error. A valid empty store
 returns an empty list. A stale store retains its last successful snapshot.
 
+`accounts_subscription_*` covers a provider with only subscription logins
+and no group. Direct grants use the published routing catalog. An authorized
+group can expose a login without exposing its direct model. If a failed
+source prevented publication at startup, only an otherwise visible and
+permitted model can trigger a 503. That check grants no rows or pin hints.
+The tests cover recovery, budget and account restrictions, hidden providers,
+and the names shown on 404 and 429.
+
+`own::accounts::pin` formats the ASCII selector for rows and unnamed key
+hints. Pass the original provider and public ID to this function. The `id`
+field retains the original login ID or the legacy key fingerprint. See the
+[pin cases](plan-coverage.md#pin) for percent escapes and request handling.
+
 `internal/provider/provider.go` uses `Mask` for an unnamed key. An ASCII key
 of eight bytes or fewer becomes one bullet per byte. Longer ASCII keys show
 four bytes at either end with an ellipsis between them. For non-ASCII values
