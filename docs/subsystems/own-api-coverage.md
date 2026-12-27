@@ -37,6 +37,7 @@ The four shared catalog scenarios in `tests/conformance/tests/catalog/mod.rs` ch
 | Go test (without `Test`) | Rust regression |
 | --- | --- |
 | AccountsListsEveryAccountAndKey | `accounts_list_ids_full_and_login_state` checks same-label logins with distinct IDs, a stopped key and a login without a quota card. `accounts_held_reader_and_hidden_prices` covers LAN authentication and visibility. |
+| AccountPinnedByListedID, AccountPinnedOffKey | `accounts_remote_pin_round_trip` passes the gateway's `pin` back on a shared connection, checks the next ordinary request and verifies upstream call counts after caller restrictions change. |
 | AccountsListTellsEveryModel, AccountsListTellsEveryModelInFull | `accounts_list_ids_full_and_login_state` checks all 30 IDs, an unsupported API, model 29's price and equality of common fields with the ordinary 24-row inventory. |
 | AccountsListModelsOfAHeldKey | `accounts_held_reader_and_hidden_prices` combines a spending limit, quota permission, model and account filters and browser restrictions. |
 | ReadOnlyKeyEveryRoute | `read_only_before_intake_and_each_socket_turn` checks matched methods, aliases, a registered agent prefix, missing routes, child keys, an upgrade and a live socket turn. `read_only_survives_import_rotation_and_inheritance` covers migration. `read_only_parent_disables_an_existing_oidc_rule` checks saved rules and stale issuer identities. |

@@ -140,6 +140,69 @@ async fn accounts_list_ids_full_and_login_state() {
 }
 
 #[tokio::test]
+async fn accounts_remote_pin_round_trip() {
+    use axum::{Json, Router, http::HeaderMap, routing::post};
+    use std::sync::Mutex;
+    let h = shared();
+    let peer = socket().await;
+    let mut p = ProviderSettings::new("pool");
+    p.endpoints.chat = Some(format!("http://{}/v1", address(&peer)));
+    p.models.push("m".into());
+    p.add_key(FIRST, Some("main".into())).unwrap();
+    p.add_key(OFF, Some("spare".into())).unwrap();
+    p.keys[1].enabled = false;
+    ProviderFile::open(&h.path("v2/providers.json"))
+        .unwrap()
+        .insert(p)
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let app = Router::new().route("/v1/chat/completions", post(move |headers: HeaderMap| async move {
+        assert!(!headers.contains_key("x-magpie-account"));
+        sink.lock().unwrap().push(headers["authorization"].to_str().unwrap().to_owned());
+        Json(json!({"id":"r","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}))
+    }));
+    let task = tokio::spawn(async move { axum::serve(peer, app).await.unwrap() });
+    let s = TestServer::start(&h, environment()).await;
+    let keys = s.control.keys();
+    let id = keys.add("caller", NewKey::Custom(KEY)).unwrap().key.id;
+    let rows = reply(s.remote(PATH).bearer_auth(KEY), 200).await;
+    let row = &rows["data"][1];
+    assert_eq!(row["on"], false);
+    let pin = row["pin"].as_str().unwrap();
+    let send = || {
+        s.request(Method::POST, CHAT)
+            .header(PAGE, "1")
+            .bearer_auth(KEY)
+            .json(&json!({"model":"pool/m","messages":[{"role":"user","content":"ping"}]}))
+    };
+    let header = "x-magpie-account";
+    expect(send().header(header, pin), 200).await;
+    expect(send(), 200).await;
+    keys.edit(
+        &id,
+        &keys.list().unwrap().revision,
+        Edit::Models(vec!["pool/*".into()]),
+        SystemClock.now(),
+    )
+    .unwrap();
+    expect(s.remote(PATH).bearer_auth(KEY), 403).await;
+    let body = reply(send().header(header, pin), 403).await;
+    assert!(body.to_string().contains("turned off"));
+    expect(send().header(header, "absent"), 404).await;
+    for secret in [OFF, FIRST, KEY] {
+        assert!(!rows.to_string().contains(secret) && !body.to_string().contains(secret));
+    }
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [format!("Bearer {OFF}"), format!("Bearer {FIRST}")]
+    );
+    s.end().await;
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
 async fn accounts_held_reader_and_hidden_prices() {
     let h = shared();
     let peer = socket().await;

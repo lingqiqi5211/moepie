@@ -165,11 +165,13 @@ async fn pin_off_denied_or_barred_never_reaches_a_peer() {
     let msg = send(&r, "a/m", "spare", 400).await;
     assert!(msg.contains("account-models") && !msg.contains("plan doesn't list"));
     for limit in [credentials::tokens(100), Edit::Models(vec!["a/*".into()])] {
-        let mut held = Rig::configured(&[], stopped, false).await;
+        // A token-limited caller must reach planning through the real budget ledger.
+        let mut held = Rig::configured(&[], stopped, true).await;
         held.restricted([limit]).await;
         let msg = send(&held, "a/m", "spare", 403).await;
         assert!(msg.contains("turned off") && !msg.contains("spare"));
         assert!(held.keys().is_empty());
+        held.gateway.services().shutdown().await.unwrap();
     }
     r.restricted([Edit::Models(vec!["a/*".into()])]).await;
     let msg = send(&r, "a/n", "spare", 403).await;
