@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -48,11 +49,21 @@ function save(path: string, bytes: string | Uint8Array) {
   }
 }
 
-function parse(bytes: string): Record<string, unknown> | undefined {
+function parse(bytes: Buffer): Record<string, unknown> | undefined {
+  // A replacement character inside a JSON string would silently change a credential.
+  if (!isUtf8(bytes)) return;
   try {
-    const value = JSON.parse(bytes);
+    const value = JSON.parse(bytes.toString("utf8"));
     if (value && typeof value === "object" && !Array.isArray(value)) return value;
   } catch { /* try the last good copy */ }
+}
+
+function recover() {
+  try {
+    const backup = parse(steady(() => readFileSync(file + ".bak")));
+    if (backup) return backup;
+  } catch { /* keep the local path out of the plugin error */ }
+  throw new Error("Cannot read saved sign-ins");
 }
 
 export function changeAuth(id: string, body?: object) {
@@ -65,10 +76,11 @@ export function changeAuth(id: string, body?: object) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
     // Deletion is intentional in 0.1.x. Start empty and leave any old backup alone.
-    const own = current === undefined ? {} : parse(current.toString("utf8"));
-    const all = own ?? parse(steady(() => readFileSync(file + ".bak", "utf8")));
-    if (!all) throw new Error("Cannot read saved sign-ins");
-    if (JSON.stringify(all[id]) === JSON.stringify(body)) return;
+    const own = current === undefined ? {} : parse(current);
+    const all = own ?? recover();
+    const previous = Object.hasOwn(all, id) ? all[id] : undefined;
+    // A recovered value must be written back even if the requested edit is a no-op.
+    if (own && JSON.stringify(previous) === JSON.stringify(body)) return;
     if (body) Object.defineProperty(all, id, { value: body, enumerable: true, configurable: true });
     else delete all[id];
     if (current !== undefined) save(own ? file + ".bak" : `${file}.bad-${crypto.randomUUID()}`, current);

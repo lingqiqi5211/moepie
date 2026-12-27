@@ -12,15 +12,16 @@ const damaged = Buffer.from([0xff, 0xfe, 0, 0x7b, 0xc0, 0x41]);
 const added = { type: "api", key: "fixture-2" };
 
 // The host binds its auth path at module initialization. Give each writer a fresh cwd.
-function write(primary?: Buffer, backup?: Buffer) {
+function write(primary?: Buffer, backup?: Buffer, change: { id: string; body?: object } = { id: "added", body: added }) {
   const cwd = mkdtempSync(join(tmpdir(), "plugin-auth-"));
   try {
     if (primary) writeFileSync(join(cwd, name), primary);
     if (backup) writeFileSync(join(cwd, name + ".bak"), backup);
     const result = Bun.spawnSync([process.execPath, "--no-install", "-e", `
       const {changeAuth} = await import(${JSON.stringify(moduleUrl)});
-      try { changeAuth("added", ${JSON.stringify(added)}); }
-      catch { process.exit(2); }
+      const { id, body } = ${JSON.stringify(change)};
+      try { changeAuth(id, body); }
+      catch (error) { process.exit(error.message === "Cannot read saved sign-ins" ? 2 : 3); }
     `], {
       cwd, timeout: 4000, env: {
         HOME: cwd, USERPROFILE: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd, XDG_CONFIG_HOME: cwd,
@@ -74,4 +75,44 @@ test("recovering sign-ins preserves the damaged file byte for byte even with inv
 test("two unreadable sign-in files block the write and stay untouched", () => {
   const backup = Buffer.from("[]");
   expect(write(damaged, backup)).toEqual({ code: 2, primary: damaged, backup, bad: [] });
+});
+
+test("a missing backup after damage reports the same path-free error", () => {
+  expect(write(damaged)).toEqual({ code: 2, primary: damaged, backup: undefined, bad: [] });
+});
+
+const brokenValue = Buffer.concat([Buffer.from('{"other":{"key":"'), Buffer.from([0xff]), Buffer.from('"}}')]);
+
+test("an invalid byte inside a JSON string cannot replace a healthy backup", () => {
+  const result = write(brokenValue, saved);
+  expect(result.code).toBe(0);
+  expect(result.backup).toEqual(saved);
+  expect(result.bad).toEqual([brokenValue]);
+  expect(JSON.parse(result.primary.toString())).toEqual({ ...old, added });
+});
+
+test("invalid UTF-8 in the only backup cannot be used to repair the primary", () => {
+  expect(write(damaged, brokenValue)).toEqual({ code: 2, primary: damaged, backup: brokenValue, bad: [] });
+});
+
+for (const change of [{ id: "old", body: old.old }, { id: "absent" }]) {
+  test(`a no-op for ${change.id} still repairs a damaged primary from backup`, () => {
+    const result = write(damaged, saved, change);
+    expect(result.code).toBe(0);
+    expect(result.bad).toEqual([damaged]);
+    expect(result.backup).toEqual(saved);
+    expect(JSON.parse(result.primary.toString())).toEqual(old);
+  });
+}
+
+test("an unchanged, healthy sign-in is a byte-for-byte no-op", () => {
+  const result = write(saved, undefined, { id: "old", body: old.old });
+  expect(result).toEqual({ code: 0, primary: saved, backup: undefined, bad: [] });
+});
+
+test("only own properties count as saved sign-ins", () => {
+  const result = write(saved, undefined, { id: "__proto__", body: {} });
+  expect(result.code).toBe(0);
+  expect(Object.hasOwn(JSON.parse(result.primary.toString()), "__proto__")).toBe(true);
+  expect(result.backup).toEqual(saved);
 });
