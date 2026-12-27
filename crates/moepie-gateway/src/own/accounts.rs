@@ -120,6 +120,20 @@ impl<'a> Scope<'a> {
     }
 }
 
+/// An ASCII header value. Keep the stored IDs unchanged in all other fields.
+pub(crate) fn pin(provider: &str, id: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(provider.len() + 1 + id.len());
+    for b in provider.bytes().chain([b'/']).chain(id.bytes()) {
+        if b.is_ascii_graphic() && b != b'%' {
+            out.push(char::from(b));
+        } else {
+            write!(out, "%{b:02X}").expect("writing to a string");
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Item<'a> {
     Login(&'a Account),
@@ -163,7 +177,7 @@ impl<'a> Item<'a> {
             Self::Login(a) => ("account", a.id.clone(), a.current(now.as_millisecond())),
             Self::Key(k) => ("key", k.legacy_fingerprint(), k.enabled_at(now)),
         };
-        let mut row = json!({"provider": p.id, "pin":format!("{}/{id}",p.id), "id":id,
+        let mut row = json!({"provider": p.id, "pin":pin(&p.id, &id), "id":id,
             "kind":kind, "label":self.label(), "on":p.enabled && on});
         if !p.name.is_empty() {
             row["providerName"] = json!(p.name);

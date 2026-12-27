@@ -21,6 +21,43 @@ pub(super) fn restrict(h: &TestSandbox, id: &str, browser: bool) {
 }
 
 #[tokio::test]
+async fn pin_wire_rejection_follows_auth_and_skips_read_routes() {
+    let h = shared();
+    let peer = socket().await;
+    providers(&h, address(&peer));
+    let s = TestServer::start(&h, environment()).await;
+    let id = s
+        .control
+        .keys()
+        .add("reader", NewKey::Custom(KEY))
+        .unwrap()
+        .key
+        .id;
+    let bad = |method, path: &str| {
+        s.request(method, path).header(
+            "x-magpie-account",
+            reqwest::header::HeaderValue::from_bytes(b"bad-\xff").unwrap(),
+        )
+    };
+    expect(
+        bad(Method::POST, CHAT).bearer_auth("sk-magpie-key-missing"),
+        401,
+    )
+    .await;
+    expect(bad(Method::POST, CHAT).bearer_auth(KEY), 400).await;
+    expect(bad(Method::GET, "/v1/models").bearer_auth(KEY), 200).await;
+    restrict(&h, &id, false);
+    let denied = reply(bad(Method::POST, CHAT).bearer_auth(KEY), 403).await;
+    assert_eq!(denied["error"]["code"], "gateway_key_read_only");
+    expect(
+        bad(Method::GET, "/v1/magpie/accounts").bearer_auth(KEY),
+        200,
+    )
+    .await;
+    s.end().await;
+}
+
+#[tokio::test]
 async fn read_only_review_me_hides_choices() {
     let h = shared();
     let peer = socket().await;

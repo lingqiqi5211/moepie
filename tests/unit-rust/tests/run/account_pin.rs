@@ -1,6 +1,194 @@
 use super::*;
 use moepie_core::access::Edit;
 
+const SELECTOR: &str = "x-magpie-account";
+const CODEX: &str = "/backend-api/codex/responses";
+
+#[tokio::test]
+async fn pin_wire_listed_ids_round_trip_as_ascii() {
+    let a = AccountRig::new(API, "pin-unicode").await;
+    let r = &a.rig;
+    let body = r
+        .client
+        .get(format!("{}/v1/magpie/accounts?provider=a", r.url))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    for (id, wire) in [
+        ("next", "a/next"),
+        ("%6Eext", "a/%256Eext"),
+        ("a%2Fb", "a/a%252Fb"),
+        ("a+b", "a/a+b"),
+        ("Étage", "a/%C3%89tage"),
+    ] {
+        let listed = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()["pin"]
+            .as_str()
+            .unwrap();
+        pin::send(r, "a/m", listed, 200).await;
+        assert_eq!(
+            std::mem::take(&mut *a.host.refreshed.lock().unwrap()),
+            [id],
+            "{listed}"
+        );
+        assert_eq!(listed, wire);
+        assert_eq!(cases::route(r).order.len(), 1);
+    }
+    assert_eq!(r.keys().len(), 5);
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn pin_wire_decodes_once_including_internal_keys() {
+    let a = AccountRig::new(API, "pin-unicode").await;
+    let r = &a.rig;
+    for (name, id) in [
+        ("a@%6eext", "next"),
+        ("a%40%256eext", "%6Eext"),
+        ("a/%6Eext", "next"),
+        ("a/%256Eext", "%6Eext"),
+        ("a/a%252Fb", "a%2Fb"),
+        ("a/a+b", "a+b"),
+        ("a/Étage", "Étage"),
+    ] {
+        pin::send(r, "a/m", name, 200).await;
+        assert_eq!(
+            std::mem::take(&mut *a.host.refreshed.lock().unwrap()),
+            [id],
+            "{name}"
+        );
+        assert_eq!(cases::route(r).order.len(), 1, "{name}");
+    }
+    assert_eq!(r.keys().len(), 7);
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn pin_wire_utf8_reaches_codex_and_responses() {
+    let a = AccountRig::new(API, "pin-unicode").await;
+    let r = &a.rig;
+    for path in [CODEX, "/v1/responses"] {
+        let resp = r
+            .client
+            .post(format!("{}{path}", r.url))
+            .header(
+                SELECTOR,
+                reqwest::header::HeaderValue::from_bytes("a/Étage".as_bytes()).unwrap(),
+            )
+            .json(&json!({"model":"a/m","input":"ping","stream":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert!(resp.text().await.unwrap().contains("response.completed"));
+        assert_eq!(
+            std::mem::take(&mut *a.host.refreshed.lock().unwrap()),
+            ["Étage"],
+            "{path}"
+        );
+    }
+    assert_eq!(r.keys(), ["sk-fake-unicode"; 2]);
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn pin_wire_duplicate_headers_cannot_select_an_account() {
+    let a = AccountRig::new(API, "pin-unicode").await;
+    let r = &a.rig;
+    let post = || {
+        r.client
+            .post(format!("{}{CHAT}", r.url))
+            .json(&request("a/m"))
+    };
+    for q in [
+        post()
+            .header(SELECTOR, "a/next")
+            .header(SELECTOR, "a/first"),
+        post().header(SELECTOR, "a/next").header(SELECTOR, "a/next"),
+    ] {
+        let resp = q.send().await.unwrap();
+        assert_eq!(resp.status(), 400);
+        assert!(!resp.text().await.unwrap().contains("next"));
+    }
+    assert!(r.keys().is_empty() && a.host.refreshed.lock().unwrap().is_empty());
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pin_wire_invalid_utf8_cannot_start_a_turn() {
+    let a = AccountRig::new(API, "pin-unicode").await;
+    let r = &a.rig;
+    for path in [CHAT, CODEX, "/v1/responses"] {
+        let invalid = reqwest::header::HeaderValue::from_bytes(b"secret-\xff").unwrap();
+        let body =
+            json!({"model":"a/m","input":"ping","messages":[{"role":"user","content":"ping"}]});
+        let resp = r
+            .client
+            .post(format!("{}{path}", r.url))
+            .header(SELECTOR, invalid)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400, "{path}");
+        assert!(!resp.text().await.unwrap().contains("secret"));
+    }
+    assert!(r.keys().is_empty() && a.host.refreshed.lock().unwrap().is_empty());
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pin_wire_socket_keeps_the_handshake_selector() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+    for path in [CODEX, "/v1/responses"] {
+        let a = AccountRig::new(API, "pin-unicode").await;
+        let r = &a.rig;
+        let mut req = format!("{}{path}", r.url.replace("http://", "ws://"))
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .append(SELECTOR, "a/first".parse().unwrap());
+        req.headers_mut()
+            .append(SELECTOR, "a/next".parse().unwrap());
+        assert!(
+            matches!(connect_async(req.clone()).await, Err(tokio_tungstenite::tungstenite::Error::Http(e)) if e.status() == 400)
+        );
+        req.headers_mut()
+            .insert(SELECTOR, "a/%256Eext".parse().unwrap());
+        let (mut socket, _) = connect_async(req).await.unwrap();
+        let turn = json!({"type":"response.create","model":"a/m","input":"hello"});
+        socket.send(Message::text(turn.to_string())).await.unwrap();
+        let mut completed = false;
+        for _ in 0..8 {
+            let frame = backend::socket_event(&mut socket).await;
+            assert_ne!(frame["type"], "error", "{frame}");
+            if frame["type"] == "response.completed" {
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed);
+        socket.close(None).await.unwrap();
+        assert_eq!(*a.host.refreshed.lock().unwrap(), ["%6Eext"], "{path}");
+        assert_eq!(r.keys(), ["sk-fake-%6Eext"]);
+        a.settled().await;
+    }
+}
+
 #[tokio::test]
 async fn pin_review_stopped_login_remains_within_the_key_scope() {
     for allowed in [false, true] {

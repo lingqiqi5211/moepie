@@ -31,7 +31,9 @@ pub(super) fn deferred(case: &str, readings: &mut Readings) {
     let key = "codex@first".to_owned();
     if matches!(case, "pin-unicode" | "pin-unicode-quota") {
         let accounts = readings.accounts.get_mut("a").unwrap();
-        for id in ["Étage", "Ä", "Σigma", "ςigma", "a%2Fb", "b"] {
+        for id in [
+            "Étage", "Ä", "Σigma", "ςigma", "a%2Fb", "b", "%6Eext", "a+b",
+        ] {
             accounts.push(Account {
                 id: id.into(),
                 user: format!("user-{id}"),

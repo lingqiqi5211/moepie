@@ -152,8 +152,8 @@ impl<'a> From<&crate::chat::Ask<'a>> for Query<'a> {
             protocol: ask.protocol,
             pin: ask
                 .headers
-                .get("x-magpie-account")
-                .and_then(|h| h.to_str().ok())
+                .get(crate::codex::upstream::PIN)
+                .and_then(|h| std::str::from_utf8(h.as_bytes()).ok())
                 .unwrap_or_default(),
             request: None,
         }

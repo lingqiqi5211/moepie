@@ -32,11 +32,22 @@ fn decoded(raw: &str) -> Option<String> {
 enum Prefix<'a> {
     Name,
     Provider(&'a str),
+    Internal,
     Ambiguous,
 }
 fn prefix<'a>(want: &str, directory: &'a Directory) -> Prefix<'a> {
     let Some((p, id)) = want.split_once('/') else {
-        return Prefix::Name;
+        // A known internal key cannot also select a same-named user. Provider
+        // IDs in legacy settings may themselves contain a delimiter.
+        let mut known = directory.providers.keys().filter(|p| {
+            want.strip_prefix(p.as_str())
+                .is_some_and(|s| s.len() > 1 && s.starts_with(['@', '#']))
+        });
+        return match (known.next(), known.next()) {
+            (None, _) => Prefix::Name,
+            (Some(_), None) => Prefix::Internal,
+            _ => Prefix::Ambiguous,
+        };
     };
     if id.trim().is_empty() {
         return Prefix::Name;
@@ -57,7 +68,6 @@ fn prefix<'a>(want: &str, directory: &'a Directory) -> Prefix<'a> {
 
 pub(super) struct Pin<'a> {
     prefix: Prefix<'a>,
-    raw: String,
     want: String,
     view: &'a View<'a>,
     scope: Scope<'a>,
@@ -83,7 +93,6 @@ impl<'a> Pin<'a> {
         let want = decoded(raw).unwrap_or_else(|| raw.into());
         Some(Self {
             prefix: prefix(&want, view.directory),
-            raw: raw.into(),
             want,
             view,
             scope: Scope::new(g, who),
@@ -106,10 +115,8 @@ impl<'a> Pin<'a> {
     }
     fn matches(&self, provider: &str, key: &str, c: &Credential) -> bool {
         let want = self.want.as_str();
-        if key == want || key == self.raw {
-            return true;
-        }
         match self.prefix {
+            Prefix::Internal => return key == want,
             Prefix::Provider(p) => {
                 return p == provider
                     && want
@@ -124,11 +131,7 @@ impl<'a> Pin<'a> {
             Credential::Key(k) => k.label.as_deref().unwrap_or_default(),
             Credential::None => return false,
         };
-        if !name.is_empty()
-            && [want, &self.raw]
-                .iter()
-                .any(|s| s.to_lowercase() == name.to_lowercase())
-        {
+        if !name.is_empty() && want.to_lowercase() == name.to_lowercase() {
             return true;
         }
         !want.contains('/') && !want.is_empty() && stable(c, want)
@@ -193,7 +196,7 @@ impl<'a> Pin<'a> {
             let label = item.label();
             let shown = match item {
                 Item::Key(k) if k.label.as_deref().is_none_or(str::is_empty) => {
-                    format!("{provider}/{}", k.legacy_fingerprint())
+                    crate::own::accounts::pin(provider, &k.legacy_fingerprint())
                 }
                 Item::Login(a) if !a.user.is_empty() && a.user != label => {
                     format!("{} ({label})", a.user)

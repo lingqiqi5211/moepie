@@ -6,7 +6,10 @@ pub(super) async fn send(r: &Rig, model: &str, pin: &str, status: u16) -> String
     let reply = r
         .client
         .post(format!("{}{CHAT}", r.url))
-        .header("x-magpie-account", pin)
+        .header(
+            "x-magpie-account",
+            reqwest::header::HeaderValue::from_bytes(pin.as_bytes()).unwrap(),
+        )
         .json(&request(model))
         .send()
         .await
@@ -56,6 +59,87 @@ async fn accounts_review_group_only_grant_reads_the_custom_source_once_after_aut
         }
     }
     assert!(r.keys().is_empty());
+}
+
+#[tokio::test]
+async fn pin_wire_cooling_internal_key_never_uses_a_matching_label() {
+    let r = Rig::configured(
+        &[(429, "quota exceeded"), OK],
+        |p| {
+            p[0].keys[0].label = Some(format!("a#{}", p[0].keys[1].id));
+        },
+        false,
+    )
+    .await;
+    let key = format!("a#{}", keys(&r)[1].id);
+    send(&r, "a/m", &key, 429).await;
+    assert!(r.resting(1) && !r.resting(0));
+    send(&r, "a/m", &key, 429).await;
+    assert_eq!(r.keys(), ["a2"]);
+}
+
+#[tokio::test]
+async fn pin_wire_encoded_name_selects_only_the_decoded_label() {
+    let r = Rig::configured(
+        &[OK, OK],
+        |p| {
+            p[0].keys[0].label = Some("%6Eext".into());
+            p[0].keys[1].label = Some("next".into());
+        },
+        false,
+    )
+    .await;
+    for name in ["%6Eext", "%256Eext"] {
+        send(&r, "a/m", name, 200).await;
+        assert_eq!(cases::route(&r).order.len(), 1);
+    }
+    assert_eq!(r.keys(), ["a2", "a1"]);
+}
+
+#[tokio::test]
+async fn pin_wire_malformed_escape_keeps_the_entire_label_literal() {
+    let r = Rig::configured(
+        &[OK],
+        |p| {
+            p[0].keys[0].label = Some("name+%ZZ".into());
+            p[0].keys[1].label = Some("name%2B%ZZ".into());
+        },
+        false,
+    )
+    .await;
+    send(&r, "a/m", "name%2B%ZZ", 200).await;
+    assert_eq!(r.keys(), ["a2"]);
+}
+
+#[tokio::test]
+async fn pin_wire_escapes_provider_segments_before_selection() {
+    let r = Rig::configured(
+        &[OK, OK, OK],
+        |p| {
+            p[0].id = "P%41é".into();
+            p[1].id = "PAé".into();
+            p[1].keys = vec![p[0].keys[0].clone()];
+        },
+        false,
+    )
+    .await;
+    let data = r
+        .client
+        .get(format!("{}/v1/magpie/accounts", r.url))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let row = &data["data"][0];
+    let pin = row["pin"].as_str().unwrap();
+    assert_eq!(row["provider"], "P%41é");
+    assert!(pin.starts_with("P%2541%C3%A9/"), "{pin}");
+    send(&r, "PAé/m", pin, 404).await;
+    assert!(r.keys().is_empty());
+    send(&r, "P%41é/m", pin, 200).await;
+    assert_eq!(r.keys(), ["a1"]);
 }
 
 #[tokio::test]
@@ -300,6 +384,8 @@ async fn pin_fingerprint_scopes_same_key_and_label_to_a_provider() {
     let msg = send(&r, "a/m", "%E5%8D%97%E6%B5%B7", 404).await;
     assert!(msg.contains("南海") && msg.contains("北冥"), "{msg}");
     assert_eq!(r.keys(), ["a2", "a2", "a2", "a2", "a2", "a1", "a1"]);
+    send(&r, "a/m", "invalid%25FF+literal", 200).await;
+    assert_eq!(r.keys().last().unwrap(), "a1");
 }
 
 #[tokio::test]

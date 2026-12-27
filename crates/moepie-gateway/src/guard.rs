@@ -400,7 +400,51 @@ async fn read_only(req: Request, next: Next) -> Response {
                 .into_response();
         }
     }
+    let pins = req.headers().get_all(crate::codex::upstream::PIN);
+    let mut pins = pins.iter();
+    if let Some(first) = pins.next()
+        && (pins.next().is_some() || std::str::from_utf8(first.as_bytes()).is_err())
+        && uses_selector(&req)
+    {
+        return crate::failure(
+            StatusCode::BAD_REQUEST,
+            "Invalid X-Magpie-Account",
+            crate::access::protocol(req.uri().path()),
+        );
+    }
     next.run(req).await
+}
+
+fn uses_selector(req: &Request) -> bool {
+    let path = req.uri().path();
+    match *req.method() {
+        Method::POST => {
+            matches!(
+                path,
+                crate::CHAT
+                    | crate::SHORT_CHAT
+                    | crate::RESPONSES
+                    | crate::SHORT_RESPONSES
+                    | crate::MESSAGES
+                    | crate::SHORT_MESSAGES
+                    | crate::COUNT
+                    | crate::INTERACTIONS
+                    | "/api/chat"
+                    | "/api/generate"
+                    | "/backend-api/codex/responses"
+                    | "/backend-api/codex/responses/compact"
+                    | "/backend-api/codex/alpha/search"
+            ) || path.starts_with("/v1beta/models/")
+        }
+        Method::GET => {
+            req.headers().contains_key("upgrade")
+                && matches!(
+                    path,
+                    crate::RESPONSES | crate::SHORT_RESPONSES | "/backend-api/codex/responses"
+                )
+        }
+        _ => false,
+    }
 }
 
 async fn enter(

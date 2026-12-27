@@ -105,6 +105,58 @@ fn pin_review_all_plans_miss_and_only_the_named_key_returns() {
 }
 
 #[test]
+fn pin_wire_matches_the_63_go_login_cases() {
+    // bd86391015fb pinnedName + pinTargets + pinnedBy. Each host has one
+    // login. A slash in a bare ID is interpreted as a provider separator.
+    let mut f = Fixture::build(
+        vec![provider("a", &["m"])],
+        json!({}),
+        Preferences::default(),
+    );
+    for (id, raw, upper, lower) in [
+        ("owner", "owner", "OWNER", "owner"),
+        ("a.bc-47", "a.bc-47", "A.BC-47", "a.bc-47"),
+        ("Étage", "%C3%89tage", "%C3%89TAGE", "%C3%A9tage"),
+        ("Ä", "%C3%84", "%C3%84", "%C3%A4"),
+        (
+            "北冥",
+            "%E5%8C%97%E5%86%A5",
+            "%E5%8C%97%E5%86%A5",
+            "%E5%8C%97%E5%86%A5",
+        ),
+        ("Σigma", "%CE%A3igma", "%CE%A3IGMA", "%CF%83igma"),
+        ("a+b", "a+b", "A+B", "a+b"),
+        ("foo/bar", "foo%2Fbar", "FOO%2FBAR", "foo%2Fbar"),
+        ("a%2Fb", "a%252Fb", "A%252FB", "a%252fb"),
+    ] {
+        f.readings.accounts.insert("a".into(), vec![login(id)]);
+        let bare = id != "foo/bar";
+        for (pin, hit) in [
+            (raw, bare),
+            (upper, bare),
+            (lower, bare),
+            (&format!("a%2F{raw}"), true),
+            (&format!("A%2F{lower}"), true),
+            (&format!("b%2F{raw}"), false),
+            ("missing", false),
+        ] {
+            let q = Query {
+                pin,
+                ..query("a/m")
+            };
+            let result = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q);
+            if hit {
+                let p = result.unwrap();
+                assert_eq!(p.order.len(), 1, "{id}: {pin}");
+                assert_eq!(p.order[0].row.key, format!("a@{}", id.to_lowercase()));
+            } else {
+                assert_eq!(result.err().unwrap().status, 404, "{id}: {pin}");
+            }
+        }
+    }
+}
+
+#[test]
 fn pin_provider_case_never_falls_through_to_a_login_or_label() {
     let mut other = provider("other", &["m"]);
     other.keys[0].label = Some("Aa/target".into());
@@ -115,11 +167,16 @@ fn pin_provider_case_never_falls_through_to_a_login_or_label() {
     );
     let mut named = login("first");
     named.user = "Aa/target".into();
+    let mut alias = login("third");
+    alias.user = "Aa@target".into();
+    let mut mail = login("mail");
+    mail.user = "someone@example.test".into();
     let mut slash = login("second");
     slash.user = "org/user".into();
-    f.readings
-        .accounts
-        .insert("Aa".into(), vec![named, slash, login("target")]);
+    f.readings.accounts.insert(
+        "Aa".into(),
+        vec![named, alias, mail, slash, login("target")],
+    );
     let select = |model: &str, pin: &str, who: Option<&Identity>| {
         let mut v = f.view();
         v.identity = who;
@@ -131,7 +188,12 @@ fn pin_provider_case_never_falls_through_to_a_login_or_label() {
             .map(|p| p.order.into_iter().map(|c| c.row.key).collect::<Vec<_>>())
     };
     assert_eq!(select("Aa/m", "Aa/target", None).unwrap(), ["Aa@target"]);
+    assert_eq!(select("Aa/m", "Aa%40target", None).unwrap(), ["Aa@target"]);
     assert_eq!(select("Aa/m", "org/user", None).unwrap(), ["Aa@second"]);
+    assert_eq!(
+        select("Aa/m", "someone@example.test", None).unwrap(),
+        ["Aa@mail"]
+    );
     for (model, pin) in [
         ("Aa/m", "AA/target"),
         ("Aa/m", "aA/target"),
@@ -140,6 +202,11 @@ fn pin_provider_case_never_falls_through_to_a_login_or_label() {
         assert_eq!(select(model, pin, None).unwrap_err().status, 404);
     }
     let mut who = identity();
+    who.accounts = vec!["Aa/third".into()];
+    assert_eq!(
+        select("Aa/m", "Aa@target", Some(&who)).unwrap_err().status,
+        404
+    );
     who.accounts = vec!["Aa/first".into()];
     let hidden = select("Aa/m", "Aa/target", Some(&who)).unwrap_err();
     let missing = select("Aa/m", "Aa/missing", Some(&who)).unwrap_err();
