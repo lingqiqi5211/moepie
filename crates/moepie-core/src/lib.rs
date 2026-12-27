@@ -3,6 +3,7 @@
 
 #[doc(hidden)]
 pub mod access;
+pub mod accounts;
 pub mod allowance;
 pub mod budget;
 pub mod catalog;

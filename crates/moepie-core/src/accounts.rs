@@ -1,0 +1,162 @@
+//! Subscription account contracts. See `docs/subsystems/accounts-coverage.md`.
+#![doc(hidden)]
+
+use crate::{clock::Timestamp, providers::ProviderSet};
+use serde_json::value::RawValue;
+use std::collections::HashMap;
+use tokio::sync::watch;
+
+/// Stable across renames, plan changes, reordering and credential rotation.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct AccountKey {
+    pub provider: String,
+    pub id: String,
+}
+
+impl AccountKey {
+    /// The public account selector. Internal routing keys have a different spelling.
+    pub fn pin(&self) -> String {
+        format!("{}/{}", self.provider, self.id)
+    }
+}
+
+/// Safe facts supplied by a sign-in source. No paths, tokens or vendor errors.
+#[derive(Clone)]
+pub struct Login {
+    pub key: AccountKey,
+    /// Storage namespace, which can differ from the public provider ID.
+    pub agent: String,
+    pub user: String,
+    pub plan: String,
+    pub seen: Option<Timestamp>,
+    /// The agent is currently signed in here, independently of gateway use.
+    pub active: bool,
+    pub on: bool,
+    pub paused: bool,
+    pub off_until: Option<Timestamp>,
+    pub lapsed: bool,
+    /// Hard expiry only. A renewable token's deadline stays private.
+    pub expires: Option<Timestamp>,
+    /// Observed upstream model IDs. None means no observation.
+    pub listed: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    Proxy,
+    Acp,
+    Switch,
+}
+
+#[derive(Clone, Default)]
+pub struct Caps {
+    /// Zero removes the account cap. Otherwise 1 through 99.
+    pub percent: u8,
+    /// Normalized window names. Absent inherits, 100 lifts the cap here.
+    pub windows: HashMap<String, u8>,
+}
+
+/// A login with the user's settings from the pinned provider generation.
+#[derive(Clone)]
+pub struct Account {
+    pub login: Login,
+    pub label: String,
+    pub weight: i32,
+    /// User allowlist, independent of `Login::listed`. None inherits.
+    pub models: Option<Vec<String>>,
+    pub caps: Caps,
+    pub mode: Mode,
+}
+
+/// Provider ID to accounts in routing order, including disabled accounts.
+/// An empty pool is distinct from a provider that does not use subscriptions.
+pub type Snapshot = HashMap<String, Vec<Account>>;
+
+/// Set one field. Clear a name with an empty string, a weight with 0 or 1,
+/// a cap with 0, and a model restriction with an empty list.
+pub enum Setting {
+    On,
+    Off,
+    OffUntil(Timestamp),
+    Name(String),
+    Weight(i32),
+    Cap(u8),
+    WindowCap { window: String, percent: u8 },
+    Models(Vec<String>),
+    Mode(Option<Mode>),
+}
+
+pub enum Edit {
+    Set {
+        key: AccountKey,
+        setting: Setting,
+    },
+    /// A complete permutation of this provider's stable IDs.
+    Order {
+        provider: String,
+        ids: Vec<String>,
+    },
+}
+
+/// Fixed diagnostics only. Discard parser details, file contents and host output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum Error {
+    #[error("account data could not be read")]
+    Read,
+    #[error("invalid account data")]
+    InvalidData,
+    #[error("account data could not be locked")]
+    Lock,
+    #[error("account data could not be saved privately")]
+    Write,
+    #[error("account not found")]
+    NotFound,
+    #[error("account changed, read it again")]
+    Conflict,
+    #[error("invalid account setting")]
+    InvalidSetting,
+    #[error("account operation unavailable")]
+    Unavailable,
+}
+
+/// Shared by planning, account lists and settings editors. Subscribe before
+/// the first snapshot. Only reload and edits may block on storage.
+pub trait Store: Send + Sync {
+    fn snapshot(&self, providers: &ProviderSet, now: Timestamp) -> Result<Snapshot, Error>;
+    /// Reconcile external changes. On failure report the error and retain the last good data.
+    fn reload(&self, now: Timestamp) -> Result<(), Error>;
+    /// Re-read under the owning file's lock and change only the requested field.
+    fn edit(&self, edit: Edit, now: Timestamp) -> Result<(), Error>;
+    /// Coalescing invalidations after publication. No credential or account payload.
+    fn subscribe(&self) -> watch::Receiver<()>;
+}
+
+/// One trusted adapter per (provider, agent). Project only this agent's saved
+/// records and already cached local facts. No IO, refresh or quota callbacks.
+/// The host keeps the concrete adapter for typed credential use after admission.
+pub trait Source: Send + Sync {
+    fn provider(&self) -> &str;
+    fn agent(&self) -> &str;
+    fn logins(&self, saved: &[SavedLogin], now: Timestamp) -> Result<Vec<Login>, Error>;
+}
+
+/// Private side of the adapter boundary. The complete legacy record is also
+/// the precondition for a replacement. Never Debug, serialize or forward it.
+pub struct SavedLogin {
+    pub login: Login,
+    pub record: Box<RawValue>,
+}
+
+/// Scoped to one registered source. Only the trusted host receives this handle.
+/// Blocking operations. Perform credential work between get and save, unlocked.
+pub trait SavedLogins: Send + Sync {
+    fn get(&self, key: &AccountKey) -> Result<SavedLogin, Error>;
+    /// None inserts only. An update must still match the previous private record.
+    fn save(
+        &self,
+        previous: Option<&SavedLogin>,
+        record: &RawValue,
+        now: Timestamp,
+    ) -> Result<AccountKey, Error>;
+    fn remove(&self, previous: &SavedLogin) -> Result<(), Error>;
+}
