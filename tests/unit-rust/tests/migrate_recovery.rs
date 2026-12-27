@@ -7,7 +7,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, SystemTime},
 };
 
@@ -62,16 +62,20 @@ fn child() {
 
 /// Whether the child was cut off. It must otherwise finish normally.
 fn run(base: &Path, action: &str, at: usize) -> bool {
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args(["child", "--exact", "--test-threads=1"])
+    // Only the exit status carries the fault result. Let the child report a
+    // panic directly. Reading both pipes can fail in iDroid before we wait.
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["child", "--exact", "--test-threads=1", "--nocapture"])
         .env("MIGRATE_FAULT", format!("{action} {at}"))
         .env("MIGRATE_BASE", base)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
         .unwrap();
-    match out.status.code() {
+    match status.code() {
         Some(CRASHED) => true,
         Some(0) => false,
-        _ => panic!("{action} {at}: {}", String::from_utf8_lossy(&out.stderr)),
+        _ => panic!("{action} {at}: {status}"),
     }
 }
 
