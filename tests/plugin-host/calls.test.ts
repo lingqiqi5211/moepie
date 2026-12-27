@@ -7,6 +7,8 @@ import type { Fetch, FromHost, ToHost } from "../../plugin-host/src/wire.ts";
 const source = `export default ({magpie}) => ({
   auth: {provider: 'local', loader: async () => ({baseURL:'https://local.invalid', fetch: async (url, init) => {
     if (url.endsWith('/fail')) throw new Error('fixture-private');
+    if (url.endsWith('/broken')) return new Response(new ReadableStream({start(c) {c.error(new Error('fixture-private'))}}));
+    if (url.endsWith('/oversize')) return new Response('no', {headers:{'x-large':'x'.repeat(65536)}});
     if (url.endsWith('/echo')) return new Response(init.body, {headers:{'authorization':'fixture-private','set-cookie':'fixture-private'}});
     const note = key => magpie.load('local', {[key]: 1});
     init.signal.addEventListener('abort', () => note('aborted'));
@@ -115,4 +117,55 @@ test("upload acknowledgements cover exact bytes, reject offset gaps and ignore l
   expect(seen).toEqual([3, 6]);
   expect(body).toBe(data + data);
   expect(errors.sort()).toEqual(["interrupted", "invalid_request"]);
+}, 8000);
+
+test("cancelled and malformed uploads never run fetch, including a late final block", async () => {
+  const upload = { v: "1", id: 2, method: "upload", data: "YQ==", offset: 0 } as const;
+  const errors: number[] = [];
+  const seen: number[] = [];
+  await run((f, send) => {
+    if (f.type === "initialized") {
+      send({ ...fetch, bodyBytes: 2 });
+      send(upload);
+    }
+    if (f.type === "received") {
+      seen.push(f.nextOffset);
+      send({ v: "1", id: 2, method: "abort" });
+      send({ ...upload, offset: 1 });
+      send({ ...fetch, id: 3, bodyBytes: 536870913 });
+      send({ ...fetch, id: 4, bodyBytes: 1 });
+      send({ ...upload, id: 4, data: "YWI=" });
+      send({ ...fetch, id: 5, body: "a==" });
+      send({ ...fetch, id: 6, bodyBytes: 2 });
+      send({ ...upload, id: 6, data: "YQ==!" });
+      send({ v: "1", id: 7, method: "ping" });
+    }
+    if (f.type === "error") { expect(f.code).toBe("invalid_request"); errors.push(f.id); }
+    if (f.type === "head" || f.type === "chunk" || f.type === "end") throw new Error("unexpected vendor call");
+    if (f.type === "pong") send({ v: "1", id: 8, method: "shutdown" });
+  });
+  expect(seen).toEqual([1]);
+  expect(errors.sort()).toEqual([3, 4, 5, 6]);
+}, 8000);
+
+test("oversize head and interrupted body fail independently and keep errors private", async () => {
+  const heads: number[] = [];
+  const failed: number[] = [];
+  await run((f, send) => {
+    if (f.type === "initialized") {
+      send({ ...fetch, params: { ...params, path: "/broken" } });
+      send({ ...fetch, id: 3, params: { ...params, path: "/oversize" } });
+    }
+    if (f.type === "head") heads.push(f.id);
+    if (f.type === "error") {
+      expect(f.reason).toBeNull();
+      expect(f.code).toBe("interrupted");
+      failed.push(f.id);
+      if (failed.length === 2) send({ v: "1", id: 4, method: "providers" });
+    }
+    if (f.type === "providers") send({ v: "1", id: 5, method: "shutdown" });
+    if (f.type === "end") throw new Error("broken stream reported success");
+  });
+  expect(heads).toEqual([2]);
+  expect(failed.sort()).toEqual([2, 3]);
 }, 8000);
