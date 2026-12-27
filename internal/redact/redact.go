@@ -69,7 +69,8 @@ type Options struct {
 	MinScore float64
 	// NamesByModel says Model finds Chinese names itself (AstrLink
 	// Guard): beside it only a nickname (小王, 老李) is found by the
-	// words around it (zhNameSpans)
+	// words around it (zhNameSpans), and a name a text declares (姓名是…)
+	// with its repeats in the request (name_context.go)
 	NamesByModel bool
 	// Shape sends a key as a made-up key of its form, not a placeholder
 	// (shape.go)
@@ -89,6 +90,9 @@ type Options struct {
 
 	// found are the spans Model found, by text, for one request's texts
 	found map[string][]Found
+	// names are the Chinese names the request's texts declare (姓名：…),
+	// masked wherever they stand alone in it (requestChineseNameSpans)
+	names map[string]bool
 	// args is masking a tool call's arguments (MaskJSON): the model's
 	// one-word name there is never taken for an app's (thingNamed)
 	args bool
@@ -173,6 +177,23 @@ var rules = append([]rule{
 	{kind: "API_KEY", re: lazyre.New(`ark-[A-Za-z0-9][A-Za-z0-9_-]{15,}`), markers: []string{"ark-"}, bound: tokenCh, ok: secretValue},
 	{kind: "API_KEY", re: lazyre.New(`(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,})`), markers: []string{"gh", "github_pat_", "glpat-"}, bound: tokenCh},
 	{kind: "API_KEY", re: lazyre.New(`AIza[0-9A-Za-z_-]{35}`), markers: []string{"AIza"}, bound: tokenCh},
+	// Google's OAuth tokens, where a CLI, an env file or a message writes
+	// them with no field's name around them: an access token begins ya29.,
+	// a refresh token 1//0, and both go on as base64url
+	// (developers.google.com/identity/protocols/oauth2). One a service
+	// account or a federated identity is issued has a dot in the middle
+	// (ya29.c.<base64url>), so a dot may be inside the match; the last
+	// character never is, which leaves a sentence's full stop alone.
+	// Under a JSON field named access_token or refresh_token secretNames
+	// catches them already.
+	{kind: "TOKEN", re: lazyre.New(`ya29\.[A-Za-z0-9_.-]{19,}[A-Za-z0-9_-]`), markers: []string{"ya29."}, bound: tokenCh},
+	{kind: "TOKEN", re: lazyre.New(`(?:^|[^A-Za-z0-9_:/.-])(1//0[A-Za-z0-9_-]{20,})`), markers: []string{"1//0"}, bound: tokenCh},
+	// AWS IAM Identity Center (SSO) and Builder ID issue OIDC tokens a Kiro
+	// sign-in carries too: an access token begins aoaAAAA, a refresh token
+	// aorAAAA, then base64url (docs.aws.amazon.com/singlesignon/latest/OIDCAPIReference).
+	// A client sometimes prints its client secret after the token, with a
+	// colon.
+	{kind: "TOKEN", re: lazyre.New(`ao[ar]A{4}[A-Za-z0-9_-]{40,}(?::[A-Za-z0-9+/=]{20,})?`), markers: []string{"aoaAAAA", "aorAAAA"}, bound: tokenCh},
 	{kind: "API_KEY", re: lazyre.New(`xox[abposr]-[0-9A-Za-z-]{10,}`), markers: []string{"xox"}, bound: tokenCh},
 	{kind: "API_KEY", re: lazyre.New(`(?:sk|rk)_live_[0-9A-Za-z]{20,}`), markers: []string{"_live_"}, bound: tokenCh},
 	{kind: "API_KEY", re: lazyre.New(`(?:AKIA|ASIA)[0-9A-Z]{16}`), markers: []string{"AKIA", "ASIA"}, bound: alnum},
@@ -180,8 +201,11 @@ var rules = append([]rule{
 		markers: []string{"hf_", "gsk_", "xai-", "npm_", "pypi-", "dop_v1_", "SG."}, bound: tokenCh},
 	{kind: "TOKEN", re: lazyre.New(`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), markers: []string{"eyJ"}, bound: tokenCh},
 	// the password of user:password@host, or of :password@host as a Redis
-	// URL has it with no user
-	{kind: "PASSWORD", re: lazyre.New(`[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s@/?#"'<>]{3,})@`), markers: []string{"://"}, ok: notAVariable, at: hiddenInURL},
+	// URL has it with no user. A password written with a raw @ in it ends
+	// at the last @ before the host, as net/url and redis-cli read it:
+	// redis://:root@agent2026@123@11.22.33.44:6379 went with only root
+	// masked and agent2026@123 as written.
+	{kind: "PASSWORD", re: lazyre.New(`[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s/?#"'<>]{3,})@`), markers: []string{"://"}, ok: notVariableLike, at: hiddenInURL},
 	// password = …, API_KEY: "…", as .env files and configs have them
 	{kind: "SECRET", re: lazyre.New(`(?i)[A-Za-z0-9_.-]*(?:` + secretNames.pattern() + `)[A-Za-z0-9_.-]*` + quote + `[ \t]*[:=][ \t]*` + quote + `(` + secretCh + `{8,})`),
 		markers: secretNames.markers(), ok: secretValue, at: fieldAt, field: true},
@@ -194,9 +218,24 @@ var rules = append([]rule{
 	{kind: "SECRET", re: lazyre.New(`(?:^|[^A-Za-z0-9_.-])[A-Za-z0-9_.-]*_(?:KEY|PASS)` + quote + `[ \t]*[:=][ \t]*` + quote + `(` + secretCh + `{8,})`),
 		markers: fieldNames{{"key", "key"}, {"pass", "pass"}}.markers(), ok: secretValue, at: namedSecretAt, field: true},
 	// an Authorization or Cookie header's value is a secret whatever it
-	// looks like: an opaque bearer token, a session value (#2946)
-	{kind: "SECRET", re: lazyre.New(`(?im)^[ \t]*(?:authorization|cookie)[ \t]*:[ \t]*(\S[^\r\n]{7,})`),
-		markers: fieldNames{{"authorization", "authorization"}, {"cookie", "cookie"}}.markers(), ok: headerValue},
+	// looks like: an opaque bearer token, a session value (#2946). The
+	// header is written at a line's start, as an HTTP dump has it, or
+	// after curl -v's > (what it sent) and < (what came back); a proxy's
+	// Proxy-Authorization is one too.
+	{kind: "SECRET", re: lazyre.New(`(?im)^[ \t]*(?:[<>][ \t]*)?(?:proxy-)?(?:authorization|cookie)[ \t]*:[ \t]*(\S[^\r\n]{7,})`),
+		markers: headerMarkers, ok: headerValue},
+	// the same headers in a command, curl -H 'Cookie: …', or as a quoted
+	// key in a dict or JSON text, {"Cookie": "…"}: the value ends at its
+	// quote
+	{kind: "SECRET", re: lazyre.New(`(?i)(?:(?:^|\s)(?:-H|--header)[ \t]*=?[ \t]*\\?["']|\\?["'])(?:proxy-)?(?:authorization|cookie)(?:\\?["'])?[ \t]*:[ \t]*(?:\[[ \t]*)?(?:\\?["'])?(\S[^\r\n"'\\]{7,})`),
+		markers: headerMarkers, ok: headerValue},
+	// a reply's Set-Cookie: the cookie's value, as curl -i and -v print it
+	// and a dict or JSON text of the reply's headers holds it. Its name
+	// and its attributes (Path, Expires, HttpOnly) go as written.
+	{kind: "SECRET", re: lazyre.New(`(?im)^[ \t]*(?:[<>][ \t]*)?set-cookie2?[ \t]*:[ \t]*[^=;\s]+[ \t]*=[ \t]*"?([^;\s"]{8,})`),
+		markers: setCookieMarkers, ok: notVariableLike},
+	{kind: "SECRET", re: lazyre.New(`(?i)\\?["']set-cookie2?\\?["'][ \t]*:[ \t]*(?:\[[ \t]*)?\\?["'][^=;\s"'\\]+=([^;\s"'\\]{8,})`),
+		markers: setCookieMarkers, ok: notVariableLike},
 	// a field called key and nothing more, as providers.json has one: "key":
 	// "oc_sk_…" (#195). Only a long value of letters and digits both, since
 	// code calls anything a key: a map's "key": "value", sort_key, keyboard.
@@ -207,7 +246,7 @@ var rules = append([]rule{
 	// Unlike password = in a config, nothing in code is called 密码, so
 	// any value of four or more is taken, digits only too (CyberCaius on
 	// Discord); a sentence's closing stop is no part of it.
-	{kind: "PASSWORD", re: cjkNamed(cjkPasswordNames), fold: lowerAll(cjkPasswordNames), back: 64, ahead: 100, ok: notAVariable, field: true},
+	{kind: "PASSWORD", re: cjkNamed(cjkPasswordNames), fold: lowerAll(cjkPasswordNames), back: 64, ahead: 100, ok: notAVariable, at: passwordAt, field: true},
 	// a key, a secret or a token after its name the same way: 密钥为 …,
 	// 令牌是 …, 金鑰： … . A key of digits only is taken after 为, 是, ：
 	// or = when it has six or more and counts nothing, so 密钥为12231241
@@ -221,10 +260,13 @@ var rules = append([]rule{
 		fold: cjkCopulas, back: 24, ahead: 260, at: keyAt, field: true},
 
 	{kind: "EMAIL", re: lazyre.New(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`), markers: []string{"@"}, bound: alnum + "_%+-", ok: realEmail, at: emailAt, cat: catPersonal},
-	{kind: "ID_CARD", re: lazyre.New(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, ok: chineseID, cat: catPersonal},
+	{kind: "ID_CARD", re: lazyre.New(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, ok: chineseID, at: orderIDAt, cat: catPersonal},
 	{kind: "PHONE", re: lazyre.New(`(?:\+?86[- ]?)?1[3-9]\d{9}`), bound: alnum, at: phoneAt, cat: catPersonal},
-	{kind: "BANK_CARD", re: lazyre.New(`[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?`), bound: alnum, ok: luhn, cat: catPersonal},
+	{kind: "BANK_CARD", re: lazyre.New(`[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?`), bound: alnum, ok: luhn, at: orderIDAt, cat: catPersonal},
 }, moreRules...)
+
+// hasAssign says s has a : or = that can separate a field's name from its value.
+func hasAssign(s string) bool { return strings.ContainsAny(s, ":=") }
 
 // cjkPasswordNames are what a password is called in Chinese, Japanese and
 // Korean.
@@ -282,6 +324,13 @@ func (f fieldNames) pattern() string {
 
 // markers are each name's marker as a name is written in lower case, in
 // upper case and capitalised: password, PASSWORD, Password, apiKey.
+// headerMarkers are what a header that holds a secret is written with:
+// Authorization, Proxy-Authorization, Cookie, Set-Cookie.
+var (
+	headerMarkers    = fieldNames{{"authorization", "authorization"}, {"cookie", "cookie"}}.markers()
+	setCookieMarkers = fieldNames{{"cookie", "cookie"}}.markers()
+)
+
 func (f fieldNames) markers() []string {
 	var out []string
 	for _, n := range f {
@@ -337,10 +386,15 @@ func keyValue(v string) bool {
 // time.
 func keyAt(s string, a, b int) bool {
 	v := s[a:b]
-	if pathValue(v) || versionValue(v) || timestampValue(v) {
+	if namedFile(s, a, b) {
+		return false // 令牌v2.json
+	}
+	if pathValue(v) || versionValue(v) || timestampValue(v) || mathValue(v) || charClassValue(v) {
 		// where a key is kept: 私钥 ~/.ssh/id_ed25519, a release's
-		// version: token 是 0.15.0-rc1, or a moment: 令牌是
-		// 2026-08-30T11:44:31 (fieldvalue.go)
+		// version: token 是 0.15.0-rc1, a moment: 令牌是
+		// 2026-08-30T11:44:31, or a math expression: token 是 1.03773e-07
+		// (fieldvalue.go), or a regexp's character class: 令牌是
+		// A-Za-z0-9_-
 		return false
 	}
 	if keyValue(v) {
@@ -514,6 +568,63 @@ func notASlug(v string) bool {
 	return false
 }
 
+// headerCredential says cred, the one word of a header's value (after its
+// scheme's), is a credential: eight characters or more, with a digit or a
+// sign in it. A sentence in Chinese or Japanese has no spaces and so is one
+// word too, and none of its characters is an English letter: a translation
+// file's "authorization": "此任务未获授权或已暂停…" went as {{SECRET_…}}
+// whole (DeepStock, #11458). So where there are characters of such a script,
+// what is asked is whether a credential stands among them: at the start, with
+// a note after it (8f2k…（测试环境）), or a run anywhere that is long enough
+// to be one, or that mixes its letters and digits as only a made-up one does.
+func headerCredential(cred string) bool {
+	notLetter := func(r rune) bool { return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }
+	wide := func(r rune) bool { return r >= utf8.RuneSelf }
+	if strings.IndexFunc(cred, wide) < 0 {
+		// a word alone is prose's: a credential has a digit or a sign in it
+		return len(cred) >= 8 && !headerVariable(cred) && strings.IndexFunc(cred, notLetter) >= 0
+	}
+	// “8f2k…”: a quotation mark is no word of a sentence
+	cred = strings.TrimLeftFunc(cred, func(r rune) bool { return wide(r) && !unicode.IsLetter(r) })
+	if n := strings.IndexFunc(cred, wide); n < 0 || n >= 8 {
+		run, next := cred, rune(0)
+		if n >= 0 {
+			run = cred[:n]
+			next, _ = utf8.DecodeRuneInString(cred[n:])
+		}
+		// OAuth2.0授权已过期 is a sentence that begins with a name
+		if !unicode.IsLetter(next) && !headerVariable(run) && strings.IndexFunc(run, notLetter) >= 0 {
+			return true
+		}
+	}
+	return slices.ContainsFunc(strings.FieldsFunc(cred, wide), func(run string) bool {
+		if len(run) < 8 || !notAVariable(run) || strings.Contains(run, "://") {
+			return false
+		}
+		return len(run) >= 16 && keyValue(run) && strings.ContainsAny(run, digits) || letterDigitTurns(run) >= 3
+	})
+}
+
+// letterDigitTurns is how often v goes from a letter to a digit or back:
+// 8 in 8f2k9xk2m1q7, one or two in a name (OAuth2.0, SHA256withRSA).
+func letterDigitTurns(v string) (n int) {
+	kind := func(c byte) int {
+		switch {
+		case c >= '0' && c <= '9':
+			return 1
+		case c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z':
+			return 2
+		}
+		return 0
+	}
+	for i := 1; i < len(v); i++ {
+		if a, b := kind(v[i-1]), kind(v[i]); a != b && a != 0 && b != 0 {
+			n++
+		}
+	}
+	return n
+}
+
 // headerValue says the rest of an Authorization or Cookie line is a
 // header's value, not prose that begins with the word ("Authorization:
 // the user must sign in first"): a credential, after a scheme word or
@@ -521,38 +632,52 @@ func notASlug(v string) bool {
 // stands for a variable (${TOKEN}, <token>, ****) is left alone.
 func headerValue(v string) bool {
 	v = strings.TrimSpace(v)
-	if v == "" || !notAVariable(v) {
+	if v == "" {
+		return false
+	}
+	if headerVariable(v) {
 		return false
 	}
 	notLetter := func(r rune) bool { return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }
 	f := strings.Fields(v)
 	if len(f) == 1 || len(f) == 2 && strings.IndexFunc(f[0], notLetter) < 0 {
 		cred := f[len(f)-1]
-		if len(cred) < 8 || !notAVariable(cred) {
-			return false
+		if headerCredential(cred) {
+			return true
 		}
 		if len(f) == 2 {
 			// A named authentication scheme makes a token a credential,
 			// even when it happens to contain only letters.
-			switch strings.ToLower(f[0]) {
-			case "bearer", "basic", "token":
-				return true
+			if len(cred) >= 8 && !headerVariable(cred) && strings.IndexFunc(cred, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+				switch strings.ToLower(f[0]) {
+				case "bearer", "basic", "token":
+					return true
+				}
 			}
+			return false
 		}
-		// A word alone, or after an unknown scheme, still needs evidence
-		// that it is a credential rather than prose.
-		return strings.IndexFunc(cred, notLetter) >= 0
+		if strings.IndexFunc(v, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+			return false
+		}
+		// a cookie whose value is in such a script: name=张三
 	}
+	// a pair named in such a script is no cookie's alone, but beside one that
+	// is (sessionid=…; 用户=张三) it takes nothing from it: the line is a
+	// cookie's, with the session in it
+	cookie := false
 	for _, kv := range strings.Split(v, ";") {
 		if kv = strings.TrimSpace(kv); kv == "" {
 			continue
 		}
 		name, _, ok := strings.Cut(kv, "=")
-		if !ok || name == "" || strings.ContainsAny(name, " \t") {
+		if !ok || name == "" || strings.IndexFunc(name, func(r rune) bool { return r <= ' ' }) >= 0 {
 			return false
 		}
+		if strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+			cookie = true
+		}
 	}
-	return strings.Contains(v, "=")
+	return cookie
 }
 
 // notAPlainKey turns away the upper-case name before the value at s[:a]
@@ -1126,7 +1251,10 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	if escaped {
 		found = inStrings(raw, outsideEscapes(raw, found))
 	}
-	found = noNumbers(s, noIDs(s, found))
+	// a document's or a collaboration page's link is an address, not a
+	// secret (doclink.go), after the other finders so that a value known
+	// from elsewhere is no placeholder in a link of it either
+	found = noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found))))
 	if o.sent {
 		noteScores(raw, found) // what is masked for a vendor, not a preview
 	}
@@ -1203,6 +1331,10 @@ func ruleSpans(s string, o Options) []span {
 					found = append(found, span{a, b, r.kind, r.by(), 0, false})
 				}
 			}
+		}
+		if o.Secrets {
+			found = append(found, harSpans(s)...)           // har.go
+			found = append(found, markedSpans(s, lower)...) // marked.go
 		}
 		for _, sp := range split {
 			found = slices.DeleteFunc(found, func(f span) bool {
@@ -1413,6 +1545,17 @@ func bareValue(s string, a, b int) bool {
 	return i >= 0 && strings.IndexByte(":[,", s[i]) >= 0 && (k == len(s) || strings.IndexByte(",}]", s[k]) >= 0)
 }
 
+// noCharClasses are found without a regexp's character class
+// (charClassValue), whichever finder took it: the rules after a secret's
+// name, the local model, or a value known from another text. What the
+// user chose (their words, their rules) and a rule pack's finds stay
+// theirs.
+func noCharClasses(s string, found []span) []span {
+	return slices.DeleteFunc(found, func(f span) bool {
+		return f.by != ByWord && !f.yours() && !f.plugin() && charClassValue(s[f.start:f.end])
+	})
+}
+
 // noNumbers is found without what is a piece of a decimal number of s:
 // digits right after the point of 5.13800138000, or right before the
 // point of 13800138000.5. A number is judged whole, and the fraction of
@@ -1596,7 +1739,9 @@ func (r rule) takes(s string, a, b int, ok func(string) bool) bool {
 // apply swaps each of found in s for what put makes of its value, the
 // first and longest where they overlap, nothing inside a placeholder. A
 // value o allows is left as it is, and one of a kind o warns of is left
-// and told. o.Seen, where set, is told of each.
+// and told. A warned value does not hide a mask or a block inside it:
+// it is left and told, and the inner value is masked too (#9232).
+// o.Seen, where set, is told of each.
 //
 // Where one of two overlapping values is the user's own (a rule or a
 // word of theirs), what the other has past it is masked still, as a
@@ -1633,11 +1778,28 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 	})
 	var b strings.Builder
 	last, next, n := 0, 0, 0 // next: where the next value may start
-	kept := 0                // the end of a value let go; only a word is masked before it
-	nextBy := ""             // the finder of the value that ends at next
+	kept := 0 // the end of a value let go; only a word is masked before it
+	// the end of a value a Never mask pattern let go: a key inside it,
+	// which no pattern lets go, is masked still (keyInPattern)
+	keptWild := 0
+	nextBy := "" // the finder of the value that ends at next
+	warnEnd := 0 // the end of the value warned of before
+	warnBy := "" // the finder of that value
 	for _, f := range found {
+		act := o.Actions[f.kind]
+		if act != Warn && act != Block {
+			act = ""
+		}
 		if f.start < next {
 			a, ok := pastUsers(s, f, next, nextBy)
+			if !ok {
+				continue
+			}
+			f.start = a
+		}
+		if act == Warn && f.start < warnEnd {
+			// a warn inside a value warned of is not told again
+			a, ok := pastUsers(s, f, warnEnd, warnBy)
 			if !ok {
 				continue
 			}
@@ -1646,24 +1808,39 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 		if f.start < kept && f.by != ByWord {
 			continue
 		}
-		v := s[f.start:f.end]
-		if f.by != ByWord && o.allows(v) {
-			kept = max(kept, f.end)
+		if f.start < keptWild && f.by != ByWord && !keyInPattern(f) {
 			continue
 		}
-		next, nextBy = f.end, f.by
-		act := o.Actions[f.kind]
-		if act != Warn && act != Block {
-			act = ""
+		v := s[f.start:f.end]
+		kind := f.kind
+		if f.by == ByYours {
+			// a rule of the user's own lets its value go only written out
+			// in full, whatever the user named its kind
+			kind = ""
+		}
+		if f.by != ByWord && o.allows(kind, v) {
+			if o.allowsWhole(v) {
+				kept = max(kept, f.end)
+			} else {
+				keptWild = max(keptWild, f.end)
+			}
+			continue
 		}
 		h := Hit{Kind: f.kind, By: f.by, Action: act}
 		h.Head, h.Len = Hint(f.kind, v)
 		if act == Warn {
+			// a value warned of goes as written, and so moves no cursor:
+			// a mask or a block inside it still masks (#9232)
+			warnEnd, warnBy = f.end, f.by
 			if o.Seen != nil {
 				h.Placeholder = tag(f.kind, v)
 				o.Seen(h)
 			}
 			continue
+		}
+		next, nextBy = f.end, f.by
+		if b.Cap() == 0 {
+			b.Grow(len(s) + 64)
 		}
 		b.WriteString(s[last:f.start])
 		h.Placeholder = put(f.kind, v)
@@ -1705,16 +1882,91 @@ func pastUsers(s string, f span, next int, winner string) (int, bool) {
 	return a, f.end-a >= minCustomLen
 }
 
-// allows says the user lets v go as written (Options.Allow).
-func (o Options) allows(v string) bool {
+// allows says the user lets v, found as kind, go as written
+// (Options.Allow): one value in full, in any case, or a pattern with * in
+// it for a kind of host or route name met as it comes (*-singapore-*,
+// binedge-*; StringKe, #7973). A pattern needs minLiteral characters
+// besides its stars, or it is only the value it is written as: * alone
+// would let everything go. Nor does a pattern let a vendor's key or token
+// go (a rule's kind other than SECRET, a crypto wallet's, the user's own
+// rules'): a pattern meant for host names can match one by chance, so
+// only the key written out in full lets it go.
+func (o Options) allows(kind, v string) bool {
 	for _, a := range o.Allow {
-		if strings.EqualFold(strings.TrimSpace(a), v) {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if strings.EqualFold(a, v) {
+			return true
+		}
+		if wildcard(a) && wildKind(kind) && wildcardEqual(a, v) {
 			return true
 		}
 	}
 	return false
 }
 
+// allowsWhole says v is on Never mask written out in full: all of it goes
+// as written, whatever is found inside it. A value a pattern lets go keeps
+// what no pattern lets go masked inside it (keyInPattern).
+func (o Options) allowsWhole(v string) bool {
+	for _, a := range o.Allow {
+		if a = strings.TrimSpace(a); a != "" && strings.EqualFold(a, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// keyInPattern says f, found inside a value a Never mask pattern let go,
+// is masked still: a value no pattern lets go on its own (a vendor's key,
+// a rule of the user's own; wildKind), as it would be with the pattern
+// taken out. "deploy*" for a deploy name the local model found let the
+// GitHub key in deploy.ghp_… go as written.
+func keyInPattern(f span) bool {
+	kind := f.kind
+	if f.by == ByYours {
+		kind = ""
+	}
+	return !wildKind(kind)
+}
+
+// minLiteral is how many characters other than * a pattern on the Never
+// mask list has at least.
+const minLiteral = 4
+
+// wildcard says the Never mask value a is a pattern.
+func wildcard(a string) bool {
+	return strings.Contains(a, "*") && len(a)-strings.Count(a, "*") >= minLiteral
+}
+
+// wildKind says a pattern may let a value of kind go: personal data, a
+// network's names (kindCats), or a value the local model or a secret's
+// name found (SECRET).
+func wildKind(kind string) bool {
+	_, ok := kindCats[kind]
+	return ok || kind == "SECRET"
+}
+
+// wildcardEqual matches pattern, in which * stands for any run of
+// characters (none too), against v, ignoring case.
+func wildcardEqual(pattern, v string) bool {
+	parts := strings.Split(strings.ToLower(pattern), "*")
+	v = strings.ToLower(v)
+	if len(v) < len(parts[0])+len(parts[len(parts)-1]) || !strings.HasPrefix(v, parts[0]) || !strings.HasSuffix(v, parts[len(parts)-1]) {
+		return false
+	}
+	v = v[len(parts[0]) : len(v)-len(parts[len(parts)-1])]
+	for _, p := range parts[1 : len(parts)-1] {
+		k := strings.Index(v, p)
+		if k < 0 {
+			return false
+		}
+		v = v[k+len(p):]
+	}
+	return true
+}
 func containsAny(s string, subs []string) bool {
 	for _, x := range subs {
 		if strings.Contains(s, x) {
@@ -1741,16 +1993,50 @@ var placeholderBody = lazyre.New(`[A-Za-z][A-Za-z0-9_]*_[A-Za-z2-7]{8}`)
 func Restore(s string, escaped bool) string { return restore(s, escaped, nil) }
 
 // restore is Restore, counting in put, when it isn't nil, each
-// placeholder it put a value back for.
+// placeholder it put a value back for. Where it put each value back is
+// remembered (putback.go): a turn the vendor signs goes back with its
+// placeholder there, and nowhere else.
 func restore(s string, escaped bool, put map[string]int) string {
+	out, backs := restoreNoting(s, escaped, put, true)
+	if len(backs) > 0 {
+		t := trail{json: escaped, whole: true}
+		rememberPutBack(t.contexts(out, backs, nil))
+	}
+	return out
+}
+
+// restoreNoting is restore, with where in what it gives back each value
+// was put back when note is set.
+func restoreNoting(s string, escaped bool, put map[string]int, note bool) (string, []putBack) {
 	mu.RLock()
 	defer mu.RUnlock()
 	if len(values) == 0 {
-		return s
+		return s, nil
 	}
-	s = restoreShapes(s, put)
+	var shaped []putBack
+	if note && len(shapes) > 0 {
+		got := map[string]int{}
+		s = restoreShapes(s, got)
+		for f, n := range got {
+			if put != nil {
+				put[f] += n
+			}
+		}
+		shaped = shapeBacks(s, got)
+	} else {
+		s = restoreShapes(s, put)
+	}
 	if !strings.Contains(s, "_") {
-		return s
+		return s, shaped
+	}
+	var backs []putBack
+	// the made-up keys put back, where they are once the placeholders
+	// after them are
+	moved := func(upTo, shift int) {
+		for len(shaped) > 0 && shaped[0].at < upTo {
+			backs = append(backs, putBack{v: shaped[0].v, at: shaped[0].at + shift})
+			shaped = shaped[1:]
+		}
 	}
 	var b strings.Builder
 	last := 0
@@ -1771,7 +2057,13 @@ func restore(s string, escaped bool, put map[string]int) string {
 		if put != nil {
 			put[p]++
 		}
+		if note {
+			moved(a, b.Len()-last)
+		}
 		b.WriteString(s[last:a])
+		if note {
+			backs = append(backs, putBack{v: v, at: b.Len()})
+		}
 		if escaped {
 			v = jsonEscape(v)
 		}
@@ -1779,10 +2071,13 @@ func restore(s string, escaped bool, put map[string]int) string {
 		last = z
 	}
 	if last == 0 {
-		return s
+		return s, shaped
+	}
+	if note {
+		moved(len(s)+1, b.Len()-last)
 	}
 	b.WriteString(s[last:])
-	return b.String()
+	return b.String(), backs
 }
 
 // canonical is the placeholder Mask wrote for body, whatever its case.

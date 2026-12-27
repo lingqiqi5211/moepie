@@ -29,8 +29,63 @@ var secretName = lazyre.New(`(?i)` + secretNames.pattern() + `|authori[sz]ation|
 // key, password or cookie — not a count of tokens (max_tokens).
 func SecretName(name string) bool {
 	n := strings.ToLower(name)
-	return secretName.MatchString(n) && !strings.HasSuffix(n, "tokens") && !strings.HasSuffix(n, "token_count")
+	return secretName.MatchString(n) && !strings.HasSuffix(n, "tokens") && !strings.HasSuffix(n, "token_count") && !cursorTokenField(name)
 }
+
+func hasPrefixedKey(n string) bool {
+	for off := 0; off < len(n); {
+		k := strings.Index(n[off:], "key")
+		if k < 0 {
+			return false
+		}
+		pos := off + k
+		p := pos
+		if p > 0 && (n[p-1] == '_' || n[p-1] == '-') {
+			p--
+		}
+		pre := n[:p]
+		if strings.HasSuffix(pre, "api") || strings.HasSuffix(pre, "access") || strings.HasSuffix(pre, "private") || strings.HasSuffix(pre, "priv") {
+			return true
+		}
+		off = pos + 3
+	}
+	return false
+}
+
+// SecretHeader says a header called name carries a credential, by the
+// words of its name: Authorization, Cookie and Set-Cookie, x-api-key and
+// api-key, X-Goog-Api-Key, an X-Client-Key, any *-Token, *-Secret, *-Auth,
+// a request's *-Signature. A count of tokens is no secret; nor is a key
+// that names no credential (Idempotency-Key).
+func SecretHeader(name string) bool {
+	n := strings.ToLower(name)
+	words := strings.FieldsFunc(n, func(r rune) bool { return r == '-' || r == '_' || r == '.' })
+	kept := words[:0:0]
+	for i, w := range words {
+		switch w {
+		case "authorization", "authorisation", "auth", "cookie", "token", "secret", "password", "passwd",
+			"pass", "credential", "credentials", "signature", "apikey", "csrf", "xsrf":
+			return true
+		case "key":
+			if i == 0 || !headerKeyNotSecret[words[i-1]] {
+				return true
+			}
+		case "tokens":
+			continue // a count of them
+		}
+		for _, end := range []string{"token", "secret", "cookie", "apikey", "password"} {
+			if strings.HasSuffix(w, end) {
+				return true // accesstoken, clientsecret, setcookie
+			}
+		}
+		kept = append(kept, w)
+	}
+	return SecretName(strings.Join(kept, "-"))
+}
+
+// headerKeyNotSecret are the words before "key" in a header that names no
+// credential.
+var headerKeyNotSecret = map[string]bool{"idempotency": true, "cache": true, "public": true, "sort": true, "partition": true}
 
 // Scrub takes the secrets Mask finds out of s.
 func Scrub(s string) string {

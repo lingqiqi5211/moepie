@@ -1,14 +1,17 @@
 package redact
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
-	"fmt"
+	"hash"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 )
 
 // A value masked once is masked again wherever it is in a request, as it
@@ -221,7 +224,18 @@ func knownSpans(s string, o Options) []span {
 				// (drizzle-orm, dniray on Discord, v0.1.1976)
 				continue
 			}
+			if scored && sc < ruleFound && k.kind == "SECRET" && codeName(k.v) && !credentialAt(s, i) {
+				continue
+			}
+			if scored && sc < ruleFound && k.kind == "SECRET" && fileMode(k.v) {
+				continue
+			}
 			if best != nil && len(k.v) <= len(best.v) || !strings.HasPrefix(s[i:], k.v) || !standsAlone(k.kind, s, i, i+len(k.v)) {
+				continue
+			}
+			if k.kind == "PASSWORD" && namedFile(s, i, i+len(k.v)) {
+				// 2026.xlsx of 密码2026.xlsx, which a magpie before
+				// passwordAt had taken for the password
 				continue
 			}
 			if packageAt(s, i, i+len(k.v)) {
@@ -317,11 +331,18 @@ func standsAlone(kind, s string, a, b int) bool {
 // model itself) is another text.
 const sentEntries = 1 << 17 // a text's model finds and its known values are two
 
-// What sentSpans remembers of a text: the model's finds in it, or the
-// known values in it.
+// What sentSpans remembers of a text: the model's finds in it, the
+// known values in it, or the known values in a text of a turn the vendor
+// signed where magpie had put them back (putBackAt). sentRestored is a
+// value put back where it was (putback.go), and sentSignedAsBefore a
+// signed text that goes as magpie sent it before put-backs were kept
+// (maskSigned), each with no places.
 const (
 	sentModel byte = iota + 1
 	sentKnown
+	sentSigned
+	sentRestored
+	sentSignedAsBefore
 )
 
 var sentMemo struct {
@@ -457,9 +478,131 @@ func sentSpansOf(pl []sentPlace) []span {
 // sentSpans is find()'s spans (modelSpans or knownSpans, as what says) for
 // text going to a vendor: the same as the first time s was masked on
 // o.Route under what o covers.
+type pooledHMAC struct {
+	h   hash.Hash
+	key []byte
+}
+
+var sentHMACPool sync.Pool
+
+func appendSentHeader(b []byte, what byte, o Options) []byte {
+	b = strconv.AppendInt(b, int64(what), 10)
+	b = append(b, 0)
+	b = strconv.AppendQuote(b, o.Route)
+	b = append(b, 0)
+	b = strconv.AppendBool(b, o.Secrets)
+	b = append(b, 0)
+	b = strconv.AppendBool(b, o.Personal)
+	b = append(b, 0)
+	if what == sentModel {
+		// A name beside an app's word may stay in ordinary text, but is
+		// masked in tool arguments: modelFits reads this context too.
+		b = strconv.AppendBool(b, o.Model != nil)
+		b = append(b, 0)
+		b = strconv.AppendBool(b, o.NamesByModel)
+		b = append(b, 0)
+		b = strconv.AppendFloat(b, o.MinScore, 'g', -1, 64)
+		b = append(b, 0)
+		b = strconv.AppendBool(b, o.args)
+		b = append(b, 0)
+	}
+	if len(o.Kinds) > 0 {
+		kinds := make([]string, 0, len(o.Kinds))
+		for k, on := range o.Kinds {
+			if on {
+				kinds = append(kinds, k+"=true")
+			} else {
+				kinds = append(kinds, k+"=false")
+			}
+		}
+		slices.Sort(kinds)
+		for i, kv := range kinds {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			b = append(b, kv...)
+		}
+	}
+	return append(b, 0)
+}
+
+func sentKeyFor(curKey []byte, s string, what byte, o Options, _ bool) sentKey {
+	ph, _ := sentHMACPool.Get().(*pooledHMAC)
+	if ph == nil || !bytes.Equal(ph.key, curKey) {
+		ph = &pooledHMAC{h: hmac.New(sha256.New, curKey), key: bytes.Clone(curKey)}
+	} else {
+		ph.h.Reset()
+	}
+	var hdr [256]byte
+	ph.h.Write(appendSentHeader(hdr[:0], what, o))
+	if len(s) > 0 {
+		ph.h.Write(unsafe.Slice(unsafe.StringData(s), len(s)))
+	}
+	var k [32]byte
+	ph.h.Sum(k[:0])
+	sentHMACPool.Put(ph)
+	return sentKey(k[:16])
+}
+
+// sentPeek is what sentSpans has of s under what, if it has it, and
+// nothing found for it when it hasn't: sentSpans then finds and keeps it.
+func sentPeek(what byte, s string, o Options) ([]span, bool) {
+	if !o.Secrets && !o.Personal {
+		return nil, false
+	}
+	sk := sentKeyFor(key(), s, what, o, false)
+	sentMemo.Lock()
+	loadSent()
+	pl, ok := sentMemo.cur.get(sk)
+	if !ok {
+		if pl, ok = sentMemo.old.get(sk); ok {
+			sentAdd(sk, pl) // still in use: kept past the next turnover
+		}
+	}
+	sentMemo.Unlock()
+	if !ok {
+		return nil, false
+	}
+	sp := sentSpansOf(pl)
+	if slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end }) {
+		return nil, false
+	}
+	return sp, true
+}
+
+// sentHad says s was masked under what by an earlier magpie.
+func sentHad(what byte, s string, o Options) bool {
+	if !o.Secrets && !o.Personal || len(s) < minKnown {
+		return false
+	}
+	sk := sentKeyFor(key(), s, what, o, false)
+	sentMemo.Lock()
+	defer sentMemo.Unlock()
+	loadSent()
+	if _, ok := sentMemo.cur.get(sk); ok {
+		return true
+	}
+	if _, ok := sentMemo.old.get(sk); ok {
+		return true
+	}
+	return false
+}
+
+// sentMark keeps s under what, with no places.
+func sentMark(what byte, s string, o Options) {
+	sk := sentKeyFor(key(), s, what, o, false)
+	sentMemo.Lock()
+	defer sentMemo.Unlock()
+	loadSent()
+	if _, ok := sentMemo.cur.get(sk); !ok && sentAdd(sk, nil) {
+		sentChanged()
+	}
+}
+
 func sentSpans(what byte, s string, o Options, find func() []span) []span {
-	if !o.Secrets && !o.Personal || what == sentKnown && len(s) < minKnown {
-		if what == sentKnown {
+	knownOnes := what == sentKnown || what == sentSigned
+	if !o.Secrets && !o.Personal || knownOnes && len(s) < minKnown {
+		if knownOnes {
 			return nil
 		}
 		return find()
@@ -470,23 +613,7 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
 		// finds now, wherever it goes
 		return find()
 	}
-	h := hmac.New(sha256.New, key())
-	fmt.Fprintf(h, "%d\x00%q\x00%t\x00%t\x00", what, o.Route, o.Secrets, o.Personal)
-	if what == sentModel {
-		// A name beside an app's word may stay in ordinary text, but is
-		// masked in tool arguments: modelFits reads this context too.
-		fmt.Fprintf(h, "%t\x00%t\x00%g\x00%t\x00", o.Model != nil, o.NamesByModel, o.MinScore, o.args)
-	}
-	kinds := make([]string, 0, len(o.Kinds))
-	for k, on := range o.Kinds {
-		kinds = append(kinds, fmt.Sprintf("%s=%t", k, on))
-	}
-	slices.Sort(kinds)
-	fmt.Fprintf(h, "%s\x00", strings.Join(kinds, ","))
-	h.Write([]byte(s))
-	var k [32]byte
-	h.Sum(k[:0])
-	sk := sentKey(k[:16])
+	sk := sentKeyFor(key(), s, what, o, false)
 	sentMemo.Lock()
 	loadSent()
 	pl, ok := sentMemo.cur.get(sk)
