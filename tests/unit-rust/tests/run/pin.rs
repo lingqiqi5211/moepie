@@ -27,6 +27,33 @@ fn stopped(p: &mut [ProviderSettings]) {
 }
 
 #[tokio::test]
+async fn pin_review_stopped_obeys_the_remaining_image_route() {
+    let r = Rig::configured(
+        &[BUSY],
+        |p| {
+            stopped(p);
+            p[1].add_key("b2", Some("spare".into())).unwrap();
+            p[1].keys[1].enabled = false;
+        },
+        false,
+    )
+    .await;
+    let input = json!({"model":"room","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]}]});
+    let ask = |pin: &str| {
+        r.client
+            .post(format!("{}{CHAT}", r.url))
+            .header("x-magpie-account", pin)
+            .json(&input)
+            .send()
+    };
+    let scoped = format!("a/{}", keys(&r)[1].legacy_fingerprint());
+    assert_eq!(ask(&scoped).await.unwrap().status(), 404);
+    assert!(r.keys().is_empty());
+    assert_eq!(ask("spare").await.unwrap().status(), 503);
+    assert_eq!(r.keys(), ["b2"]);
+}
+
+#[tokio::test]
 async fn pin_review_stopped_key_keeps_a_previous_hard_hold() {
     for (held, code) in [(false, 429), (true, 403)] {
         let r = Rig::configured(&[], stopped, false).await;

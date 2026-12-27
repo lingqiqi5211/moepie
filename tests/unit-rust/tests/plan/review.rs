@@ -2,6 +2,55 @@ use super::*;
 use serde_json::value::to_raw_value;
 
 #[test]
+fn pin_review_stopped_uses_the_first_member_after_rules() {
+    let mut a = provider("a", &["x", "y"]);
+    let mut b = provider("b", &["z"]);
+    for p in [&mut a, &mut b] {
+        p.add_key("fixture-stop", Some("spare".into())).unwrap();
+        p.keys[1].enabled = false;
+    }
+    a.keys[1].models = Some(vec!["y".into()]);
+    let id = a.keys[1].legacy_fingerprint();
+    let f = Fixture::build(
+        vec![a, b],
+        json!({"groups":[
+            {"id":"team","routing":"order","members":["a/x","a/y","b/z"],"rules":[{"use":"b/z","tokens":1,"useEffort":"high"}]},
+            {"id":"same","routing":"order","members":["a/x","a/y"],"rules":[{"use":"a/y","tokens":1}]}
+        ]}),
+        Preferences::default(),
+    );
+    let pick = |model: &str, pin: &str, tokens| {
+        let mut view = f.view();
+        view.facts.tokens = tokens;
+        plan(
+            &f.generation,
+            &mut Scheduler::default(),
+            &view,
+            &Query {
+                pin,
+                ..query(model)
+            },
+        )
+    };
+    // pinOff takes the first matching member. A local exclusion cannot fall through to the next model.
+    for pin in ["spare", &id] {
+        assert_eq!(pick("team", pin, 0).err().unwrap().status, 400);
+        let got = pick("team", pin, 1).unwrap();
+        assert!(got.test_off && got.left.is_empty() && got.unlisted.is_empty());
+        assert_eq!(ids(&got), ["b"]);
+        assert_eq!(
+            got.rule_effort(&got.order[0], &["low".into(), "high".into()]),
+            "high"
+        );
+    }
+    let scoped = format!("a/{id}");
+    assert_eq!(pick("team", &scoped, 1).err().unwrap().status, 400);
+    let got = pick("same", &scoped, 1).unwrap();
+    assert_eq!(got.order.len(), 1);
+    assert_eq!(got.order[0].row.member.model, "y");
+}
+
+#[test]
 fn pin_review_mixed_plan_omits_the_key_not_returned_by_keys_for() {
     let mut p = ProviderSettings::from_preset("volcengine", None).unwrap();
     p.models = vec!["api-only".into()];

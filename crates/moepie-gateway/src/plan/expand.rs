@@ -137,7 +137,7 @@ struct PendingGroup<'a> {
 
 pub(super) struct Expansion<'a> {
     pub pin: Option<pin::Pin<'a>>,
-    pub stopped: Option<Candidate>,
+    pub stopped: Vec<Candidate>,
     pub ruled: bool,
     pub owner: Option<affinity::Answer>,
     pending: Option<PendingGroup<'a>>,
@@ -177,7 +177,7 @@ impl<'a> Expansion<'a> {
             protocol,
             facts,
             pin: None,
-            stopped: None,
+            stopped: Vec::new(),
             ruled: false,
             owner: None,
             pending: None,
@@ -585,13 +585,12 @@ impl<'a> Expansion<'a> {
             left.until_ms = slot.until;
             left.window = slot.window;
             if s.reason == Skip::Disabled
-                && self.stopped.is_none()
                 && self
                     .pin
                     .as_ref()
                     .is_some_and(|pin| pin.stopped(&s.member.provider, &s.key, &slot.credential))
             {
-                self.stopped = Some(self.candidate(scheduler.row(
+                self.stopped.push(self.candidate(scheduler.row(
                     &s.member,
                     &slot.core(self),
                     &b.routing,

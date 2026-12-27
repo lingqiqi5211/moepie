@@ -297,6 +297,34 @@ impl<'a> Pin<'a> {
             .collect();
         Ok(true)
     }
+    // Like pinOff, visit members in the final plan's order. A disabled
+    // credential cannot put a filtered or paused member back in the plan.
+    fn first_stopped(&self, work: &Expansion<'_>, result: &Plan) -> Option<Candidate> {
+        let mut stopped = HashMap::new();
+        for c in &work.stopped {
+            stopped
+                .entry((&c.provider.id, &c.row.member.model))
+                .or_insert(c);
+        }
+        if stopped.is_empty() {
+            return None;
+        }
+        for planned in &result.order {
+            let member = &planned.row.member;
+            if let Some(&c) = stopped.get(&(&member.provider, &member.model)) {
+                let mut selected = c.clone();
+                selected.row.member.clone_from(member);
+                selected.policy.clone_from(&planned.policy);
+                selected.fallback = planned.fallback;
+                return Some(selected);
+            }
+        }
+        result
+            .left
+            .iter()
+            .filter(|l| matches!(l.reason, Skip::Held | Skip::Capped | Skip::Unlisted))
+            .find_map(|l| stopped.get(&(&l.provider, &l.model)).copied().cloned())
+    }
     fn choose(
         &self,
         work: &Expansion<'_>,
@@ -319,7 +347,7 @@ impl<'a> Pin<'a> {
                 return Err(self.excluded(work, l, c));
             }
         }
-        let Some(c) = &work.stopped else {
+        let Some(c) = self.first_stopped(work, result) else {
             return Err(self.missing(work, result));
         };
         if self.held {
@@ -342,10 +370,10 @@ impl<'a> Pin<'a> {
         {
             return Err(self.barred(&m.provider, &m.model, &c.credential));
         }
-        if !eligible(c) {
+        if !eligible(&c) {
             return Err(self.missing(work, result));
         }
-        result.order = vec![c.clone()];
+        result.order = vec![c];
         result.test_off = true;
         Ok(())
     }
