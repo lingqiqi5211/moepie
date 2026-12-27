@@ -21,6 +21,32 @@ pub(super) fn restrict(h: &TestSandbox, id: &str, browser: bool) {
 }
 
 #[tokio::test]
+async fn read_only_review_me_hides_choices() {
+    let h = shared();
+    let peer = socket().await;
+    providers(&h, address(&peer));
+    let s = TestServer::start(&h, environment()).await;
+    let id = s
+        .control
+        .keys()
+        .add("reader", NewKey::Custom(KEY))
+        .unwrap()
+        .key
+        .id;
+    let get = || s.remote("/v1/magpie/me").bearer_auth(KEY);
+    let ordinary = reply(get(), 200).await;
+    assert!(!ordinary["models"].as_array().unwrap().is_empty());
+    restrict(&h, &id, false);
+    let me = reply(get(), 200).await;
+    assert_eq!(me["models"], json!([]));
+    assert_eq!(me["tiers"], json!({}));
+    assert_eq!(me["readOnly"], true);
+    assert_eq!(ordinary["readOnly"], false);
+    assert_eq!(me["usage"], ordinary["usage"]);
+    s.end().await;
+}
+
+#[tokio::test]
 async fn read_only_parent_disables_an_existing_oidc_rule() {
     use moepie_core::access::oidc;
     let h = shared();
