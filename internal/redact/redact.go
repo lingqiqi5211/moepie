@@ -1263,8 +1263,8 @@ func Mask(s string, o Options) (string, int) {
 		o.stage = stage
 	}
 	out, n := mask(s, withModel(o, []string{s}), o.put(), false)
-	if stage != nil && !o.canceled() {
-		stage.commit()
+	if stage != nil {
+		stage.commit(&o)
 	}
 	return out, n
 }

@@ -1913,23 +1913,15 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	o.sent = true
 	o.keys = takeKeys()
 	defer giveKeys(o.keys)
-	var stage *sentStage
 	if o.stage == nil && (o.Ctx != nil || o.Canceled != nil) {
-		stage = &sentStage{}
-		o.stage = stage
+		o.stage = &sentStage{}
 	}
 	if pass := cleanOf(body, &o); pass != nil {
 		if out, n, ok := maskJSON(body, o, pass); ok {
-			if stage != nil && !o.canceled() {
-				stage.commit()
-			}
 			return out, n
 		}
 	}
 	out, n, _ := maskJSON(body, o, nil)
-	if stage != nil && !o.canceled() {
-		stage.commit()
-	}
 	return out, n
 }
 
@@ -2053,6 +2045,9 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
 	}
 	if !ok {
 		t, n := Mask(string(body), o)
+		if o.stage != nil {
+			o.stage.commit(&o)
+		}
 		return []byte(t), n, true
 	}
 	edits = append(edits, defEdits...)
@@ -2074,10 +2069,16 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
 			edits = append(edits, signedEdits...)
 		}
 	}
-	if pass != nil && !o.unread() && !o.canceled() {
-		pass.keep(signed)
+	out := withEdits(body, edits)
+	if !o.canceled() {
+		if o.stage != nil {
+			o.stage.commit(&o)
+		}
+		if pass != nil && !o.unread() {
+			pass.keep(signed, &o)
+		}
 	}
-	return withEdits(body, edits), total, true
+	return out, total, true
 }
 
 // maskSigned is s, a text of a turn the vendor signed, with each value

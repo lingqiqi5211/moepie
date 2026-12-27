@@ -232,7 +232,7 @@ func TestCleanMemoNegativeIndexNoPanic(t *testing.T) {
 	} {
 		resetClean()
 		p2 := cleanOf(bodyList, &o)
-		p2.keep(bad)
+		p2.keep(bad, &o)
 		cleanMemo.Lock()
 		n := len(cleanMemo.cur)
 		cleanMemo.Unlock()
@@ -439,6 +439,34 @@ func TestLegacySentKnownUpgradeCompatibility(t *testing.T) {
 	placeholder("SECRET", guardSecret)
 	if out, n := Mask(guardText, Options{Secrets: true, Personal: true, Route: "legacy-guard-empty", MinScore: 0.8}); n != 1 || strings.Contains(out, guardSecret) || !strings.Contains(out, "{{SECRET_") {
 		t.Fatalf("MinScore=0.8 let legacy empty sentKnown suppress new hit: n=%d out=%q", n, out)
+	}
+
+	// 6. When MinScore > 0 hits a non-empty legacy sentKnown record (secret A),
+	// non-overlapping spans newly matched at the current threshold (secret B)
+	// must be merged in and persisted together under the migrated current key.
+	const legacyA = "LegacyKnownValA11"
+	const freshB = "FreshKnownValB22"
+	const mergeText = "combine " + legacyA + " with " + freshB + " on upgrade"
+	ma := strings.Index(mergeText, legacyA)
+	reloadSent(map[sentKey][]span{
+		legacyOriginMainSentKey(curKey, mergeText, sentKnown, "legacy-merge", true, true): {
+			{start: ma, end: ma + len(legacyA), kind: "SECRET", by: ByKnown},
+		},
+	})
+	placeholder("SECRET", freshB)
+	noteScores(freshB, []span{{start: 0, end: len(freshB), kind: "SECRET", by: ByModel, score: 0.75}})
+
+	if out, n := Mask(mergeText, Options{Secrets: true, Personal: true, Route: "legacy-merge", MinScore: 0.5}); n != 2 || strings.Contains(out, legacyA) || strings.Contains(out, freshB) {
+		t.Fatalf("MinScore=0.5 merge with legacy non-empty failed: n=%d out=%q", n, out)
+	}
+	if out, n := Mask(mergeText, Options{Secrets: true, Personal: true, Route: "legacy-merge", MinScore: 0.9}); n != 1 || strings.Contains(out, legacyA) || !strings.Contains(out, freshB) {
+		t.Fatalf("MinScore=0.9 should mask legacyA only (freshB score 0.75 < 0.9): n=%d out=%q", n, out)
+	}
+	// After another restart (empty memory), the migrated MinScore=0.5 key must
+	// replay BOTH legacyA and freshB without re-discovering them.
+	restartRedact(t, dir)
+	if out, n := Mask(mergeText, Options{Secrets: true, Personal: true, Route: "legacy-merge", MinScore: 0.5}); n != 2 || strings.Contains(out, legacyA) || strings.Contains(out, freshB) {
+		t.Fatalf("migrated MinScore=0.5 key missing merged spans after restart: n=%d out=%q", n, out)
 	}
 }
 
@@ -697,4 +725,69 @@ func TestCancelMidRulesAndPostModelWalkDoesNotPoisonMemo(t *testing.T) {
 			t.Fatalf("retry after post-model mid-walk cancel leaked name: out=%s", out2)
 		}
 	})
+}
+
+// Both sentStage.commit and cleanPass.keep must refuse to populate global
+// sentMemo / cleanMemo when Options is canceled (either via Ctx or Canceled).
+func TestCanceledStageCommitAndCleanKeepSkipGlobalMemo(t *testing.T) {
+	holdClean(t)
+	Forget()
+	defer Forget()
+	resetClean()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var flag atomic.Bool
+	flag.Store(true)
+
+	canceledCtx := Options{Secrets: true, Ctx: ctx}
+	canceledFlag := Options{Secrets: true, Canceled: &flag}
+
+	// 1. sentStage.commit skips global sentMemo when canceled, commits when uncanceled.
+	sk := sentKey{9, 8, 7, 6}
+	st := &sentStage{}
+	st.put(sk, []span{{start: 0, end: 6, kind: "SECRET", by: ByKnown}})
+
+	st.commit(&canceledCtx)
+	st.commit(&canceledFlag)
+	sentMemo.Lock()
+	_, inCur := sentMemo.cur.get(sk)
+	sentMemo.Unlock()
+	if inCur {
+		t.Fatal("sentStage.commit wrote to global sentMemo despite canceled Options")
+	}
+
+	uncanceled := Options{Secrets: true}
+	st.commit(&uncanceled)
+	sentMemo.Lock()
+	_, inCur = sentMemo.cur.get(sk)
+	sentMemo.Unlock()
+	if !inCur {
+		t.Fatal("sentStage.commit failed to write to global sentMemo when uncanceled")
+	}
+
+	// 2. cleanPass.keep skips global cleanMemo when canceled, commits when uncanceled.
+	body := longTalk(10)
+	co := cleanOptions()
+	p := cleanOf(body, &co)
+	if p == nil {
+		t.Fatal("cleanOf returned nil")
+	}
+
+	p.keep(nil, &canceledCtx)
+	p.keep(nil, &canceledFlag)
+	cleanMemo.Lock()
+	nClean := len(cleanMemo.cur)
+	cleanMemo.Unlock()
+	if nClean != 0 {
+		t.Fatalf("cleanPass.keep wrote %d entries to cleanMemo despite canceled Options", nClean)
+	}
+
+	p.keep(nil, &co)
+	cleanMemo.Lock()
+	nClean = len(cleanMemo.cur)
+	cleanMemo.Unlock()
+	if nClean == 0 {
+		t.Fatal("cleanPass.keep failed to write to cleanMemo when uncanceled")
+	}
 }

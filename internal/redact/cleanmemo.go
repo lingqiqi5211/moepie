@@ -370,7 +370,10 @@ func cutUnescapedDot(s string) (before, after string, found bool) {
 
 // keep remembers the parts nothing was found in, signed being the paths of
 // what the vendor signed.
-func (p *cleanPass) keep(signed []string) {
+func (p *cleanPass) keep(signed []string, o *Options) {
+	if o.canceled() {
+		return
+	}
 	for _, path := range signed {
 		rest, ok := strings.CutPrefix(path, ".")
 		if !ok {
@@ -404,6 +407,9 @@ func (p *cleanPass) keep(signed []string) {
 	}
 	cleanMemo.Lock()
 	defer cleanMemo.Unlock()
+	if o.canceled() {
+		return
+	}
 	for i := range p.parts {
 		if el := &p.parts[i]; !el.known && !el.touched {
 			keepClean(el)
@@ -418,7 +424,7 @@ func (o *Options) unread() bool { return o.Unread != nil && o.Unread.Load() }
 // canceled says the caller canceled this request, so it will not be sent
 // upstream and must not populate sentMemo or cleanMemo.
 func (o *Options) canceled() bool {
-	return o.Canceled != nil && o.Canceled.Load() || o.Ctx != nil && errors.Is(o.Ctx.Err(), context.Canceled)
+	return o != nil && (o.Canceled != nil && o.Canceled.Load() || o.Ctx != nil && errors.Is(o.Ctx.Err(), context.Canceled))
 }
 
 // touch says something was found in the text o masks.

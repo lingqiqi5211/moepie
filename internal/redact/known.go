@@ -668,12 +668,15 @@ func (st *sentStage) put(k sentKey, sp []span) {
 	}
 }
 
-func (st *sentStage) commit() {
-	if st == nil || len(st.order) == 0 {
+func (st *sentStage) commit(o *Options) {
+	if st == nil || len(st.order) == 0 || o.canceled() {
 		return
 	}
 	sentMemo.Lock()
 	defer sentMemo.Unlock()
+	if o.canceled() {
+		return
+	}
 	loadSent()
 	for _, k := range st.order {
 		if _, exists := sentMemo.cur.get(k); exists {
@@ -683,6 +686,33 @@ func (st *sentStage) commit() {
 			sentChanged(k)
 		}
 	}
+}
+
+// mergeLegacySpans keeps every span in legacy and adds any span from cur
+// that does not overlap a legacy span, ordered by start (longest first).
+func mergeLegacySpans(legacy, cur []span) []span {
+	if len(cur) == 0 {
+		return legacy
+	}
+	var added []span
+	for _, c := range cur {
+		if !slices.ContainsFunc(legacy, func(l span) bool { return c.start < l.end && l.start < c.end }) {
+			added = append(added, c)
+		}
+	}
+	if len(added) == 0 {
+		return legacy
+	}
+	out := make([]span, 0, len(legacy)+len(added))
+	out = append(out, legacy...)
+	out = append(out, added...)
+	slices.SortStableFunc(out, func(a, b span) int {
+		if a.start != b.start {
+			return a.start - b.start
+		}
+		return b.end - a.end
+	})
+	return out
 }
 
 // sentKeyFor is s's key in sentMemo, by what is remembered of it and what
@@ -847,13 +877,30 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
 		sp = sentSpansOf(pl)
 	}
 	valid := ok && !slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end })
-	if valid && legacy && o.stage == nil {
+	if valid && legacy && o.MinScore == 0 && o.stage == nil {
 		if _, exists := sentMemo.cur.get(sk); !exists && sentAdd(sk, pl) {
 			sentChanged(sk)
 		}
 	}
 	sentMemo.Unlock()
 	if valid {
+		if legacy && what == sentKnown && o.MinScore > 0 {
+			sp = mergeLegacySpans(sp, find())
+			if !o.canceled() {
+				if o.stage != nil {
+					o.stage.put(sk, sp)
+				} else {
+					sentMemo.Lock()
+					if _, exists := sentMemo.cur.get(sk); !exists {
+						if mpl, ok := sentPlaces(sp); ok && sentAdd(sk, mpl) {
+							sentChanged(sk)
+						}
+					}
+					sentMemo.Unlock()
+				}
+			}
+			return sp
+		}
 		if legacy && o.stage != nil && !o.canceled() {
 			o.stage.put(sk, sp)
 		}
