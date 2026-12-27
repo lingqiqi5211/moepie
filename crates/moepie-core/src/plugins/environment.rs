@@ -94,6 +94,7 @@ impl Environment {
             "context.ts",
             "auth.ts",
             "accounts.ts",
+            "seat.ts",
             "refresh.ts",
             "renew-lock.ts",
             "pipes.ts",

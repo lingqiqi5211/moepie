@@ -98,6 +98,100 @@ fn collisions_never_displace_users_or_select_an_ambiguous_pin() {
     }
 }
 
+fn managed(seat: &str, name: &str) -> Arc<Published> {
+    let mut row = Published::default();
+    row.providers.push(rpc::Provider {
+        id: "local".into(),
+        accounts: vec![rpc::Account {
+            key: "local".into(),
+            account_id: name.into(),
+            seat: seat.into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    Arc::new(row)
+}
+
+#[test]
+fn reused_home_and_label_do_not_reuse_preferences_or_proxy() {
+    use moepie_core::logins::proxy::Route;
+    let s = TestSandbox::new();
+    let a = "a".repeat(32);
+    let b = "b".repeat(32);
+    let work = format!("seat-{a}");
+    let mut p = ProviderSettings::new("local");
+    p.account_only = true;
+    p.accounts = serde_json::from_value(json!({
+        "accountNames":{&work:"alias", "same":"legacy"},
+        "accountModels":{&work:["allowed"],"same":["legacy-only"]},
+        "accountWeights":{&work:5,"same":9},
+        "accountProxies":{&work:"direct", "same":"direct"}
+    }))
+    .unwrap();
+    p.billing = serde_json::from_value(json!({"accountCaps":{&work:80, "same":70}})).unwrap();
+    let saved =
+        json!([{"id":"legacy","agent":"plugin:local","home":"local","user":"same","on":false}])
+            .to_string();
+    fs::write(s.path("logins.json"), &saved).unwrap();
+    let providers = set(vec![p.clone()]);
+    let row = |seat: &str, name: &str| {
+        project(&s, &managed(seat, name), providers.clone())
+            .accounts()
+            .unwrap()
+            .accounts["local"][0]
+            .clone()
+    };
+    let old = row("", "same");
+    assert_eq!(old.login.key.pin(), "local/legacy");
+    assert!(!old.enabled());
+    for label in ["same", "renamed"] {
+        let current = row(&a, label);
+        assert_eq!(current.login.key.pin(), format!("local/{a}"));
+        assert_eq!(current.login.user, work);
+        assert_eq!(current.label, "alias");
+        assert_eq!((current.weight, current.caps.percent), (5, 80));
+        assert_eq!(current.models.unwrap(), ["allowed"]);
+        assert_eq!(
+            Route::choose(&p, Some(&current.login.user), None)
+                .unwrap()
+                .choice(),
+            Some("direct")
+        );
+    }
+    let other = row(&b, "same");
+    assert!(other.enabled());
+    assert_eq!(other.login.key.pin(), format!("local/{b}"));
+    assert_eq!(other.login.user, format!("seat-{b}"));
+    assert_eq!(other.label, "same");
+    assert_eq!((other.weight, other.caps.percent), (1, 0));
+    assert_eq!(other.models, None);
+    assert_eq!(
+        Route::choose(&p, Some(&other.login.user), None)
+            .unwrap()
+            .choice(),
+        None
+    );
+    assert_eq!(row(&b, "renamed").label, "renamed");
+    let mut conflicting = managed(&b, "same");
+    Arc::get_mut(&mut conflicting).unwrap().providers[0]
+        .accounts
+        .push(rpc::Account {
+            key: "local#extra".into(),
+            account_id: "same".into(),
+            seat: "c".repeat(32),
+            ..Default::default()
+        });
+    assert!(
+        project(&s, &conflicting, providers)
+            .accounts()
+            .unwrap()
+            .unavailable
+            .contains("local")
+    );
+    assert_eq!(fs::read_to_string(s.path("logins.json")).unwrap(), saved);
+}
+
 #[tokio::test]
 async fn home_is_exact_and_saved_order_and_limits_survive_real_publication() {
     let s = TestSandbox::new();

@@ -45,8 +45,8 @@ export async function providers(context: Context, signal: AbortSignal, proxies: 
     for (const row of rows) {
       for (const model of row.models) if (!merged.has(model.id)) merged.set(model.id, model);
       if (row.selected) {
-        const { key, binding, type, accountId } = row.selected;
-        accounts.push({ key, binding, type, accountId, fellBack: row.fellBack,
+        const { key, binding, seat, type, accountId } = row.selected;
+        accounts.push({ key, binding, seat, type, accountId, fellBack: row.fellBack,
           models: rows.length > 1 && !row.fellBack ? row.models.map(m => m.id) : null });
       }
     }

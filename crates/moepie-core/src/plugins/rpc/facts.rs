@@ -64,6 +64,9 @@ pub struct Provider {
 pub struct Account {
     pub key: String,
     pub binding: String,
+    /// Public reference derived in Bun. Legacy credentials omit it.
+    #[serde(default)]
+    pub seat: String,
     pub account_id: String,
     #[serde(rename = "type")]
     pub kind: String,

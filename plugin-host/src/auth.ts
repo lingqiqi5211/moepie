@@ -1,3 +1,4 @@
+import { seatBody } from "./seat.ts";
 import { isUtf8 } from "node:buffer";
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -129,5 +130,5 @@ export function changeAuth(id: string, body?: object) {
   // Plugin objects can implement getters or toJSON. Serialize before taking the lock.
   const copy = body && JSON.parse(JSON.stringify(body));
   if (body && (!copy || typeof copy !== "object")) throw new Error("Invalid sign-in");
-  editAuth(() => ({ id, body: copy, result: undefined }));
+  editAuth(all => ({ id, body: copy && seatBody(copy, Object.hasOwn(all, id) ? all[id] : undefined), result: undefined }));
 }

@@ -3,6 +3,7 @@ import { authFile, changeAuth, editAuth, readAuth } from "./auth.ts";
 import type { Renewals } from "./lifetime.ts";
 import { send } from "./pipes.ts";
 import { object, text } from "./projection.ts";
+import { forHook, seatBody, seatRef } from "./seat.ts";
 import { lockRenew } from "./renew-lock.ts";
 import { Refreshes, revision, type Refresh } from "./refresh.ts";
 import type { ErrorCode } from "./wire.ts";
@@ -53,7 +54,7 @@ export function piSeat(id: string) {
     if (!live || active!.signal?.aborted) throw new Refusal("invalid_state");
     const row = read(key);
     if (!row || revision(row) !== active!.seen) throw new Refusal("account_changed");
-    return object(row);
+    return forHook(row);
   }
   return { read: checked, close() { live = false; },
     async modify(decide: (prior: Record<string, unknown>) => Promise<object | undefined>) {
@@ -119,9 +120,13 @@ export class Accounts {
     if (active.readonly || (id !== key && id !== provider(key))) throw new Refusal("account_changed");
     const copy = body && JSON.parse(JSON.stringify(body));
     if (body && (!copy || typeof copy !== "object")) throw new Refusal("invalid_request");
-    const next = revision(copy);
-    const accepted = editAuth(all => revision(own(all, key)) === seen ? { id: key, body: copy, result: true } : { result: false });
-    if (!accepted) throw new Refusal("account_changed");
+    const next = editAuth(all => {
+      const prior = own(all, key);
+      if (revision(prior) !== seen) return { result: undefined };
+      const stored = copy && seatBody(copy, prior);
+      return { id: key, body: stored, result: revision(stored) };
+    });
+    if (!next) throw new Refusal("account_changed");
     active.seen = next;
     if (seen !== next) this.changed(key, next);
   }
@@ -145,9 +150,9 @@ export class Accounts {
       const active = scope.getStore();
       const seen = active?.key === key && !active.readonly ? active.seen : selected.seen;
       if (revision(auth) !== seen) throw new Refusal("account_changed");
-      return auth;
+      return auth && forHook(auth);
     };
-    return { key, get, binding: this.bind(key, after), ...identity(current),
+    return { key, get, binding: this.bind(key, after), seat: seatRef(provider(key), current), ...identity(current),
       run: <T>(fn: () => T) => scope.run(selected, fn) };
   }
 }

@@ -2,6 +2,7 @@ import { Refusal, signingIn, slots, type Accounts } from "./accounts.ts";
 import { editAuth, readAuth } from "./auth.ts";
 import type { Hooks } from "./context.ts";
 import { object, text, type ObjectMap } from "./projection.ts";
+import { forHook, seatBody } from "./seat.ts";
 import { revision } from "./refresh.ts";
 import type { Target } from "./wire.ts";
 
@@ -12,7 +13,7 @@ const secret = (a: ObjectMap) => text(a.type === "oauth" ? a.refresh ?? a.access
 
 function matches(auth: Auth, next: ObjectMap, prior: ObjectMap) {
   let verdict: unknown;
-  try { verdict = auth.same?.(structuredClone(next), structuredClone(prior)); }
+  try { verdict = auth.same?.(forHook(next), forHook(prior)); }
   catch { /* use the legacy identity rules */ }
   const uid = text(next.uid), other = text(prior.uid);
   const name = who(next), before = who(prior);
@@ -65,10 +66,11 @@ export function prepareLogin(auth: Auth, start: ReturnType<typeof observe>, body
       if (match.keepName) keepName = text(prior.accountId);
     } else if (match.definite) duplicates.push(k);
   }
+  const matched = !!id;
   id ||= key;
   const touched = new Set([account, id, ...duplicates].filter(Boolean));
   if (keepName) body = { ...body, accountId: keepName };
-  return { id, duplicates, touched, seen, body };
+  return { id, duplicates, touched, seen, body: seatBody(body, own(all, id), !matched) };
 }
 
 export function saveLogin(accounts: Accounts, plan: ReturnType<typeof prepareLogin>, expires: number) {

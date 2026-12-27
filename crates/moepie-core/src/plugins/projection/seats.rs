@@ -48,11 +48,22 @@ impl Seats {
         self.positions.get()?.get(id).copied()
     }
 
+    pub fn display(&self, login: &Login) -> Option<String> {
+        let index = self.position(&login.key.id)?;
+        let slot = &self.publication.providers[self.index].accounts[index];
+        (!slot.seat.is_empty()).then(|| label(slot))
+    }
+
     fn login(&self, slot: &rpc::Account, user: String) -> Login {
+        let (id, user) = if slot.seat.is_empty() {
+            (identity(&self.agent, &slot.key), user)
+        } else {
+            (slot.seat.clone(), format!("seat-{}", slot.seat))
+        };
         Login {
             key: AccountKey {
                 provider: self.id.clone(),
-                id: identity(&self.agent, &slot.key),
+                id,
             },
             agent: self.agent.clone(),
             user,
@@ -99,7 +110,13 @@ impl Seats {
         let mut keys = HashMap::new();
         let mut names = HashMap::new();
         for (index, slot) in p.accounts.iter().enumerate() {
-            if slot.key.split('#').next() != Some(p.id.as_str())
+            if (!slot.seat.is_empty()
+                && (slot.seat.len() != 32
+                    || !slot
+                        .seat
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())))
+                || slot.key.split('#').next() != Some(p.id.as_str())
                 || keys.insert(&slot.key, index).is_some()
             {
                 return Err(Error::InvalidData);
@@ -121,6 +138,11 @@ impl Seats {
             else {
                 continue;
             };
+            // A reused home is not proof of identity. A1 only knows the
+            // original login. Never revive its pause, alias or old pin.
+            if !p.accounts[index].seat.is_empty() {
+                continue;
+            }
             if !seen.insert(index) {
                 return Err(Error::InvalidData);
             }

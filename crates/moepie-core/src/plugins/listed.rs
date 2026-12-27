@@ -257,7 +257,11 @@ impl Listed {
 }
 
 fn retain_models(p: &mut Provider, old: &Provider, kept: &mut BTreeSet<(String, String)>) {
-    let same_first = p.accounts.first().map(|a| &a.key) == old.accounts.first().map(|a| &a.key);
+    let same_first = match (p.accounts.first(), old.accounts.first()) {
+        (Some(a), Some(b)) => a.key == b.key && a.seat == b.seat,
+        (None, None) => true,
+        _ => false,
+    };
     let previous: BTreeMap<_, _> = old.accounts.iter().map(|a| (&a.key, a)).collect();
     let keep_provider = p.fell_back && !old.fell_back && !old.models.is_empty() && same_first;
     let mut retained = BTreeSet::new();
@@ -280,6 +284,7 @@ fn retain_models(p: &mut Provider, old: &Provider, kept: &mut BTreeSet<(String, 
     for a in &mut p.accounts {
         if a.fell_back
             && let Some(last) = previous.get(&a.key)
+            && a.seat == last.seat
             && !last.fell_back
         {
             let ids = last.models.clone().or_else(|| {

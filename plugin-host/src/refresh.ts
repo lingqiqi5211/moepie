@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Renewals } from "./lifetime.ts";
 import { object, type ObjectMap } from "./projection.ts";
+import { forHook, seatBody } from "./seat.ts";
 import { lockRenew } from "./renew-lock.ts";
 
 export type Refresh = {
@@ -76,7 +77,7 @@ export class Refreshes {
       if (!due(hook, stored)) return "fresh";
       let value: unknown;
       try {
-        value = await hook.refresh!(structuredClone(object(stored)), slot.split("#")[0]!);
+        value = await hook.refresh!(forHook(stored), slot.split("#")[0]!);
       } catch (error) {
         const result = object(error).signIn === "expired" ? "expired" : "temporary";
         if (!this.storage.commit(slot, seen)) return "changed";
@@ -87,7 +88,7 @@ export class Refreshes {
       if (!value || typeof value !== "object" || Array.isArray(value)) return "fresh";
       // Evaluate any getters, serialization hooks and errors before the write lock.
       const fields = object(JSON.parse(JSON.stringify(value)));
-      const body = { ...object(stored), ...fields, type: "oauth" };
+      const body = seatBody({ ...object(stored), ...fields, type: "oauth" }, stored);
       if (!this.storage.commit(slot, seen, body)) return "changed";
       this.storage.notify(slot, "renewed", seen, revision(body));
       return "renewed";

@@ -154,6 +154,14 @@ fn accounts(
     rows.accounts.retain(|id, pool| {
         // Matching a user, a label or an ID must never point at a different
         // seat. Fail only the ambiguous pool, preserving unrelated accounts.
+        let seats = &channels[id];
+        for row in pool.iter_mut() {
+            if row.label == row.login.user
+                && let Some(display) = seats.display(&row.login)
+            {
+                row.label = display;
+            }
+        }
         let mut names = HashMap::new();
         let unique = pool.iter().enumerate().all(|(i, row)| {
             [&row.login.key.id, &row.login.user, &row.label]
