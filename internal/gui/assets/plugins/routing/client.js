@@ -5490,7 +5490,7 @@ function routingPage(part) {
         caught = false;
         loaded = true;
         offMsg = "";
-        renderPanel();
+        renderPanel(first || d.routes.some((r) => r.done));
         liveDots();
         // a request done is a day's count grown: heard of now and then
         if (first || (d.routes.some((r) => r.done) && performance.now() - daysAt > 15e3)) { daysAt = performance.now(); loadDays(); }
@@ -9419,10 +9419,17 @@ function routingPage(part) {
   if (pBox) pBox.hidden = false;
   const P_ROWS = 6;
   const pShown = () => pBox && document.body.dataset.ptab === "routing";
+  let today = null, todayAt = 0;
   let pStale = false; // a draw skipped while the panel was hidden
   if (pBox) document.addEventListener("visibilitychange", () => { if (pStale && !document.hidden) renderPanel(); });
+  async function loadToday() {
+    todayAt = performance.now();
+    try { today = await api("usage?period=today"); } catch { return; }
+    renderPanel();
+  }
   window.panelRoutingShown = () => {
     inSightAgain();
+    if (pShown() && performance.now() - todayAt > 5e3) loadToday();
     // a group switched on the Routing page or by `magpie group pick`
     // since: the tab shows the model it goes to now
     if (pShown()) loadGroups(true);
@@ -9644,7 +9651,8 @@ function routingPage(part) {
       pDraw();
     }
   }
-  // renderPanel draws the tab.
+  // renderPanel draws the tab; counted is a request just done, for today's
+  // totals to be read again (now and then).
   // While the panel is hidden, which is most of the time, it is drawn
   // again only when its shape changes (what the panel's height is fitted
   // to, every tab measured), and in full once it shows (#2515). A hidden
@@ -9655,20 +9663,27 @@ function routingPage(part) {
   // ~20 MB a minute under 1 request a second, 265k nodes in 11 minutes,
   // and GBs over a day.
   let pShape = "";
-  function renderPanel() {
+  function renderPanel(counted) {
     if (!pBox) return;
+    if (counted && (!todayAt || performance.now() - todayAt > 5e3)) loadToday();
     const picks = panelPicks();
     const rs = [...routes.values()].sort((a, b) => b.id - a.id).slice(0, P_ROWS);
-    const shape = [offMsg, loaded, rs.length, picks?.childElementCount || 0].join("|");
+    const shape = [offMsg, loaded, rs.length, picks?.childElementCount || 0, !!today].join("|");
     if (document.hidden && shape === pShape) { pStale = true; return; }
     pStale = false;
     pShape = shape;
     const v = $("#view-agents"), keep = v.scrollTop;
     const head = el("div", "pr-head");
+    const sum = el("span", "pr-today");
+    if (today) {
+      sum.append(el("span", "", t("today")), " ",
+        el("b", "", String(today.calls || 0)), " ", t(today.calls === 1 ? "call" : "calls"), " · ",
+        el("b", "", fmtN(tokensOf(today) || 0)), " ", t("tokens"));
+    } else sum.append(el("span", "skeleton pr-sk"));
     const open = el("button", "text", t("Open Routing"));
     open.type = "button";
     open.onclick = (e) => { api("window/main?view=routing", {}); e.currentTarget.blur(); };
-    head.append(el("span", anyLive() ? "rt-livedot on" : "rt-livedot"), el("span", "grow"), open);
+    head.append(el("span", anyLive() ? "rt-livedot on" : "rt-livedot"), sum, el("span", "grow"), open);
     const out = [head];
     if (picks) out.push(picks);
     if (!offMsg && loaded && rs.length) out.push(pStage);
@@ -10028,5 +10043,8 @@ function routingPage(part) {
   new ResizeObserver(fitSoon).observe(box);
   words();
   start();
+  // the tray panel's line of today's totals is asked for at once, not
+  // after the trace's first answer, which it doesn't need (CyberCaius)
+  if (pBox) loadToday();
   poll();
 }

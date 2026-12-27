@@ -118,6 +118,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const before = await settled(page, fits);
       release();
       await page.locator("#panelRouting .pr-req").first().waitFor({ state: "attached" });
+      await page.waitForFunction(() => /42/.test(document.querySelector("#panelRouting .pr-today")?.textContent || ""), null, { timeout: 3000 });
       const after = await settled(page, fits);
       assert.equal(after, before, `the panel changed height when the trace landed: ${fits.join(" ")}`);
       const over = await overflows(page);
