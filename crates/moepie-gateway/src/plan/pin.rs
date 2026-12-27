@@ -192,6 +192,9 @@ impl<'a> Pin<'a> {
             };
             let label = item.label();
             let shown = match item {
+                Item::Key(k) if k.label.as_deref().is_none_or(str::is_empty) => {
+                    format!("{provider}/{}", k.legacy_fingerprint())
+                }
                 Item::Login(a) if !a.user.is_empty() && a.user != label => {
                     format!("{} ({label})", a.user)
                 }

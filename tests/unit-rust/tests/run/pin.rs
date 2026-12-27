@@ -99,6 +99,21 @@ async fn pin_review_stopped_key_can_probe_an_ordinary_backoff_once() {
 }
 
 #[tokio::test]
+async fn pin_review_unnamed_hint_is_a_reusable_scoped_pin() {
+    let mut r = Rig::new(&[OK]).await;
+    let target = format!("a/{}", keys(&r)[0].legacy_fingerprint());
+    let allowed = credentials::only("a", &keys(&r)[0].id);
+    let hidden = keys(&r)[1].legacy_fingerprint();
+    r.restricted([Edit::Accounts(allowed), Edit::Quotas(true)])
+        .await;
+    let msg = send(&r, "a/m", "absent", 404).await;
+    assert!(msg.contains(&format!("its accounts are {target}")), "{msg}");
+    assert!(!msg.contains(&hidden) && !msg.contains('•'));
+    send(&r, "a/m", &target, 200).await;
+    assert_eq!(r.keys(), ["a1"]);
+}
+
+#[tokio::test]
 async fn pin_off_key_alone_never_retries_or_rests() {
     let r = Rig::configured(
         &[

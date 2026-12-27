@@ -13,7 +13,7 @@ Route inventory against 0.1.17 (`53919f2f82`). `guarded_routes` installs discove
 | GET `usage` | Summary with ledger path | No remote path. Restricted gets 403 | `own/usage.rs` |
 | GET `usage/requests` | Filtered ledger | Restricted always queries its own key, including options, totals, groups and charts | `own/usage.rs` |
 | POST `usage/requests` | Native caller or enabled key for browsers, JSON only | Unrestricted key only. 32 MiB decoded, 5,000 records, deduplicate by reported request ID | `own/usage.rs` |
-| GET `accounts` | One frame supplies login rows, key fingerprints, model lists and prices | Quota access plus account and model filters, including read-only callers | `assembly/own/accounts.rs` |
+| GET `accounts` | One frame supplies login rows, key fingerprints, model lists and prices | Quota access plus account and model filters, including read-only callers | `own/accounts.rs` |
 | GET `quotas`, `quotas/history`, `quotas/cards` | Report or kept snapshot, history, cached cards | Restricted needs quota grant, all provider models and matching accounts. No forwarded cards or window holds/spend. Empty selection from nonempty cards gives 403 | `own/quotas.rs` |
 | POST `quotas/refresh` | Local cards only, 30 s cooldown | Same scope before refresh and on return. No forwarding | `own/quotas.rs` |
 | GET `limit` | Own balance or anonymous unlimited | Own windows, expiry and issuer windows only | `own/limit.rs` |
