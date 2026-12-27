@@ -23,7 +23,15 @@ type Writer struct {
 	pending *held
 	done    bool
 	put     map[string]int // placeholders put back, each place counted
+	// each text of the stream as put back so far, by its path: where a
+	// value is put back (putback.go)
+	trails map[string]*trail
+	turn   int       // the event being read, by its number
+	read   plainRead // what plain reads an event with
 }
+
+// maxTrails bounds the texts of one event followed.
+const maxTrails = 1024
 
 const (
 	unknown = iota
@@ -134,7 +142,10 @@ func (rw *Writer) Write(p []byte) (int, error) {
 		if i < 0 {
 			break
 		}
-		ev := append([]byte(nil), b[:i+n]...)
+		// the event is read where it sits in the buffer: nothing is
+		// written to the buffer before event is done with it, and what
+		// it holds for the next event is copied out
+		ev := b[:i+n]
 		rw.buf.Next(i + n)
 		if err := rw.event(ev); err != nil {
 			return len(p), err
@@ -215,7 +226,13 @@ func (rw *Writer) event(ev []byte) error {
 		_, err := rw.w.Write(ev) // nothing masked to put back
 		return err
 	}
-	name, data, pre, post, ok := splitEvent(ev)
+	rw.turn++
+	named, data, pre, post, ok := splitEvent(ev)
+	if ok && rw.pending == nil && rw.plain(named, data) {
+		_, err := rw.w.Write(ev)
+		return err
+	}
+	name := string(named)
 	if !ok {
 		if err := rw.release(); err != nil {
 			return err
@@ -231,11 +248,20 @@ func (rw *Writer) event(ev []byte) error {
 		_, err := rw.w.Write(rebuild(pre, restoreJSON(data, rw.count()), post))
 		return err
 	}
-	ctx := name + "|" + eventCtx(data)
+	// ctx is read only when an event is held, or one is: it was a walk
+	// of every event's JSON, beside its type's and the one putting
+	// values back
+	ctx := ""
+	ctxOf := func() string {
+		if ctx == "" {
+			ctx = name + "|" + eventCtx(data)
+		}
+		return ctx
+	}
 	// the starts of placeholders the last event ended in go on here
 	var carry map[string]string
 	if p := rw.pending; p != nil {
-		if p.ctx == ctx && hasPaths(data, p.tails) {
+		if p.ctx == ctxOf() && hasPaths(data, p.tails) {
 			if _, err := rw.w.Write(p.cut); err != nil {
 				return err
 			}
@@ -250,6 +276,8 @@ func (rw *Writer) event(ev []byte) error {
 		typ = name
 	}
 	var tails, cuts map[string]string
+	var keys []string // where values were put back (putback.go)
+	touched := false
 	restored, _ := walk(data, func(path, key, s string) string {
 		if c, ok := carry[path]; ok {
 			s = c + s
@@ -257,22 +285,43 @@ func (rw *Writer) event(ev []byte) error {
 		if sealedText(key, s) {
 			return s
 		}
+		esc := asJSON(key, typ)
+		piece := !kept[key] && key != "obfuscation"
+		// what the agent's text goes on with: the cut, when one is
+		// held for the next event
+		var follow string
+		var backs []putBack
+		cut := false
 		// the tail is looked for before anything is put back, so a
 		// placeholder whose last brace is still to come isn't put back
 		// without it and the brace left behind
-		if !kept[key] && key != "obfuscation" {
+		if piece {
 			if n := partialTail(s); n > 0 {
 				if tails == nil {
 					tails, cuts = map[string]string{}, map[string]string{}
 				}
 				tails[path] = s[len(s)-n:]
-				cuts[path] = Restore(s[:len(s)-n], asJSON(key, typ))
+				follow, backs = restoreNoting(s[:len(s)-n], esc, nil, true)
+				cuts[path], cut = follow, true
 			}
 		}
 		// counted here only: cut is s again without its tail, and
 		// whichever of the two goes out, the places are these
-		return restore(s, asJSON(key, typ), rw.count())
+		out, outBacks := restoreNoting(s, esc, rw.count(), true)
+		if !cut {
+			follow, backs = out, outBacks
+		}
+		if piece && s != "" {
+			keys = rw.follow(path, esc, follow, backs, keys)
+			touched = true
+		} else if len(backs) > 0 {
+			tr := trail{json: esc, whole: true}
+			keys = tr.contexts(follow, backs, keys)
+		}
+		return out
 	})
+	rememberPutBack(keys)
+	rw.endTrails(typ, touched)
 	full := rebuild(pre, restored, post)
 	if tails == nil {
 		_, err := rw.w.Write(full)
@@ -284,8 +333,76 @@ func (rw *Writer) event(ev []byte) error {
 		}
 		return s
 	})
-	rw.pending = &held{ctx: ctx, tails: tails, full: full, cut: rebuild(pre, cutData, post)}
+	rw.pending = &held{ctx: ctxOf(), tails: tails, full: full, cut: rebuild(pre, cutData, post)}
 	return nil
+}
+
+// follow goes on with the text at path, out put back with backs in it,
+// and adds to keys what each value of backs is remembered by: by the text
+// so far, and by this piece of it, for an agent that keeps each piece a
+// part of its own. A text is followed by its path only: which text a
+// piece is of (pieces.of, eventCtx) is a walk of every event's JSON, and
+// one text follows another at a path only past an event that ends or
+// starts one, or has text at another path (endTrails). Two JSON texts in
+// a row at one path (a Chat Completions stream's parallel tool calls)
+// start each string afresh anyway (trail.feed).
+func (rw *Writer) follow(path string, json bool, out string, backs []putBack, keys []string) []string {
+	tr := rw.trailAt(path, json)
+	if len(backs) == 0 {
+		tr.feed(out)
+		return keys
+	}
+	n := len(keys)
+	keys = tr.contexts(out, backs, keys)
+	if !json {
+		own := trail{whole: true}
+		for _, k := range own.contexts(out, backs, nil) {
+			if !slices.Contains(keys[n:], k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	return keys
+}
+
+// trailAt is the trail of the text at path, which has a piece in the event
+// being read.
+func (rw *Writer) trailAt(path string, json bool) *trail {
+	tr := rw.trails[path]
+	if tr == nil {
+		if rw.trails == nil {
+			rw.trails = map[string]*trail{}
+		}
+		// the first piece of a text is its start
+		tr = &trail{json: json, whole: true}
+		if len(rw.trails) < maxTrails {
+			rw.trails[strings.Clone(path)] = tr
+		}
+	}
+	tr.turn = rw.turn
+	return tr
+}
+
+// endTrails lets go of the texts followed that an event of typ ends: all
+// of them at an event that starts or ends a block or an item, and those
+// at a path it has none at when it has text at another (touched).
+func (rw *Writer) endTrails(typ string, touched bool) {
+	if len(rw.trails) == 0 {
+		return
+	}
+	if strings.HasSuffix(typ, "_start") || strings.HasSuffix(typ, "_stop") ||
+		strings.HasSuffix(typ, ".added") || strings.HasSuffix(typ, ".done") {
+		clear(rw.trails)
+		return
+	}
+	if !touched {
+		return // a ping, or a signature: the texts go on past it
+	}
+	for path, tr := range rw.trails {
+		if tr.turn != rw.turn {
+			delete(rw.trails, path)
+		}
+	}
 }
 
 // waitEvents are the events a stream sends while the model is slow, which
@@ -334,39 +451,37 @@ func rebuild(pre, data, post []byte) []byte {
 
 // splitEvent finds the one data line of an event that has JSON in it:
 // what comes before the JSON, the JSON, and what comes after it.
-func splitEvent(ev []byte) (name string, data, pre, post []byte, ok bool) {
-	lines := bytes.SplitAfter(ev, []byte("\n"))
-	at := -1
-	off := 0
-	for i, l := range lines {
-		t := bytes.TrimRight(l, "\r\n")
-		switch {
-		case bytes.HasPrefix(t, []byte("event:")):
-			name = strings.TrimSpace(string(t[6:]))
-		case bytes.HasPrefix(t, []byte("data:")):
+func splitEvent(ev []byte) (name, data, pre, post []byte, ok bool) {
+	at := -1     // where the data line starts
+	var t []byte // the line, without its end
+	for off := 0; off < len(ev); {
+		l := ev[off:]
+		if i := bytes.IndexByte(l, '\n'); i >= 0 {
+			l = l[:i+1]
+		}
+		switch line := bytes.TrimRight(l, "\r\n"); {
+		case bytes.HasPrefix(line, []byte("event:")):
+			name = bytes.TrimSpace(line[6:])
+		case bytes.HasPrefix(line, []byte("data:")):
 			if at >= 0 {
-				return "", nil, nil, nil, false // data over more than one line
+				return nil, nil, nil, nil, false // data over more than one line
 			}
-			at = i
+			at, t = off, line
 		}
-		if at < 0 {
-			off += len(l)
-		}
+		off += len(l)
 	}
 	if at < 0 {
-		return "", nil, nil, nil, false
+		return nil, nil, nil, nil, false
 	}
-	l := lines[at]
-	t := bytes.TrimRight(l, "\r\n")
 	start := 5
 	if len(t) > 5 && t[5] == ' ' {
 		start = 6
 	}
 	d := t[start:]
 	if len(d) == 0 || d[0] != '{' && d[0] != '[' {
-		return "", nil, nil, nil, false
+		return nil, nil, nil, nil, false
 	}
-	return name, d, ev[:off+start], ev[off+len(t):], true
+	return name, d, ev[:at+start], ev[at+len(t):], true
 }
 
 // eventCtx is what says which text an event goes on with.

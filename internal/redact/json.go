@@ -3,9 +3,14 @@ package redact
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
+	"unsafe"
 )
 
 // kept are the keys whose strings are left alone: ids, names and kinds the
@@ -19,7 +24,7 @@ import (
 // that replayed the call (#3143).
 var kept = map[string]bool{
 	"signature": true, "encrypted_content": true, "data": true, "thoughtSignature": true, "thought_signature": true,
-	"reasoning_opaque": true, "model": true, "id": true, "tool_use_id": true, "call_id": true, "item_id": true, "type": true, "role": true,
+	"reasoning_opaque": true, "continuationToken": true, "continuation_token": true, "model": true, "id": true, "tool_use_id": true, "call_id": true, "item_id": true, "type": true, "role": true,
 	"name": true, "namespace": true, "server_label": true, "server_name": true, "previous_response_id": true, "prompt_cache_key": true, "media_type": true, "mime_type": true,
 	"mimeType": true, "url": true, "image_url": true, "file_id": true, "reasoning_effort": true, "effort": true,
 	"stop_reason": true, "finish_reason": true, "status": true, "object": true, "event": true,
@@ -111,58 +116,1099 @@ var signatureKeys = []string{"signature", "thoughtSignature", "thought_signature
 // response, the structured result the tool gave; nothing in them counts
 // as sealed. defs are what the agent defines for the vendor rather than
 // says to the model (definitions).
-func scan(body []byte) (signed, args, defs []string) {
-	found := false
-	for _, k := range append(signatureKeys, "reasoning_opaque", "functionCall", "function_call", "functionResponse", "function_response", "arguments") {
-		found = found || bytes.Contains(body, []byte(`"`+k+`"`))
-	}
-	// a type that ends so (mcp_tool_use, custom_tool_call), without the
-	// quote before it
-	found = found || bytes.Contains(body, []byte(`tool_use"`)) || bytes.Contains(body, []byte(`_call"`))
-	for _, k := range defKeys {
-		found = found || bytes.Contains(body, []byte(`"`+k+`"`))
-	}
-	if !found {
-		return nil, nil, nil
-	}
-	var v any
-	if json.Unmarshal(body, &v) != nil {
-		return nil, nil, nil
-	}
-	defs = definitions(v)
-	var visit func(path, key string, v any)
-	visit = func(path, key string, v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			if sealed(x) {
-				signed = append(signed, path)
-				return
-			}
-			if s, _ := x["reasoning_opaque"].(string); s != "" {
-				// Copilot's Chat Completions message: reasoning_opaque
-				// seals its reasoning_text (a Claude model's signature
-				// over it), so that text goes back as written, while the
-				// message's content and tool calls are the agent's
-				if _, ok := x["reasoning_text"]; ok {
-					signed = append(signed, join(path, "reasoning_text"))
-				}
-			}
-			t, _ := x["type"].(string)
-			for k, c := range x {
-				if toolArgs(t, key, k) || k == "response" && (key == "functionResponse" || key == "function_response") {
-					args = append(args, join(path, k))
-					continue
-				}
-				visit(join(path, k), k, c)
-			}
-		case []any:
-			for i, c := range x {
-				visit(join(path, strconv.Itoa(i)), key, c)
-			}
+var scanMarks = [][]byte{
+	[]byte(`"signature"`), []byte(`"thoughtSignature"`), []byte(`"thought_signature"`), []byte(`"encrypted_content"`),
+	[]byte(`"reasoning_opaque"`), []byte(`"functionCall"`), []byte(`"function_call"`),
+	[]byte(`"functionResponse"`), []byte(`"function_response"`), []byte(`"arguments"`),
+	[]byte(`tool_use"`), []byte(`_call"`),
+	[]byte(`"tools"`), []byte(`"tool_choice"`), []byte(`"functions"`), []byte(`"toolConfig"`), []byte(`"tool_config"`),
+	[]byte(`"response_format"`), []byte(`"text"`), []byte(`"reasoning"`), []byte(`"include"`),
+	[]byte(`"output_format"`), []byte(`"output_config"`), []byte(`"generationConfig"`), []byte(`"generation_config"`),
+	[]byte(`"stream_options"`), []byte(`"client_metadata"`), []byte(`"redacted_thinking"`), []byte(`\u`),
+}
+
+var defKeySet = map[string]bool{
+	"tools": true, "tool_choice": true, "functions": true, "function_call": true,
+	"toolConfig": true, "tool_config": true, "response_format": true, "text": true,
+	"reasoning": true, "include": true, "output_format": true, "output_config": true,
+	"generationConfig": true, "generation_config": true, "stream_options": true,
+	"client_metadata": true,
+}
+
+// The scanMarks by where a quote sits in them, so hasScanMark reads the
+// body once instead of once a mark (27 passes over a 4 MB body of
+// screenshots that has none of them): markAt are those starting with a
+// quote, by the byte after it; markEnd those ending at one without
+// starting there; markElse the rest, looked for whole.
+var markAt, markEnd, markElse = func() (at [256][][]byte, end, rest [][]byte) {
+	for _, m := range scanMarks {
+		switch {
+		case len(m) > 1 && m[0] == '"':
+			at[m[1]] = append(at[m[1]], m)
+		case m[len(m)-1] == '"':
+			end = append(end, m)
+		default:
+			rest = append(rest, m)
 		}
 	}
-	visit("", "", v)
+	return
+}()
+
+// hasScanMark reports whether body holds any of scanMarks: every mark
+// with a quote in it is looked for at each quote, the others whole.
+func hasScanMark(body []byte) bool {
+	for _, m := range markElse {
+		if bytes.Contains(body, m) {
+			return true
+		}
+	}
+	for i := bytes.IndexByte(body, '"'); i >= 0; {
+		if i+1 < len(body) {
+			for _, m := range markAt[body[i+1]] {
+				if bytes.HasPrefix(body[i:], m) {
+					return true
+				}
+			}
+		}
+		for _, m := range markEnd {
+			if bytes.HasSuffix(body[:i+1], m) {
+				return true
+			}
+		}
+		j := bytes.IndexByte(body[i+1:], '"')
+		if j < 0 {
+			break
+		}
+		i += 1 + j
+	}
+	return false
+}
+
+func scan(body []byte) (signed, args, defs []string) {
+	signed, args, defs, _ = scanPast(body, partsPast{})
 	return signed, args, defs
+}
+
+// scanPast is scan, passing over the list elements at past, and whether it
+// read all of body: where it didn't, it has nothing of any of it.
+func scanPast(body []byte, past partsPast) (signed, args, defs []string, ok bool) {
+	if !hasScanMark(body) {
+		return nil, nil, nil, true
+	}
+	sc := byteScanner{in: body, past: past}
+	end, ok := sc.scanValue(sc.ws(0), "", 0)
+	if !ok || sc.ws(end) != len(body) {
+		return nil, nil, nil, false
+	}
+	return sc.signed, sc.args, sc.defs, true
+}
+
+type byteScanner struct {
+	in       []byte
+	path     []byte
+	signed   []string
+	args     []string
+	defs     []string
+	redacted int       // count of redacted_thinking blocks with non-empty data seen so far
+	past     partsPast // the list elements passed over, those ahead
+}
+
+type memberSpan struct {
+	k0, k1 int
+	kEsc   bool
+	v0, v1 int
+	occ    int // 1-based occurrence of this key within its enclosing object
+}
+
+// keyOccur counts how many times each key appears inside a single JSON object.
+// Up to 8 unique keys are tracked on the stack with zero heap allocations.
+type keyOccur struct {
+	small [8]string
+	n     int
+	more  map[string]int
+}
+
+func (o *keyOccur) next(k string) int {
+	if o.more != nil {
+		o.more[k]++
+		return o.more[k]
+	}
+	for i := 0; i < o.n; i++ {
+		if o.small[i] == k {
+			o.more = make(map[string]int, o.n+4)
+			for j := 0; j < o.n; j++ {
+				o.more[o.small[j]] = 1
+			}
+			o.more[k] = 2
+			return 2
+		}
+	}
+	if o.n < len(o.small) {
+		o.small[o.n] = k
+		o.n++
+		return 1
+	}
+	o.more = make(map[string]int, len(o.small)+8)
+	for j := 0; j < o.n; j++ {
+		o.more[o.small[j]] = 1
+	}
+	o.more[k] = 1
+	return 1
+}
+
+func (s *byteScanner) ws(i int) int {
+	for i < len(s.in) && (s.in[i] == ' ' || s.in[i] == '\t' || s.in[i] == '\n' || s.in[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+func scanStr(in []byte, i int) (end int, escaped, ok bool) {
+	j := i + 1
+	for j < len(in) {
+		k := bytes.IndexByte(in[j:], '"')
+		if k < 0 {
+			return 0, false, false
+		}
+		q := j + k
+		bs := 0
+		for p := q - 1; p > i && in[p] == '\\'; p-- {
+			bs++
+		}
+		if bs > 0 {
+			escaped = true
+		}
+		if bs%2 == 0 {
+			if !escaped {
+				escaped = bytes.IndexByte(in[i+1:q], '\\') >= 0
+			}
+			return q + 1, escaped, true
+		}
+		j = q + 1
+	}
+	return 0, false, false
+}
+
+func hex4(b []byte) rune {
+	if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+		return -1
+	}
+	var r rune
+	for _, c := range b[2:6] {
+		r <<= 4
+		switch {
+		case '0' <= c && c <= '9':
+			r |= rune(c - '0')
+		case 'a' <= c && c <= 'f':
+			r |= rune(c - 'a' + 10)
+		case 'A' <= c && c <= 'F':
+			r |= rune(c - 'A' + 10)
+		default:
+			return -1
+		}
+	}
+	return r
+}
+
+// unquoteJSONString decodes a JSON string token raw (including surrounding quotes)
+// with the same validity, surrogate-pair, and invalid-UTF-8 replacement behavior
+// as encoding/json.Unmarshal into a string, without checkValid or extra copies.
+func unquoteJSONString(raw []byte) (string, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", false
+	}
+	buf, ok := appendUnquoted(make([]byte, 0, len(raw)-2), raw[1:len(raw)-1])
+	if !ok || len(buf) == 0 {
+		return "", ok
+	}
+	return unsafe.String(unsafe.SliceData(buf), len(buf)), true
+}
+
+// appendUnquoted adds to buf what s, a string literal without its quotes,
+// says.
+func appendUnquoted(buf, s []byte) ([]byte, bool) {
+	for r := 0; r < len(s); {
+		start := r
+		r = plainTo(s, r)
+		if r > start {
+			buf = append(buf, s[start:r]...)
+			if r >= len(s) {
+				break
+			}
+		}
+		switch c := s[r]; {
+		case c == '\\':
+			r++
+			if r >= len(s) {
+				return buf, false
+			}
+			switch s[r] {
+			case '"', '\\', '/':
+				buf = append(buf, s[r])
+				r++
+			case 'b':
+				buf = append(buf, '\b')
+				r++
+			case 'f':
+				buf = append(buf, '\f')
+				r++
+			case 'n':
+				buf = append(buf, '\n')
+				r++
+			case 'r':
+				buf = append(buf, '\r')
+				r++
+			case 't':
+				buf = append(buf, '\t')
+				r++
+			case 'u':
+				rr := hex4(s[r-1:])
+				if rr < 0 {
+					return buf, false
+				}
+				r += 5
+				if utf16.IsSurrogate(rr) {
+					if dec := utf16.DecodeRune(rr, hex4(s[r:])); dec != unicode.ReplacementChar {
+						r += 6
+						buf = utf8.AppendRune(buf, dec)
+						break
+					}
+					rr = unicode.ReplacementChar
+				}
+				buf = utf8.AppendRune(buf, rr)
+			default:
+				return buf, false
+			}
+		case c == '"', c < ' ':
+			return buf, false
+		default:
+			rr, size := utf8.DecodeRune(s[r:])
+			if rr == utf8.RuneError && size == 1 {
+				buf = utf8.AppendRune(buf, unicode.ReplacementChar)
+			} else {
+				buf = append(buf, s[r:r+size]...)
+			}
+			r += size
+		}
+	}
+	return buf, true
+}
+
+func validJSONStrBody(s []byte) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' {
+			return false
+		}
+	}
+	return validStringEscapes(s)
+}
+
+func decodeTokenStr(raw []byte, esc bool) (string, bool) {
+	if !esc {
+		return unsafe.String(unsafe.SliceData(raw[1:len(raw)-1]), len(raw)-2), true
+	}
+	return unquoteJSONString(raw)
+}
+
+const maxScanDepth = 10000
+
+func (s *byteScanner) skipValue(i int) (int, bool) {
+	return s.skipValueDepth(i, 0, true)
+}
+
+func (s *byteScanner) skipValueFast(i int, depth int) (int, bool) {
+	return s.skipValueDepth(i, depth, false)
+}
+
+func (s *byteScanner) skipValueDepth(i, depth int, checkEsc bool) (int, bool) {
+	if i >= len(s.in) || depth > maxScanDepth {
+		return i, false
+	}
+	switch s.in[i] {
+	case '"':
+		end, esc, ok := scanStr(s.in, i)
+		if !ok {
+			return i, false
+		}
+		if checkEsc && esc && !validStringEscapes(s.in[i+1:end-1]) {
+			return i, false
+		}
+		return end, true
+	case '{':
+		i = s.ws(i + 1)
+		if i < len(s.in) && s.in[i] == '}' {
+			return i + 1, true
+		}
+		for {
+			if i >= len(s.in) || s.in[i] != '"' {
+				return i, false
+			}
+			end, esc, ok := scanStr(s.in, i)
+			if !ok || (checkEsc && esc && !validStringEscapes(s.in[i+1:end-1])) {
+				return i, false
+			}
+			i = s.ws(end)
+			if i >= len(s.in) || s.in[i] != ':' {
+				return i, false
+			}
+			i, ok = s.skipValueDepth(s.ws(i+1), depth+1, checkEsc)
+			if !ok {
+				return i, false
+			}
+			i = s.ws(i)
+			if i < len(s.in) && s.in[i] == ',' {
+				i = s.ws(i + 1)
+				continue
+			}
+			if i < len(s.in) && s.in[i] == '}' {
+				return i + 1, true
+			}
+			return i, false
+		}
+	case '[':
+		i = s.ws(i + 1)
+		if i < len(s.in) && s.in[i] == ']' {
+			return i + 1, true
+		}
+		for {
+			var ok bool
+			i, ok = s.skipValueDepth(i, depth+1, checkEsc)
+			if !ok {
+				return i, false
+			}
+			i = s.ws(i)
+			if i < len(s.in) && s.in[i] == ',' {
+				i = s.ws(i + 1)
+				continue
+			}
+			if i < len(s.in) && s.in[i] == ']' {
+				return i + 1, true
+			}
+			return i, false
+		}
+	default:
+		j := i
+		for j < len(s.in) {
+			c := s.in[j]
+			if c == ',' || c == ']' || c == '}' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				break
+			}
+			j++
+		}
+		if j == i || (checkEsc && !validLiteral(s.in[i:j])) {
+			return i, false
+		}
+		return j, true
+	}
+}
+
+func validStringEscapes(s []byte) bool {
+	for i := 0; i < len(s); {
+		k := bytes.IndexByte(s[i:], '\\')
+		if k < 0 {
+			return true
+		}
+		i += k + 1
+		if i >= len(s) {
+			return false
+		}
+		switch s[i] {
+		case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			i++
+		case 'u':
+			if i+5 > len(s) {
+				return false
+			}
+			for _, h := range s[i+1 : i+5] {
+				if !('0' <= h && h <= '9' || 'a' <= h && h <= 'f' || 'A' <= h && h <= 'F') {
+					return false
+				}
+			}
+			i += 5
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validLiteral(b []byte) bool {
+	switch string(b) {
+	case "true", "false", "null":
+		return true
+	}
+	return json.Valid(b)
+}
+
+func (s *byteScanner) pushKey(k string) int {
+	prev := len(s.path)
+	s.path = appendKey(s.path, k)
+	return prev
+}
+
+func (s *byteScanner) pushKeyOcc(k string, occ int) int {
+	prev := len(s.path)
+	s.path = appendKeyOcc(s.path, k, occ)
+	return prev
+}
+
+// appendKey is path with a leading '.' and the key k after it. Every
+// segment starts with '.' so root "" is always distinct from a root
+// member named "" (".") and from nested empty keys ("..messages.0").
+// A dot, backslash, or '#' in k goes escaped (\., \\, \#), so a key spelled
+// like a path (a top-level "messages.0.content.0.thinking") or a duplicate
+// key suffix ("messages#2") is never the place it spells: read as that
+// place, it took the exemption of what sits there, and its value went to
+// the vendor unmasked.
+func appendKey(path []byte, k string) []byte {
+	path = append(path, '.')
+	if strings.IndexByte(k, '.') < 0 && strings.IndexByte(k, '\\') < 0 && strings.IndexByte(k, '#') < 0 {
+		return append(path, k...)
+	}
+	for i := 0; i < len(k); i++ {
+		if k[i] == '.' || k[i] == '\\' || k[i] == '#' {
+			path = append(path, '\\')
+		}
+		path = append(path, k[i])
+	}
+	return path
+}
+
+// appendKeyOcc is appendKey with an unescaped #<occ> suffix when occ > 1,
+// distinguishing duplicate member keys inside the same JSON object.
+func appendKeyOcc(path []byte, k string, occ int) []byte {
+	path = appendKey(path, k)
+	if occ > 1 {
+		path = append(path, '#')
+		path = strconv.AppendInt(path, int64(occ), 10)
+	}
+	return path
+}
+
+func (s *byteScanner) pushIndex(n int) int {
+	prev := len(s.path)
+	s.path = append(s.path, '.')
+	s.path = strconv.AppendInt(s.path, int64(n), 10)
+	return prev
+}
+
+func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) {
+	if i >= len(s.in) || depth > maxScanDepth {
+		return i, false
+	}
+	switch s.in[i] {
+	case '{':
+		i = s.ws(i + 1)
+		if i < len(s.in) && s.in[i] == '}' {
+			return i + 1, true
+		}
+		var stack [16]memberSpan
+		members := stack[:0]
+		var seen keyOccur
+		var typ, role string
+		var hasThoughtSigCamel, hasThoughtSigSnake, hasSig, hasEnc, hasOpaque, hasReasonText, hasData bool
+		var reasonTextOcc int
+		var rootDefSeen map[string]int
+		rootTextOcc := 0
+		lastInput, lastInputOcc := -1, 0
+		for {
+			if i >= len(s.in) || s.in[i] != '"' {
+				return i, false
+			}
+			k0 := i
+			k1, kEsc, ok := scanStr(s.in, i)
+			if !ok {
+				return i, false
+			}
+			k, ok := decodeTokenStr(s.in[k0:k1], kEsc)
+			if !ok {
+				return i, false
+			}
+			occ := seen.next(k)
+			i = s.ws(k1)
+			if i >= len(s.in) || s.in[i] != ':' {
+				return i, false
+			}
+			v0 := s.ws(i + 1)
+			if v0 >= len(s.in) {
+				return v0, false
+			}
+			var v1 int
+			vc := s.in[v0]
+			if vc == '"' {
+				var vEsc bool
+				v1, vEsc, ok = scanStr(s.in, v0)
+				if !ok {
+					return v0, false
+				}
+				switch k {
+				case "type":
+					typ, ok = decodeTokenStr(s.in[v0:v1], vEsc)
+					if !ok {
+						return v0, false
+					}
+				case "thoughtSignature":
+					val, vok := decodeTokenStr(s.in[v0:v1], vEsc)
+					if !vok {
+						return v0, false
+					}
+					hasThoughtSigCamel = val != ""
+				case "thought_signature":
+					val, vok := decodeTokenStr(s.in[v0:v1], vEsc)
+					if !vok {
+						return v0, false
+					}
+					hasThoughtSigSnake = val != ""
+				case "signature":
+					val, vok := decodeTokenStr(s.in[v0:v1], vEsc)
+					if !vok {
+						return v0, false
+					}
+					hasSig = val != ""
+				case "encrypted_content":
+					val, vok := decodeTokenStr(s.in[v0:v1], vEsc)
+					if !vok {
+						return v0, false
+					}
+					hasEnc = val != ""
+				case "reasoning_opaque":
+					val, vok := decodeTokenStr(s.in[v0:v1], vEsc)
+					if !vok {
+						return v0, false
+					}
+					hasOpaque = val != ""
+				case "role":
+					role, ok = decodeTokenStr(s.in[v0:v1], vEsc)
+					if !ok {
+						return v0, false
+					}
+				case "data":
+					val, vok := decodeTokenStr(s.in[v0:v1], vEsc)
+					if !vok {
+						return v0, false
+					}
+					hasData = val != ""
+				default:
+					if vEsc && !validStringEscapes(s.in[v0+1:v1-1]) {
+						return v0, false
+					}
+				}
+			} else {
+				switch k {
+				case "type":
+					typ = ""
+				case "thoughtSignature":
+					hasThoughtSigCamel = false
+				case "thought_signature":
+					hasThoughtSigSnake = false
+				case "signature":
+					hasSig = false
+				case "encrypted_content":
+					hasEnc = false
+				case "reasoning_opaque":
+					hasOpaque = false
+				case "role":
+					role = ""
+				case "data":
+					hasData = false
+				}
+				ok = false
+				if depth == 0 {
+					// what is in it is walked below
+					v1, ok = s.past.valueEnd(v0)
+				}
+				if !ok {
+					v1, ok = s.skipValueFast(v0, depth+1)
+				}
+				if !ok {
+					return v0, false
+				}
+			}
+			if k == "reasoning_text" {
+				hasReasonText = true
+				reasonTextOcc = occ
+			}
+			if depth == 0 {
+				if defKeySet[k] {
+					if k == "text" {
+						if vc == '{' {
+							rootTextOcc = occ
+						} else {
+							rootTextOcc = 0
+						}
+					} else {
+						if rootDefSeen == nil {
+							rootDefSeen = make(map[string]int)
+						}
+						rootDefSeen[k] = occ
+					}
+				}
+				if k == "input" {
+					if vc == '[' {
+						lastInput, lastInputOcc = v0, occ
+					} else {
+						lastInput, lastInputOcc = -1, 0
+					}
+				}
+			}
+			// Only keep members that are containers (may hold nested objects)
+			// or can be marked as toolArgs/response.
+			if vc == '{' || vc == '[' || k == "input" || k == "arguments" || k == "action" || k == "operation" || k == "args" || k == "response" {
+				members = append(members, memberSpan{k0, k1, kEsc, v0, v1, occ})
+			}
+			i = s.ws(v1)
+			if i < len(s.in) && s.in[i] == ',' {
+				i = s.ws(i + 1)
+				continue
+			}
+			if i < len(s.in) && s.in[i] == '}' {
+				endObj := i + 1
+				if depth == 0 {
+					for _, dk := range defKeys {
+						if dk == "text" {
+							if rootTextOcc > 0 {
+								s.defs = append(s.defs, string(appendKeyOcc(nil, dk, rootTextOcc)))
+							}
+						} else if defOcc := rootDefSeen[dk]; defOcc > 0 {
+							s.defs = append(s.defs, string(appendKeyOcc(nil, dk, defOcc)))
+						}
+					}
+					if lastInput >= 0 {
+						s.scanDefItems(lastInput, lastInputOcc)
+					}
+				}
+				if typ == "redacted_thinking" && hasData {
+					s.redacted++
+				}
+				isSealed := hasThoughtSigCamel || hasThoughtSigSnake || ((hasSig || hasEnc) && (typ == "thinking" || typ == "reasoning" || strings.HasPrefix(typ, "reasoning.")))
+				if isSealed {
+					s.signed = append(s.signed, string(s.path))
+					return endObj, true
+				}
+				if hasOpaque && hasReasonText {
+					prev := s.pushKeyOcc("reasoning_text", reasonTextOcc)
+					s.signed = append(s.signed, string(s.path))
+					s.path = s.path[:prev]
+				}
+				for _, m := range members {
+					k, _ := decodeTokenStr(s.in[m.k0:m.k1], m.kEsc)
+					prev := s.pushKeyOcc(k, m.occ)
+					if toolArgs(typ, parentKey, k) || k == "response" && (parentKey == "functionResponse" || parentKey == "function_response") {
+						s.args = append(s.args, string(s.path))
+						s.path = s.path[:prev]
+						continue
+					}
+					n0, red0 := len(s.signed), s.redacted
+					if s.in[m.v0] == '{' || s.in[m.v0] == '[' {
+						if _, ok := s.scanValue(m.v0, k, depth+1); !ok {
+							s.path = s.path[:prev]
+							return m.v0, false
+						}
+					}
+					if s.in[m.v0] == '[' && depth == 2 {
+						switch {
+						case k == "content" && parentKey == "messages" && role == "assistant" && s.turnAt(".messages"):
+							if s.signedItem(n0) || s.redacted > red0 {
+								s.signTurn(m.v0, false)
+							}
+						case k == "parts" && parentKey == "contents" && role == "model" && s.turnAt(".contents"):
+							if s.signedItem(n0) {
+								s.signTurn(m.v0, true)
+							}
+						}
+					}
+					s.path = s.path[:prev]
+				}
+				return endObj, true
+			}
+			return i, false
+		}
+	case '[':
+		i = s.ws(i + 1)
+		if i < len(s.in) && s.in[i] == ']' {
+			return i + 1, true
+		}
+		for n := 0; ; n++ {
+			var ok bool
+			if end, known := s.past.over(i); known > 0 {
+				// known, with nothing of the scan's in them
+				i, n, ok = end, n+known-1, true
+			} else if i < len(s.in) && (s.in[i] == '{' || s.in[i] == '[') {
+				prev := s.pushIndex(n)
+				i, ok = s.scanValue(i, parentKey, depth+1)
+				s.path = s.path[:prev]
+			} else {
+				i, ok = s.skipValue(i)
+			}
+			if !ok {
+				return i, false
+			}
+			i = s.ws(i)
+			if i < len(s.in) && s.in[i] == ',' {
+				i = s.ws(i + 1)
+				continue
+			}
+			if i < len(s.in) && s.in[i] == ']' {
+				return i + 1, true
+			}
+			return i, false
+		}
+	default:
+		return s.skipValue(i)
+	}
+}
+
+func (s *byteScanner) scanDefItems(arrStart, inputOcc int) {
+	i := s.ws(arrStart + 1)
+	if i < len(s.in) && s.in[i] == ']' {
+		return
+	}
+	inputPath := string(appendKeyOcc(nil, "input", inputOcc))
+	past := s.past // the scan passes over them again
+	for n := 0; i < len(s.in); n++ {
+		if end, known := past.over(i); known > 0 {
+			i, n = end, n+known-1
+		} else {
+			if s.in[i] == '{' {
+				if typ := s.directType(i); defItems[typ] {
+					s.defs = append(s.defs, inputPath+"."+strconv.Itoa(n)+".tools")
+				}
+			}
+			var ok bool
+			i, ok = s.skipValue(i)
+			if !ok {
+				return
+			}
+		}
+		i = s.ws(i)
+		if i < len(s.in) && s.in[i] == ',' {
+			i = s.ws(i + 1)
+			continue
+		}
+		return
+	}
+}
+
+// A turn the vendor signed is checked whole, not only the block that
+// carries the signature. A bridge that serves Gemini through Anthropic's
+// API (anthropic-genai-bridge) holds a model turn's signature to where
+// each of its text parts starts and ends, and a text beside the signed
+// block with a value masked in it, a placeholder of another length, was
+// turned away on that turn and every one after: 500 "Signed GenAI history
+// no longer matches its text Part boundaries", or "contains content
+// outside its Part layout" (#9566, _iryssss on X). So in an assistant
+// message of the request's own messages (Anthropic), or a model turn of
+// its own contents (Gemini), that holds a signed block, the text, the
+// thinking and the tool calls beside it go as the vendor wrote them too:
+// a tool_use's input (server and MCP tools' too), a Gemini part's
+// functionCall args. The bridge signs a turn's tool calls with it: with
+// every user and system message unmasked, the 10 values masked in a
+// signed turn's tool_use(Write) input alone were turned away, 500 "...
+// contains content outside its Part layout" (_iryssss on X, v0.1.6858).
+// A tool call's input is the vendor's own words, as its text is. Values
+// masked elsewhere in the request, and secrets masked before, still go as
+// their placeholders there (MaskJSON's signed pass), as the vendor was
+// sent them. Nothing else does: a user's turn, a turn with no signed
+// block, a Gemini part with more than its call, and the same shapes deeper
+// in a request are masked as ever. Responses' items beside encrypted
+// reasoning are not a turn: OpenAI doesn't bind them to it.
+
+// turnAt says the scanner's path, less the key it is under now, is the
+// request's own messages or contents (including any duplicate-key #N suffix)
+// at an index: prefix, optional #<digits>, dot, and digits.
+func (s *byteScanner) turnAt(prefix string) bool {
+	p := s.path
+	if i := bytes.LastIndexByte(p, '.'); i >= 0 {
+		p = p[:i]
+	}
+	if !bytes.HasPrefix(p, []byte(prefix)) {
+		return false
+	}
+	rest := p[len(prefix):]
+	if len(rest) > 0 && rest[0] == '#' {
+		rest = rest[1:]
+		n := 0
+		for n < len(rest) && rest[n] >= '0' && rest[n] <= '9' {
+			n++
+		}
+		if n == 0 {
+			return false
+		}
+		rest = rest[n:]
+	}
+	if len(rest) < 2 || rest[0] != '.' {
+		return false
+	}
+	for _, c := range rest[1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// signedItem says a path signed since the n-th is an item of the array at
+// the scanner's path: a block of the turn is sealed (or so the scan
+// thought: signTurn reads each by the turn's protocol). An assistant turn
+// with none costs no more than it did.
+func (s *byteScanner) signedItem(n int) bool {
+	for _, p := range s.signed[n:] {
+		if len(p) <= len(s.path)+1 || p[:len(s.path)] != string(s.path) || p[len(s.path)] != '.' {
+			continue
+		}
+		digits := true
+		for _, c := range []byte(p[len(s.path)+1:]) {
+			if c < '0' || c > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			return true
+		}
+	}
+	return false
+}
+
+// turnBlock is what signTurn reads of a block of a turn.
+type turnBlock struct {
+	typ            string
+	text, thinking bool   // a string under that key
+	textOcc        int    // occurrence of text key
+	thinkOcc       int    // occurrence of thinking key
+	input          bool   // a tool call's input (Anthropic)
+	inputOcc       int    // occurrence of input key
+	call           string // the key of a Gemini part's function call
+	callOcc        int    // occurrence of call key
+	callArgsOcc    int    // count of "args" members inside the Gemini function call
+	sealed         bool   // signed itself
+	onlyText       bool   // a Gemini part with nothing but its text and a thought flag
+	onlyCall       bool   // a Gemini part with nothing but its function call and a thought flag
+}
+
+// signTurn adds to the signed paths the text, thinking and tool calls'
+// input of the blocks of a turn (the array at arrStart, at the scanner's
+// path) when one of them is signed: Anthropic's thinking with its
+// signature, or redacted_thinking with its data; a Gemini part with a
+// thought signature (gemini).
+func (s *byteScanner) signTurn(arrStart int, gemini bool) {
+	var blocks []turnBlock
+	signedTurn := false
+	if !s.eachItem(arrStart, func(i int) bool {
+		b := turnBlock{onlyText: s.in[i] == '{', onlyCall: s.in[i] == '{'}
+		if s.in[i] == '{' {
+			var sig, data bool
+			var seen keyOccur
+			if !s.eachMember(i, func(k string, v0, v1 int) bool {
+				occ := seen.next(k)
+				str := s.in[v0] == '"'
+				full := str && v1-v0 > 2
+				switch k {
+				case "type":
+					b.onlyText, b.onlyCall = false, false
+					if str {
+						b.typ, _ = decodeTokenStr(s.in[v0:v1], bytes.IndexByte(s.in[v0:v1], '\\') >= 0)
+					}
+				case "text":
+					b.text = str
+					b.textOcc = occ
+					b.onlyCall = false
+				case "thinking":
+					b.thinking = str
+					b.thinkOcc = occ
+					b.onlyText, b.onlyCall = false, false
+				case "signature":
+					sig = full
+					b.onlyText, b.onlyCall = false, false
+				case "data":
+					data = full
+					b.onlyText, b.onlyCall = false, false
+				case "thoughtSignature", "thought_signature":
+					b.sealed = b.sealed || gemini && full
+					b.onlyText, b.onlyCall = false, false
+				case "input":
+					b.input = true
+					b.inputOcc = occ
+					b.onlyText, b.onlyCall = false, false
+				case "functionCall", "function_call":
+					if s.in[v0] == '{' && b.call == "" {
+						b.call = k
+						b.callOcc = occ
+						var argSeen keyOccur
+						s.eachMember(v0, func(ak string, _, _ int) bool {
+							if ak == "args" {
+								b.callArgsOcc = argSeen.next(ak)
+							}
+							return true
+						})
+					} else {
+						b.onlyCall = false
+					}
+					b.onlyText = false
+				case "thought":
+				default:
+					b.onlyText, b.onlyCall = false, false
+				}
+				return true
+			}) {
+				return false
+			}
+			if !gemini {
+				b.sealed = b.typ == "thinking" && sig || b.typ == "redacted_thinking" && data
+			}
+		}
+		signedTurn = signedTurn || b.sealed
+		blocks = append(blocks, b)
+		return true
+	}) || !signedTurn {
+		return
+	}
+	for n, b := range blocks {
+		var key, sub string
+		keyOcc, subOcc := 1, 0
+		switch {
+		case b.sealed:
+			continue // signed whole already
+		case gemini && b.onlyText && b.text:
+			key, keyOcc = "text", b.textOcc
+		case gemini && b.onlyCall && b.call != "":
+			key, keyOcc, sub, subOcc = b.call, b.callOcc, "args", b.callArgsOcc
+		case !gemini && b.typ == "text" && b.text:
+			key, keyOcc = "text", b.textOcc
+		case !gemini && b.typ == "thinking" && b.thinking:
+			key, keyOcc = "thinking", b.thinkOcc
+		case !gemini && strings.HasSuffix(b.typ, "tool_use") && b.input:
+			key, keyOcc = "input", b.inputOcc
+		default:
+			continue
+		}
+		at := s.pushIndex(n)
+		s.pushKeyOcc(key, keyOcc)
+		if sub != "" {
+			for occ := 1; occ <= subOcc; occ++ {
+				subAt := s.pushKeyOcc(sub, occ)
+				s.signed = append(s.signed, string(s.path))
+				s.path = s.path[:subAt]
+			}
+		} else {
+			s.signed = append(s.signed, string(s.path))
+		}
+		s.path = s.path[:at]
+	}
+}
+
+// eachItem calls fn with where each item of the array at arrStart starts,
+// while fn says to go on. It says whether it read the array whole.
+func (s *byteScanner) eachItem(arrStart int, fn func(i int) bool) bool {
+	i := s.ws(arrStart + 1)
+	if i < len(s.in) && s.in[i] == ']' {
+		return true
+	}
+	for i < len(s.in) {
+		if !fn(i) {
+			return false
+		}
+		end, ok := s.skipValue(i)
+		if !ok {
+			return false
+		}
+		i = s.ws(end)
+		if i < len(s.in) && s.in[i] == ',' {
+			i = s.ws(i + 1)
+			continue
+		}
+		return i < len(s.in) && s.in[i] == ']'
+	}
+	return false
+}
+
+// eachMember calls fn with each member's key and where its value starts
+// and ends, in the object at objStart, while fn says to go on. It says
+// whether it read the object whole.
+func (s *byteScanner) eachMember(objStart int, fn func(k string, v0, v1 int) bool) bool {
+	i := s.ws(objStart + 1)
+	if i < len(s.in) && s.in[i] == '}' {
+		return true
+	}
+	for i < len(s.in) && s.in[i] == '"' {
+		k1, kEsc, ok := scanStr(s.in, i)
+		if !ok {
+			return false
+		}
+		k, ok := decodeTokenStr(s.in[i:k1], kEsc)
+		if !ok {
+			return false
+		}
+		i = s.ws(k1)
+		if i >= len(s.in) || s.in[i] != ':' {
+			return false
+		}
+		v0 := s.ws(i + 1)
+		v1, ok := s.skipValue(v0)
+		if !ok || !fn(k, v0, v1) {
+			return false
+		}
+		i = s.ws(v1)
+		if i < len(s.in) && s.in[i] == ',' {
+			i = s.ws(i + 1)
+			continue
+		}
+		return i < len(s.in) && s.in[i] == '}'
+	}
+	return false
+}
+
+func (s *byteScanner) directType(objStart int) string {
+	i := s.ws(objStart + 1)
+	if i < len(s.in) && s.in[i] == '}' {
+		return ""
+	}
+	var typ string
+	for i < len(s.in) && s.in[i] == '"' {
+		k1, kEsc, ok := scanStr(s.in, i)
+		if !ok {
+			return ""
+		}
+		k, ok := decodeTokenStr(s.in[i:k1], kEsc)
+		if !ok {
+			return ""
+		}
+		i = s.ws(k1)
+		if i >= len(s.in) || s.in[i] != ':' {
+			return ""
+		}
+		v0 := s.ws(i + 1)
+		if k == "type" {
+			if v0 < len(s.in) && s.in[v0] == '"' {
+				v1, vEsc, ok := scanStr(s.in, v0)
+				if !ok {
+					return ""
+				}
+				typ, _ = decodeTokenStr(s.in[v0:v1], vEsc)
+				i = v1
+			} else {
+				typ = ""
+				var ok bool
+				i, ok = s.skipValue(v0)
+				if !ok {
+					return ""
+				}
+			}
+		} else {
+			var ok bool
+			i, ok = s.skipValue(v0)
+			if !ok {
+				return ""
+			}
+		}
+		i = s.ws(i)
+		if i < len(s.in) && s.in[i] == ',' {
+			i = s.ws(i + 1)
+			continue
+		}
+		break
+	}
+	return typ
 }
 
 // toolArgs says the value under k, in an object of type t under key, is
@@ -265,11 +1311,82 @@ func sealed(x map[string]any) bool {
 // under says path is in one of the objects at roots.
 func under(path string, roots []string) bool {
 	for _, r := range roots {
-		if r == "" || path == r || strings.HasPrefix(path, r+".") {
+		if r == "" || path == r || len(path) > len(r) && path[len(r)] == '.' && path[:len(r)] == r {
 			return true
 		}
 	}
 	return false
+}
+
+const (
+	flagSigned uint8 = 1 << iota
+	flagArgs
+	flagDefs
+)
+
+type rootIndex struct {
+	rootFlags uint8
+	exact     map[string]uint8
+	prefix    map[string]uint8
+}
+
+// escapedDot says r[i] (a '.') is escaped by an odd run of backslashes.
+func escapedDot(r string, i int) bool {
+	bs := 0
+	for j := i - 1; j >= 0 && r[j] == '\\'; j-- {
+		bs++
+	}
+	return bs&1 == 1
+}
+
+func buildRootIndex(signed, args, defs []string) rootIndex {
+	var ri rootIndex
+	add := func(list []string, bit uint8) {
+		for _, r := range list {
+			if r == "" {
+				ri.rootFlags |= bit
+				continue
+			}
+			if ri.exact == nil {
+				ri.exact = make(map[string]uint8, len(signed)+len(args)+len(defs))
+				ri.prefix = make(map[string]uint8, (len(signed)+len(args)+len(defs))*2)
+			}
+			ri.exact[r] |= bit
+			ri.prefix[""] |= bit
+			for i := 1; i < len(r); i++ {
+				if r[i] == '.' && !escapedDot(r, i) {
+					ri.prefix[r[:i]] |= bit
+				}
+			}
+		}
+	}
+	add(signed, flagSigned)
+	add(args, flagArgs)
+	add(defs, flagDefs)
+	return ri
+}
+
+func keepFlags(flags uint8, key, s string) bool {
+	if dataURL(s) {
+		return true
+	}
+	if flags&flagArgs != 0 {
+		return false
+	}
+	if flags&flagDefs != 0 {
+		return key != "description"
+	}
+	return kept[key] || isID(key)
+}
+
+func skipKeyEarly(flags uint8, key string) bool {
+	if flags&flagArgs != 0 {
+		return false
+	}
+	if flags&flagDefs != 0 {
+		return key != "description"
+	}
+	return kept[key] || isID(key)
 }
 
 // walk calls fn with every string value in the JSON document b — its path
@@ -318,16 +1435,285 @@ func join(path, k string) string {
 
 // str is the end of the string literal that starts at i.
 func (w *walker) str(i int) (end int, escaped, ok bool) {
-	for j := i + 1; j < len(w.in); j++ {
-		switch w.in[j] {
-		case '\\':
-			escaped = true
-			j++
-		case '"':
-			return j + 1, escaped, true
-		}
+	return scanStr(w.in, i)
+}
+
+// walkFlags walks b's strings, giving fn each one the masks let through,
+// and adds to edits each string fn changed, in b's order. It writes
+// nothing: MaskJSON's walks are all walked over the body as it came and
+// written once, at the end, by withEdits. Each walk wrote a copy of the
+// whole body before, regrown when placeholders made it longer, and the
+// next walk walked that copy and wrote it again. A string an earlier walk
+// changed is in prior (in b's order): fn is given its text as that walk
+// left it, and what fn makes of it is put in place of that edit, as when
+// the walk read the earlier one's copy.
+func walkFlags(b []byte, ri *rootIndex, onlyMask, excludeMask uint8, log walkLog, fn func(flags uint8, key, s string) string) bool {
+	w := flagWalker{in: b, ri: ri, onlyMask: onlyMask, excludeMask: excludeMask, fn: fn, walkLog: log}
+	i, good := w.value(w.ws(0), "", ri.rootFlags)
+	return good && w.ws(i) == len(b)
+}
+
+// strEdit is the string literal at b[start:end] to be written as t.
+type strEdit struct {
+	start, end int
+	t          string
+}
+
+// withEdits is b with each edit's string literal written as its text, in
+// one buffer of the length that takes. With no edits it is b.
+func withEdits(b []byte, edits []strEdit) []byte {
+	if len(edits) == 0 {
+		return b
 	}
-	return 0, false, false
+	slices.SortFunc(edits, func(x, y strEdit) int { return x.start - y.start })
+	n := len(b)
+	for _, e := range edits {
+		n += 2 + jsonEscapedLen(e.t) - (e.end - e.start)
+	}
+	out := bytes.NewBuffer(make([]byte, 0, n))
+	last := 0
+	for _, e := range edits {
+		out.Write(b[last:e.start])
+		out.WriteByte('"')
+		writeJSONEscaped(out, e.t)
+		out.WriteByte('"')
+		last = e.end
+	}
+	out.Write(b[last:])
+	return out.Bytes()
+}
+
+// jsonEscapedLen is how long writeJSONEscaped writes s.
+func jsonEscapedLen(s string) int {
+	n := len(s)
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	for i := plainTo(b, 0); i < len(s); i = plainTo(b, i) {
+		if c := s[i]; c < utf8.RuneSelf {
+			switch c {
+			case '\\', '"', '\b', '\f', '\n', '\r', '\t':
+				n++
+			default:
+				n += 5 // \u00XX
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			n += 5 // \ufffd for 1 byte
+		} else if r == '\u2028' || r == '\u2029' {
+			n += 6 - size
+		}
+		i += size
+	}
+	return n
+}
+
+// walkLog is what a walk is given of the walks before it, and keeps for
+// the walks after.
+type walkLog struct {
+	prior []strEdit  // strings an earlier walk changed, ahead of this one
+	edits *[]strEdit // the strings this walk changes
+	// read: every string the walk gives fn, as fn is given it; texts: those
+	// of a walk before over the same strings (the same masks), given fn
+	// again in place of unescaping each a second time
+	read  *[]string
+	texts []string
+	// past: the messages nothing was found in before, passed over; pass is
+	// told of what is found in the others
+	past partsPast
+	pass *cleanPass
+}
+
+type flagWalker struct {
+	in []byte
+	walkLog
+	path        []byte
+	ri          *rootIndex
+	onlyMask    uint8
+	excludeMask uint8
+	fn          func(flags uint8, key, s string) string
+}
+
+func (w *flagWalker) canSkipContainer(flags uint8) bool {
+	if w.onlyMask != 0 && flags&w.onlyMask == 0 && w.ri.prefix[string(w.path)]&w.onlyMask == 0 {
+		return true
+	}
+	if w.excludeMask&flagSigned != 0 && flags&flagSigned != 0 {
+		return true
+	}
+	if w.excludeMask&flagDefs != 0 && flags&flagDefs != 0 && flags&flagArgs == 0 && w.ri.prefix[string(w.path)]&flagArgs == 0 {
+		return true
+	}
+	return false
+}
+
+func (w *flagWalker) ws(i int) int {
+	for i < len(w.in) && (w.in[i] == ' ' || w.in[i] == '\t' || w.in[i] == '\n' || w.in[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+func (w *flagWalker) skip(i int) (int, bool) {
+	if end, ok := w.past.valueEnd(i); ok {
+		return end, true
+	}
+	sc := byteScanner{in: w.in}
+	return sc.skipValue(i)
+}
+
+func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
+	if i >= len(w.in) {
+		return i, false
+	}
+	if end, known := w.past.over(i); known > 0 {
+		return end, true // the whole of a member: a list's are passed there
+	}
+	if w.ri.exact != nil && len(w.path) > 0 {
+		flags |= w.ri.exact[string(w.path)]
+	}
+	switch w.in[i] {
+	case '{':
+		if w.canSkipContainer(flags) {
+			return w.skip(i)
+		}
+		i = w.ws(i + 1)
+		if i < len(w.in) && w.in[i] == '}' {
+			return i + 1, true
+		}
+		var seen keyOccur
+		for {
+			if i >= len(w.in) || w.in[i] != '"' {
+				return i, false
+			}
+			end, esc, ok := scanStr(w.in, i)
+			if !ok {
+				return i, false
+			}
+			k, ok := decodeTokenStr(w.in[i:end], esc)
+			if !ok {
+				return i, false
+			}
+			i = w.ws(end)
+			if i >= len(w.in) || w.in[i] != ':' {
+				return i, false
+			}
+			prev := len(w.path)
+			if w.ri.exact != nil {
+				w.path = appendKeyOcc(w.path, k, seen.next(k))
+			}
+			i, ok = w.value(w.ws(i+1), k, flags)
+			w.path = w.path[:prev]
+			if !ok {
+				return i, false
+			}
+			i = w.ws(i)
+			if i < len(w.in) && w.in[i] == ',' {
+				i = w.ws(i + 1)
+				continue
+			}
+			if i < len(w.in) && w.in[i] == '}' {
+				return i + 1, true
+			}
+			return i, false
+		}
+	case '[':
+		if w.canSkipContainer(flags) {
+			return w.skip(i)
+		}
+		i = w.ws(i + 1)
+		if i < len(w.in) && w.in[i] == ']' {
+			return i + 1, true
+		}
+		for n := 0; ; n++ {
+			if end, known := w.past.over(i); known > 0 {
+				i, n = end, n+known-1
+			} else {
+				prev := len(w.path)
+				if w.ri.exact != nil {
+					w.path = append(w.path, '.')
+					w.path = strconv.AppendInt(w.path, int64(n), 10)
+				}
+				var ok bool
+				i, ok = w.value(i, key, flags)
+				w.path = w.path[:prev]
+				if !ok {
+					return i, false
+				}
+			}
+			i = w.ws(i)
+			if i < len(w.in) && w.in[i] == ',' {
+				i = w.ws(i + 1)
+				continue
+			}
+			if i < len(w.in) && w.in[i] == ']' {
+				return i + 1, true
+			}
+			return i, false
+		}
+	case '"':
+		end, esc, ok := scanStr(w.in, i)
+		if !ok {
+			return i, false
+		}
+		skip := (w.onlyMask != 0 && flags&w.onlyMask == 0) ||
+			(w.excludeMask&flagSigned != 0 && flags&flagSigned != 0) ||
+			(w.excludeMask&flagDefs != 0 && flags&flagDefs != 0 && flags&flagArgs == 0) ||
+			skipKeyEarly(flags, key) ||
+			dataURL(w.in[i+1:end-1])
+		if skip {
+			if esc && !validJSONStrBody(w.in[i+1:end-1]) {
+				return i, false
+			}
+			return end, true
+		}
+		for len(w.prior) > 0 && w.prior[0].start < i {
+			w.prior = w.prior[1:]
+		}
+		if len(w.prior) > 0 && w.prior[0].start == i {
+			// changed by an earlier walk, which read it whole: as it
+			// left it
+			e := &w.prior[0]
+			e.t = w.fn(flags, key, e.t)
+			if w.pass != nil {
+				w.pass.touch(i)
+			}
+			return end, true
+		}
+		var s string
+		if len(w.texts) > 0 {
+			s, w.texts = w.texts[0], w.texts[1:]
+		} else if !esc {
+			s = string(w.in[i+1 : end-1])
+		} else if s, ok = unquoteJSONString(w.in[i:end]); !ok {
+			return i, false
+		}
+		if w.read != nil {
+			*w.read = append(*w.read, s)
+		}
+		t := w.fn(flags, key, s)
+		if t != s && w.edits != nil {
+			*w.edits = append(*w.edits, strEdit{i, end, t})
+		}
+		if w.pass != nil && (w.pass.found || t != s) {
+			w.pass.touch(i)
+		}
+		return end, true
+	default:
+		j := i
+		for j < len(w.in) {
+			c := w.in[j]
+			if c == ',' || c == ']' || c == '}' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				break
+			}
+			j++
+		}
+		if j == i {
+			return i, false
+		}
+		return j, true
+	}
 }
 
 func (w *walker) value(i int, path, key string) (int, bool) {
@@ -410,7 +1796,7 @@ func (w *walker) value(i int, path, key string) (int, bool) {
 			}
 			w.out.Write(w.in[w.last:i])
 			w.out.WriteByte('"')
-			w.out.WriteString(jsonEscape(t))
+			writeJSONEscaped(&w.out, t)
 			w.out.WriteByte('"')
 			w.last = end
 		}
@@ -427,14 +1813,65 @@ func (w *walker) value(i int, path, key string) (int, bool) {
 	}
 }
 
+// writeJSONEscaped writes s as it goes between the quotes of a JSON string,
+// matching json.Encoder with SetEscapeHTML(false).
+func writeJSONEscaped(b *bytes.Buffer, s string) {
+	const hex = "0123456789abcdef"
+	start := 0
+	sb := unsafe.Slice(unsafe.StringData(s), len(s))
+	for i := plainTo(sb, 0); i < len(s); i = plainTo(sb, i) {
+		if c := s[i]; c < utf8.RuneSelf {
+			b.WriteString(s[start:i])
+			switch c {
+			case '\\', '"':
+				b.WriteByte('\\')
+				b.WriteByte(c)
+			case '\b':
+				b.WriteString(`\b`)
+			case '\f':
+				b.WriteString(`\f`)
+			case '\n':
+				b.WriteString(`\n`)
+			case '\r':
+				b.WriteString(`\r`)
+			case '\t':
+				b.WriteString(`\t`)
+			default:
+				b.WriteString(`\u00`)
+				b.WriteByte(hex[c>>4])
+				b.WriteByte(hex[c&0xF])
+			}
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteString(s[start:i])
+			b.WriteString(`\ufffd`)
+			i++
+			start = i
+			continue
+		}
+		if r == '\u2028' || r == '\u2029' {
+			b.WriteString(s[start:i])
+			b.WriteString(`\u202`)
+			b.WriteByte(hex[r&0xF])
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	b.WriteString(s[start:])
+}
+
 // jsonEscape is s as it goes between the quotes of a JSON string.
 func jsonEscape(s string) string {
 	var b bytes.Buffer
-	e := json.NewEncoder(&b)
-	e.SetEscapeHTML(false)
-	_ = e.Encode(s)
-	out := b.Bytes()
-	return string(out[1 : len(out)-2]) // the quotes and the newline
+	b.Grow(len(s))
+	writeJSONEscaped(&b, s)
+	return b.String()
 }
 
 // namedSecret says a string under a field named for a secret holds one,
@@ -450,7 +1887,7 @@ func jsonEscape(s string) string {
 // is the vendor's to read, and masked by its name, it would no longer
 // work.
 func namedSecret(key, s string) bool {
-	return key != "" && len(s) >= 8 && notAVariable(s) && !timestampValue(s) && SecretName(key)
+	return key != "" && len(s) >= 8 && !variableLike(s) && !timestampValue(s) && !mathValue(s) && !charClassValue(s) && SecretName(key) && !keyOfCode(key, s)
 }
 
 // MaskJSON masks the strings of a request body, and says how many values
@@ -474,9 +1911,39 @@ func namedSecret(key, s string) bool {
 // Anthropic answers 400 "Invalid `signature` in `thinking` block".
 func MaskJSON(body []byte, o Options) ([]byte, int) {
 	o.sent = true
-	signed, args, defs := scan(body)
-	masked := func(path, key, s string) bool {
-		return !keepIn(path, key, s, args, defs) && (signed == nil || !under(path, signed))
+	o.keys = takeKeys()
+	defer giveKeys(o.keys)
+	if o.stage == nil && (o.Ctx != nil || o.Canceled != nil) {
+		o.stage = &sentStage{}
+	}
+	if pass := cleanOf(body, &o); pass != nil {
+		if out, n, ok := maskJSON(body, o, pass); ok {
+			return out, n
+		}
+	}
+	out, n, _ := maskJSON(body, o, nil)
+	return out, n
+}
+
+// maskJSON is MaskJSON, passing over the messages pass knows nothing is in
+// and remembering those it finds nothing in (cleanmemo.go). It says no,
+// with nothing masked yet, where what it passes over may be masked by what
+// is in the rest; pass may be nil, and then it always masks.
+func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
+	var past, plain partsPast
+	if pass != nil {
+		past, plain = pass.past, pass.plain
+	}
+	signed, args, defs, whole := scanPast(body, plain)
+	ri := buildRootIndex(signed, args, defs)
+	if pass != nil {
+		if !whole || !pass.asScanned(&ri) {
+			return nil, 0, false
+		}
+		o.touched = &pass.found
+	}
+	masked := func(flags uint8, key, s string) bool {
+		return !keepFlags(flags, key, s) && flags&flagSigned == 0
 	}
 	// What the agent defines (its tools' and schemas' descriptions) is
 	// masked by the rules alone, as with the model off: it is the agent's
@@ -488,48 +1955,87 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	// requests the model masked nothing there the rules didn't.
 	defsO := o
 	defsO.Model = nil
+	// the strings the model's walk read, for the walk that masks them
+	var read []string
 	if o.Model != nil {
 		// the model is asked once, for all of the request's texts
 		var texts []string
-		if _, ok := walk(body, func(path, key, s string) string {
-			if masked(path, key, s) && !under(path, defs) {
+		if ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{read: &read, past: past}, func(flags uint8, key, s string) string {
+			if masked(flags, key, s) && flags&flagDefs == 0 {
 				texts = append(texts, s)
 			}
 			return s
 		}); ok {
+			if pass != nil && o.Personal && o.NamesByModel && len(declaredChineseNames(texts)) > 0 {
+				// a name one of them declares is masked in all of them
+				if len(past.runs) > 0 {
+					return nil, 0, false
+				}
+				pass = nil
+			}
 			o = withModel(o, texts)
+		} else {
+			read = nil
 		}
 	}
 	total := 0
-	var seen []string // value, placeholder, value, placeholder…
+	var seen []seenValue
 	put := func(kind, v string) string {
 		p := o.put()(kind, v)
-		seen = append(seen, v, p)
+		seen = append(seen, seenValue{v, p, kind})
 		return p
 	}
 	// the definitions after the rest, so a value the model found in what
 	// is said is masked in them too, as known
-	out, ok := walk(body, func(path, key, s string) string {
-		if dataURL(s) || signed != nil && under(path, signed) {
+	var edits, defEdits []strEdit
+	ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{edits: &edits, texts: read, past: past, pass: pass}, func(flags uint8, key, s string) string {
+		if dataURL(s) || flags&flagSigned != 0 {
 			return s
 		}
-		if o.Secrets && under(path, args) && namedSecret(key, s) {
+		if o.Secrets && flags&flagArgs != 0 && namedSecret(key, s) {
+			o.touch()
+			if o.allows("SECRET", s) {
+				if o.allowsWhole(s) && len(o.Words) == 0 {
+					return s
+				}
+				so := o
+				so.args = true
+				t, n := maskWith(s, so, put, asJSON(key, ""), span{0, len(s), "SECRET", ByRule, 0, false, ""})
+				total += n
+				return t
+			}
+			act := o.Actions["SECRET"]
+			if act != Warn && act != Block {
+				act = ""
+			}
+			if act == Warn {
+				so := o
+				so.args = true
+				t, n := maskWith(s, so, put, asJSON(key, ""), span{0, len(s), "SECRET", ByRule, 0, false, ""})
+				total += n
+				return t
+			}
 			p := put("SECRET", s)
 			total++
+			if o.Seen != nil {
+				h := Hit{Kind: "SECRET", By: ByRule, Action: act, Placeholder: p}
+				h.Head, h.Len = Hint("SECRET", s)
+				o.Seen(h)
+			}
 			return p
 		}
-		if !masked(path, key, s) || under(path, defs) {
+		if !masked(flags, key, s) || flags&flagDefs != 0 {
 			return s
 		}
 		so := o
-		so.args = under(path, args) || key == "arguments"
+		so.args = flags&flagArgs != 0 || key == "arguments"
 		t, n := mask(s, so, put, asJSON(key, ""))
 		total += n
 		return t
 	})
 	if ok && len(defs) > 0 {
-		out, ok = walk(out, func(path, key, s string) string {
-			if !masked(path, key, s) || !under(path, defs) {
+		ok = walkFlags(body, &ri, flagDefs, flagSigned, walkLog{prior: edits, edits: &defEdits, past: past, pass: pass}, func(flags uint8, key, s string) string {
+			if !masked(flags, key, s) || flags&flagDefs == 0 {
 				return s
 			}
 			t, n := mask(s, defsO, put, asJSON(key, ""))
@@ -539,57 +2045,256 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	}
 	if !ok {
 		t, n := Mask(string(body), o)
-		return []byte(t), n
-	}
-	if len(signed) == 0 {
-		return out, total
-	}
-	var remask *strings.Replacer
-	if len(seen) > 0 {
-		remask = replacerOf(seen)
-	}
-	out, _ = walk(out, func(path, key, s string) string {
-		if keepIn(path, key, s, args, defs) || !under(path, signed) {
-			return s
+		if o.stage != nil {
+			o.stage.commit(&o)
 		}
-		t := s
-		if remask != nil {
-			if t = remask.Replace(s); t != s {
-				total++
+		return []byte(t), n, true
+	}
+	edits = append(edits, defEdits...)
+	if len(signed) > 0 {
+		var remask *remasker
+		if len(seen) > 0 {
+			remask = remaskerOf(seen)
+		}
+		curKey := key()
+		signedEdits := edits[len(edits):]
+		if walkFlags(body, &ri, flagSigned, 0, walkLog{edits: &signedEdits, past: plain}, func(flags uint8, key, s string) string {
+			if keepFlags(flags, key, s) || flags&flagSigned == 0 {
+				return s
 			}
+			t, n := maskSigned(s, remask, curKey, o)
+			total += n
+			return t
+		}) {
+			edits = append(edits, signedEdits...)
 		}
-		// and a secret masked before, though nothing else in this request
-		// has it now (the turn that brought it was compacted away): the
-		// vendor wrote its placeholder there too. Not personal data: a
-		// number or an address the vendor wrote of its own can be one
-		// masked in another conversation (13800138000 is in many), and
-		// masked, its text would no longer match its signature
-		ko := Options{Secrets: o.Secrets, Route: o.Route}
-		t, n := apply(t, sentSpans(sentKnown, t, ko, func() []span { return knownSpans(t, ko) }), o.put(), o)
-		total += n
-		return t
-	})
-	return out, total
+	}
+	out := withEdits(body, edits)
+	if !o.canceled() {
+		if o.stage != nil {
+			o.stage.commit(&o)
+		}
+		if pass != nil && !o.unread() {
+			pass.keep(signed, &o)
+		}
+	}
+	return out, total, true
 }
 
-// replacerOf swaps each value of pairs (value, placeholder, …) for its
-// placeholder, the longest value first where two start at the same place.
-func replacerOf(pairs []string) *strings.Replacer {
-	type pair struct{ v, p string }
-	var ps []pair
-	have := map[string]bool{}
-	for i := 0; i+1 < len(pairs); i += 2 {
-		if !have[pairs[i]] {
-			have[pairs[i]] = true
-			ps = append(ps, pair{pairs[i], pairs[i+1]})
+// maskSigned is s, a text of a turn the vendor signed, with each value
+// magpie put back in it as its placeholder again: one masked elsewhere in
+// the request (remask), and a secret masked before though nothing else in
+// this request has it now (the turn that brought it was compacted away).
+// A value the vendor can write of its own (couldBeTheVendors) goes as its
+// placeholder only where magpie put it back (putBackAt): elsewhere it is
+// the vendor's own word and goes as written. A password a rule took from
+// user:pass@host is in "the root *pass*" a word, and a turn written before
+// the value was ever masked has none of it put back (_iryssss on X,
+// v0.1.6896). Not personal data from before: a number or an address the
+// vendor wrote of its own can be one masked in another conversation
+// (13800138000 is in many).
+func maskSigned(s string, remask *remasker, curKey []byte, o Options) (string, int) {
+	ko := Options{Secrets: o.Secrets, Route: o.Route, keys: o.keys, Canceled: o.Canceled, Ctx: o.Ctx, stage: o.stage}
+	if o.canceled() {
+		at := func(a, b int) bool { return !couldBeTheVendors(s[a:b]) || putBackAt(curKey, s, a, b) }
+		var swaps []swap
+		if remask != nil {
+			swaps = remask.find(s, at)
+		}
+		known := slices.DeleteFunc(knownSpans(s, ko), func(f span) bool { return !at(f.start, f.end) })
+		n := 0
+		t := s
+		if len(swaps) > 0 {
+			n = 1
+			t, known = swapIn(s, swaps, known)
+		}
+		t, m := apply(t, known, o.put(), o)
+		return t, n + m
+	}
+	known, judged := sentPeek(sentSigned, s, ko)
+	if !judged && len(s) >= minKnown {
+		if _, before := sentPeek(sentSignedAsBefore, s, ko); before || asSentBefore(s, remask, ko) {
+			if !before {
+				sentMark(sentSignedAsBefore, s, ko)
+			}
+			return maskSignedAsBefore(s, remask, ko, o)
 		}
 	}
-	sort.SliceStable(ps, func(i, j int) bool { return len(ps[i].v) > len(ps[j].v) })
-	args := make([]string, 0, 2*len(ps))
-	for _, p := range ps {
-		args = append(args, p.v, p.p)
+	at := func(a, b int) bool { return !couldBeTheVendors(s[a:b]) || putBackAt(curKey, s, a, b) }
+	var swaps []swap
+	if remask != nil {
+		swaps = remask.find(s, at)
 	}
-	return strings.NewReplacer(args...)
+	if !judged {
+		known = sentSpans(sentSigned, s, ko, func() []span {
+			return slices.DeleteFunc(knownSpans(s, ko), func(f span) bool { return !at(f.start, f.end) })
+		})
+	}
+	n := 0
+	t := s
+	if len(swaps) > 0 {
+		n = 1
+		t, known = swapIn(s, swaps, known)
+	}
+	t, m := apply(t, known, o.put(), o)
+	return t, n + m
+}
+
+// A signed text an earlier magpie sent goes as it went then, values the
+// vendor can write of its own and put back with no record of it included:
+// judged afresh, a turn of a conversation going on across the update
+// whose user name or password magpie put back went with the value, and
+// its signature broke. That magpie swapped in each value masked elsewhere
+// where it stood alone (remask), then kept the known values of what that
+// made under sentKnown.
+func anyWhere(a, b int) bool { return true }
+
+func signedAsBefore(s string, remask *remasker) string {
+	if remask == nil {
+		return s
+	}
+	swaps := remask.find(s, anyWhere)
+	if len(swaps) == 0 {
+		return s
+	}
+	t, _ := swapIn(s, swaps, nil)
+	return t
+}
+
+func asSentBefore(s string, remask *remasker, ko Options) bool {
+	return sentHad(sentKnown, signedAsBefore(s, remask), ko)
+}
+
+func maskSignedAsBefore(s string, remask *remasker, ko, o Options) (string, int) {
+	t := signedAsBefore(s, remask)
+	n := 0
+	if t != s {
+		n = 1
+	}
+	t, m := apply(t, sentSpans(sentKnown, t, ko, func() []span { return knownSpans(t, ko) }), o.put(), o)
+	return t, n + m
+}
+
+// couldBeTheVendors says v is a value a vendor can write of its own: a
+// word ("pass", "rder"), or a short number ("5432"). Only where magpie put
+// one back is it masked again in a signed text. Any other (a key, an
+// address, a mixed password, a name of two words) the vendor can only have
+// written where it was sent the placeholder, so it goes as one wherever it
+// stands alone, as it went before, record or not: a turn restored before
+// put-backs were recorded, or whose record was let go, still goes as the
+// vendor signed it.
+func couldBeTheVendors(v string) bool {
+	if v == "" {
+		return false
+	}
+	letters, digits := true, true
+	for _, r := range v {
+		letters = letters && unicode.IsLetter(r)
+		digits = digits && r >= '0' && r <= '9'
+	}
+	return letters || digits && len(v) <= 6
+}
+
+// swap is a value at s[a:b] going as its placeholder p.
+type swap struct {
+	a, b int
+	p    string
+}
+
+// swapIn is s with swaps made, and known where it is in that: none of
+// them inside a swap.
+func swapIn(s string, swaps []swap, known []span) (string, []span) {
+	var b strings.Builder
+	b.Grow(len(s) + len(swaps)*16)
+	last := 0
+	for _, sw := range swaps {
+		b.WriteString(s[last:sw.a])
+		b.WriteString(sw.p)
+		last = sw.b
+	}
+	b.WriteString(s[last:])
+	var out []span
+	for _, f := range known {
+		shift, in := 0, false
+		for _, sw := range swaps {
+			if sw.a < f.end && f.start < sw.b {
+				in = true
+				break
+			}
+			if sw.b <= f.start {
+				shift += len(sw.p) - (sw.b - sw.a)
+			}
+		}
+		if !in {
+			f.start += shift
+			f.end += shift
+			out = append(out, f)
+		}
+	}
+	return b.String(), out
+}
+
+type seenValue struct{ v, p, kind string }
+
+// remasker puts a placeholder back for each value masked elsewhere in a
+// request, in what the vendor signed: where magpie put the value back in
+// place of the placeholder the vendor wrote (putBackAt), and it stands
+// alone as its kind is taken (standsAlone, as a known value is), never
+// inside a word. Swapped in anywhere, a password of four letters a rule
+// took from user:pass@host went into ordinary words of five earlier
+// thinking blocks, none of them ever masked, and broke each one's
+// signature (_iryssss on X, v0.1.6858); swapped in wherever it stood
+// alone, into the vendor's own "the root *pass*" (v0.1.6896). No length
+// floor: a short value the vendor was sent as its placeholder still goes
+// as one.
+type remasker struct {
+	first [256]bool
+	by    [256][]seenValue // by first byte, the longest first
+}
+
+func remaskerOf(seen []seenValue) *remasker {
+	r := &remasker{}
+	have := map[string]bool{}
+	for _, sv := range seen {
+		if sv.v == "" || have[sv.v] {
+			continue
+		}
+		have[sv.v] = true
+		c := sv.v[0]
+		r.first[c] = true
+		r.by[c] = append(r.by[c], sv)
+	}
+	for c := range r.by {
+		if l := r.by[c]; len(l) > 1 {
+			sort.SliceStable(l, func(i, j int) bool { return len(l[i].v) > len(l[j].v) })
+		}
+	}
+	return r
+}
+
+// find is where each value of r stands alone in s and at says magpie put
+// it back, from the left, the longest where two start at one place.
+func (r *remasker) find(s string, at func(a, b int) bool) []swap {
+	var out []swap
+	for i := 0; i < len(s); {
+		hit := -1
+		if r.first[s[i]] {
+			for k, sv := range r.by[s[i]] {
+				if strings.HasPrefix(s[i:], sv.v) && standsAlone(sv.kind, s, i, i+len(sv.v)) && at(i, i+len(sv.v)) {
+					hit = k
+					break
+				}
+			}
+		}
+		if hit < 0 {
+			i++
+			continue
+		}
+		sv := r.by[s[i]][hit]
+		out = append(out, swap{i, i + len(sv.v), sv.p})
+		i += len(sv.v)
+	}
+	return out
 }
 
 // asJSON says a string under key holds JSON text of its own, so a value
@@ -621,7 +2326,7 @@ func RestoreJSON(body []byte) []byte { return restoreJSON(body, nil) }
 
 // restoreJSON is RestoreJSON, counting in put as restore does.
 func restoreJSON(body []byte, put map[string]int) []byte {
-	if !heldIn(body) && !hasShapes(body) {
+	if !heldIn(body) && !hasShapes(viewOf(body)) {
 		return body
 	}
 	typ := typeOf(body)

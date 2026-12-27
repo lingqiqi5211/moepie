@@ -96,7 +96,7 @@ function routingPage(part) {
   logo.setAttribute("class", "rt-bird");
   logo.innerHTML = '<use href="#bird"/>';
   const hubSub = el("small"), chip = el("i");
-  hub.append(logo, el("b", "", "magpie"), hubSub, chip);
+  hub.append(logo, el("b", "", "moepie"), hubSub, chip);
   const list = el("ol", "rt-accts");
   // the magpies fly over the nodes, the wires run under them
   const sky = document.createElementNS(NS, "svg");
@@ -261,6 +261,7 @@ function routingPage(part) {
   const groupButtons = [[false, "By request"], [true, "By session"]].map(([on, label]) => {
     const b = el("button", "rt-day");
     b.dataset.label = label;
+    b.dataset.by = on ? "session" : "request";
     b.onclick = () => {
       bySession = on;
       try { localStorage.setItem("magpie.routingBySession", on ? "1" : "0"); } catch {}
@@ -353,6 +354,11 @@ function routingPage(part) {
   // height, which WebKit reports as a ResizeObserver loop (see quotaFit).
   // Out of sight a box is 0 wide: it keeps the layout it had, or coming
   // back laid out narrow and then, a frame later, wide again (#4652)
+  const markNow = (node, marks) => {
+    const w = node.clientWidth;
+    if (!w) return;
+    for (const [cls, fits] of Object.entries(marks)) node.classList.toggle(cls, fits(w));
+  };
   const byWidth = (node, marks) => new ResizeObserver(([e]) => {
     const w = e.contentRect.width;
     if (!w) return;
@@ -389,7 +395,7 @@ function routingPage(part) {
     fitCols();
     inMetaFit = false;
     for (const [p, top] of kept) if (p.scrollTop !== top) p.scrollTop = top;
-    if (colA.classList.contains("meta-under") !== under) redrawList(); // the rows' heights changed
+    if (colA.classList.contains("meta-under") !== under) { redrawList(); fitSoon(); } // the rows' heights changed
   }); };
   // only a new width can make the numbers wrap or fit: measured on its
   // height too, the mark it sets made the rows taller and measured them
@@ -581,12 +587,15 @@ function routingPage(part) {
   const quota = (w, used, left, vars) => w.balance != null ? t(left, { n: balText(w), ...vars }) + lapses(w)
     : (w.limit > 0 ? quotaCount(w) + " · " : "") + t(quotaLeft ? left : used, { n: pct(share(w)), ...vars });
   const fill = (w) => Math.max(0, Math.min(100, share(w))) + "%";
-  const FAIL = { rate: "rate limited", credit: "out of credit", quota: "quota used up", other: "failed", auth: "sign-in required", canceled: "canceled", foreign: "another account's reasoning", floor: "reply too short", verify: "needs verification", refused: "refused (safety filter)", shape: "request not understood", sight: "images not taken", proxy: "proxy not reachable", offline: "network down", effort: "reasoning effort not in its plan", overflow: "too long for its model", room: "reply asked past the window left", slow: "slow to start", prompt: "agent's prompt turned away", restricted: "account restricted by the vendor" };
-  const failWord = (why) => t(FAIL[why] || "failed");
+  const FAIL = { rate: "rate limited", credit: "out of credit", quota: "quota used up", other: "failed", auth: "sign-in required", canceled: "canceled", foreign: "another account's reasoning", floor: "reply too short", verify: "needs verification", refused: "refused (safety filter)", shape: "request not understood", sight: "images not taken", proxy: "proxy not reachable", offline: "network down", overloaded: "servers overloaded", effort: "reasoning effort not in its plan", overflow: "too long for its model", room: "reply asked past the window left", slow: "slow to start", prompt: "agent's prompt turned away", restricted: "account restricted by the vendor" };
+  // a refusal the vendor called a rate limit, resting as out of quota, or
+  // a rest the vendor's overload set (Rest.By "overloaded") says servers
+  // overloaded, not "529 · failed" (DongMou85990 on X)
+  const failWord = (why, rest) => t(why === "quota" && rest?.rate ? FAIL.rate : why === "other" && rest?.by === "overloaded" ? FAIL.overloaded : FAIL[why] || "failed");
   // a resting row: a failure that names no kind says the status it
   // answered, and the vendor's own words are over it (restTip), as
   // "failed · back in 16s" alone said nothing of why (GanHei37443 on X)
-  const restSay = (rest) => `${!FAIL[rest.why] || rest.why === "other" ? (rest.status ? rest.status + " · " : "") : ""}${failWord(rest.why)} · ${restWhen(rest)}`;
+  const restSay = (rest) => `${!FAIL[rest.why] || rest.why === "other" ? (rest.status ? rest.status + " · " : "") : ""}${failWord(rest.why, rest)} · ${restWhen(rest)}`;
   const restTip = (rest) => (typeof rest.error === "string" && rest.error) || "";
   // a try that answered: one whose reply broke off after it began (its 200
   // sent, then the vendor's error, #733) didn't, and has a fail
@@ -653,7 +662,37 @@ function routingPage(part) {
   // has left can't be read (Unread), it says that is unknown, never that
   // it is at its cap (chen on Discord: a Raccoon account whose sign-in
   // its vendor refused read "held at its 90% usage cap")
-  const unlistedWord = (w) => w.held ? t("not an account the gateway key may use") : (w.capped || w.noCredits) && signedOut(w) ? t("Sign-in required") : w.noCredits ? t("held: its allowance used up, set not to spend credits") : w.capped && w.unread && !cardOf(w) ? (cardError(w) ? t("Allowance unavailable — hover for why") : t("what's left not known yet")) : w.capped ? t("held at its {cap}% usage cap", { cap: w.capped }) : w.barred ? t("set to serve other models, not {model}", { model: w.model }) : w.kind === "key" ? t("{name}'s list for this key has no {model}", { name: w.name, model: w.model }) : t("its plan doesn't list {model}", { model: w.model });
+  // one held at what the user lets it spend, a provider's budget (#1410)
+  // or a key's spend cap, comes as capped 100 too, with figures of its
+  // own: it says those, in the currency they were typed in, never a usage
+  // window's cap nobody set (a spent budget read "held at its 100% usage
+  // cap")
+  const spendHeld = (w) => w.capped > 0 && (w.budgetTokens > 0 || w.spendCap > 0);
+  const spendUnread = (w) => !!(w.spendUnread || w.budgetUnread);
+  // spendSums: what is spent, held by requests under way, and the most
+  const spendSums = (w) => {
+    if (w.budgetTokens > 0) {
+      const n = (v) => tokens(v || 0).replace(/\.0(?=\D)/, "");
+      return { spent: n(w.tokensUsed), flight: w.tokensFlight > 0 ? n(w.tokensFlight) : "", cap: t("{n} tokens", { n: n(w.budgetTokens) }) };
+    }
+    const cny = w.spendCur === "cny" && w.spendRate > 0;
+    const money = (v) => (cny ? "¥" : "$") + (v || 0).toFixed(2), own = (v) => money((v || 0) * (cny ? w.spendRate : 1));
+    return { spent: own(w.spent), flight: w.spendFlight > 0 ? own(w.spendFlight) : "", cap: money(cny ? w.spendAmount : w.spendCap) };
+  };
+  const spendUsed = (w) => t({ week: "{spent} of {cap} this week", month: "{spent} of {cap} this month", total: "{spent} of {cap} in all" }[w.spendPeriod] || "{spent} of {cap} today", spendSums(w));
+  const spendWord = (w) => spendUnread(w) ? t("usage not known") : t(w.budget ? "budget used up" : "spend cap used up");
+  // spendWhy is the whole of it, with when it goes on: a cap in all has no
+  // renewal, so only raising it does
+  const spendWhy = (x) => {
+    if (spendUnread(x)) return t("{who} is left out: {why}.", { who: who(x), why: t(x.budget ? "magpie's usage can't be read right now, so the provider is held rather than spend past its budget" : "magpie's usage can't be read right now, so the key is held rather than spend past its cap") });
+    const { flight } = spendSums(x), back = known0(x.capBack) ? at(x.capBack) - now() : 0;
+    return [
+      t(x.budget ? "{who} is left out: its provider's budget is used up ({used})." : "{who} is left out: the spend cap set on it is reached ({used}).", { who: who(x), used: spendUsed(x) }),
+      flight && t("Requests under way hold {n} more.", { n: flight }),
+      back > 0 ? t("It is back in {d}, or once you raise it under Providers.", { d: dur(back) }) : x.capBack ? "" : t("It is back once you raise it under Providers."),
+    ].filter(Boolean).join(" ");
+  };
+  const unlistedWord = (w) => w.held ? t("not an account the gateway key may use") : (w.capped || w.noCredits) && signedOut(w) ? t("Sign-in required") : spendHeld(w) ? spendWord(w) + (spendUnread(w) ? "" : " · " + spendUsed(w)) : w.noCredits ? t("held: its allowance used up, set not to spend credits") : w.capped && w.unread && !cardOf(w) ? (cardError(w) ? t("Allowance unavailable — hover for why") : t("what's left not known yet")) : w.capped ? t("held at its {cap}% usage cap", { cap: w.capped }) : w.barred ? t("set to serve other models, not {model}", { model: w.model }) : w.kind === "key" ? t("{name}'s list for this key has no {model}", { name: w.name, model: w.model }) : t("its plan doesn't list {model}", { model: w.model });
   // noURLWord: its keys are all set to a protocol its provider has no URL
   // for, so it went out on the URLs it has (#1702)
   const noURLWord = (w) => t("key set to {api} only, no {api} URL · sent on the others", { api: API[w.noURL] || w.noURL });
@@ -822,18 +861,18 @@ function routingPage(part) {
       const own = weighedWith(r, f);
       if (own.length > 1) return firstWhy({ ...r, order: own, group: null });
       if (placeRouting(r, f) === "weight") return t("By weight: it's {who}'s share — each model takes requests as the weight set beside it says.", { who: w });
-      const ahead = r.order.filter((x) => x !== f && x.rest).map(who);
+      const ahead = r.order.filter((x) => x !== f && x.rest);
       return ahead.length
-        ? t("In order: with {rested} resting after a failure, {who} is the first that can answer.", { rested: ahead.join(", "), who: w })
+        ? t("In order: with {rested} resting after a failure, {who} is the first that can answer.", { rested: memList(ahead), who: w })
         : t("In order: {who} is first, and answers everything while it can.", { who: w });
     }
     const peers = r.order.filter((x) => x !== f && !x.fallback && !x.rest);
     const someKnown = r.order.some((x) => x.known);
-    const rested = r.order.filter((x) => x !== f && !x.fallback && x.rest).map(who);
-    const restedTo = (s) => rested.length ? t("With {rested} resting after a failure, {who} goes first: ", { rested: rested.join(", "), who: w }) + s : null;
+    const rested = r.order.filter((x) => x !== f && !x.fallback && x.rest);
+    const restedTo = (s) => rested.length ? t("With {rested} resting after a failure, {who} goes first: ", { rested: memList(rested), who: w }) + s : null;
     switch (f.routing) {
       case "order": return rested.length
-        ? t("In order: with {rested} resting after a failure, {who} is the first that can answer.", { rested: rested.join(", "), who: w })
+        ? t("In order: with {rested} resting after a failure, {who} is the first that can answer.", { rested: memList(rested), who: w })
         : t("In order: {who} is first, and answers everything while it can.", { who: w });
       case "drain": return t("Until used up: {who} is the one in use, and answers everything until it is used up.", { who: w });
       case "rotate": return t("In turn: it's {who}'s turn — each request starts one further along.", { who: w });
@@ -982,6 +1021,8 @@ function routingPage(part) {
     ? t("{who} is left out: this request is longer than its {n} context window, so it would only refuse it. It's asked only once every one with room is out of its allowance.", { who: who(x), n: ctxShort(x.window) })
     : (x.capped || x.noCredits) && signedOut(x)
     ? t("{who} is left out: it is signed out, so what it has left can't be read. Choose Sign in again on this account under Providers.", { who: who(x) })
+    : spendHeld(x)
+    ? spendWhy(x)
     : x.noCredits
     ? t("{who} is left out: a usage window is used up, and the account is set not to spend its credits, so it counts as used up until that window renews.", { who: who(x) })
     : x.capped && x.unread && !cardOf(x)
@@ -1042,7 +1083,7 @@ function routingPage(part) {
         continue;
       }
       if (x.sunk && !x.rest) out.push(t("{who} was rate limited at {time} while it had quota left, so it went to the back: it comes round again once those ahead of it are rate limited in turn.", { who: who(x), time: clock(x.sunk) }));
-      else if (x.rest) out.push(t("{who} is resting — {why}, {when} — so it waits at the back.", { who: who(x), why: `${x.rest.status} · ${failWord(x.rest.why)}`, when: restWhen(x.rest, at(r.time)) }));
+      else if (x.rest) out.push(t("{who} is resting — {why}, {when} — so it waits at the back.", { who: who(x), why: `${x.rest.status} · ${failWord(x.rest.why, x.rest)}`, when: restWhen(x.rest, at(r.time)) }));
       else if (smart(x) && x.known && group(x) === "spent" && x.credits) out.push(t("{who} is at {n} of its allowance but goes on on its credits — ahead of those used up with nothing to go on with, after those with allowance left.", { who: who(x), n: pct(x.used) }));
       else if (smart(x) && x.known && group(x) === "spent" && weighedWith(r, x).length > 1) out.push(t("{who} is at {n} — all but used up, it answers only when nothing else can.", { who: who(x), n: pct(x.used) }));
       else if (smart(x) && x.known && group(x) === "low" && weighedWith(r, x).length > 1) out.push(t("{who} is at {n} — kept for when the others can't.", { who: who(x), n: pct(x.used) }));
@@ -1113,13 +1154,13 @@ function routingPage(part) {
       const first = x.use;
       if (x.instead) x.use = useName(r, x.instead);
       const held = t("Rule {n} ({when}) sent turn {turn} to {use} as it began; the turn stays with whoever took it then.", { n: x.n, when, turn: x.turn, use: x.use });
-      if (x.compact) return lead ? t("The agent is compacting the conversation, so rule {n} sends the summary to {use}; the conversation stays on the model it was on.", { n: x.n, use: x.use }) + (x.small?.length ? " " + t("Passed over, as the conversation is longer than they take: {models}.", { models: x.small.map((id) => useName(r, id)).join(", ") }) : "") : null;
+      if (x.compact) return lead ? t("The agent is compacting the conversation, so rule {n} sends the summary to {use}; the conversation stays on the model it was on.", { n: x.n, use: x.use }) + (x.small?.length ? " " + t("Passed over, as the conversation is longer than they take: {models}.", { models: memList(x.small.map((id) => useName(r, id))) }) : "") : null;
       if (x.held) return lead || affWhy(r, true) ? held : null;
       if (x.grown) return lead ? t("Within turn {turn} the conversation grew to about {tokens} tokens, more than the model it was on takes, so rule {n} ({when}) moves it to {use}.", { turn: x.turn, tokens: tokens(x.tokens), n: x.n, when, use: x.use }) : null;
       if (!lead) return null;
       if (x.instead) return t("Rule {n} matches, but {use} has no account or key that can take this request, so {instead}, which the rule names after it, goes first.", { n: x.n, use: first, instead: x.use }) + dir;
-      if (x.more?.length) return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first, then {more}, which the rule names after it; the later rules' and the group's others stay behind them.", { turn: x.turn, n: x.n, when, use: x.use, more: x.more.map((id) => useName(r, id)).join(", ") }) + dir;
-      if (x.then?.length) return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first; if it fails, {then}, which the rules after it that match too name, then the group's others.", { turn: x.turn, n: x.n, when, use: x.use, then: x.then.map((id) => useName(r, id)).join(", ") }) + dir;
+      if (x.more?.length) return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first, then {more}, which the rule names after it; the later rules' and the group's others stay behind them.", { turn: x.turn, n: x.n, when, use: x.use, more: memList(x.more.map((id) => useName(r, id))) }) + dir;
+      if (x.then?.length) return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first; if it fails, {then}, which the rules after it that match too name, then the group's others.", { turn: x.turn, n: x.n, when, use: x.use, then: memList(x.then.map((id) => useName(r, id))) }) + dir;
       return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first; the group's others stay behind it if it fails.", { turn: x.turn, n: x.n, when, use: x.use }) + dir;
     }
     if (x.use && x.instead) return lead ? t("Rule {n} matches, but {use} has no account or key that can take this request, so a later matching rule puts {instead} first.", { n: x.n, use: x.use, instead: useName(r, x.instead) }) : null;
@@ -1128,6 +1169,80 @@ function routingPage(part) {
     if (x.waits) return t("This turn began before magpie saw it, so the rules wait for the next one.");
     if (x.held) return null;
     return t("No rule matches turn {turn} (about {n} tokens{img}).", { turn: x.turn, n: tokens(x.tokens), img: x.images ? t(", with an image") : "" }) + dir;
+  }
+  // memList writes a sentence's list of members, names or the order's own;
+  // while a story is told it is kept with what it counts, for its line to
+  // fold (memsIn)
+  let memLists = null;
+  const memList = (xs, s) => {
+    const of = (k) => xs.every((x) => x.kind === k);
+    s ??= xs.map((x) => typeof x === "string" ? x : who(x)).join(", ");
+    memLists?.set(s, { list: s, n: xs.length, say: of("account") ? "{n} accounts" : of("key") ? "{n} keys" : "{n} models" });
+    return s;
+  };
+  // memsIn is the longest list in a line, when it takes more than a line of
+  // the story's width: the width is kept (memsW, measured again by its
+  // observer), as reading it lays the page out (#3164)
+  let memsW = 0, memsFont = "";
+  const memsPen = document.createElement("canvas").getContext("2d");
+  function memsIn(s) {
+    let f = null;
+    for (const l of memLists.values()) if (l.n > 3 && s.includes(l.list) && l.list.length > (f?.list.length || 0)) f = l;
+    if (!f || !(memsW ||= requestNotes.clientWidth || route.clientWidth)) return null;
+    memsPen.font = memsFont ||= "12px " + getComputedStyle(route).fontFamily;
+    return memsPen.measureText(f.list).width > memsW - 20 ? f : null;
+  }
+  // memFold writes a line with its list folded to how many it names, opened
+  // by a click anywhere on the line: dozens of a group's members took 11
+  // lines before the story began (skingstyle48487 on X). One opened stays
+  // open in the next requests' lines with the same list.
+  const memsOpen = new Set();
+  const memsSync = new Map(); // list string → Set<{ el, draw }>
+  let memsPruneScheduled = false;
+  function scheduleMemsPrune() {
+    if (memsPruneScheduled || !memsSync.size) return;
+    memsPruneScheduled = true;
+    queueMicrotask(() => {
+      memsPruneScheduled = false;
+      for (const [k, set] of memsSync) {
+        for (const p of set) if (!p.el.isConnected) set.delete(p);
+        if (!set.size) memsSync.delete(k);
+      }
+    });
+  }
+  function memFold(li, s, f, told) {
+    const b = el("button", "rt-memb", t(f.say, { n: f.n })), box = el("div", "rt-mems", f.list);
+    b.type = "button";
+    b.append(svg(CHEV, 11, 1.7));
+    const draw = () => {
+      box.hidden = !memsOpen.has(f.list);
+      b.setAttribute("aria-expanded", String(!box.hidden));
+    };
+    let peerSet = memsSync.get(f.list);
+    if (!peerSet) memsSync.set(f.list, peerSet = new Set());
+    peerSet.add({ el: li, draw });
+    scheduleMemsPrune();
+    draw();
+    li.classList.add("folds");
+    li.append(...told(s.replace(f.list, () => "\0")).flatMap((x) => {
+      const i = typeof x === "string" ? x.indexOf("\0") : -1;
+      return i < 0 ? [x] : [x.slice(0, i), b, x.slice(i + 1)];
+    }), box);
+    li.onclick = (e) => {
+      // the list, and words of the line being selected, are for copying
+      if (!b.contains(e.target) && (box.contains(e.target) || e.target.closest("button, a") || String(getSelection()))) return;
+      if (!memsOpen.delete(f.list)) memsOpen.add(f.list);
+      const peers = memsSync.get(f.list);
+      if (peers) {
+        for (const p of [...peers]) {
+          if (!p.el.isConnected) peers.delete(p);
+          else p.draw();
+        }
+        if (!peers.size) memsSync.delete(f.list);
+      } else draw();
+      storyDrawn = ""; // measured again at its new height
+      holdStory();
+    };
   }
   // treeText is a group's models, those of a group in it in brackets after
   // its name: a/m, Fast [b/m, c/m]
@@ -1621,6 +1736,7 @@ function routingPage(part) {
     for (const [dot, row] of holds) pose({ dot, legs: wiresTo(row).map((p) => ({ p })) }, 1);
   }
   let capQ = [], capAt = -1e9, capLo = false, capTimer = 0, flipUntil = 0;
+  const capHold = { w: 0, h: 0, t: 0 }; // the caption's height held (show)
   // the frame loop's own state; see frame below
   let seen = false, lastFrame = 0, ticking = 0;
   // busy: something on the stage still moves — a flight or rows sliding to
@@ -1846,9 +1962,30 @@ function routingPage(part) {
     if (capQ.length > 3) capQ.shift();
     capStep();
   }
-  function show(c) { capLo = !!c.lo; cap.textContent = c.s; updateCaption(); rerun(cap, "in", "rtin"); capAt = performance.now(); }
+  function show(c) { capLo = !!c.lo; cap.textContent = c.s; updateCaption(); rerun(cap, "in", "rtin"); capAt = performance.now(); if (capHold.h) capHeld(); }
+  // the caption keeps its tallest at this width while captions come, and
+  // for a minute after the last, so what is under the stage holds still
+  // (#9509). Read in its ResizeObserver and written in the next frame to
+  // avoid a ResizeObserver loop in WebKit.
+  new ResizeObserver(([e]) => {
+    const w = Math.round(e.contentRect.width), h = e.borderBoxSize?.[0]?.blockSize ?? cap.offsetHeight;
+    if (!w) return;
+    if (w !== capHold.w) {
+      capHold.w = w; capHold.h = 0;
+      if (cap.style.minHeight) { requestAnimationFrame(() => { if (!capHold.h && capHold.w === w) { cap.style.minHeight = ""; capHold.h = cap.getBoundingClientRect().height; cap.style.minHeight = capHold.h + "px"; capHeld(); } }); return; }
+    }
+    if (h <= capHold.h + 0.5) return;
+    capHold.h = h;
+    requestAnimationFrame(() => { if (capHold.h === h) cap.style.minHeight = h + "px"; });
+    capHeld();
+  }).observe(cap);
+  function capHeld() {
+    clearTimeout(capHold.t);
+    capHold.t = setTimeout(() => { capHold.h = 0; cap.style.minHeight = ""; }, 60e3);
+  }
   function updateCaption() {
-    const why = analysis.querySelector(".rt-decision-why")?.textContent;
+    const elWhy = analysis.querySelector(".rt-decision-why");
+    const why = elWhy?.dataset.rawWhy ?? elWhy?.textContent;
     cap.hidden = !log.hidden && !!why && cap.textContent.trim() === why.trim();
   }
 
@@ -2354,6 +2491,7 @@ function routingPage(part) {
     f.li.title = f.rules ? f.rules + "\n" + tip : tip;
   }
   function toggleSub(s) {
+    viewTouched = true;
     keepOpen(s.pk, !s.open);
     builtFrom = [];
     const rs = staged();
@@ -2418,6 +2556,7 @@ function routingPage(part) {
   // toggleFold opens a fold's keys in place, or folds them again: the row
   // clicked stays where it is (app.js holds it under the pointer)
   function toggleFold(f) {
+    viewTouched = true;
     keepOpen(f.pk, !f.open);
     builtFrom = [];
     const rs = staged();
@@ -2824,8 +2963,11 @@ function routingPage(part) {
       // rest of one model only: the account's other models' rows don't
       // rest with it (#1960)
       const r = src().get(row.rid) || pinned || cur, { answered, rests, gave, went } = findings(r);
+      const active = trying.get(id);
       const w = row.w, rest = rests.get(w.id) || rests.get(w.id + "\u0000" + (w.model || "")), resting = rest && at(rest.until) > n;
       const smart = r.order[0] && id === seat(r.order[0]) && smartFor(r), said = smart ? t("picked for “{intent}”", { intent: smart }) : "";
+      const activeSmart = active && active.order[0] && id === seat(active.order[0]) && smartFor(active);
+      const activeSaid = activeSmart ? t("picked for “{intent}”", { intent: activeSmart }) : "";
       // the session it answers or answered, by its title, so which one
       // has the account shows (connor_yang on Discord): the request's
       // own, not each request's words
@@ -2839,10 +2981,17 @@ function routingPage(part) {
       else if (out) s = t("Sign-in required");
       // a row another request weighed, answering that one: the header
       // tells of this request, so it says the answer is not this one's
-      else if (trying.has(id)) { s = (r.id !== cur.id && agents.size <= 1 ? t("answering another request…") : t("answering…")) + (said && " · " + said); named = titleOf(trying.get(id)); }
-      else if (answered.has(id)) { s = (agents.size > 1 ? t("answered {agent}", { agent: agentName(r.agent) }) : t("answered this request")) + (said && " · " + said); named = titleOf(r); }
-      else if (gave.has(id)) s = t("{status} · {fail} · passed to {agent}", { status: gave.get(id).status, fail: failWord(gave.get(id).fail), agent: agentName(r.agent) });
-      else if (went.has(id)) s = t("{status} · {fail} · went on to the next", { status: went.get(id).status, fail: failWord(went.get(id).fail) });
+      else if (active) { s = (active.id !== cur.id && agents.size <= 1 ? t("answering another request…") : t("answering…")) + (activeSaid && " · " + activeSaid); named = titleOf(active); }
+      else if (answered.has(id)) {
+        // and how fast it wrote, as the request's row in the list says
+        // it (a309871271 on X): on the row whose try answered, none when
+        // it can't be told
+        const [, how, ok] = outcome(r), tw = ok && tried(r, ok), sp = r.done && how !== "bad" && tw && seat(tw) === id ? speedOf(r) : 0;
+        s = (agents.size > 1 ? t("answered {agent}", { agent: agentName(r.agent) }) : t("answered this request")) + (said && " · " + said) + (sp ? " · " + t("{n} tok/s", { n: Math.round(sp) }) : "");
+        named = titleOf(r);
+      }
+      else if (gave.has(id)) s = t("{status} · {fail} · passed to {agent}", { status: gave.get(id).status, fail: failWord(gave.get(id).fail, gave.get(id).rest), agent: agentName(r.agent) });
+      else if (went.has(id)) s = t("{status} · {fail} · went on to the next", { status: went.get(id).status, fail: failWord(went.get(id).fail, went.get(id).rest) });
       else if (w.noURL) s = noURLWord(w);
       else if (w.reserve) s = t("in reserve · {n} at once", { n: w.reserve });
       else if (w.sunk && !lifted(sunkKey(w), at(w.sunk))) s = t("rate limited at {time} · at the back", { time: clock(w.sunk) });
@@ -2932,8 +3081,8 @@ function routingPage(part) {
       if (resting) parts.push(t("{n} resting", { n: resting }));
       if (held) parts.push(t("{n} held", { n: held }));
       setText(f.st, parts.join(" · "));
-      // a title or an intent the row cut short is read whole over the fold too
-      const tip = on?.st.title ? f.st.textContent : "";
+      // a title, intent, or long folded summary cut short is read whole over the fold too
+      const tip = f.st.textContent || "";
       if (f.st.title !== tip) { if (tip) f.st.title = tip; else f.st.removeAttribute("title"); }
       lightRow(f.li, f.wire, !!on, ms.some((m) => has(m, "now")));
       tint(f.wire, on?.wire);
@@ -3125,7 +3274,11 @@ function routingPage(part) {
   let storySeen = 0;
   new ResizeObserver(() => {
     if (storySeen) return;
-    storySeen = requestAnimationFrame(() => { storySeen = 0; storyW = route.clientWidth; storyDrawn = ""; holdStory(); if (headOf) header(...headOf); });
+    storySeen = requestAnimationFrame(() => { storySeen = 0; storyW = route.clientWidth; storyDrawn = "";
+      // what fits on a line is another at another width
+      const nw = requestNotes.clientWidth || storyW;
+      if (nw && memsW !== nw) { memsW = nw; memsFont = ""; if (logR) renderSteps(logR); }
+      holdStory(); if (headOf) header(...headOf); });
   }).observe(route);
   // renderCtx draws the request's context window under its story, with
   // its session's prompts request by request; drawn again only when what
@@ -3329,7 +3482,7 @@ function routingPage(part) {
     if (tail) h.append(el("span", "", tail));
     return h;
   };
-  function renderAnalysis(r, items, list, end) {
+  function renderAnalysis(r, items, list, end, whyFold) {
     const parts = r.tries.flatMap((tr, i) => tr.done ? timeParts(i === 0 ? { ...tr, masking: r.masking } : tr) : []);
     for (const s of list) if (!s.tr && s.ms && !s.run) parts.push({ who: "magpie", label: "Retry wait", v: s.ms });
     if (parts.length && r.done) {
@@ -3338,7 +3491,7 @@ function routingPage(part) {
     }
     const why = r.tries.length > 1 ? tryWhy(r, r.tries.length - 1) : items.find((x) => x[1] === "why")?.[0];
     const left = r.left || [];
-    const key = JSON.stringify([r.id, document.documentElement.lang, end.w && seat(end.w), end.model, why, items.filter((x) => x[4] === "route").map((x) => x[0]), r.order, left,
+    const key = JSON.stringify([r.id, document.documentElement.lang, end.w && seat(end.w), end.model, why, whyFold, items.filter((x) => x[4] === "route").map((x) => x[0]), r.order, left,
       r.tries.map((tr) => [tr.id, tr.model, tr.done, tr.status, tr.fail]), parts, r.done, r.ms]);
     if (key === analysisKey) return;
     analysisKey = key;
@@ -3352,7 +3505,13 @@ function routingPage(part) {
     const pickRow = el("div", "rt-selected-row");
     pickRow.append(name, el("span", "rt-selected-tag", t(end.w ? "Selected account" : "Not selected yet")));
     selected.append(pickRow);
-    if (why) selected.append(el("p", "rt-decision-why", why));
+    if (why) {
+      const p = el("p", "rt-decision-why");
+      p.dataset.rawWhy = why;
+      if (whyFold) memFold(p, why, whyFold, (s) => [s]);
+      else p.textContent = why;
+      selected.append(p);
+    }
     const last = r.tries[r.tries.length - 1];
     if (last?.effort) selected.append(el("p", "rt-decision-caption", effortNote(r, last)));
     decision.append(selected);
@@ -3437,6 +3596,7 @@ function routingPage(part) {
       fine.addEventListener("toggle", () => keepTiming(r, "request", fine.open));
     }
     analysis.replaceChildren(...[decision, timing, more, fine].filter(Boolean));
+    scheduleMemsPrune();
     updateLiveTiming(r, list);
     updateCaption();
   }
@@ -3460,9 +3620,10 @@ function routingPage(part) {
     // the step each line is told under: "in", "route", "try<i>" or "none"
     let of = "in";
     const add = (s, c, tr, w) => items.push([s, c, tr, w, of]);
+    memLists = new Map();
     const main = r.order.find((x) => !x.fallback);
     add(r.group
-      ? t("{agent} asked for the routing group {name}: {members}", { agent: agentName(r.agent), name: r.group.name, members: treeText(r.group) })
+      ? t("{agent} asked for the routing group {name}: {members}", { agent: agentName(r.agent), name: r.group.name, members: memList(r.group.members || [], treeText(r.group)) })
       : main && main.model !== r.model && wentOn(r) === r.model
       ? t("{agent} asked for {model}: {name} serves it, and the vendor is asked for {sent}", { agent: agentName(r.agent), model: r.model, name: main.name, sent: main.model })
       : t("{agent} asked for {model}", { agent: agentName(r.agent), model: r.model }) + " → " + (main?.name || r.provider), "");
@@ -3515,19 +3676,28 @@ function routingPage(part) {
     });
     of = "none";
     if (r.done && !r.tries.length) add(t("Nothing was tried: {error}", { error: r.error || r.status }), "bad");
+    // a line's long list folded; the group's line says which one answered
+    const by = r.group && [...r.tries].reverse().find((tr) => tr.done && tryOk(tr)), one = by && tried(r, by);
+    const folds = items.map(([s, c], i) => {
+      const f = c === "" || c === "why" ? memsIn(s) : null;
+      return f && { ...f, end: i === 0 && one ? ` → ${one.provider}/${by.model || one.model}` : "" };
+    });
+    const whyIdx = r.tries.length <= 1 ? items.findIndex((x) => x[1] === "why") : -1;
+    const whyFold = whyIdx >= 0 ? folds[whyIdx] : null;
+    memLists = null;
     const list = stepsOf(r, items), end = endOf(r);
     const aboutKey = (w) => w ? seat(w) : "";
     const logos = [...r.order, ...(r.left || [])].map(logoOf);
-    const key = JSON.stringify([r.id, r.time, document.documentElement.lang, tagKind(r), items.map(([s, c, tr, w, of]) => [s, c, tr?.model, tr?.served, aboutKey(w), of]), logos,
+    const key = JSON.stringify([r.id, r.time, document.documentElement.lang, tagKind(r), items.map(([s, c, tr, w, of], i) => [s, c, tr?.model, tr?.served, aboutKey(w), of, folds[i]]), logos,
       list.map((s) => [s.k, s.label, s.tone, s.one]), [end.badge, end.tone, end.model, aboutKey(end.w), movedSays(r)]]);
     if (stepsKey !== key) {
       stepsKey = key;
-      drawDetail(r, items, end);
+      drawDetail(r, items, end, folds);
     }
     // what runs on (a try answering, a wait) is measured again at each
     // telling, in place: nothing is drawn afresh, so nothing blinks
     stepTimes(r, list);
-    renderAnalysis(r, items, list, end);
+    renderAnalysis(r, items, list, end, whyFold);
     // Design B already explains the decision and timing. Diagnostics are
     // opt-in, including retries and running requests, and stay as toggled.
     const want = diagOpen.get(r.id) || false;
@@ -3600,7 +3770,7 @@ function routingPage(part) {
 
   // The path, result title and measured figures are separate regions in B.
   // Raw evidence is kept below them, never another step table or timeline.
-  function drawDetail(r, items, end) {
+  function drawDetail(r, items, end, folds) {
     keepIcons(routeSum, requestNotes);
     const path = el("span", "rt-path"), arrow = () => el("span", "ar", "→");
     const to = el("span", "rt-named");
@@ -3634,17 +3804,21 @@ function routingPage(part) {
       const i = /^try(\d+)$/.exec(key);
       section.append(el("h4", "", i ? t("Try {n}", { n: Number(i[1]) + 1 }) : t(key === "in" ? "Received" : key === "route" ? "Routing" : "Failed")));
       const ul = el("ul");
-      for (const [text, cls, tr, w, of] of items) {
-        if (of !== key || cls === "aside time") continue;
+      items.forEach(([text, cls, tr, w, of], i) => {
+        if (of !== key || cls === "aside time") return;
         const li = el("li", cls);
-        li.append(...logoed(text, r, w));
+        const told = (s) => logoed(s, r, w);
+        const f = folds?.[i];
+        if (f) memFold(li, text + f.end, f, told);
+        else li.append(...told(text));
         if (cls === "swap") li.prepend(swapTag(tr), " ");
         ul.append(li);
-      }
+      });
       section.append(ul);
       groups.push(section);
     }
     requestNotes.replaceChildren(...groups);
+    scheduleMemsPrune();
     keptIcons = null;
   }
 
@@ -4226,7 +4400,7 @@ function routingPage(part) {
     // measuring the rows' lines forces a layout: only when a row was made
     // anew or the rows moved (a resize measures them through the
     // ResizeObserver)
-    if (rowsMoved) metaFit();
+    if (rowsMoved) { metaFit(); fitSoon(); }
     renderActs(rs);
   }
   // rowSays: what a request's row says, worked out once for each route the
@@ -4332,7 +4506,7 @@ function routingPage(part) {
       reqs.style.setProperty("--rt-cols", px.join(" "));
     }
     redrawList(); // the rows' heights measured in the columns before are dropped (listKey)
-    if (!inMetaFit) metaFit(); // new columns, not metaFit's own: whether the numbers fit asked again
+    if (!inMetaFit) { metaFit(); fitSoon(); } // new columns, not metaFit's own: whether the numbers fit asked again
   };
   // told a frame later: the rows taking their columns can move the list's
   // scrollbar and with it the probes, which within the observer's own turn
@@ -4889,11 +5063,22 @@ function routingPage(part) {
   // asked for it in between (#308), and not at all while nobody sees the
   // page: coming back into sight redraws it (see resume)
   let drawing = 0;
+  // settling: the draw that brings the page back in sight is on its way, and
+  // the wires are to be drawn as they are, not glided to from what they
+  // were out of sight (#9455). settleDone ends it, whatever became of that
+  // draw.
+  let settling = false;
+  const settleDone = () => { settling = false; wires.classList.remove("settle"); };
   function renderAll() { if (!drawing) drawing = requestAnimationFrame(drawAll); }
   function drawAll() {
     drawing = 0;
-    if (!liveShown()) return;
+    if (!liveShown()) { settleDone(); return; }
     render(); renderLog(); renderHist();
+    // resume()'s draw is done. The class stays on through this frame — it is
+    // what the frame's own style is worked out with — and comes off in the
+    // next one, by which the wires are already drawn as they are and only
+    // their next change glides.
+    if (settling) requestAnimationFrame(() => settleDone());
   }
   const newest = () => (day ? past : [...routes.values()]).filter(matchesPurpose).reduce((a, b) => (!a || b.id > a.id ? b : a), null);
   // told: the request the live card tells of. Following the newest, with
@@ -5263,6 +5448,12 @@ function routingPage(part) {
     stopPlays();
     if (!loaded) return;
     if (!pinned && !rp) cur = told();
+    // The wires are drawn as they are now, not as they were when the page
+    // went out of sight (#9455). This draw sets no transition (routing.css
+    // .settle) and the class is off again once it is drawn (drawAll), so a
+    // change made while the page is in sight still glides.
+    settling = true;
+    wires.classList.add("settle");
     if (cur) sync("back");
     else empty();
     for (const r of underWay()) play(r.id);
@@ -5490,7 +5681,7 @@ function routingPage(part) {
         caught = false;
         loaded = true;
         offMsg = "";
-        renderPanel();
+        renderPanel(first || d.routes.some((r) => r.done));
         liveDots();
         // a request done is a day's count grown: heard of now and then
         if (first || (d.routes.some((r) => r.done) && performance.now() - daysAt > 15e3)) { daysAt = performance.now(); loadDays(); }
@@ -5634,6 +5825,18 @@ function routingPage(part) {
   const gSet = el("div", "list rt-gset");
   gSet.dataset.feature = "groups";
   gSet.append(gFound, gNames, ...gDefs);
+  // the page shown is marked for its width at once. The observer's mark
+  // (byWidth, below) comes a frame later, and that frame was drawn in the
+  // layout the page had when last seen, or the wide one if never seen: a
+  // narrow window entering it from another page had its buttons and the
+  // saved card's sum past its edge (hh0592821 on Discord). Made before the
+  // saved card's own observer (saved.js), which measures it as it draws
+  const gMarks = { max520: (w) => w <= 520, max720: (w) => w <= 720 };
+  if (gView()) new MutationObserver(() => {
+    if (gView().hidden) stopSlotMorphs();
+    else if (gHome()) markNow(gHome(), gMarks);
+  }).observe(gView(), { attributes: true, attributeFilter: ["hidden"] });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopSlotMorphs(); });
   // what the groups saved, over them in large type (saved.js)
   const savedHero = window.routingSavedHero?.();
   gsec.append(gHead, ...(savedHero ? [savedHero] : []), gList, gOff, sHead, gSet, pHead, pList);
@@ -5642,7 +5845,7 @@ function routingPage(part) {
   const gHome = () => $("#rtGroups");
   window.routingGroupsHome = (main) => (main?.querySelector("#rtGroups") || gHome())?.append(gsec);
   window.routingGroupsHome();
-  if (gHome()) byWidth(gHome(), { max520: (w) => w <= 520, max720: (w) => w <= 720 });
+  if (gHome()) byWidth(gHome(), gMarks);
   // the toolbar's buttons once the page has scrolled them away (chen on
   // Discord): beside the sidebar they show in the title bar, between the
   // page's name and its icons; a narrow window has no room there, so its
@@ -5666,7 +5869,28 @@ function routingPage(part) {
     new ResizeObserver(([e]) => gv.style.setProperty("--rt-ghead", Math.ceil(e.borderBoxSize?.[0]?.blockSize ?? gHead.offsetHeight) + "px")).observe(gHead);
   }
   const gAway = () => gDocked || (!document.body.classList.contains("side-nav") && gHead.classList.contains("stuck"));
-  const gReveal = (e) => { if (gAway() && window.scrollOnPurpose?.(e)) gView().scrollTo({ top: 0, behavior: still() ? "auto" : "smooth" }); };
+  // The box opens as the page goes up to it, and WebKit's scroll anchoring
+  // held the groups under it in place: the page stopped short of the top,
+  // further down than it started, the box out of sight (#9385). Anchoring
+  // is off till the page is at its top or the reader takes the scroll.
+  let gRevealDone = null;
+  const gReveal = (e) => {
+    if (!gAway() || !window.scrollOnPurpose?.(e)) return;
+    gRevealDone?.();
+    const v = gView(), was = v.style.overflowAnchor, took = ["wheel", "pointerdown", "keydown", "touchstart"];
+    const done = () => {
+      if (gRevealDone === done) gRevealDone = null;
+      v.style.overflowAnchor = was;
+      v.removeEventListener("scroll", atTop);
+      for (const k of took) v.removeEventListener(k, done);
+    };
+    const atTop = () => { if (v.scrollTop <= 0) done(); };
+    gRevealDone = done;
+    v.style.overflowAnchor = "none";
+    v.addEventListener("scroll", atTop, { passive: true });
+    for (const k of took) v.addEventListener(k, done, { passive: true });
+    v.scrollTo({ top: 0, behavior: still() ? "auto" : "smooth" });
+  };
   const SPARK = "M7 2.5l1.2 3.3 3.3 1.2-3.3 1.2L7 11.5 5.8 8.2 2.5 7l3.3-1.2zM12.5 10v4M10.5 12h4";
   const ROUTE_OPTS = [["", "Smart"], ["order", "In order"], ["drain", "Until used up"], ["rotate", "In turn"], ["usage", "Least used"], ["pace", "Weekly pace"], ["free", "Free first"], ["fast", "Speed first"]];
   // a group may also be routed by hand: every request to the member the
@@ -5797,8 +6021,11 @@ function routingPage(part) {
     if (headOf) header(...headOf);
     if (!gEdit && !gsec.contains(document.activeElement)) renderGroups(); // not under someone's hands
   }
+  const effectiveDraft = (d, own) => ({ ...d, levels: own ? d.levels : [] });
   const groupDirty = () => !!gEdit && gEdit.was !== undefined &&
-    (JSON.stringify(gEdit.draft) !== gEdit.was || !!gsec.querySelector(".rt-patadd input")?.value.trim());
+    (JSON.stringify(effectiveDraft(gEdit.draft, gEdit.ownLevels ?? gEdit.draft.levels.length > 0)) !== gEdit.was ||
+      (gEdit.wasOwnLevels !== undefined && gEdit.ownLevels !== gEdit.wasOwnLevels) ||
+      !!(gEdit.patDraft || gsec.querySelector(".rt-patadd input")?.value || "").trim());
   async function cancelGroup() {
     if (groupDirty() && !(await confirmDiscard())) return false;
     gEdit = null;
@@ -5808,34 +6035,80 @@ function routingPage(part) {
   // what app.js asks before the reader leaves the page
   part.dirty = groupDirty;
   part.discard = () => { gEdit = null; renderGroups(); };
-  async function groupAction(action, body, ok) {
+  const groupInFlight = new Map(); // group id -> active save promise
+  async function groupAction(action, body, ok, { keepEdit = false } = {}) {
     if (action === "delete" && !await confirmRemoval(groups?.groups.find((g) => g.id === body.id)?.name || body.id,
       "This routing group will no longer be available to agents.")) return;
-    try {
-      groups = groupsFrom(await api("groups/" + action, body));
-      if (action === "save" && gEdit) { gMorph = [gEdit.id, body.id]; gSaved = body.id; }
-      // Smart create's Allow and create: its box folds into the new row
-      if (action === "save" && gSmart?.saving) { gMorph = [SMART_SLOT, body.id]; gSaved = body.id; gSmart = null; gSmartFlow = null; gSmartAbort = null; }
-      gEdit = null;
-      renderGroups();
-      // The editor closed on its Save, and the page is shorter by its height: the
-      // click-hold then has nothing of the editor left to hold, and left to the
-      // browser's own clamp the reader lands at the foot of the list — rows away
-      // from the group saved, which was where they clicked. Its row comes back
-      // into sight, as the reader's own scroll — and only when it really is out
-      // of sight: readerScrolls lets go of the held element for a second, so
-      // calling it on a row already in view would drop the hold the next editor
-      // opens under (backToReader, app.js, guards the same way).
-      const saved = body.id || body.from || "";
-      const row = saved && gList.querySelector(`.rt-group[data-id="${CSS.escape(saved)}"]`);
-      const view = row && gFolded !== saved && gView();
-      if (view) {
-        const rr = row.getBoundingClientRect(), vb = view.getBoundingClientRect();
-        if (rr.bottom > vb.bottom || rr.top < vb.top) { readerScrolls(1000); row.scrollIntoView({ block: "nearest" }); }
-      }
-      if (ok) status(ok, "ok");
-      load(); // the gateway's model list, the agents' pickers
-    } catch (e) { status(e.message, "err"); }
+    const editBefore = gEdit;
+    // an editor or Smart create's box folding into the row it saved
+    const folds = action === "save" && !keepEdit && ((!!gEdit && (gEdit.id || "") === (body.from || "")) || !!gSmart?.saving);
+    const run = async () => {
+      try {
+        groups = groupsFrom(await api("groups/" + action, body));
+        if (action === "save" && !keepEdit && gEdit && gEdit === editBefore) { gMorph = [gEdit.id, body.id]; gSaved = body.id; }
+        // Smart create's Allow and create: its box folds into the new row
+        if (action === "save" && !keepEdit && gSmart?.saving) { gMorph = [SMART_SLOT, body.id]; gSaved = body.id; gSmart = null; gSmartFlow = null; gSmartAbort = null; }
+        // Close an editor only if it is the same editor instance that started the action
+        // (avoid closing a brand-new editor opened while an async switch/action was in flight),
+        // or if the group being edited was deleted.
+        if ((!keepEdit && gEdit === editBefore) ||
+          (action === "delete" && gEdit && gEdit.id === body.id) ||
+          (gEdit && gEdit === editBefore && (gEdit.id === body.id || gEdit.id === body.from))) {
+          gEdit = null;
+        } else if (action === "save" && gEdit && gEdit !== editBefore && (gEdit.id === body.id || gEdit.id === body.from)) {
+          // Rebase unedited fields of a concurrently opened editor onto the
+          // server's freshly saved group so saving another field (e.g. name)
+          // does not overwrite an in-flight quick pick or routing change.
+          const fresh = groups.groups.find((x) => x.id === (body.id || gEdit.id));
+          if (fresh) {
+            gEdit.id = fresh.id;
+            const freshDraft = editDraftOf(fresh);
+            if (gEdit.draft.id !== undefined) freshDraft.id = fresh.id;
+            const prevBase = gEdit.base || {};
+            for (const k of Object.keys(freshDraft)) {
+              if (JSON.stringify(gEdit.draft[k]) === JSON.stringify(prevBase[k])) {
+                gEdit.draft[k] = freshDraft[k];
+              }
+            }
+            const freshOwn = freshDraft.levels.length > 0;
+            if (gEdit.ownLevels === undefined || gEdit.ownLevels === gEdit.wasOwnLevels) {
+              gEdit.ownLevels = freshOwn;
+            }
+            gEdit.wasOwnLevels = freshOwn;
+            gEdit.base = JSON.parse(JSON.stringify(freshDraft));
+            gEdit.was = JSON.stringify(effectiveDraft(freshDraft, freshOwn));
+          }
+        }
+        renderGroups();
+        // The editor closed on its Save, and the page is shorter by its height: the
+        // click-hold then has nothing of the editor left to hold, and left to the
+        // browser's own clamp the reader lands at the foot of the list — rows away
+        // from the group saved, which was where they clicked. Its row comes back
+        // into sight, as the reader's own scroll — and only when it really is out
+        // of sight: readerScrolls lets go of the held element for a second, so
+        // calling it on a row already in view would drop the hold the next editor
+        // opens under (backToReader, app.js, guards the same way). Only then:
+        // a row a switch, a menu or its routing tag changed is not followed
+        // to where it went, as no click moves the page (Jiabubu on Discord).
+        const saved = folds && (body.id || body.from || "");
+        const row = saved && gList.querySelector(`.rt-group[data-id="${CSS.escape(saved)}"]`);
+        const view = row && gFolded !== saved && gView();
+        if (view) {
+          const rr = row.getBoundingClientRect(), vb = view.getBoundingClientRect();
+          if (rr.bottom > vb.bottom || rr.top < vb.top) { readerScrolls(1000); row.scrollIntoView({ block: "nearest" }); }
+        }
+        if (ok) status(ok, "ok");
+        load(); // the gateway's model list, the agents' pickers
+      } catch (e) { status(e.message, "err"); }
+    };
+    const gid = body.from || body.id || "";
+    if (action === "save" && gid) {
+      const prev = groupInFlight.get(gid) || Promise.resolve();
+      const p = prev.then(run).finally(() => { if (groupInFlight.get(gid) === p) groupInFlight.delete(gid); });
+      groupInFlight.set(gid, p);
+      return p;
+    }
+    return run();
   }
   // a member may be a model at an effort of its own, "provider/model:low" —
   // unless the whole is a model's own id (a :free, a :7b); see
@@ -5853,8 +6126,9 @@ function routingPage(part) {
   }
   // a decision model (Jev) is a member of a group of decision models only,
   // asked at /v1/systemone (provider/decide_group.go): it is in
-  // groups.deciders, not groups.models
-  const deciderOf = (id) => groups?.deciders?.find((m) => m.id === splitMember(id)[0]);
+  // groups.deciders, not groups.models; memberInfo.decides keeps it
+  // recognised when its provider is off or the model is unexposed (#10483)
+  const deciderOf = (id, g) => (g && g.memberInfo?.find((x) => x.id === id)?.decides) || groups?.deciders?.find((m) => m.id === splitMember(id)[0]);
   const modelOf = (id) => groups?.models.find((m) => m.id === id) || groups?.models.find((m) => m.id === splitMember(id)[0]) || deciderOf(id);
   // a group's patterns (#766, provider.IsPattern): a glob, * any run of
   // characters over the provider/model id, or re:<regexp> over the whole
@@ -5896,9 +6170,14 @@ function routingPage(part) {
   // what a group keeps of its members: those it names, not those its
   // patterns matched when it was read — they are found again each time
   const namedOf = (g) => (g.members || []).filter((x) => !(g.matched || []).includes(x));
+  // none is left out, as Go leaves it out: a group with no weights goes as it came (#11318, #11356)
+  const someWeights = (w) => {
+    const es = Object.entries(w || {}).filter(([, n]) => Number.isInteger(n) && n > 1);
+    return es.length ? Object.fromEntries(es) : undefined;
+  };
   // savedOf: a group as groups/save takes it, as it is now: what a change
   // made outside the editor spreads its own over
-  const savedOf = (g) => ({ id: g.id, name: g.name, note: g.note || "", members: namedOf(g), match: g.match || [], routing: g.routing || "", pick: g.pick || "", review: g.review || "", affinity: g.affinity || "", sink: !!g.sink, noSink: !!g.noSink, firstToken: g.firstToken || 0, patience: g.patience || 0, rules: g.rules || [], effort: g.effort || "", classifier: g.classifier || "", classifierMore: g.classifierMore || [], intentSure: g.intentSure ?? null, classifyPrompt: g.classifyPrompt || "", classifyImage: !!g.classifyImage, context: g.context || 0, compact: g.compact || 0, levels: g.levels || [], family: g.family || "", fast: g.fast || [], ultra: g.ultra || [], off: g.off || [], weights: g.weights || {}, effortMaps: g.effortMaps || {}, accounts: g.accounts || [], unlists: !!g.unlists });
+  const savedOf = (g) => ({ id: g.id, name: g.name, note: g.note || "", members: namedOf(g), match: g.match || [], routing: g.routing || "", pick: g.pick || "", review: g.review || "", affinity: g.affinity || "", sink: !!g.sink, noSink: !!g.noSink, firstToken: g.firstToken || 0, patience: g.patience || 0, rules: g.rules || [], effort: g.effort || "", classifier: g.classifier || "", classifierMore: g.classifierMore || [], intentSure: g.intentSure ?? null, classifyPrompt: g.classifyPrompt || "", classifyImage: !!g.classifyImage, context: g.context || 0, compact: g.compact || 0, levels: g.levels || [], family: g.family || "", fast: g.fast || [], ultra: g.ultra || [], off: g.off || [], weights: someWeights(g.weights), effortMaps: g.effortMaps || {}, accounts: g.accounts || [], unlists: !!g.unlists });
   const fixedOf = (id) => subOf(id) ? "" : splitMember(id)[1];
   const fixedWords = (level) => t("{level} reasoning", { level: level.split("+").join(" / ") });
   // a routing group among a group's members: group/<id>
@@ -5911,7 +6190,8 @@ function routingPage(part) {
   const openGroupEditor = async (g) => {
     if (groupDirty() && !(await confirmDiscard())) return false;
     if (gView().hidden && !(await window.show("groups"))) return false;
-    gEdit = { id: g.id, draft: editDraftOf(g) };
+    const draft = editDraftOf(g);
+    gEdit = { id: g.id, draft, base: JSON.parse(JSON.stringify(draft)) };
     renderGroups();
     return true;
   };
@@ -6539,8 +6819,12 @@ function routingPage(part) {
     const s = gSavings?.[g.id];
     if (!s || !(s.calls > 0) || !(s.alone - s.cost >= 0.01)) return null;
     const model = s.member ? memberLabel(g, s.member) : "";
-    const line = el("div", "mem rt-gsave", t("{cost} in 7 days, {saved} less than on {model} alone", { cost: usd(s.cost), saved: usd(s.alone - s.cost), model }));
-    line.title = t("What the group's calls of the last 7 days cost at list prices, a plan's calls too, against {alone} for the same calls on {model}, its priciest member.", { alone: usd(s.alone), model })
+    const line = el("div", "mem rt-gsave", s.peakDiff
+      ? t("{cost} in 7 days, {saved} less than the group's priciest model at each call", { cost: usd(s.cost), saved: usd(s.alone - s.cost) })
+      : t("{cost} in 7 days, {saved} less than on {model} alone", { cost: usd(s.cost), saved: usd(s.alone - s.cost), model }));
+    line.title = (s.peakDiff
+      ? t("What the group's calls of the last 7 days cost at list prices, a plan's calls too, against {alone} for the same calls on the group's priciest member at each call's hour.", { alone: usd(s.alone) })
+      : t("What the group's calls of the last 7 days cost at list prices, a plan's calls too, against {alone} for the same calls on {model}, its priciest member.", { alone: usd(s.alone), model }))
       + (s.unpriced > 0 ? " " + t(s.unpriced === 1 ? "{n} call had no known price and is not counted" : "{n} calls had no known price and are not counted", { n: s.unpriced }) + "." : "");
     line.oncontextmenu = savingLineMenu;
     return line;
@@ -6678,7 +6962,7 @@ function routingPage(part) {
         closeAgentMenu();
         if (again) return;
         openRowMenu(b, hidden.map((g) => ({ name: g.id.replace(/^auto-/, ""), icon: REAPPLY, tip: t("Bring it back"),
-          run: () => groupAction("show", { id: g.id }, t("{name} is back", { name: g.id })) })));
+          run: () => groupAction("show", { id: g.id }, t("{name} is back", { name: g.id }), { keepEdit: true }) })));
       };
       h.append(b);
       rows.push(h);
@@ -6703,6 +6987,22 @@ function routingPage(part) {
   // gFolded: the slot whose fold keeps itself in sight, as groupAction
   // would after a Save
   let gMorph = null, gSaved = null, gFolded = null;
+  // active slotMorph animations and their clipped slots, cancelled if the
+  // Routing groups view hides mid-morph so returning never sees a paused
+  // height animation holding the list at the editor's height (#10485)
+  const gMorphAnims = new Set(), gMorphNodes = new Set();
+  function trackSlotMorph(a, n) {
+    gMorphAnims.add(a);
+    if (n) gMorphNodes.add(n);
+    const done = () => { gMorphAnims.delete(a); if (n) { gMorphNodes.delete(n); n.style.overflow = ""; } };
+    a.finished.then(done, done);
+  }
+  function stopSlotMorphs() {
+    for (const a of [...gMorphAnims]) a.cancel();
+    gMorphAnims.clear();
+    for (const n of gMorphNodes) n.style.overflow = "";
+    gMorphNodes.clear();
+  }
   const slotKey = (n) => n.dataset?.gslot;
   function slotsOf() {
     const m = new Map(), vt = gView().getBoundingClientRect().top;
@@ -6739,20 +7039,20 @@ function routingPage(part) {
     const to = n.getBoundingClientRect().height;
     if (Math.abs(to - from) < 1) return false;
     const shape = opening ? { duration: 570, easing: SPRING } : { duration: 420, easing: IOS_EASE };
-    n.style.overflow = "hidden";
+    n.style.overflow = CSS.supports("overflow", "clip") ? "clip" : "hidden";
     const grow = n.animate([{ height: from + "px" }, { height: to + "px" }], shape);
-    grow.finished.then(() => { n.style.overflow = ""; }, () => { n.style.overflow = ""; });
+    trackSlotMorph(grow, n);
     if (!opening && top < 0) foldInSight(n, grow, from, to, top);
     if (opening) {
       // its parts come in from just above, one after another; those past
       // the first dozen together
       let i = 0;
       for (const c of n.children) {
-        c.animate([{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }],
-          { duration: 420, delay: 40 + Math.min(i++, 12) * 18, easing: IOS_EASE, fill: "backwards" });
+        trackSlotMorph(c.animate([{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }],
+          { duration: 420, delay: 40 + Math.min(i++, 12) * 18, easing: IOS_EASE, fill: "backwards" }));
       }
     } else {
-      for (const c of n.children) c.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 90, easing: "ease-out", fill: "backwards" });
+      for (const c of n.children) trackSlotMorph(c.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 90, easing: "ease-out", fill: "backwards" }));
     }
   }
   // foldInSight: an editor folded from its foot (Save and Cancel are there)
@@ -6769,7 +7069,7 @@ function routingPage(part) {
     let s0, target;
     const step = () => {
       if (s0 === undefined) { s0 = view.scrollTop; target = s0 + top; }
-      if (!n.isConnected) return;
+      if (!n.isConnected || !gShown() || grow.playState === "idle") return;
       const p = grow.playState === "finished" ? 1 : Math.min(1, Math.max(0, (from - n.getBoundingClientRect().height) / (from - to)));
       view.scrollTop = s0 + (target - s0) * p;
       if (p < 1 && grow.playState === "running") requestAnimationFrame(step);
@@ -6876,7 +7176,7 @@ function routingPage(part) {
   ];
   // smartOf: what a draft is told of a saved group, as the model answers
   // one (provider.draftOf); the rest of the group stays as it is
-  const smartOf = (g) => ({ id: g.id, name: g.name, members: [...g.members], routing: g.routing || "", weights: { ...(g.weights || {}) }, rules: g.rules || [], classifier: g.classifier || "" });
+  const smartOf = (g) => ({ id: g.id, name: g.name, members: [...g.members], routing: g.routing || "", weights: someWeights(g.weights), rules: g.rules || [], classifier: g.classifier || "" });
   // the box grows out of the toolbar (morphSlots), and folds away. Given
   // a group (of), it is Smart edit: the box opens out of that group's row
   // with the group as it is, playing, and a change in words drafts it
@@ -6943,7 +7243,7 @@ function routingPage(part) {
     gSmartAbort = ctl;
     gSmartStep = null;
     gSmartT0 = performance.now();
-    gSmart = { ...was, busy: true };
+    gSmart = { ...was, busy: true, err: "" };
     renderGroups();
     const tick = async () => {
       if (gSmartAbort !== ctl) return;
@@ -6963,7 +7263,10 @@ function routingPage(part) {
       smartMore.value = "";
     } catch (e) {
       if (gSmartAbort !== ctl) return;
-      gSmart = { ...was, busy: false };
+      // why stays in the box until the next ask: the status line's words are
+      // gone in seconds, and the box then looked as if nothing had been
+      // asked (hhhhhhhhhhh on Discord)
+      gSmart = { ...was, busy: false, err: e.message || String(e) };
       status(e.message, "err");
     }
     gSmartAbort = null;
@@ -7025,7 +7328,7 @@ function routingPage(part) {
     return { ...savedOf(of), name: g.name || of.name, members: g.members.filter((x) => !(of.matched || []).includes(x)), placed: g.members,
       routing, pick: routing === "manual" && has(of.pick) ? of.pick : "", review: has(of.review) ? of.review : "", sink: !!of.sink && sinkable(routing),
       rules: g.rules || [], classifier, classifierMore: classifier === (of.classifier || "") ? of.classifierMore || [] : [],
-      fast: (of.fast || []).filter(has), ultra: (of.ultra || []).filter(has), off: (of.off || []).filter(has), weights: keep(g.weights), effortMaps: keep(of.effortMaps) };
+      fast: (of.fast || []).filter(has), ultra: (of.ultra || []).filter(has), off: (of.off || []).filter(has), weights: someWeights(keep(g.weights)), effortMaps: keep(of.effortMaps) };
   }
   // editSmart: the draft in the editor, to change by hand before it is
   // saved; the box turns into it
@@ -7227,7 +7530,7 @@ function routingPage(part) {
     // signed out, it says so, as under Providers; held as what it has
     // left can't be read (Unread), that it isn't known, not at its cap
     if (signedOut(r)) return t("Sign-in required");
-    if (out) return r.capped && !r.unread || r.pastCap ? t("at its usage cap") : r.unread ? t("usage not known") : t("can't take it now");
+    if (out) return spendHeld(r) ? spendWord(r) : r.capped && !r.unread || r.pastCap ? t("at its usage cap") : r.unread ? t("usage not known") : t("can't take it now");
     const used = () => {
       if (!r.known) return r.kind === "key" && r.tokens ? t("{n} tokens lately", { n: tokens(r.tokens) }) : t("usage not known");
       const d = inD(r.renews?.[0]);
@@ -7298,6 +7601,7 @@ function routingPage(part) {
     };
     const acts = el("div", "acts");
     const parts = [];
+    const why = s.err && !s.busy ? [el("div", "note err rt-gsmart-missing rt-gsmart-why", t("No draft: {e}", { e: s.err }))] : [];
     if (!d) {
       smartText.setAttribute("aria-label", t("Smart create"));
       smartText.setAttribute("aria-placeholder", t("Say what you want, e.g.") + " " + t(SMART_EXAMPLES[0]));
@@ -7329,7 +7633,7 @@ function routingPage(part) {
           b.onclick = () => { smartText.value = t(idea); askSmart(smartText.value); };
           ideas.append(b);
         }
-        parts.push(ideas);
+        parts.push(ideas, ...why);
         acts.append(el("span", "grow"), button("Cancel", "", closeSmart), button("Draft it", "primary", () => askSmart(smartText.value)));
         parts.push(acts);
       }
@@ -7387,7 +7691,7 @@ function routingPage(part) {
     more.append(smartMore);
     if (s.busy) more.append(busyLine(), button("Stop", "", stopSmart));
     else more.append(button("Change", "", () => askSmart(smartMore.value, g)));
-    parts.push(more);
+    parts.push(more, ...why);
     if (d.current && !s.busy) {
       const ideas = el("div", "rt-gsmart-ideas");
       for (const idea of SMART_EDIT_IDEAS) {
@@ -7597,10 +7901,19 @@ function routingPage(part) {
     queueMicrotask(sync);
     return bar;
   }
+  // groupLook: how a group's row says it is switched off or has no member
+  // ready, the same on its card and while picking (Jiabubu on Discord:
+  // picking, both were the same grey), its tag saying which
+  const groupLook = (g) => (g.ready ? "" : " off") + (g.disabled ? " disabled" : "");
+  function stateTag(g) {
+    if (g.disabled) return el("span", "tag idle", t("switched off"));
+    if (!g.ready) return el("span", "tag bad", t("no member ready"));
+    return null;
+  }
   // pickedRow: a group while picking: its box, logos and name; a click
   // anywhere on it picks it or lets it go
   function pickedRow(g) {
-    const row = el("label", "rt-group rt-gpick" + (g.ready ? "" : " off"));
+    const row = el("label", "rt-group rt-gpick" + groupLook(g));
     row.dataset.id = g.id;
     const cb = el("input");
     cb.type = "checkbox";
@@ -7617,6 +7930,12 @@ function routingPage(part) {
     if (g.auto) nm.append(el("small", "auto", t("found by magpie")));
     main.append(nm, el("div", "mem", shownMembers(g).map((id) => memberLabel(g, id)).join(g.routing === "order" ? " → " : " · ")));
     row.append(cb, ics, main);
+    const said = stateTag(g);
+    if (said) {
+      const tags = el("span", "tags");
+      tags.append(said);
+      row.append(tags);
+    }
     return row;
   }
   // drawFound: the switch for the groups magpie finds on its own — a
@@ -7734,7 +8053,7 @@ function routingPage(part) {
     }
   }
   function groupRow(g) {
-    const row = el("div", "rt-group" + (g.ready ? "" : " off") + (g.disabled ? " disabled" : ""));
+    const row = el("div", "rt-group" + groupLook(g));
     row.dataset.id = row.dataset.gslot = g.id;
     const ics = groupHandle(g, row);
     const main = el("div", "main");
@@ -7792,8 +8111,8 @@ function routingPage(part) {
       k.title = offs.map(offWords).join("\n");
       tags.append(k);
     }
-    if (g.disabled) tags.append(el("span", "tag idle", t("switched off")));
-    else if (!g.ready) tags.append(el("span", "tag bad", t("no member ready")));
+    const said = stateTag(g);
+    if (said) tags.append(said);
     const edit = el("button", "text", t("Edit"));
     edit.onclick = (e) => { e.stopPropagation(); open(); };
     const open = () => openGroupEditor(g);
@@ -7814,7 +8133,7 @@ function routingPage(part) {
       sw.onclick = async (e) => {
         e.stopPropagation(); // the card opens the editor; this switches
         const held = document.activeElement === sw;
-        await groupAction("switch", { id: g.id, on: !!g.disabled }, t(g.disabled ? "{name} switched on" : "{name} switched off", { name: g.name }));
+        await groupAction("switch", { id: g.id, on: !!g.disabled }, t(g.disabled ? "{name} switched on" : "{name} switched off", { name: g.name }), { keepEdit: true });
         if (held) gList.querySelector(`.rt-group[data-id="${CSS.escape(g.id)}"] .rt-gon`)?.focus({ preventScroll: true });
       };
       row.append(sw);
@@ -7978,7 +8297,7 @@ function routingPage(part) {
         e.stopPropagation(); // the card opens the editor; this picks
         if (on) return;
         groupAction("save", { ...savedOf(g), routing: "manual", pick: id },
-          t("{name}: every request to {model}", { name: g.name, model: memberName(id) }));
+          t("{name}: every request to {model}", { name: g.name, model: memberName(id) }), { keepEdit: true });
       };
       box.append(b);
     }
@@ -7989,7 +8308,7 @@ function routingPage(part) {
     // whoever opened it, a draft has what the editor and Add read: a group
     // made from a model (newGroupWith) had no fast, and Add threw on it
     // and did nothing (悠悠哥 on Discord)
-    for (const k of ["members", "match", "matched", "fast", "off", "rules"]) if (!Array.isArray(d[k])) d[k] = [];
+    for (const k of ["members", "match", "matched", "fast", "off", "levels", "rules"]) if (!Array.isArray(d[k])) d[k] = [];
     if (!d.weights || typeof d.weights !== "object") d.weights = {};
     const ed = el("div", "editor rt-gedit");
     ed.dataset.gslot = g ? g.id : "";
@@ -8002,7 +8321,10 @@ function routingPage(part) {
     const idHint = el("div", "hint");
     // an existing group's id can change (an auto- one found by magpie too);
     // a new one's is made from its name
-    if (g && d.id === undefined) d.id = g.id;
+    if (g && d.id === undefined) {
+      d.id = g.id;
+      if (gEdit.base && gEdit.base.id === undefined) gEdit.base.id = g.id;
+    }
     // an open group folds back into its row from its heading, as it opened
     // from the row (ARNO on Discord) — only while nothing in it has
     // changed, so a stray click never throws an edit away; Cancel does that.
@@ -8016,7 +8338,7 @@ function routingPage(part) {
       h.setAttribute("aria-expanded", "true");
       h.title = t("Click to fold it");
       const fold = () => {
-        if (JSON.stringify(d) !== gEdit.was) return status(t("Save or Cancel your changes first"), "warn");
+        if (groupDirty()) return status(t("Save or Cancel your changes first"), "warn");
         gEdit = null;
         renderGroups();
       };
@@ -8045,8 +8367,8 @@ function routingPage(part) {
     };
     const refOf = () => g?.ref && idOf() === g.id ? g.ref : "group/" + idOf();
     const showId = () => {
-      idHint.textContent = t("Agents pick it as {id}", { id: refOf() }) +
-        (g && idOf() !== g.id ? " · " + t("an agent set to {id} needs setting again", { id: g.ref || "group/" + g.id }) : "");
+      setText(idHint, t("Agents pick it as {id}", { id: refOf() }) +
+        (g && idOf() !== g.id ? " · " + t("an agent set to {id} needs setting again", { id: g.ref || "group/" + g.id }) : ""));
     };
     // what the agents' lists will call it (#868: an agent's narrow menu
     // cut it to "· rou…"); whether "· routing group" follows the name is
@@ -8057,8 +8379,8 @@ function routingPage(part) {
       // Model IDs as names (#8645): its id, as a model's
       const mode = suffixMode();
       const gname = d.name.trim() || t("New group");
-      sfxSaid.textContent = t("Agents’ lists show “{label}”", { label: mode === "id" ? refOf() : mode === "first" ? "Routing group · " + gname : gname + (mode === "on" ? " · routing group" : "") }) +
-        " · " + t("“· routing group” is set for every group, under the list");
+      setText(sfxSaid, t("Agents’ lists show “{label}”", { label: mode === "id" ? refOf() : mode === "first" ? "Routing group · " + gname : gname + (mode === "on" ? " · routing group" : "") }) +
+        " · " + t("“· routing group” is set for every group, under the list"));
     };
     name.oninput = () => { d.name = name.value; showId(); sayLabel(); };
     const nw = el("div");
@@ -8157,7 +8479,8 @@ function routingPage(part) {
           const n = Math.round(Number(i.value));
           if (yes && n >= 1 && n <= 1000) { if (n > 1) d.weights[id] = n; else delete d.weights[id]; }
           else if (yes && i.value.trim()) status(t("A weight is 1 to 1000"), "warn");
-          draw();
+          // left by a press on Save too, which stays under the pointer
+          steady(draw, gView());
         };
         i.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") keep(true); else if (e.key === "Escape") keep(false); };
         i.onblur = () => keep(true);
@@ -8217,7 +8540,7 @@ function routingPage(part) {
         // (blank), or one of its own whatever the agent asks. A group in
         // it reasons as it says.
         // a decision model reasons at no level of the group's or its own
-        if (!s && !deciderOf(id)) {
+        if (!s && !deciderOf(id, g)) {
           const [base, fixed] = splitMember(id);
           const several = fixed.includes("+");
           const fx = el("button", "rt-cond rt-fixed" + (fixed ? " on" : ""), fixed ? fixedWords(fixed) : t("Group's reasoning"));
@@ -8332,7 +8655,7 @@ function routingPage(part) {
       // conversations (provider.cleanDecisionGroup): one holding either
       // is offered more of the same, an empty one both. A group of
       // decision models is never in another: it holds no conversation
-      const decides = d.members.some((m) => !subOf(m) && deciderOf(m)), chats = d.members.some((m) => subOf(m) || !deciderOf(m));
+      const decides = d.members.some((m) => !subOf(m) && deciderOf(m, g)), chats = d.members.some((m) => subOf(m) || !deciderOf(m, g));
       const subs = decides ? [] : groups.groups.filter((x) => !x.hidden && !x.decides && x.id !== g?.id && !(g && x.holds?.includes(g.id)))
         .map((x) => ({ value: "group/" + x.id, label: x.name, note: noted("group/" + x.id, "group/" + x.id), icons: groupIcons(x), group: ROUTING_GROUPS, ref: "group/" + x.id }));
       const ref = (x) => ({ value: x.id, label: x.name || x.id, note: noted(x.providerName, x.id), icon: x.icon, group: x.providerName, ref: x.id, context: x.context });
@@ -8374,7 +8697,8 @@ function routingPage(part) {
     }
     const pbox = el("div", "fallback rt-pats");
     const plist = el("div", "fbl");
-    const pin = keys(input("", t("e.g. openrouter/*:free or re:…")));
+    const pin = keys(input(gEdit.patDraft || "", t("e.g. openrouter/*:free or re:…")));
+    pin.oninput = () => { if (gEdit) gEdit.patDraft = pin.value; };
     const pAdd = el("button", "text", t("Add pattern"));
     const drawPats = () => {
       plist.replaceChildren(...d.match.map((p) => {
@@ -8396,6 +8720,7 @@ function routingPage(part) {
       if (!isPattern(p)) return status(t("A pattern has a * in it, or starts with re:"), "warn"), null;
       if (!patternRe(p)) return status(t("{pattern} is not a regular expression magpie can read", { pattern: p }), "warn"), null;
       if (!d.match.includes(p)) d.match.push(p);
+      if (gEdit) gEdit.patDraft = "";
       pin.value = "";
       rematch(); drawPats(); draw(); drawRules();
       return "";
@@ -8421,7 +8746,7 @@ function routingPage(part) {
     const rw = el("div");
     // where requests would go now, by the routing picked (humorce on
     // Discord): the gateway's own plan of the draft, dry (groups/plan)
-    const gPlan = groupPlanBox(() => ({ id: idOf(), name: d.name.trim() || idOf(), members: namedOf(d), placed: d.members, match: d.match, routing: d.routing, pick: d.pick || "", off: d.off.filter((x) => d.members.includes(x)), fast: d.fast.filter((x) => d.members.includes(x)), weights: Object.fromEntries(Object.entries(d.weights).filter(([x, n]) => d.members.includes(x) && n > 1)), rules: d.rules.filter((r) => r.pause && !bareRule(r)) }));
+    const gPlan = groupPlanBox(() => ({ id: idOf(), name: d.name.trim() || idOf(), members: namedOf(d), placed: d.members, match: d.match, routing: d.routing, pick: d.pick || "", off: d.off.filter((x) => d.members.includes(x)), fast: d.fast.filter((x) => d.members.includes(x)), weights: someWeights(Object.fromEntries(Object.entries(d.weights).filter(([x]) => d.members.includes(x)))), rules: d.rules.filter((r) => r.pause && !bareRule(r)) }));
     planSoon = gPlan.soon;
     rw.append(routingSegs(withJS(GROUP_ROUTE_OPTS, d.routing).map(([id, n, js]) => [id, t(n), , js]), d.routing, (v) => { d.routing = v; rHint.textContent = gHint(v); draw(); drawRules(); drawSink(); }), rHint, gPlan.box);
     rw.append(el("div", "hint", t(GROUP_NEST)));
@@ -8866,10 +9191,10 @@ function routingPage(part) {
             tm.classList.toggle("on", !!(from && to));
             // a time typed that isn't one, once its field is left
             tm.classList.toggle("bad", [[tFrom, w?.from], [tTo, w?.to]].some(([b, v]) => v && !clockOf(v) && document.activeElement !== b));
-            dayBtn.textContent = daysText(w?.days) || t("every day");
+            setText(dayBtn, daysText(w?.days) || t("every day"));
             dayBtn.classList.toggle("on", !!daysText(w?.days));
             // the zone the hours are in, when the server's clock is another
-            zoneTag.textContent = w && (w.from || w.to || w.days?.length) ? zoneNote(w) : "";
+            setText(zoneTag, w && (w.from || w.to || w.days?.length) ? zoneNote(w) : "");
             zoneTag.hidden = !zoneTag.textContent;
             zoneTag.title = zoneTag.textContent;
           };
@@ -9016,9 +9341,12 @@ function routingPage(part) {
         drawUse();
         const hint = el("span", "rt-rwarn");
         const need = el("div", "rt-rneed");
+        // run as a box is left too, so only words that changed are written:
+        // WebKit laid the page out with the others gone for a moment, and
+        // the Save the reader was pressing moved from under the pointer
         const warn = () => {
           need.hidden = !(refused.has(r) && bareRule(r));
-          need.textContent = need.hidden ? "" : t(r.pause ? "A pause needs hours, days, agents or folders. Add one with its +, or remove the rule from its ⋯ menu" : "This rule has no condition. Add one with its +, or remove the rule from its ⋯ menu");
+          setText(need, need.hidden ? "" : t(r.pause ? "A pause needs hours, days, agents or folders. Add one with its +, or remove the rule from its ⋯ menu" : "This rule has no condition. Add one with its +, or remove the rule from its ⋯ menu"));
           const bits = [], uses = rUses(r);
           if (r.pause) bits.push(t("left out of the group then: not tried, not a fallback"));
           // each model the rule names, by name when it names more than one
@@ -9031,7 +9359,7 @@ function routingPage(part) {
           }
           const from = clockOf(r.time?.from), to = clockOf(r.time?.to);
           if (from && to && to < from) bits.push(t("runs past midnight, into the next day"));
-          hint.textContent = bits.join(" · ");
+          setText(hint, bits.join(" · "));
         };
         warn();
         // what it does: send the turn there first, or keep the model out
@@ -9214,9 +9542,12 @@ function routingPage(part) {
     drawRules();
     // the levels agents are offered: those every model has, or ones the
     // group names (#295) — a model without the one asked is sent its
-    // nearest, so one with few needn't take the rest from the others
-    if (!d.levels) d.levels = [];
-    let own = d.levels.length > 0;
+    // nearest, so one with few needn't take the rest from the others.
+    // Keep the Shared/Named mode on gEdit so redraws triggered while editing
+    // another group don't lose the user's mode choice.
+    if (gEdit.ownLevels === undefined) gEdit.ownLevels = d.levels.length > 0;
+    if (gEdit.wasOwnLevels === undefined) gEdit.wasOwnLevels = gEdit.ownLevels;
+    let own = gEdit.ownLevels;
     const shared = g && d.members.join() === g.members.join() ? g.shared || [] : null; // as saved
     const lHint = el("div", "hint");
     const chips = el("div", "rt-levels");
@@ -9237,7 +9568,7 @@ function routingPage(part) {
     }
     const lw = el("div");
     lw.append(segs([["", t("Its models' shared")], ["own", t("Named")]], own ? "own" : "", (v) => {
-      own = v === "own";
+      own = gEdit.ownLevels = v === "own";
       if (own && !d.levels.length) {
         d.levels = LEVELS.filter((x) => (shared?.length ? shared : ["low", "medium", "high"]).includes(x));
         for (const c of chips.children) c.classList.toggle("on", d.levels.includes(c.textContent));
@@ -9257,50 +9588,73 @@ function routingPage(part) {
     const cancel = el("button", "text", t("Cancel"));
     cancel.onclick = cancelGroup;
     const saveBtn = el("button", "text primary", t(g ? "Save" : "Add"));
-    const save = () => {
-      if (addPattern() === null) return pin.focus({ preventScroll: true }); // typed, not added: it is meant
-      if (!d.members.length && !d.match.length) { addBtn.focus({ preventScroll: true }); return status(t("A group needs a model in it"), "warn"); }
-      d.rules.forEach((r) => { r.intent = (r.intent || "").trim(); });
-      // hours: both times, or none and no days; days alone are all day
-      const badTime = d.rules.findIndex((r) => {
-        const w = r.time;
-        if (!w || !w.from && !w.to && !w.days?.length) return r.time = null, false;
-        if (!w.from && !w.to) { w.from = w.to = "00:00"; return false; }
-        const from = clockOf(w.from), to = clockOf(w.to);
-        if (!from || !to) return true;
-        w.from = from; w.to = to;
-        return from === to && !w.days?.length;
-      });
-      if (badTime >= 0) {
-        const w = d.rules[badTime].time;
-        return status(clockOf(w.from) && clockOf(w.from) === clockOf(w.to)
-          ? t("Rule {n}: its hours are the whole day — pick days, or other hours", { n: badTime + 1 })
-          : t("Rule {n}: the hours are two times like 09:00 and 18:00", { n: badTime + 1 }), "warn");
-      }
-      // a folder is a whole path (provider.cleanFolder)
-      const badDir = d.rules.findIndex((r) => [...(r.folders || []), ...(r.exceptFolders || [])].some((f) => !/^(~$|~[\\/]|\/|\\\\|[A-Za-z]:([\\/]|$))/.test(f)));
-      if (badDir >= 0) return status(t("Rule {n}: a folder is a whole path, like ~/work or /Users/me/work", { n: badDir + 1 }), "warn");
-      // a rule with nothing to match by: said under each such rule, with
-      // the way out (its + or its ⋯'s Remove rule), and in the status line
-      const bares = d.rules.filter(bareRule);
-      if (bares.length) {
-        for (const r of bares) refused.add(r);
-        const n = d.rules.indexOf(bares[0]);
-        focusCond = { r: bares[0], k: "+" };
-        drawRules();
-        return status(t(bares[0].pause ? "Rule {n}: a pause needs hours, days, agents or folders. Add one with its +, or remove the rule from its ⋯ menu" : "Rule {n} has no condition. Add one with its +, or remove the rule from its ⋯ menu", { n: n + 1 }), "warn");
-      }
-      if (d.rules.some((r) => r.intent) && !d.classifier) return status(t("Choose the model that tells which intent a message is"), "warn");
-      if (d.effort === "auto" && !d.classifier) return status(t("Choose the model that rates how hard a turn is"), "warn");
-      if (own && !d.levels.length) return status(t("Pick a level to offer, or leave them to its models"), "warn");
+    const save = async () => {
+      if (saveBtn.classList.contains("busy")) return;
       saveBtn.classList.add("busy");
-      // refused, Add can be pressed again (busy, it takes no clicks)
-      groupAction("save", { id: idOf(), from: g?.id, name: d.name.trim() || idOf(), members: namedOf(d), placed: d.members, match: d.match, routing: d.routing, pick: d.pick || "", affinity: d.affinity, sink: d.sink === "sink" && sinkable(d.routing), noSink: d.sink === "", firstToken: d.firstToken || 0, patience: d.patience || 0, rules: d.rules, effort: d.effort, classifier: d.rules.some((r) => r.intent) || d.effort === "auto" ? d.classifier : "", context: d.context || 0, levels: own ? d.levels : [], family: g?.family || "", fast: d.fast.filter((x) => d.members.includes(x)), off: d.off.filter((x) => d.members.includes(x)), weights: Object.fromEntries(Object.entries(d.weights).filter(([x, n]) => d.members.includes(x) && n > 1)), unlists: !!d.unlists }, t(g ? "{name} saved" : "{name} added", { name: d.name.trim() || idOf() }))
-        .then(() => saveBtn.classList.remove("busy"));
+      const clearBusy = () => {
+        saveBtn.classList.remove("busy");
+        gsec.querySelector(".rt-gedit .bar button.primary")?.classList.remove("busy");
+      };
+      try {
+        if (addPattern() === null) { pin.focus({ preventScroll: true }); return; } // typed, not added: it is meant
+        // Wait for any in-flight save on this group (e.g. a quick pick started
+        // right before opening the editor) so unedited fields rebase before we
+        // serialize and send this save.
+        while (g && groupInFlight.get(g.id)) {
+          await groupInFlight.get(g.id);
+          if (!gEdit || gEdit.draft !== d) return;
+        }
+        own = gEdit.ownLevels ?? (d.levels.length > 0);
+        gsec.querySelector(".rt-gedit .bar button.primary")?.classList.add("busy");
+        if (!d.members.length && !d.match.length) { addBtn.focus({ preventScroll: true }); status(t("A group needs a model in it"), "warn"); return; }
+        d.rules.forEach((r) => { r.intent = (r.intent || "").trim(); });
+        // hours: both times, or none and no days; days alone are all day
+        const badTime = d.rules.findIndex((r) => {
+          const w = r.time;
+          if (!w || !w.from && !w.to && !w.days?.length) return r.time = null, false;
+          if (!w.from && !w.to) { w.from = w.to = "00:00"; return false; }
+          const from = clockOf(w.from), to = clockOf(w.to);
+          if (!from || !to) return true;
+          w.from = from; w.to = to;
+          return from === to && !w.days?.length;
+        });
+        if (badTime >= 0) {
+          const w = d.rules[badTime].time;
+          status(clockOf(w.from) && clockOf(w.from) === clockOf(w.to)
+            ? t("Rule {n}: its hours are the whole day — pick days, or other hours", { n: badTime + 1 })
+            : t("Rule {n}: the hours are two times like 09:00 and 18:00", { n: badTime + 1 }), "warn");
+          return;
+        }
+        // a folder is a whole path (provider.cleanFolder)
+        const badDir = d.rules.findIndex((r) => [...(r.folders || []), ...(r.exceptFolders || [])].some((f) => !/^(~$|~[\\/]|\/|\\\\|[A-Za-z]:([\\/]|$))/.test(f)));
+        if (badDir >= 0) { status(t("Rule {n}: a folder is a whole path, like ~/work or /Users/me/work", { n: badDir + 1 }), "warn"); return; }
+        // a rule with nothing to match by: said under each such rule, with
+        // the way out (its + or its ⋯'s Remove rule), and in the status line
+        const bares = d.rules.filter(bareRule);
+        if (bares.length) {
+          for (const r of bares) refused.add(r);
+          const n = d.rules.indexOf(bares[0]);
+          focusCond = { r: bares[0], k: "+" };
+          drawRules();
+          status(t(bares[0].pause ? "Rule {n}: a pause needs hours, days, agents or folders. Add one with its +, or remove the rule from its ⋯ menu" : "Rule {n} has no condition. Add one with its +, or remove the rule from its ⋯ menu", { n: n + 1 }), "warn");
+          return;
+        }
+        if (d.rules.some((r) => r.intent) && !d.classifier) { status(t("Choose the model that tells which intent a message is"), "warn"); return; }
+        if (d.effort === "auto" && !d.classifier) { status(t("Choose the model that rates how hard a turn is"), "warn"); return; }
+        if (own && !d.levels.length) { status(t("Pick a level to offer, or leave them to its models"), "warn"); return; }
+        // refused, Add can be pressed again (busy, it takes no clicks)
+        await groupAction("save", { id: idOf(), from: g?.id, name: d.name.trim() || idOf(), members: namedOf(d), placed: d.members, match: d.match, routing: d.routing, pick: d.pick || "", affinity: d.affinity, sink: d.sink === "sink" && sinkable(d.routing), noSink: d.sink === "", firstToken: d.firstToken || 0, patience: d.patience || 0, rules: d.rules, effort: d.effort, classifier: d.rules.some((r) => r.intent) || d.effort === "auto" ? d.classifier : "", context: d.context || 0, levels: own ? d.levels : [], family: g?.family || "", fast: d.fast.filter((x) => d.members.includes(x)), off: d.off.filter((x) => d.members.includes(x)), weights: someWeights(Object.fromEntries(Object.entries(d.weights).filter(([x]) => d.members.includes(x)))), unlists: !!d.unlists }, t(g ? "{name} saved" : "{name} added", { name: d.name.trim() || idOf() }));
+      } finally {
+        clearBusy();
+      }
     };
     // what goes wrong is said where it is seen, never a click that does nothing
     saveBtn.onclick = () => {
-      try { save(); } catch (e) { saveBtn.classList.remove("busy"); status(t("Couldn't save the group: {error}", { error: e.message }), "err"); }
+      Promise.resolve().then(save).catch((e) => {
+        saveBtn.classList.remove("busy");
+        gsec.querySelector(".rt-gedit .bar button.primary")?.classList.remove("busy");
+        status(t("Couldn't save the group: {error}", { error: e.message }), "err");
+      });
     };
     bar.append(cancel, saveBtn);
     ed.append(bar);
@@ -9308,7 +9662,8 @@ function routingPage(part) {
     // when what it would send changed
     for (const k of ["input", "change", "click"]) ed.addEventListener(k, () => planSoon());
     if (!g) setTimeout(() => name.focus({ preventScroll: true }), 0); // WebKit would scroll the page to put it mid-view
-    if (gEdit.was == null) gEdit.was = JSON.stringify(d);
+    if (gEdit.base == null) gEdit.base = JSON.parse(JSON.stringify(d));
+    if (gEdit.was == null) gEdit.was = JSON.stringify(effectiveDraft(d, own));
     return ed;
   }
   // the providers that route over several accounts or keys of their own
@@ -9419,10 +9774,61 @@ function routingPage(part) {
   if (pBox) pBox.hidden = false;
   const P_ROWS = 6;
   const pShown = () => pBox && document.body.dataset.ptab === "routing";
+  let today = null, todayAt = 0, todayRetryAt = 0, todayFails = 0, todayTimer = 0, todayPending = false, todayInFlight = false;
   let pStale = false; // a draw skipped while the panel was hidden
   if (pBox) document.addEventListener("visibilitychange", () => { if (pStale && !document.hidden) renderPanel(); });
+  function armTodayTimer(delay) {
+    if (todayTimer) return;
+    todayTimer = setTimeout(() => {
+      todayTimer = 0;
+      if (todayPending && pBox) loadToday();
+    }, Math.max(50, Math.ceil(delay)));
+  }
+  async function loadToday() {
+    if (todayInFlight) { todayPending = true; return; }
+    clearTimeout(todayTimer);
+    todayTimer = 0;
+    todayPending = false;
+    todayInFlight = true;
+    let ok = false;
+    try {
+      const next = await api("usage?period=today");
+      ok = true;
+      today = next;
+      todayAt = performance.now();
+      todayRetryAt = 0;
+      todayFails = 0;
+      renderPanel();
+    } catch {
+      // Enforce a 5s+ backoff floor after failures (never bypassed by bursts),
+      // and schedule up to 3 automatic retries when the panel is visible even if
+      // no further routing events arrive.
+      todayFails++;
+      const backoff = Math.min(60e3, 5e3 * Math.pow(2, Math.min(todayFails - 1, 4)));
+      todayRetryAt = performance.now() + backoff;
+      if (todayFails <= 3 && pShown()) todayPending = true;
+    } finally {
+      todayInFlight = false;
+      if (todayPending && pBox) {
+        if (ok) scheduleToday();
+        else armTodayTimer(todayRetryAt - performance.now());
+      }
+    }
+  }
+  function scheduleToday() {
+    if (todayInFlight) { todayPending = true; return; }
+    const nowMs = performance.now();
+    const wait = Math.max(
+      todayAt ? 5e3 - (nowMs - todayAt) : 0,
+      todayRetryAt ? todayRetryAt - nowMs : 0,
+    );
+    if (wait <= 0) { loadToday(); return; }
+    todayPending = true;
+    armTodayTimer(wait);
+  }
   window.panelRoutingShown = () => {
     inSightAgain();
+    if (pShown()) scheduleToday();
     // a group switched on the Routing page or by `magpie group pick`
     // since: the tab shows the model it goes to now
     if (pShown()) loadGroups(true);
@@ -9495,25 +9901,28 @@ function routingPage(part) {
     hues(pAg);
     pDst = pPlace(pDst, [...dst.keys()].slice(0, P_SIDE));
     const keep = new Set();
-    pFrom.replaceChildren(...pAg.map((id) => {
+    // the places and what they say are put in only where they changed, as
+    // the tab's rows are (prKids): a name under the pointer keeps its tooltip
+    const fill = (node, kids) => { if (kids.length !== node.childNodes.length || kids.some((k, i) => !k.isEqualNode(node.childNodes[i]))) node.replaceChildren(...kids); };
+    prKids(pFrom, pAg.map((id) => {
       const n = pNode("a:" + id);
       keep.add("a:" + id);
       const ag = agentOf(id);
       n.node.className = "ps-node ps-ag";
       n.node.style.setProperty("--agent", hueOf(id));
       n.wire.style.setProperty("--agent", hueOf(id));
-      n.node.replaceChildren(icon(ag?.icon || "generic"), el("span", "ps-name", agentName(id)));
-      n.node.title = [agentName(id), ...foldersOf(recent.filter((r) => r.agent === id).slice(0, 20).reverse()).map((f) => t("Folder") + ": " + f)].join("\n");
+      fill(n.node, [icon(ag?.icon || "generic"), el("span", "ps-name", agentName(id))]);
+      setAttr(n.node, "title", [agentName(id), ...foldersOf(recent.filter((r) => r.agent === id).slice(0, 20).reverse()).map((f) => t("Folder") + ": " + f)].join("\n"));
       return n.node;
     }));
-    pTo.replaceChildren(...pDst.map((k) => {
+    prKids(pTo, pDst.map((k) => {
       const n = pNode("d:" + k), d = dst.get(k);
       keep.add("d:" + k);
       n.node.className = "ps-node ps-dst " + (d.how || "ok");
       const name = el("span", "ps-name", d.name);
       if (d.sub) name.append(el("small", "", d.sub));
-      n.node.replaceChildren(el("i"), name);
-      n.node.title = d.sub ? `${d.name} · ${d.sub}` : d.name;
+      fill(n.node, [el("i"), name]);
+      setAttr(n.node, "title", d.sub ? `${d.name} · ${d.sub}` : d.name);
       return n.node;
     }));
     for (const [k, n] of pNodes) if (!keep.has(k)) { n.wire.remove(); pNodes.delete(k); }
@@ -9644,7 +10053,8 @@ function routingPage(part) {
       pDraw();
     }
   }
-  // renderPanel draws the tab.
+  // renderPanel draws the tab; counted is a request just done, for today's
+  // totals to be read again (now and then).
   // While the panel is hidden, which is most of the time, it is drawn
   // again only when its shape changes (what the panel's height is fitted
   // to, every tab measured), and in full once it shows (#2515). A hidden
@@ -9655,21 +10065,52 @@ function routingPage(part) {
   // ~20 MB a minute under 1 request a second, 265k nodes in 11 minutes,
   // and GBs over a day.
   let pShape = "";
-  function renderPanel() {
+  // What the tab shows is kept from one draw to the next and made what the
+  // new draw says in place (morphRow): its head, the requests' list, each
+  // request's row (by its id) and the group pickers while they say the same.
+  // With a request under way the trace answers about four times a second,
+  // and the tab drawn from new nodes for each answer put a new row under a
+  // still pointer every time, its hover shade gone and back and its tooltip
+  // closed (windy on Discord: 光标悬浮在会话队列那里，会有闪烁)
+  let prHead = null, prPicks = null, prPicksKey = "";
+  const prList = el("div", "pr-list"), prRows = new Map(); // request id → its row
+  // prKids puts nodes in box in this order, moving only those out of place:
+  // replaceChildren takes every child out and puts it back, the one under
+  // the pointer too
+  function prKids(box, nodes) {
+    nodes.forEach((n, i) => { if (box.childNodes[i] !== n) box.insertBefore(n, box.childNodes[i] || null); });
+    while (box.childNodes.length > nodes.length) box.lastChild.remove();
+  }
+  function renderPanel(counted) {
     if (!pBox) return;
-    const picks = panelPicks();
+    if (counted) scheduleToday();
+    let picks = panelPicks();
+    const picksKey = picks?.dataset.picksKey || "";
     const rs = [...routes.values()].sort((a, b) => b.id - a.id).slice(0, P_ROWS);
-    const shape = [offMsg, loaded, rs.length, picks?.childElementCount || 0].join("|");
+    const shape = [offMsg, loaded, rs.length, picks?.childElementCount || 0, !!today].join("|");
     if (document.hidden && shape === pShape) { pStale = true; return; }
     pStale = false;
     pShape = shape;
     const v = $("#view-agents"), keep = v.scrollTop;
     const head = el("div", "pr-head");
+    const sum = el("span", "pr-today");
+    if (today) {
+      sum.append(el("span", "", t("today")), " ",
+        el("b", "", String(today.calls || 0)), " ", t(today.calls === 1 ? "call" : "calls"), " · ",
+        el("b", "", fmtN(tokensOf(today) || 0)), " ", t("tokens"));
+    } else sum.append(el("span", "skeleton pr-sk"));
     const open = el("button", "text", t("Open Routing"));
     open.type = "button";
     open.onclick = (e) => { api("window/main?view=routing", {}); e.currentTarget.blur(); };
-    head.append(el("span", anyLive() ? "rt-livedot on" : "rt-livedot"), el("span", "grow"), open);
-    const out = [head];
+    head.append(el("span", anyLive() ? "rt-livedot on" : "rt-livedot"), sum, el("span", "grow"), open);
+    // Open Routing's handler is the same in every draw: the first one's stays
+    if (prHead) morphRow(prHead, head); else prHead = head;
+    const out = [prHead];
+    // Keep the existing picker DOM node while its data signature matches so
+    // an open prototype menu (.open / aria-expanded="true") keeps its anchor and focus.
+    if (picks && prPicks && picksKey === prPicksKey) picks = prPicks;
+    prPicks = picks;
+    prPicksKey = picksKey;
     if (picks) out.push(picks);
     if (!offMsg && loaded && rs.length) out.push(pStage);
     if (offMsg) out.push(el("p", "pr-none", t(offMsg)));
@@ -9679,11 +10120,17 @@ function routingPage(part) {
       p.append(el("b", "", t("No request yet")), t("Every request an agent sends to magpie shows up here, routed for real."));
       out.push(p);
     } else {
-      const list = el("div", "pr-list");
-      for (const r of rs) list.append(panelRow(r));
-      out.push(list);
+      // a row's handler opens its request, the same in every draw
+      prKids(prList, rs.map((r) => {
+        const neu = panelRow(r), old = prRows.get(r.id);
+        if (!old) { prRows.set(r.id, neu); return neu; }
+        morphRow(old, neu);
+        return old;
+      }));
+      out.push(prList);
     }
-    pBox.replaceChildren(...out);
+    for (const id of prRows.keys()) if (!rs.some((r) => r.id === id)) prRows.delete(id);
+    prKids(pBox, out);
     if (v.scrollTop !== keep) v.scrollTop = keep;
     pDraw();
     pWake();
@@ -9715,12 +10162,16 @@ function routingPage(part) {
   // Jerell.OvO on Discord): CC Switch's one provider on at a time, from
   // the tray. A row a group of two or more that is on, its picked
   // member a button that opens the members as a menu.
+  const prPickOf = new Map(); // group id → its picker's latest group & pick
   function panelPicks() {
     const gs = (groups?.groups || []).filter((g) => g.routing === "manual" && !g.hidden && !g.disabled && g.members.length > 1);
     if (!gs.length) return null;
     const box = el("div", "pr-picks");
+    const sig = [];
     for (const g of gs) {
       const picked = g.picked || (g.members.includes(g.pick) ? g.pick : g.members[0]);
+      prPickOf.set(g.id, { g, picked });
+      sig.push([g.id, g.name, picked, memberName(picked), memberLabel(g, picked)]);
       const row = el("div", "pr-pick");
       row.dataset.id = g.id;
       const b = el("button", "sess-pick set");
@@ -9733,15 +10184,18 @@ function routingPage(part) {
       b.onclick = (e) => {
         e.stopPropagation();
         if (b.classList.contains("open")) return closeProtoMenu();
-        openProtoMenu(b, g.members.map((id) => {
-          const info = g.memberInfo?.find((x) => x.id === id);
-          const note = [memberNote(id), fastIn(g, id) && t("fast"), info && !info.ready && t("no provider serves it now")].filter(Boolean).join(" · ");
-          return { v: id, name: memberName(id), literalName: true, note, title: memberLabel(g, id) };
-        }), picked, async (id) => {
+        const curPick = prPickOf.get(g.id);
+        if (!curPick) return;
+        const { g: cg, picked: cp } = curPick;
+        openProtoMenu(b, cg.members.map((id) => {
+          const info = cg.memberInfo?.find((x) => x.id === id);
+          const note = [memberNote(id), fastIn(cg, id) && t("fast"), info && !info.ready && t("no provider serves it now")].filter(Boolean).join(" · ");
+          return { v: id, name: memberName(id), literalName: true, note, title: memberLabel(cg, id) };
+        }), cp, async (id) => {
           closeProtoMenu();
-          if (id === picked) return;
+          if (id === cp) return;
           try {
-            groups = groupsFrom(await api("groups/pick", { id: g.id, pick: id }));
+            groups = groupsFrom(await api("groups/pick", { id: cg.id, pick: id }));
             renderPanel();
             load(); // the gateway's model list, the agents' pickers
           } catch (err) { status(err.message, "err"); }
@@ -9750,6 +10204,7 @@ function routingPage(part) {
       row.append(el("span", "pr-gname", g.name), b);
       box.append(row);
     }
+    box.dataset.picksKey = JSON.stringify(sig);
     return box;
   }
   function panelRow(r) {
@@ -10016,7 +10471,44 @@ function routingPage(part) {
     if (v.hidden || !reqs.offsetParent) return;
     const above = reqs.getBoundingClientRect().top - box.getBoundingClientRect().top;
     const room = v.clientHeight - above - 28;
-    const h = Math.round(Math.max(216, Math.min(420, room))) + "px";
+    const side = more.classList.contains("min1150") && !hist.classList.contains("solo");
+    const most = side ? Infinity : 420;
+    const budget = Math.round(Math.max(216, Math.min(most, room)));
+    let target = budget;
+    // At the top of an overflowing list, snap the height to the seam between
+    // two whole rows so the next row's text never peeks out clipped at the
+    // bottom edge (chen on Discord).
+    if (!reqs.classList.contains("none") && reqs.scrollTop < 1) {
+      const cs = getComputedStyle(reqs);
+      const bt = parseFloat(cs.borderTopWidth) || 0, bb = parseFloat(cs.borderBottomWidth) || 0;
+      if (reqs.scrollHeight > budget - bt - bb + 1) {
+        const base = reqs.getBoundingClientRect().top;
+        const floor = side ? 216 : 0;
+        const items = [];
+        for (const e of reqs.children) {
+          if (e === sizer || e.classList.contains("rt-gap")) continue;
+          items.push(e);
+        }
+        const needMore = reqs.classList.contains("win") && gapBelow.offsetHeight > 0 &&
+          items.length > 0 && items[items.length - 1].getBoundingClientRect().bottom - base + bb < budget;
+        if (needMore) {
+          // Windowed list hasn't mounted rows up to the grown budget yet: let
+          // it expand once so drawList mounts them, then snap on the next frame.
+          fitSoon();
+        } else if (items.length >= 2) {
+          let best = 0, firstAfterFloor = 0;
+          for (let i = 0; i < items.length - 1; i++) {
+            const cut = Math.floor(items[i + 1].getBoundingClientRect().top - base) + bb;
+            if (cut <= budget) best = cut;
+            if (!firstAfterFloor && cut >= floor) firstAfterFloor = cut;
+            if (cut > budget && (!floor || firstAfterFloor)) break;
+          }
+          if (best >= floor && best > 0) target = best;
+          else if (firstAfterFloor > 0 && firstAfterFloor <= most) target = firstAfterFloor;
+        }
+      }
+    }
+    const h = target + "px";
     if (reqs.style.maxHeight !== h) reqs.style.maxHeight = h;
   }
   // the accounts beside the requests end where they do, so a new height
@@ -10028,5 +10520,8 @@ function routingPage(part) {
   new ResizeObserver(fitSoon).observe(box);
   words();
   start();
+  // the tray panel's line of today's totals is asked for at once, not
+  // after the trace's first answer, which it doesn't need (CyberCaius)
+  if (pBox) loadToday();
   poll();
 }

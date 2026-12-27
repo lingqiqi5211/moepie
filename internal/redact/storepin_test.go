@@ -56,7 +56,7 @@ func TestScoreStoreOwnsItsBytes(t *testing.T) {
 	const value = "sk-pin0001-scores-0123456789abcdef"
 	s := cutFrom(buf, strings.Repeat("x", 16)+value+strings.Repeat("x", 16))
 	a, z := 16, 16+len(value)
-	noteScores(s, []span{{a, z, "API_KEY", ByRule, 0, false}})
+	noteScores(s, []span{{a, z, "API_KEY", ByRule, 0, false, ""}})
 	mu.Lock()
 	defer mu.Unlock()
 	if _, ok := scores[s[a:z]]; !ok {

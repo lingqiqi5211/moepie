@@ -23,6 +23,9 @@ const (
 	PeakWeekdays Peak = "weekdays"
 )
 
+// Peaks are every Peak a price can carry, but none.
+var Peaks = []Peak{PeakDeepSeek, PeakWeekdays}
+
 // PeakFactor is what a call in the peak hours costs, times the off-peak
 // list price: DeepSeek's off-peak rates are half its peak rates.
 const PeakFactor = 2
@@ -45,6 +48,13 @@ func (k Peak) At(t time.Time) bool {
 	return k != PeakDeepSeek || !cnHoliday(u)
 }
 
+// AtPeak is p in its peak hours: PeakFactor times it, holding at every hour.
+func (p Price) AtPeak() Price {
+	p = p.Times(PeakFactor)
+	p.Peak = ""
+	return p
+}
+
 // In is the price a call made at t is billed at: PeakFactor times this one
 // in its peak hours, else this one. The price it gives holds at every hour.
 func (p Price) In(t time.Time) Price {
@@ -52,9 +62,7 @@ func (p Price) In(t time.Time) Price {
 		p.Peak = ""
 		return p
 	}
-	p = p.Times(PeakFactor)
-	p.Peak = ""
-	return p
+	return p.AtPeak()
 }
 
 // cnHolidays are the days off of China's public holidays, as the State
