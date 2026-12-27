@@ -83,6 +83,23 @@ impl Adapter for TestAdapter {
         Ok("seat".into())
     }
 }
+fn before_approval(h: &TestSandbox, case: &str) -> bool {
+    if case == "account failure" {
+        fs::create_dir(h.path("logins.json.bak")).unwrap();
+    }
+    if case == "both" {
+        let backup = h.path("v2/providers.json.bak");
+        if backup.exists() {
+            fs::remove_file(&backup).unwrap()
+        }
+        fs::create_dir(backup).unwrap();
+    }
+    let external = matches!(case, "external change" | "both");
+    if external {
+        fs::write(h.path("active"), "other").unwrap();
+    }
+    external
+}
 #[tokio::test]
 async fn activation_only_after_durable_save_and_release_preserves_both_warnings() {
     for case in [
@@ -127,20 +144,7 @@ async fn activation_only_after_durable_save_and_release_preserves_both_warnings(
             .await
             .unwrap();
         let id = &start.login_id;
-        if case == "account failure" {
-            fs::create_dir(h.path("logins.json.bak")).unwrap();
-        }
-        if case == "both" {
-            let backup = h.path("v2/providers.json.bak");
-            if backup.exists() {
-                fs::remove_file(&backup).unwrap()
-            }
-            fs::create_dir(backup).unwrap();
-        }
-        let external = matches!(case, "external change" | "both");
-        if external {
-            fs::write(h.path("active"), "other").unwrap();
-        }
+        let external = before_approval(&h, case);
         if case == "cancel" {
             host.cancel(&scope, id).unwrap();
         } else {
