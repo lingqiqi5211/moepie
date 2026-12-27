@@ -1,3 +1,5 @@
+#[path = "../../plugin-host/github_token.rs"]
+mod github_token;
 #[path = "../../plugin-host/market.rs"]
 mod market;
 
@@ -31,6 +33,7 @@ async fn serve(s: &TestSandbox, app: Router) -> (Runtime, JoinHandle<()>) {
     rt.sources.npm_downloads = format!("http://{addr}/counts");
     rt.sources.dist = format!("http://{addr}/dist");
     rt.sources.github_api = format!("http://{addr}/api");
+    rt.sources.github_raw = format!("http://{addr}/raw");
     rt.sources.release.clear();
     (rt, task)
 }

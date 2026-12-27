@@ -103,7 +103,11 @@ impl Store {
             if !branch.is_empty() {
                 url.query_pairs_mut().append_pair("sha", branch);
             }
-            let body = self.runtime.bytes(url.as_str(), 1 << 20).await.ok()?;
+            let body = self
+                .runtime
+                .github_bytes(url.as_str(), 1 << 20)
+                .await
+                .ok()?;
             let data: Value = serde_json::from_slice(&body).ok()?;
             return data[0]["sha"]
                 .as_str()

@@ -70,7 +70,12 @@ impl Environment {
         .find(|p| p.is_file())
     }
     pub fn launch(&self, exe: PathBuf, log: Logger) -> io::Result<Launch> {
-        let env = self.clone();
+        let mut env = self.clone();
+        env.vars.retain(|(key, _)| {
+            !["GITHUB_TOKEN", "GH_TOKEN"]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(OsStr::new(name)))
+        });
         let directory = env.cache.join("plugin-host/v1");
         fs::create_dir_all(&env.root)?;
         macro_rules! embed {

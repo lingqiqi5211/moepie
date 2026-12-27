@@ -1,4 +1,5 @@
 //! Verified, file-backed Bun releases. Only a complete executable is published.
+mod api;
 mod cache;
 use super::environment::Environment;
 use crate::fs_store::{self, Access, AppendFile};
@@ -40,6 +41,7 @@ pub struct Sources {
     pub market_mirror: String,
     pub npm_downloads: String,
     pub github_api: String,
+    pub github_raw: String,
     pub checksums: BTreeMap<String, String>,
 }
 pub static SOURCES: LazyLock<Sources> = LazyLock::new(|| {
@@ -87,6 +89,7 @@ pub struct Runtime {
     pub client: Client,
     pub sources: Sources,
     pub mirror: bool,
+    github: api::Tokens,
 }
 
 impl Runtime {
@@ -95,6 +98,7 @@ impl Runtime {
             env,
             client,
             sources: SOURCES.clone(),
+            github: api::Tokens::default(),
             mirror: false,
         }
     }
@@ -263,7 +267,10 @@ impl Runtime {
             .map_err(|e| io::Error::other(e.without_url()))
     }
     pub(super) async fn bytes(&self, url: &str, max: usize) -> io::Result<Vec<u8>> {
-        let mut res = self.response(url).await?;
+        let res = self.response(url).await?;
+        Self::bounded(res, max).await
+    }
+    pub(super) async fn bounded(mut res: reqwest::Response, max: usize) -> io::Result<Vec<u8>> {
         let mut bytes = vec![];
         while let Some(chunk) = res
             .chunk()
@@ -342,7 +349,7 @@ impl Runtime {
             "{}/repos/oven-sh/bun/releases/latest",
             self.sources.github_api
         );
-        let bytes = self.bytes(&url, 4 << 20).await?;
+        let bytes = self.github_bytes(&url, 4 << 20).await?;
         #[derive(Deserialize)]
         struct Release {
             tag_name: String,
