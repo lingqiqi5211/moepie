@@ -1,0 +1,22 @@
+use moepie_core::accounts::claude::{account_dir, directory_service};
+#[cfg(unix)]
+#[path = "claude/login.rs"]
+mod login;
+#[path = "claude/accounts.rs"]
+mod accounts;
+#[path = "claude/usage.rs"]
+mod usage;
+
+use std::path::Path;
+
+#[test]
+fn saved_directory_and_nfc_service_match_legacy_hashes() {
+    let root = Path::new("sandbox");
+    assert_eq!(
+        account_dir(root, " Me@EXAMPLE.invalid · Acme "),
+        root.join("claude-accounts").join("c8fd11b571129da0")
+    );
+    for name in ["/tmp/Café", "/tmp/Cafe\u{301}"] {
+        assert_eq!(directory_service(name), "Claude Code-credentials-c5d313be");
+    }
+}

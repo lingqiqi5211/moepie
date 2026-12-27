@@ -48,6 +48,8 @@ pub enum Poll {
     Approved(Secret),
 }
 pub enum Challenge {
+    #[doc(hidden)]
+    External(super::claude::External),
     Bound {
         url: String,
         redirect: String,
@@ -119,6 +121,7 @@ struct Pending {
     port: Option<u16>,
     blocked: Option<CallbackBlocked>,
     destination: Option<Arc<Destination>>,
+    external: Option<Arc<super::claude::Paste>>,
 }
 struct Attempt {
     scope: Scope,
@@ -140,6 +143,7 @@ struct Work {
     runtime: Arc<Runtime>,
 }
 enum Input {
+    External(super::claude::External),
     Browser {
         receive: oneshot::Receiver<Result<String, Error>>,
         verifier: Secret,
@@ -349,11 +353,15 @@ impl SignIns {
     pub fn submit(&self, scope: &Scope, id: &str, url: &str) -> Result<AccountLogin, Error> {
         let a = self.get(scope, id)?;
         a.expire();
-        let destination = lock(&a.pending)
+        let (destination, external) = lock(&a.pending)
             .as_ref()
-            .and_then(|p| p.destination.clone())
+            .map(|p| (p.destination.clone(),p.external.clone()))
             .ok_or(Error::Callback)?;
-        destination.accept(url)?;
+        if let Some(paste) = external {
+            paste.accept(url)?;
+        } else {
+            destination.ok_or(Error::Callback)?.accept(url)?;
+        }
         Ok(a.status())
     }
     pub fn cancel(&self, scope: &Scope, id: &str) -> Result<AccountLogin, Error> {
@@ -426,6 +434,18 @@ impl Challenge {
             other => (other, None),
         };
         let (public, source, ttl) = match challenge {
+            Self::External(flow) if method == Method::Browser => {
+                let public = Pending {
+                    url: flow.paste.link.address.clone(),
+                    code: None,
+                    link_only: false,
+                    port: flow.paste.link.port(),
+                    blocked: None,
+                    destination: None,
+                    external: Some(flow.paste.clone()),
+                };
+                (public, Input::External(flow), BROWSER_TIMEOUT)
+            }
             Self::Device {
                 url,
                 code,
@@ -440,6 +460,7 @@ impl Challenge {
                     port: None,
                     blocked: None,
                     destination: None,
+                    external: None,
                 };
                 (
                     public,
@@ -466,6 +487,7 @@ impl Challenge {
                     port: b.port,
                     blocked: b.blocked,
                     destination: Some(destination.clone()),
+                    external: None,
                 };
                 (
                     public,
@@ -562,8 +584,9 @@ impl Attempt {
                     reply.device_code = p.code.clone();
                     reply.link_only = p.link_only;
                     reply.expires_at = Some(self.expires.to_string());
-                    reply.paste_callback = p.destination.as_ref().is_some_and(|d| d.waiting());
-                    if p.blocked.is_some() || p.destination.as_ref().is_some_and(|d| d.listening())
+                    reply.paste_callback = p.destination.as_ref().is_some_and(|d| d.waiting())
+                        || p.external.as_ref().is_some_and(|d| d.waiting());
+                    if p.external.is_some() || p.blocked.is_some() || p.destination.as_ref().is_some_and(|d| d.listening())
                     {
                         reply.callback_port = p.port;
                     }
@@ -591,11 +614,14 @@ impl Attempt {
         self.done.send_replace(true);
     }
     async fn execute(self: Arc<Self>, work: Work, input: Input) -> Result<Receipt, Error> {
-        let connection = tokio::select! {
-            biased;
-            _=self.stop.notified()=>return Err(Error::Canceled),
-            _=sleep_until(self.deadline)=>return Err(Error::Expired),
-            result=work.connect(input)=>result?,
+        let connection = match input {
+            Input::External(flow) => flow.finish(&self.stop,self.deadline).await?,
+            other => tokio::select! {
+                biased;
+                _=self.stop.notified()=>return Err(Error::Canceled),
+                _=sleep_until(self.deadline)=>return Err(Error::Expired),
+                result=work.connect(other)=>result?,
+            },
         };
         lock(&self.pending).take();
         // Never drop a running blocking writer. Cancellation still competes
@@ -614,6 +640,7 @@ impl Attempt {
 impl Work {
     async fn connect(&self, input: Input) -> Result<Connection, Error> {
         let token = match input {
+            Input::External(_) => return Err(Error::Unavailable),
             Input::Browser {
                 mut receive,
                 verifier,

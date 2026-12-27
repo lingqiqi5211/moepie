@@ -100,6 +100,16 @@ pub(crate) fn ark_beijing(host: &str) -> bool {
     host == "ark.cn-beijing.volces.com"
 }
 
+pub const CLAUDE_AUTHORIZE: &str = "claude.com";
+
+pub fn claude_authorize(host: &str) -> bool {
+    host == CLAUDE_AUTHORIZE
+}
+
+pub fn claude_printed_callback(host: &str) -> bool {
+    host == "platform.claude.com"
+}
+
 pub fn chatgpt(host: &str) -> bool {
     host == CHATGPT
 }

@@ -1,5 +1,9 @@
 //! Trusted sign-in hosts. No management routes are mounted here.
 mod callback;
+#[doc(hidden)]
+pub mod child_proxy;
+#[doc(hidden)]
+pub mod claude;
 mod flows;
 mod renew;
 use crate::outbound::Clients;
