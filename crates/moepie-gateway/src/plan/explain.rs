@@ -345,6 +345,10 @@ pub(super) fn unknown(work: &Expansion<'_>, target: &str, name: &str) -> NoRoute
     {
         return unavailable_accounts();
     }
+    unknown_subscription(work, name, p, m)
+}
+
+fn unknown_subscription(work: &Expansion<'_>, name: &str, p: &str, m: &str) -> NoRoute {
     // A channel kept for its agent has no public model entries. Preserve the
     // ordinary direct-account refusal, after scope and availability checks.
     if !m.is_empty()
