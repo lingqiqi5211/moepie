@@ -50,6 +50,25 @@ fn wide(h: &TestSandbox, addr: SocketAddr) -> ProviderSettings {
 }
 
 #[tokio::test]
+async fn pin_review_discovery_advertises_accounts_once() {
+    let h = shared();
+    let s = TestServer::start(&h, environment()).await;
+    for path in ["/v1", "/v1/"] {
+        let info = reply(s.request(Method::GET, path), 200).await;
+        assert_eq!(
+            info["apis"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| *p == PATH)
+                .count(),
+            1
+        );
+    }
+    s.end().await;
+}
+
+#[tokio::test]
 async fn accounts_list_ids_full_and_login_state() {
     let mut settings = GatewaySettings {
         lan: true,
