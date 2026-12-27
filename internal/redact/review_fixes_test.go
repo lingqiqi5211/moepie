@@ -468,6 +468,38 @@ func TestLegacySentKnownUpgradeCompatibility(t *testing.T) {
 	if out, n := Mask(mergeText, Options{Secrets: true, Personal: true, Route: "legacy-merge", MinScore: 0.5}); n != 2 || strings.Contains(out, legacyA) || strings.Contains(out, freshB) {
 		t.Fatalf("migrated MinScore=0.5 key missing merged spans after restart: n=%d out=%q", n, out)
 	}
+
+	// 7. Partial overlap (#8552): a legacy sentKnown record covering only the
+	// domain ("aaa.com.cn") must NOT hide a newly matched known token whose span
+	// starts inside the domain ("cn/<token>"). Both must be masked, Restore must
+	// round-trip, and restarting with empty memory must replay both from the
+	// migrated current key.
+	const ovHost = "aaa.com.cn"
+	const ovLink = "see https://" + ovHost + "/" + lisonToken + "/"
+	oa := strings.Index(ovLink, ovHost)
+	reloadSent(map[sentKey][]span{
+		legacyOriginMainSentKey(curKey, ovLink, sentKnown, "legacy-overlap", true, true): {
+			{start: oa, end: oa + len(ovHost), kind: "DOMAIN", by: ByKnown},
+		},
+	})
+	placeholder("SECRET", "cn/"+lisonToken)
+	noteScores("cn/"+lisonToken, []span{{start: 0, end: len("cn/" + lisonToken), kind: "SECRET", by: ByModel, score: 0.85}})
+
+	ovOut, ovN := Mask(ovLink, Options{Secrets: true, Personal: true, Route: "legacy-overlap", MinScore: 0.8})
+	if ovN != 2 || strings.Contains(ovOut, ovHost) || strings.Contains(ovOut, lisonToken) {
+		t.Fatalf("partial overlap with legacy sentKnown leaked domain or token: n=%d out=%q", ovN, ovOut)
+	}
+	if back := Restore(ovOut, false); back != ovLink {
+		t.Fatalf("partial overlap Restore = %q, want %q", back, ovLink)
+	}
+	restartRedact(t, dir)
+	ovOut2, ovN2 := Mask(ovLink, Options{Secrets: true, Personal: true, Route: "legacy-overlap", MinScore: 0.8})
+	if ovN2 != 2 || strings.Contains(ovOut2, ovHost) || strings.Contains(ovOut2, lisonToken) {
+		t.Fatalf("migrated partial-overlap key after restart leaked domain or token: n=%d out=%q", ovN2, ovOut2)
+	}
+	if back := Restore(ovOut2, false); back != ovLink {
+		t.Fatalf("migrated partial-overlap Restore = %q, want %q", back, ovLink)
+	}
 }
 
 // Duplicate JSON member keys in the same object must not share signed paths:

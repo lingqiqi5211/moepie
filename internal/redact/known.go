@@ -689,14 +689,21 @@ func (st *sentStage) commit(o *Options) {
 }
 
 // mergeLegacySpans keeps every span in legacy and adds any span from cur
-// that does not overlap a legacy span, ordered by start (longest first).
+// that is not already completely covered by an equally protective legacy span
+// (same kind and not upgrading origin to ByYours), ordered by start (longest
+// first). Partially overlapping spans (such as a known token starting inside a
+// known domain, #8552) are kept so apply and pastUsers mask the extending tail.
 func mergeLegacySpans(legacy, cur []span) []span {
 	if len(cur) == 0 {
 		return legacy
 	}
 	var added []span
 	for _, c := range cur {
-		if !slices.ContainsFunc(legacy, func(l span) bool { return c.start < l.end && l.start < c.end }) {
+		covered := slices.ContainsFunc(legacy, func(l span) bool {
+			return l.start <= c.start && c.end <= l.end &&
+				c.kind == l.kind && (!c.yours() || l.yours())
+		})
+		if !covered {
 			added = append(added, c)
 		}
 	}
