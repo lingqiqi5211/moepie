@@ -5,18 +5,41 @@ use hyper::{Method, Request, Response, body::Incoming, server::conn::http1, serv
 use hyper_util::rt::TokioIo;
 use moepie_core::logins::Error;
 use reqwest::Url;
-use std::{convert::Infallible, io::ErrorKind, sync::Mutex, time::Duration};
+use std::{
+    convert::Infallible, future::poll_fn, io::ErrorKind, net::Ipv4Addr, pin::Pin, sync::Mutex,
+    task::Poll, time::Duration,
+};
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 
 type Answer = Result<String, Error>;
+struct Delivery(oneshot::Sender<Answer>, Answer);
+impl Delivery {
+    fn send(self) -> Result<(), Error> {
+        self.0.send(self.1).map_err(|_| Error::Callback)
+    }
+}
+
+/// Reserve an ephemeral IPv4 loopback port before constructing the vendor URL.
+pub struct Loopback(TcpListener, u16);
+impl Loopback {
+    pub fn reserve() -> Result<Self, Error> {
+        let socket = bind(0).map_err(|_| Error::Unavailable)?;
+        let port = socket.local_addr().map_err(|_| Error::Unavailable)?.port();
+        Ok(Self(socket, port))
+    }
+    pub fn port(&self) -> u16 {
+        self.1
+    }
+}
+
 pub(super) struct Destination {
+    listener: Mutex<Option<TcpListener>>,
     redirect: String,
     state: String,
     send: Mutex<Option<oneshot::Sender<Answer>>>,
 }
 pub(super) struct Browser {
     pub destination: Destination,
-    pub listener: Option<TcpListener>,
     pub receive: oneshot::Receiver<Answer>,
     pub blocked: Option<CallbackBlocked>,
     pub port: Option<u16>,
@@ -33,6 +56,7 @@ impl Browser {
         state: String,
         paste_only: bool,
         bind: Bind,
+        reserved: Option<Loopback>,
     ) -> Result<Self, Error> {
         let url = Url::parse(&redirect).map_err(|_| Error::Callback)?;
         if url.as_str() != redirect
@@ -48,9 +72,11 @@ impl Browser {
             ("https", Some(_), _) if paste_only => None,
             _ => return Err(Error::Callback),
         };
-        let (listener, blocked) = match port.filter(|_| !paste_only) {
-            None => (None, None),
-            Some(port) => match bind(port) {
+        let (listener, blocked) = match (reserved, port.filter(|_| !paste_only)) {
+            (Some(l), Some(_)) if url.host_str() == Some("127.0.0.1") => (Some(l.0), None),
+            (Some(_), _) => return Err(Error::Callback),
+            (None, None) => (None, None),
+            (None, Some(port)) => match bind(port) {
                 Ok(l) => (Some(l), None),
                 Err(e) if e.kind() == ErrorKind::AddrInUse => (None, Some(CallbackBlocked::Busy)),
                 Err(e) if e.kind() == ErrorKind::PermissionDenied => {
@@ -59,14 +85,20 @@ impl Browser {
                 Err(_) => return Err(Error::Unavailable),
             },
         };
+        if let Some(socket) = &listener {
+            let addr = socket.local_addr().map_err(|_| Error::Callback)?;
+            if addr.ip() != Ipv4Addr::LOCALHOST || Some(addr.port()) != port {
+                return Err(Error::Callback);
+            }
+        }
         let (tx, receive) = oneshot::channel();
         Ok(Self {
             destination: Destination {
                 redirect,
                 state,
                 send: Mutex::new(Some(tx)),
+                listener: Mutex::new(listener),
             },
-            listener,
             receive,
             blocked,
             port,
@@ -77,7 +109,19 @@ impl Destination {
     pub fn waiting(&self) -> bool {
         lock(&self.send).is_some()
     }
+    pub fn close(&self) {
+        lock(&self.listener).take();
+    }
+    pub fn listening(&self) -> bool {
+        lock(&self.listener).is_some()
+    }
     pub fn accept(&self, text: &str) -> Result<(), Error> {
+        if text.len() > 16384 {
+            return Err(Error::Callback);
+        }
+        self.claim(text.trim())?.send()
+    }
+    fn claim(&self, text: &str) -> Result<Delivery, Error> {
         if text.len() > 16384
             || text.chars().any(|c| c.is_control() || c.is_whitespace())
             || text.contains('#')
@@ -106,11 +150,9 @@ impl Destination {
             return Err(Error::Callback);
         }
         let sender = lock(&self.send).take().ok_or(Error::Callback)?;
-        sender
-            .send(code.ok_or(Error::Refused))
-            .map_err(|_| Error::Callback)
+        Ok(Delivery(sender, code.ok_or(Error::Refused)))
     }
-    fn request(&self, request: Request<Incoming>) -> Result<(), Error> {
+    fn request(&self, request: Request<Incoming>) -> Result<Delivery, Error> {
         let uri = request.uri();
         if request.method() != Method::GET || uri.authority().is_some() || uri.scheme().is_some() {
             return Err(Error::Callback);
@@ -123,36 +165,98 @@ impl Destination {
         if host.contains(['/', '?', '#', '@', '\\']) {
             return Err(Error::Callback);
         }
-        self.accept(&format!("http://{host}{uri}"))
+        self.claim(&format!("http://{host}{uri}"))
     }
-    // Bound each connection and stop serving on cancellation or deadline. No
-    // request logging, redirects, external resources, or echoes of the URI.
-    pub async fn listen(&self, listener: TcpListener) {
-        while self.waiting() {
-            let Ok((socket, _)) = listener.accept().await else {
-                break;
+
+    pub async fn listen(&self) {
+        self.serve(|cx| {
+            let guard = lock(&self.listener);
+            let Some(listener) = guard.as_ref() else {
+                return Poll::Ready(Err(ErrorKind::NotConnected.into()));
             };
-            let service = service_fn(|request| async move {
-                let (status, body) = if self.request(request).is_ok() {
-                    (200, "Return to Moepie to check sign-in.")
-                } else {
-                    (400, "Invalid callback.")
-                };
-                Ok::<_, Infallible>(
-                    Response::builder()
-                        .status(status)
-                        .header("Cache-Control", "no-store")
-                        .header("Referrer-Policy", "no-referrer")
-                        .header("Content-Type", "text/plain; charset=utf-8")
-                        .body(body.to_owned())
-                        .unwrap(),
-                )
-            });
-            let connection = http1::Builder::new()
-                .keep_alive(false)
-                .max_buf_size(32768)
-                .serve_connection(TokioIo::new(socket), service);
-            let _ = timeout(Duration::from_secs(3), connection).await;
+            listener.poll_accept(cx).map_ok(|(socket, _)| socket)
+        })
+        .await;
+        self.close();
+    }
+
+    // Own the connections inside this future. Canceling drops even idle sockets
+    // synchronously, without leaving detached HTTP tasks on the runtime.
+    async fn serve<S>(
+        &self,
+        mut accept: impl FnMut(&mut std::task::Context<'_>) -> Poll<std::io::Result<S>>,
+    ) where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    {
+        let mut work = Vec::new();
+        let mut accepting = true;
+        loop {
+            let more = accepting && work.len() < 8 && self.waiting();
+            if !more && work.is_empty() {
+                break;
+            }
+            tokio::select! {
+                biased;
+                won = completed(&mut work), if !work.is_empty() => if won { break; },
+                socket = poll_fn(&mut accept), if more => match socket {
+                    Ok(socket) => work.push(Box::pin(self.respond(socket))),
+                    Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::ConnectionAborted | ErrorKind::WouldBlock | ErrorKind::ConnectionReset) => tokio::task::yield_now().await,
+                    Err(_) => accepting = false,
+                }
+            }
         }
     }
+
+    async fn respond<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        &self,
+        socket: S,
+    ) -> bool {
+        // Claim before writing so paste cannot race us. Send only after Hyper
+        // finishes or the socket fails or reaches its original time limit.
+        let claimed = Mutex::new(None);
+        let service = service_fn(|request| {
+            let (status, body) = if let Ok(answer) = self.request(request) {
+                *lock(&claimed) = Some(answer);
+                (200, "Return to Moepie to check sign-in.")
+            } else {
+                (400, "Invalid callback.")
+            };
+            std::future::ready(Ok::<_, Infallible>(
+                Response::builder()
+                    .status(status)
+                    .header("Cache-Control", "no-store")
+                    .header("Referrer-Policy", "no-referrer")
+                    .header("Content-Type", "text/plain; charset=utf-8")
+                    .body(body.to_owned())
+                    .unwrap(),
+            ))
+        });
+        let connection = http1::Builder::new()
+            .keep_alive(false)
+            .max_buf_size(32768)
+            .serve_connection(TokioIo::new(socket), service);
+        let _ = timeout(Duration::from_secs(3), connection).await;
+        if let Some(answer) = lock(&claimed).take() {
+            let _ = answer.send();
+            return true;
+        }
+        false
+    }
 }
+
+async fn completed<F: Future<Output = bool>>(work: &mut Vec<Pin<Box<F>>>) -> bool {
+    poll_fn(|cx| {
+        for (i, task) in work.iter_mut().enumerate() {
+            if let Poll::Ready(won) = task.as_mut().poll(cx) {
+                drop(work.swap_remove(i));
+                return Poll::Ready(won);
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/tests/signin/transport.rs"]
+mod transport;

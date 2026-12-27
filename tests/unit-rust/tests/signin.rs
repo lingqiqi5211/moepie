@@ -71,6 +71,8 @@ fn helper_program() {
         renew::helper(&role);
     }
 }
+#[path = "signin/review.rs"]
+mod review;
 #[path = "signin/save.rs"]
 mod save;
 const NOW: Timestamp = Timestamp::UNIX_EPOCH;

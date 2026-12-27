@@ -28,6 +28,8 @@ pub(super) struct Vendor {
     pub(super) redirect: String,
     pub(super) preferred: Method,
     pub(super) paste_only: bool,
+    pub(super) bound: Option<&'static str>,
+    pub(super) port: AtomicUsize,
     pub(super) identity: &'static str,
     pub(super) user: &'static str,
     pub(super) begin_gate: Semaphore,
@@ -55,6 +57,8 @@ impl Vendor {
             redirect: format!("http://{}/auth/callback", free.local_addr().unwrap()),
             preferred: Method::Device,
             paste_only: false,
+            bound: None,
+            port: AtomicUsize::new(0),
             identity: "alpha",
             user: "Test",
             begin_gate: Semaphore::new(20),
@@ -108,6 +112,21 @@ impl Adapter for Vendor {
             self.begin_gate.acquire().await.unwrap().forget();
             self.send(net, "/begin").await?;
             let url = format!("{}/authorize?state={state}", self.url);
+            if let Some(host) = self.bound {
+                let listener = moepie_server::signin::Loopback::reserve()?;
+                let port = listener.port();
+                self.port.store(port.into(), SeqCst);
+                assert!(
+                    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_err()
+                );
+                return Ok(Challenge::Bound {
+                    url: format!("{url}&port={port}"),
+                    redirect: format!("http://{host}:{port}/auth/callback"),
+                    link_only: true,
+                    verifier: Secret(b"pkce-private".to_vec()),
+                    listener,
+                });
+            }
             Ok(match method {
                 Method::Browser => Challenge::Browser {
                     url,

@@ -1,6 +1,6 @@
 use super::{
     Network, Operation, blocking,
-    callback::{self, Browser, Destination},
+    callback::{self, Browser, Destination, Loopback},
     lock,
 };
 use crate::{
@@ -28,7 +28,7 @@ use tokio::{
     time::{Instant, sleep, sleep_until, timeout},
 };
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 pub struct Scope {
     pub session: String,
     pub target: AccountKey,
@@ -48,6 +48,13 @@ pub enum Poll {
     Approved(Secret),
 }
 pub enum Challenge {
+    Bound {
+        url: String,
+        redirect: String,
+        link_only: bool,
+        verifier: Secret,
+        listener: Loopback,
+    },
     Browser {
         url: String,
         redirect: String,
@@ -135,7 +142,6 @@ struct Work {
 enum Input {
     Browser {
         receive: oneshot::Receiver<Result<String, Error>>,
-        listener: Option<TcpListener>,
         verifier: Secret,
         destination: Arc<Destination>,
     },
@@ -148,6 +154,19 @@ enum Input {
 struct Attempts {
     closed: bool,
     entries: HashMap<String, Arc<Attempt>>,
+    starting: HashMap<Scope, watch::Sender<bool>>,
+}
+
+struct Reservation<'a> {
+    host: &'a SignIns,
+    scope: Scope,
+}
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if let Some(done) = lock(&self.host.attempts).starting.remove(&self.scope) {
+            done.send_replace(true);
+        }
+    }
 }
 /// Owned by exactly one gateway. Session identifiers come from the trusted
 /// transport, never from a login request body.
@@ -156,6 +175,7 @@ pub struct SignIns {
     adapters: HashMap<String, Arc<dyn Adapter>>,
     attempts: Mutex<Attempts>,
     bind: callback::Bind,
+    closed: watch::Sender<bool>,
 }
 impl SignIns {
     pub fn new(runtime: Arc<Runtime>, adapters: HashMap<String, Arc<dyn Adapter>>) -> Self {
@@ -164,6 +184,7 @@ impl SignIns {
             adapters,
             attempts: Mutex::default(),
             bind: callback::bind,
+            closed: watch::channel(false).0,
         }
     }
     #[doc(hidden)]
@@ -180,7 +201,7 @@ impl SignIns {
         if scope.target.id.is_empty() {
             return Err(Error::Missing);
         }
-        self.launch(scope, revision, input).await
+        self.launch(scope, Some(revision), input).await
     }
     /// Only the local CLI may add without an existing management account.
     pub async fn add(&self, scope: Scope, method: Option<Method>) -> Result<AccountLogin, Error> {
@@ -192,16 +213,9 @@ impl SignIns {
             .get(&scope.target.provider)
             .ok_or(Error::Unavailable)?;
         let method = method.unwrap_or_else(|| adapter.preferred()).into();
-        let frame = self.runtime.pin();
-        let revision = frame
-            .generation
-            .providers
-            .get(&scope.target.provider)
-            .ok_or(Error::Missing)?
-            .revision();
         self.launch(
             scope,
-            revision,
+            None,
             LoginInput {
                 method,
                 proxy: None,
@@ -212,13 +226,13 @@ impl SignIns {
     async fn launch(
         &self,
         scope: Scope,
-        revision: String,
+        revision: Option<String>,
         input: LoginInput,
     ) -> Result<AccountLogin, Error> {
         if scope.session.is_empty() {
             return Err(Error::Missing);
         }
-        drop(self.check(&scope)?);
+        let _reservation = self.reserve(&scope)?;
         let adapter = self
             .adapters
             .get(&scope.target.provider)
@@ -230,6 +244,15 @@ impl SignIns {
             runtime.reload().map_err(|_| Error::Storage)?;
             let frame = runtime.pin();
             let library = frame.accounts.clone().ok_or(Error::Storage)?;
+            let revision = match revision {
+                Some(explicit) => explicit,
+                None => frame
+                    .generation
+                    .providers
+                    .get(&target.provider)
+                    .ok_or(Error::Missing)?
+                    .revision(),
+            };
             let ticket = Ticket::begin(library, target, revision, input.proxy.map(proxy))?;
             let net = Network::new(frame.connections.clients.clone(), ticket.route());
             Ok(Work {
@@ -245,12 +268,12 @@ impl SignIns {
             LoginMethod::Device => Method::Device,
         };
         let state = nonce()?;
-        let challenge = timeout(
-            Duration::from_secs(45),
-            work.adapter.begin(&work.net, method, &state),
-        )
-        .await
-        .map_err(|_| Error::Timeout)??;
+        let mut closed = self.closed.subscribe();
+        let challenge = tokio::select! {
+            biased;
+            _ = closed.wait_for(|v| *v) => return Err(Error::Unavailable),
+            result = timeout(Duration::from_secs(45), work.adapter.begin(&work.net, method, &state)) => result.map_err(|_| Error::Timeout)??,
+        };
         let (pending, source, ttl) = challenge.prepare(method, state, self.bind)?;
         let attempt = Arc::new(Attempt {
             scope,
@@ -271,22 +294,27 @@ impl SignIns {
             result: Mutex::new(None),
         });
         let reply = attempt.status();
-        self.check(&attempt.scope)?
-            .entries
-            .insert(attempt.id.clone(), attempt.clone());
+        {
+            let mut all = lock(&self.attempts);
+            if all.closed {
+                return Err(Error::Unavailable);
+            }
+            all.entries.insert(attempt.id.clone(), attempt.clone());
+        }
         tokio::spawn(async move {
             attempt.run(work, source).await;
         });
         Ok(reply)
     }
-    fn check(&self, scope: &Scope) -> Result<std::sync::MutexGuard<'_, Attempts>, Error> {
+    fn reserve(&self, scope: &Scope) -> Result<Reservation<'_>, Error> {
         let mut all = lock(&self.attempts);
         if all.closed {
             return Err(Error::Unavailable);
         }
         all.entries
             .retain(|_, a| !*a.done.borrow() || Instant::now() < a.deadline + LIMIT);
-        if all.entries.len() >= 256
+        if all.entries.len() + all.starting.len() >= 256
+            || all.starting.contains_key(scope)
             || all
                 .entries
                 .values()
@@ -294,7 +322,11 @@ impl SignIns {
         {
             return Err(Error::Busy);
         }
-        Ok(all)
+        all.starting.insert(scope.clone(), watch::channel(false).0);
+        Ok(Reservation {
+            host: self,
+            scope: scope.clone(),
+        })
     }
     fn get(&self, scope: &Scope, id: &str) -> Result<Arc<Attempt>, Error> {
         lock(&self.attempts)
@@ -330,14 +362,29 @@ impl SignIns {
         a.stop(CANCELED);
         Ok(a.status())
     }
+    pub async fn wait_done(&self, scope: &Scope, id: &str) -> Result<(), Error> {
+        let a = self.get(scope, id)?;
+        let _ = a.done.subscribe().wait_for(|done| *done).await;
+        Ok(())
+    }
     pub async fn shutdown(&self) {
-        let all = {
+        let (all, starting) = {
             let mut all = lock(&self.attempts);
             all.closed = true;
-            all.entries.values().cloned().collect::<Vec<_>>()
+            (
+                all.entries.values().cloned().collect::<Vec<_>>(),
+                all.starting
+                    .values()
+                    .map(watch::Sender::subscribe)
+                    .collect::<Vec<_>>(),
+            )
         };
+        self.closed.send_replace(true);
         for a in &all {
             a.stop(CANCELED);
+        }
+        for mut done in starting {
+            let _ = done.wait_for(|done| *done).await;
         }
         for a in all {
             let _ = a.done.subscribe().wait_for(|done| *done).await;
@@ -359,7 +406,26 @@ impl Challenge {
         state: String,
         bind: callback::Bind,
     ) -> Result<(Pending, Input, Duration), Error> {
-        let (public, source, ttl) = match self {
+        let (challenge, reserved) = match self {
+            Self::Bound {
+                url,
+                redirect,
+                link_only,
+                verifier,
+                listener,
+            } => (
+                Self::Browser {
+                    url,
+                    redirect,
+                    link_only,
+                    verifier,
+                    paste_only: false,
+                },
+                Some(listener),
+            ),
+            other => (other, None),
+        };
+        let (public, source, ttl) = match challenge {
             Self::Device {
                 url,
                 code,
@@ -391,7 +457,7 @@ impl Challenge {
                 paste_only,
                 verifier,
             } if method == Method::Browser => {
-                let b = Browser::prepare(redirect, state, paste_only, bind)?;
+                let b = Browser::prepare(redirect, state, paste_only, bind, reserved)?;
                 let destination = Arc::new(b.destination);
                 let public = Pending {
                     url,
@@ -405,7 +471,6 @@ impl Challenge {
                     public,
                     Input::Browser {
                         receive: b.receive,
-                        listener: b.listener,
                         verifier,
                         destination,
                     },
@@ -439,7 +504,9 @@ impl Attempt {
             .compare_exchange(OPEN, reason, SeqCst, SeqCst)
             .is_ok()
         {
-            lock(&self.pending).take();
+            if let Some(destination) = lock(&self.pending).take().and_then(|p| p.destination) {
+                destination.close();
+            }
             self.stop.notify_one();
         }
     }
@@ -496,7 +563,10 @@ impl Attempt {
                     reply.link_only = p.link_only;
                     reply.expires_at = Some(self.expires.to_string());
                     reply.paste_callback = p.destination.as_ref().is_some_and(|d| d.waiting());
-                    reply.callback_port = p.port;
+                    if p.blocked.is_some() || p.destination.as_ref().is_some_and(|d| d.listening())
+                    {
+                        reply.callback_port = p.port;
+                    }
                     reply.callback_blocked = p.blocked.as_ref().map(|b| match b {
                         CallbackBlocked::Busy => CallbackBlocked::Busy,
                         CallbackBlocked::Reserved => CallbackBlocked::Reserved,
@@ -546,15 +616,15 @@ impl Work {
         let token = match input {
             Input::Browser {
                 mut receive,
-                listener,
                 verifier,
                 destination,
             } => {
-                let answer = if let Some(listener) = listener {
-                    tokio::select! {biased;_=destination.listen(listener)=>receive.await,result=&mut receive=>result}
-                } else {
-                    receive.await
+                let answer = tokio::select! {
+                    biased;
+                    _ = destination.listen() => receive.await,
+                    result = &mut receive => result,
                 };
+                destination.close();
                 self.code(answer.map_err(|_| Error::Callback)??, verifier)
                     .await?
             }
