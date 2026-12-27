@@ -30,6 +30,24 @@ async fn read_only_before_intake_and_each_socket_turn() {
     let s = TestServer::start(&h, env).await;
     let keys = s.control.keys();
     let id = keys.add("reader", NewKey::Custom(KEY)).unwrap().key.id;
+    keys.edit(
+        &id,
+        &keys.list().unwrap().revision,
+        Edit::Issues(true),
+        SystemClock.now(),
+    )
+    .unwrap();
+    let issuer = keys.check(KEY, SystemClock.now()).unwrap();
+    let child = keys
+        .issue(
+            Some(&issuer),
+            access::Issue {
+                ttl: Duration::from_secs(600),
+                ..Default::default()
+            },
+            SystemClock.now(),
+        )
+        .unwrap();
     let upgrade = || {
         let mut req = format!("ws://{}/v1/responses", s.at())
             .into_client_request()
@@ -57,6 +75,29 @@ async fn read_only_before_intake_and_each_socket_turn() {
         403
     );
     drop(ws);
+    assert!(keys.refresh(&issuer, SystemClock.now()).unwrap().read_only);
+    expect(
+        s.request(Method::POST, CHAT)
+            .bearer_auth(child.secret())
+            .body("invalid"),
+        403,
+    )
+    .await;
+    expect(
+        s.request(Method::GET, "/agent/cli/v1/magpie/quotas")
+            .bearer_auth(KEY),
+        200,
+    )
+    .await;
+    for req in [
+        s.remote("/agent/unknown/v1/magpie/quotas"),
+        s.request(Method::GET, "/agent/unknown/v1/magpie/quotas"),
+    ] {
+        assert_eq!(
+            reply(req.bearer_auth(KEY), 403).await["error"]["code"],
+            "gateway_key_read_only"
+        );
+    }
     for path in [
         "/",
         "/v1",
@@ -74,7 +115,6 @@ async fn read_only_before_intake_and_each_socket_turn() {
         expect(s.remote(path).bearer_auth(KEY), 200).await;
     }
     for (method, path) in [
-        (Method::GET, "/agent/unknown/v1/magpie/quotas"),
         (Method::GET, "/v1/magpie/quotas/new"),
         (Method::GET, "/v1/magpie/quotas/"),
         (Method::GET, "/v1/magpie/keys"),
