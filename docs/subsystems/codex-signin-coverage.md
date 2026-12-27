@@ -102,7 +102,7 @@ login can reuse the label and encounter remaining name-based settings.
 `workspaces::legacy` covers the original duplicate hash, missing IDs and a
 mixed pair, each with active and inactive deletion. It reopens the gateway
 and tries the old selector and a late refresh. It also checks equal prefixes,
-reordered rows, four ambiguous settings and five invalid groups. For a
+reordered rows, four ambiguous settings and six invalid groups. For a
 separate check with the [offline Go reader](accounts-coverage.md), set
 `MOEPIE_ACCOUNT_ORACLE` and run the `codex_signin` target with
 `survivor_legacy_readback -- --ignored --test-threads=1`. The reader compares

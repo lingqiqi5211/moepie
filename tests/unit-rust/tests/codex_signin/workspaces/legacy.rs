@@ -250,6 +250,7 @@ fn explicit_duplicate_ids_or_unproven_workspaces_are_never_repaired_by_guessing(
         "same",
         "different-name",
         "third-id",
+        "mixed-owners",
     ] {
         let ids = if case == "explicit" {
             ["chosen", "chosen"]
@@ -262,7 +263,14 @@ fn explicit_duplicate_ids_or_unproven_workspaces_are_never_repaired_by_guessing(
             "incomplete" => rows[0]["auth"]["tokens"]["account_id"] = Value::Null,
             "same" => rows[0]["auth"] = team("ws-two", "other"),
             "different-name" => rows[0]["user"] = json!("different"),
-            "third-id" => rows.as_array_mut().unwrap().push(json!({"agent":"codex","id":OLD,"user":"unrelated","auth":team("ws-third","third")})),
+            "third-id" | "mixed-owners" => {
+                // In the mixed case, the count of old IDs still equals the
+                // group size. Membership must also be checked row by row.
+                if case == "mixed-owners" {
+                    rows[1]["id"] = json!("chosen");
+                }
+                rows.as_array_mut().unwrap().push(json!({"agent":"codex","id":OLD,"user":"unrelated","auth":team("ws-third","third")}));
+            }
             _ => (),
         }
         fs::write(h.path("logins.json"), rows.to_string()).unwrap();
