@@ -183,7 +183,7 @@ impl Checkout {
             .map_err(|_| Error::Recovery)?;
         if let Some(i) = self.held {
             local
-                .replace(&self.before.entries[i], Some(bytes), now)
+                .write_to(&self.before.entries[i], Some(bytes), now, true)
                 .map_err(|_| Error::Recovery)?;
         }
         // A spent refresh token must never be restored. A later bookmark

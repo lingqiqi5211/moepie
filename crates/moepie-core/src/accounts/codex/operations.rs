@@ -253,7 +253,7 @@ impl Codex {
                 let main = &before.entries[0];
                 let backup =
                     login::Recovery::save(root, main.bytes.as_deref().ok_or(Error::Conflict)?)?;
-                self.replace(main, None, now).map_err(|_| Error::Recovery)?;
+                self.sign_out(main, now).map_err(|_| Error::Recovery)?;
                 handle.remove(old).map_err(|_| Error::Recovery)?;
                 backup.clear()?;
                 return storage::mark(root, storage::GONE, &main.path, None);

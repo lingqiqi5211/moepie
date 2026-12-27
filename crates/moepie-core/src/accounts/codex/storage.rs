@@ -162,7 +162,17 @@ struct Cached {
     result: Result<Vec<u8>, KeyError>,
 }
 #[derive(Default)]
-pub(super) struct Cache(Mutex<HashMap<String, Cached>>);
+struct Slot {
+    cached: Option<Cached>,
+    started: Option<std::time::Instant>,
+}
+#[derive(Default)]
+struct Item {
+    state: Mutex<Slot>,
+    ready: std::sync::Condvar,
+}
+#[derive(Default)]
+pub(super) struct Cache(Mutex<HashMap<String, Arc<Item>>>);
 impl Cache {
     pub fn clear(&self) {
         self.0
@@ -172,27 +182,82 @@ impl Cache {
     }
     fn lookup(
         &self,
-        security: &Security,
+        security: &Arc<Security>,
         key: &str,
         now: Timestamp,
         fresh: bool,
     ) -> Result<Vec<u8>, KeyError> {
-        let previous = self
+        let item = self
             .0
             .lock()
             .map_err(|_| KeyError::Unavailable)?
-            .get(key)
-            .cloned();
+            .entry(key.into())
+            .or_default()
+            .clone();
+        let mut state = item.state.lock().map_err(|_| KeyError::Unavailable)?;
+        let previous = state.cached.clone();
         if !fresh && let Some(old) = &previous {
             let age = now.as_second() - old.checked.as_second();
             let ttl = match old.result {
-                Err(KeyError::Locked | KeyError::Refused) => 600,
-                _ => 10,
+                Ok(_) | Err(KeyError::Missing) => 10,
+                Err(_) => 600,
             };
             if (0..ttl).contains(&age) {
                 return old.result.clone();
             }
         }
+        // One prompt per item. A waiter can leave after five seconds while
+        // the bounded Security command continues. Clearing the map detaches
+        // the old item, so a late reply cannot populate a new generation.
+        let started = match state.started {
+            Some(started) => started,
+            None => {
+                let started = std::time::Instant::now();
+                let pending = item.clone();
+                let backend = security.clone();
+                let name = key.to_owned();
+                state.started = Some(started);
+                if std::thread::Builder::new()
+                    .spawn(move || {
+                        let cached = Self::read(&backend, &name, now, fresh, previous);
+                        let mut slot = pending
+                            .state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        slot.cached = Some(cached);
+                        slot.started = None;
+                        pending.ready.notify_all();
+                    })
+                    .is_err()
+                {
+                    state.started = None;
+                    return Err(KeyError::Unavailable);
+                }
+                started
+            }
+        };
+        let wait = std::time::Duration::from_secs(5).saturating_sub(started.elapsed());
+        let (state, _) = item
+            .ready
+            .wait_timeout_while(state, wait, |slot| slot.started.is_some())
+            .map_err(|_| KeyError::Unavailable)?;
+        if state.started.is_some() {
+            return Err(KeyError::Timeout);
+        }
+        state
+            .cached
+            .as_ref()
+            .ok_or(KeyError::Unavailable)?
+            .result
+            .clone()
+    }
+    fn read(
+        security: &Security,
+        key: &str,
+        now: Timestamp,
+        fresh: bool,
+        previous: Option<Cached>,
+    ) -> Cached {
         let stamp = run(security.stat(SERVICE, key));
         let result = match &stamp {
             Ok(s)
@@ -206,15 +271,11 @@ impl Cache {
             Ok(_) => run(security.find(SERVICE, key)).map(|v| v.0),
             Err(e) => Err(*e),
         };
-        self.0.lock().map_err(|_| KeyError::Unavailable)?.insert(
-            key.into(),
-            Cached {
-                stamp: stamp.ok(),
-                checked: now,
-                result: result.clone(),
-            },
-        );
-        result
+        Cached {
+            stamp: stamp.ok(),
+            checked: now,
+            result,
+        }
     }
 }
 impl Codex {
@@ -274,23 +335,21 @@ impl Codex {
             .and_then(|s| s.features.secret_auth_storage)
             .unwrap_or(cfg!(windows));
         let (target, bytes) = match mode {
-            "file" => (Target::File, file()?),
+            "" | "file" => (Target::File, file()?),
             "ephemeral" => (Target::Memory, None),
             "keyring" | "auto" if !secret && self.security.is_some() => {
                 let key = item(&path)?;
                 let backend = self.security.as_ref().ok_or(Error::Unavailable)?;
                 match self.cache.lookup(backend, &key, now, fresh) {
                     Ok(b) => (Target::Key(key), Some(b)),
-                    Err(KeyError::Missing) if mode == "auto" => match file()? {
-                        Some(b) => (Target::File, Some(b)),
-                        None => (Target::Auto(key), None),
-                    },
+                    Err(KeyError::Missing) if mode == "auto" => (Target::Auto(key), file()?),
                     Err(KeyError::Missing) => (Target::Key(key), None),
+                    Err(_) if mode == "auto" => (Target::Unknown, file()?),
                     Err(_) => (Target::Unknown, None),
                 }
             }
-            "auto" if !secret && !cfg!(target_os = "macos") => (Target::File, file()?),
-            "auto" | "keyring" => (Target::Unknown, None),
+            "auto" => (Target::Unknown, file()?),
+            "keyring" => (Target::Unknown, None),
             _ => (Target::Invalid, file()?),
         };
         Ok(Entry {
@@ -299,6 +358,59 @@ impl Codex {
             bytes,
             config,
         })
+    }
+    pub(super) fn undo(&self, written: &Entry, old: &Entry, now: Timestamp) -> Result<(), Error> {
+        // Auto can promote a file fallback to a new item. Remove only that
+        // exact item. The file it covered must still be the one we observed.
+        if let (Target::Auto(_), Target::Key(key)) = (&old.target, &written.target) {
+            if read(&old.path.join("auth.json"))? != old.bytes
+                || !written.unchanged(&self.read_entry(written.path.clone(), now, true)?)
+            {
+                return Err(Error::Conflict);
+            }
+            let security = self.security.as_ref().ok_or(Error::Unavailable)?;
+            run(security.remove(SERVICE, key)).map_err(|_| Error::Storage)?;
+            self.cache.clear();
+        } else {
+            self.write_to(written, old.bytes.as_deref(), now, true)?;
+        }
+        if !old.unchanged(&self.read_entry(old.path.clone(), now, true)?) {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+    pub(super) fn sign_out(&self, old: &Entry, now: Timestamp) -> Result<(), Error> {
+        if let Target::Key(key) = &old.target {
+            let file = old.path.join("auth.json");
+            if let Some(bytes) = read(&file)? {
+                let current = old.auth()?.ok_or(Error::Conflict)?;
+                let fallback = Auth::parse(&bytes)?;
+                if current.seat != fallback.seat
+                    || current.hash() != fallback.hash()
+                    || canonical(&old.path)? != old.path
+                    || !old.unchanged(&self.read_entry(old.path.clone(), now, true)?)
+                    || read(&file)?.as_deref() != Some(bytes.as_slice())
+                {
+                    return Err(Error::Conflict);
+                }
+                // Remove the item first. A failed keychain deletion leaves the
+                // file untouched. Never delete a file changed during the prompt.
+                let security = self.security.as_ref().ok_or(Error::Unavailable)?;
+                let removed = run(security.remove(SERVICE, key));
+                self.cache.clear();
+                removed.map_err(|_| Error::Storage)?;
+                let after = self.read_entry(old.path.clone(), now, true)?;
+                if after.config != old.config
+                    || !matches!(after.target, Target::Auto(_) | Target::Key(_))
+                    || matches!(after.target, Target::Key(_)) && after.bytes.is_some()
+                    || read(&file)?.as_deref() != Some(bytes.as_slice())
+                {
+                    return Err(Error::Conflict);
+                }
+                return fs::remove_file(file).map_err(|_| Error::Storage);
+            }
+        }
+        self.replace(old, None, now).map(drop)
     }
     pub(super) fn capture(
         &self,
@@ -324,6 +436,15 @@ impl Codex {
         data: Option<&[u8]>,
         now: Timestamp,
     ) -> Result<Entry, Error> {
+        self.write_to(old, data, now, false)
+    }
+    pub(super) fn write_to(
+        &self,
+        old: &Entry,
+        data: Option<&[u8]>,
+        now: Timestamp,
+        in_place: bool,
+    ) -> Result<Entry, Error> {
         if !old.writable()
             || canonical(&old.path)? != old.path
             || !old.unchanged(&self.read_entry(old.path.clone(), now, true)?)
@@ -340,6 +461,7 @@ impl Codex {
         };
         match &old.target {
             Target::File => write_file()?,
+            Target::Auto(_) if in_place || data.is_none() => write_file()?,
             Target::Key(key) | Target::Auto(key) => {
                 let backend = self.security.as_ref().ok_or(Error::Unavailable)?;
                 let result = match data {
@@ -359,7 +481,10 @@ impl Codex {
             _ => return Err(Error::Conflict),
         }
         let after = self.read_entry(old.path.clone(), now, true)?;
-        if after.config != old.config || after.bytes.as_deref() != data {
+        if after.config != old.config
+            || after.bytes.as_deref() != data
+            || (in_place && after.target != old.target)
+        {
             return Err(Error::Conflict);
         }
         Ok(after)

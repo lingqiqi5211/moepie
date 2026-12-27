@@ -108,7 +108,7 @@ impl Pending {
             // just observed is eligible for compensation.
             Codex::allowed(&self.root).map_err(|_| Error::Recovery)?;
             self.local
-                .replace(&written, old.bytes.as_deref(), now)
+                .undo(&written, old, now)
                 .map_err(|_| Error::Recovery)?;
         } else {
             storage::mark(&self.root, storage::GONE, &old.path, None)
