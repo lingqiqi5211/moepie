@@ -258,6 +258,13 @@ fn same_proxy_skips_replacing_provider_files_and_stale_revision_changes_nothing(
         })
     };
     fs::write(h.path("logins.json.bak"), b"[]").unwrap();
+    // write_atomic also skips identical private bytes. A group-readable dummy
+    // file distinguishes a skipped provider edit from an actual replacement.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(h.path(files[0]), fs::Permissions::from_mode(0o640)).unwrap();
+    }
     for name in files {
         fs::File::options()
             .write(true)
@@ -272,6 +279,18 @@ fn same_proxy_skips_replacing_provider_files_and_stale_revision_changes_nothing(
         .unwrap();
     assert_eq!(saved.warning, None);
     assert_eq!(&snapshots()[..2], &before[..2]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = || fs::metadata(h.path(files[0])).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(), 0o640);
+        // The ordinary update API still enforces private permissions.
+        provider(&h)
+            .update("pool", &revision(&rt), |_| Ok(()))
+            .unwrap();
+        assert_eq!(mode(), 0o600);
+        assert_eq!(snapshots()[1], before[1]);
+    }
     assert_eq!(rows(&h)[0]["auth"]["token"], "new");
     let ticket = open();
     provider(&h)
