@@ -259,6 +259,44 @@ fn discover(
     local.discover(root, now)
 }
 
+fn group_accounts(
+    inputs: &mut groups::Inputs,
+    accounts: Option<&Library>,
+) -> (
+    std::collections::HashSet<String>,
+    Option<Timestamp>,
+    Option<Discovery>,
+) {
+    let providers = inputs.providers.clone();
+    let mut signed_in = std::collections::HashSet::new();
+    let mut deadline = None;
+    let problem = accounts.and_then(|library| {
+        let Ok(snapshot) = library.snapshot(&providers, inputs.now) else {
+            return Some(Discovery::Unavailable);
+        };
+        deadline = snapshot.next_change;
+        // Local-only channels remain idle auto-group members. Change only
+        // the group index's private provider view, never the pinned settings.
+        for (i, p) in providers.providers.iter().enumerate() {
+            let Some(rows) = snapshot.accounts.get(&p.id).filter(|rows| !rows.is_empty()) else {
+                continue;
+            };
+            signed_in.insert(p.id.clone());
+            if p.enabled && Subscriptions::kept_to_agent(p, rows) {
+                Arc::make_mut(&mut inputs.providers).providers[i].enabled = false;
+            }
+        }
+        match snapshot.discovery {
+            Discovery::Disabled => None,
+            Discovery::Enabled => {
+                (!snapshot.unavailable.is_empty()).then_some(Discovery::Unavailable)
+            }
+            problem => Some(problem),
+        }
+    });
+    (signed_in, deadline, problem)
+}
+
 fn assemble(
     data: Inputs,
     now: Timestamp,
@@ -311,32 +349,8 @@ fn assemble(
         ),
     )
     .map(Arc::new);
-    let mut signed_in = std::collections::HashSet::new();
-    let mut account_deadline = None;
-    let account_problem = accounts.as_ref().and_then(|library| {
-        let Ok(snapshot) = library.snapshot(&providers, now) else {
-            return Some(Discovery::Unavailable);
-        };
-        account_deadline = snapshot.next_change;
-        // The legacy directory keeps local-only channels as idle auto-group
-        // members. Disable only the group index's private view of the channel.
-        for (i, p) in providers.providers.iter().enumerate() {
-            let Some(rows) = snapshot.accounts.get(&p.id).filter(|rows| !rows.is_empty()) else {
-                continue;
-            };
-            signed_in.insert(p.id.clone());
-            if p.enabled && Subscriptions::kept_to_agent(p, rows) {
-                Arc::make_mut(&mut inputs.providers).providers[i].enabled = false;
-            }
-        }
-        match snapshot.discovery {
-            Discovery::Disabled => None,
-            Discovery::Enabled => {
-                (!snapshot.unavailable.is_empty()).then_some(Discovery::Unavailable)
-            }
-            problem => Some(problem),
-        }
-    });
+    let (signed_in, account_deadline, account_problem) =
+        group_accounts(&mut inputs, accounts.as_deref());
     let groups = Arc::new(groups::Snapshot::build_with_accounts(
         inputs,
         data.groups,
