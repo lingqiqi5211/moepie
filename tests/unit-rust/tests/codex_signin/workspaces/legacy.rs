@@ -213,7 +213,13 @@ fn colliding_prefixes_keep_their_identity_across_order_changes() {
 }
 #[test]
 fn explicit_duplicate_ids_or_unproven_workspaces_are_never_repaired_by_guessing() {
-    for case in ["explicit", "incomplete", "same", "different-name"] {
+    for case in [
+        "explicit",
+        "incomplete",
+        "same",
+        "different-name",
+        "third-id",
+    ] {
         let ids = if case == "explicit" {
             ["chosen", "chosen"]
         } else {
@@ -225,6 +231,7 @@ fn explicit_duplicate_ids_or_unproven_workspaces_are_never_repaired_by_guessing(
             "incomplete" => rows[0]["auth"]["tokens"]["account_id"] = Value::Null,
             "same" => rows[0]["auth"] = team("ws-two", "other"),
             "different-name" => rows[0]["user"] = json!("different"),
+            "third-id" => rows.as_array_mut().unwrap().push(json!({"agent":"codex","id":OLD,"user":"unrelated","auth":team("ws-third","third")})),
             _ => (),
         }
         fs::write(h.path("logins.json"), rows.to_string()).unwrap();

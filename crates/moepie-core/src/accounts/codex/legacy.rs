@@ -18,14 +18,19 @@ pub(in crate::accounts) struct Alias {
 pub(in crate::accounts) fn distinguish(rows: &mut [Row]) {
     let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
     let mut names = HashSet::new();
-    let mut ids = HashSet::new();
+    let mut ids = HashMap::new();
     for (i, r) in rows.iter().enumerate().filter(|(_, r)| r.agent() == ID) {
         let user = normalized(r.user());
         names.insert(user.clone());
-        ids.insert(normalized(&r.id()));
+        *ids.entry(normalized(&r.id())).or_insert(0usize) += 1;
         groups.entry(user).or_default().push(i);
     }
     for (base, indices) in groups.into_iter().filter(|(_, v)| v.len() > 1) {
+        // Splitting only part of a selector collision would silently grant
+        // the old selector to the unrelated row left behind.
+        if ids.get(&rows[indices[0]].name_id()).copied() != Some(indices.len()) {
+            continue;
+        }
         let mut aliases = Vec::new();
         let mut unique = HashSet::new();
         for &i in &indices {
@@ -40,7 +45,9 @@ pub(in crate::accounts) fn distinguish(rows: &mut [Row]) {
             let id = local_id(&auth.seat);
             let short: String = auth.account_id.chars().take(8).collect();
             let user = format!("{} · {short} ({id})", row.user());
-            if !unique.insert(id.clone()) || ids.contains(&id) || names.contains(&normalized(&user))
+            if !unique.insert(id.clone())
+                || ids.contains_key(&id)
+                || names.contains(&normalized(&user))
             {
                 break;
             }
