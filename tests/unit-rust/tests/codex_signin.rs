@@ -164,6 +164,147 @@ fn first_login_only_commits_after_claim_and_checks_provider_and_local_generation
         }
     }
 }
+fn library(h: &TestSandbox) -> Arc<moepie_core::accounts::Library> {
+    Arc::new(
+        moepie_core::accounts::Library::new(
+            h.home(),
+            Arc::new(SystemClock),
+            vec![Arc::new(moepie_core::accounts::StoredSource(
+                "codex".into(),
+            ))],
+        )
+        .unwrap(),
+    )
+}
+#[test]
+fn switching_saves_latest_bytes_and_signing_out_does_not_restore_a_sibling() {
+    let h = home();
+    let db = library(&h);
+    let local = local(&h);
+    let now = Timestamp::UNIX_EPOCH;
+    put(&h, ".codex", auth("ws-one", "fresh"));
+    let initial = json!([{"agent":"codex","id":"one","user":"A","auth":auth("ws-one","old")},{"agent":"codex","id":"two","user":"A · ws-two","auth":auth("ws-two","next"),"on":true}]);
+    fs::write(h.path("logins.json"), initial.to_string()).unwrap();
+    local.switch(&db, &key("two"), now).unwrap();
+    assert_eq!(read(&h, ".codex/auth.json"), auth("ws-two", "next"));
+    assert_eq!(read(&h, "logins.json")[0]["auth"], auth("ws-one", "fresh"));
+    assert_eq!(read(&h, "logins.json")[0]["on"], true);
+    local.forget(&db, &key("one"), now).unwrap();
+    assert_eq!(read(&h, ".codex/auth.json"), auth("ws-two", "next"));
+    local.forget(&db, &key("two"), now).unwrap();
+    assert!(!h.path(".codex/auth.json").exists());
+    assert_eq!(read(&h, "logins.json"), json!([]));
+}
+#[test]
+fn access_only_reimport_keeps_id_and_never_switches_or_steals_a_home() {
+    let h = home();
+    let db = library(&h);
+    let local = local(&h);
+    let now = Timestamp::UNIX_EPOCH;
+    let import = |token: &str| {
+        let mut value = auth("ws-one", token);
+        value["tokens"]
+            .as_object_mut()
+            .unwrap()
+            .remove("refresh_token");
+        local.import_access_only(&db, value.to_string().as_bytes(), now)
+    };
+    let k = import("first").unwrap();
+    assert!(import("first").is_err());
+    assert!(local.switch(&db, &k, now).is_err());
+    let first = local.checkout(&db, &k, now).unwrap();
+    assert!(first.access_only);
+    local
+        .reject_access_only(&db, &k, &first.auth.observed().unwrap(), now)
+        .unwrap();
+    assert!(local.checkout(&db, &k, now).is_err());
+    assert_eq!(import("second").unwrap(), k);
+    assert!(
+        local
+            .reject_access_only(&db, &k, &first.auth.observed().unwrap(), now)
+            .is_err()
+    );
+    assert_eq!(
+        local.checkout(&db, &k, now).unwrap().auth.access().0,
+        b"second"
+    );
+    put(&h, ".codex-other", auth("ws-one", "outside"));
+    assert!(import("third").is_err());
+    assert!(!h.path(".codex/auth.json").exists());
+}
+#[test]
+fn late_rotation_keeps_the_new_token_private_without_restoring_the_old_login() {
+    for change in ["switch", "exit", "renew", "config", "bookmark", "none"] {
+        let h = home();
+        let db = library(&h);
+        let local = local(&h);
+        let now = Timestamp::UNIX_EPOCH;
+        put(&h, ".codex", auth("ws-one", "first"));
+        let bookmark = json!([{"agent":"codex","id":"one","user":"A","auth":auth("ws-one","old")}]);
+        fs::write(h.path("logins.json"), bookmark.to_string()).unwrap();
+        let _guard =
+            moepie_core::logins::rotation_lock(h.home(), std::time::Duration::from_secs(1))
+                .unwrap();
+        let previous = local.rotation(&db, &key("one"), now).unwrap();
+        assert_eq!(previous.auth.access().0, b"first");
+        let next = previous
+            .auth
+            .rotated(&json!({"access_token":"new","refresh_token":"new-r"}), now)
+            .unwrap();
+        match change {
+            "switch" => put(&h, ".codex", auth("ws-two", "external")),
+            "exit" => fs::remove_file(h.path(".codex/auth.json")).unwrap(),
+            "renew" => put(&h, ".codex", auth("ws-one", "outside")),
+            "config" => fs::write(
+                h.path(".codex/config.toml"),
+                "cli_auth_credentials_store='ephemeral'",
+            )
+            .unwrap(),
+            "bookmark" => fs::write(h.path("logins.json"), "[]").unwrap(),
+            _ => (),
+        }
+        let before = fs::read(h.path(".codex/auth.json")).ok();
+        let rows = fs::read(h.path("logins.json")).unwrap();
+        let result = previous.persist(&local, &db, &next, now);
+        let copies: Vec<_> = fs::read_dir(h.home())
+            .unwrap()
+            .flatten()
+            .filter(|f| {
+                f.file_name()
+                    .to_string_lossy()
+                    .starts_with("codex-recovery-")
+            })
+            .collect();
+        if change == "none" {
+            result.unwrap();
+            assert!(copies.is_empty());
+            assert_eq!(
+                read(&h, ".codex/auth.json")["tokens"]["refresh_token"],
+                "new-r"
+            );
+            assert_eq!(
+                read(&h, "logins.json")[0]["auth"],
+                read(&h, ".codex/auth.json")
+            );
+        } else {
+            assert_eq!(result, Err(Error::Recovery));
+            assert_eq!(fs::read(h.path(".codex/auth.json")).ok(), before);
+            assert_eq!(fs::read(h.path("logins.json")).unwrap(), rows);
+            assert_eq!(copies.len(), 1);
+            let recovered: Value =
+                serde_json::from_slice(&fs::read(copies[0].path()).unwrap()).unwrap();
+            assert_eq!(recovered["tokens"]["refresh_token"], "new-r");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    copies[0].metadata().unwrap().permissions().mode() & 0o077,
+                    0
+                );
+            }
+        }
+    }
+}
 #[test]
 fn signing_in_does_not_normalize_an_unrelated_legacy_workspace() {
     let h = home();
