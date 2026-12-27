@@ -15,6 +15,7 @@ use tokio::{
 };
 
 pub mod github;
+pub mod npm;
 mod readme;
 pub use readme::Page;
 mod package_data;

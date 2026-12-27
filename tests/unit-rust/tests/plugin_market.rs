@@ -4,6 +4,8 @@ mod github;
 mod github_token;
 #[path = "../../plugin-host/market.rs"]
 mod market;
+#[path = "../../plugin-host/market_npm.rs"]
+mod market_npm;
 
 use axum::Router;
 use moepie_core::plugins::{bun::Runtime, environment::Environment};
