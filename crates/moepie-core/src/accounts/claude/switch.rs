@@ -30,6 +30,40 @@ impl Claude {
         self.handover(row, Expected::Owner(before)).await
     }
 
+    // Never sign Claude Code out. Pick in saved order within each tier, then
+    // bind the switch to the owner observed before the removal began.
+    pub(super) async fn switch_before_removal(&self, owner: &str) -> Result<Option<String>, Error> {
+        let current = self.home.snapshot().await?.current()?;
+        if current.as_ref().map(identity).transpose()?.as_deref() != Some(owner) {
+            return Ok(None);
+        }
+        let mut candidates = Vec::new();
+        for row in self.rows()?.into_iter().filter(|r| !r.hidden) {
+            let data = record(&row)?;
+            if data["auth"].get("setupToken").is_some() || data["held"] == true {
+                continue;
+            }
+            let Ok(id) = identity(&data) else { continue };
+            if id == owner {
+                continue;
+            }
+            let priority = if identity::lapsed(&data) {
+                2
+            } else if row.login.on && !row.login.paused {
+                0
+            } else {
+                1
+            };
+            candidates.push((priority, id, row));
+        }
+        let (_, id, next) = candidates
+            .into_iter()
+            .min_by_key(|(priority, _, _)| *priority)
+            .ok_or(Error::Unavailable)?;
+        self.handover(next, Expected::Owner(current)).await?;
+        Ok(Some(id))
+    }
+
     async fn handover(&self, row: SavedLogin, expected: Expected) -> Result<(), Error> {
         let data = record(&row)?;
         if data["auth"].get("setupToken").is_some() {

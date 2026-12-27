@@ -14,6 +14,8 @@ mod login;
 mod proxy;
 #[path = "claude/readings.rs"]
 mod readings;
+#[path = "claude/removal.rs"]
+mod removal;
 #[path = "claude/runtime.rs"]
 mod runtime;
 #[path = "claude/usage.rs"]

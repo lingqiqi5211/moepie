@@ -25,7 +25,7 @@ use identity::{field, identity, record, version};
 pub use location::{Location, Security};
 pub use process::{Cli, SignIn};
 pub use runs::{Purpose, Run};
-use serde_json::{Value, json, value::to_raw_value};
+use serde_json::{Value, value::to_raw_value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -199,23 +199,24 @@ impl Claude {
 
     pub async fn forget(&self, key: &AccountKey) -> Result<(), Error> {
         let row = self.visible(key)?;
+        let owner = identity(&record(&row)?)?;
+        let switched = self.switch_before_removal(&owner).await?;
         let dir = self.directory(&row)?;
         let _gate = locks::gate(&dir.dir).await?;
         let _ = self.handed_over.send(key.clone());
         locks::drain(&dir.dir).await?;
-        let data = record(&row)?;
-        let active = self.home.snapshot().await?.current()?;
-        if active
-            .as_ref()
-            .is_some_and(|v| identity(v).ok() == identity(&data).ok())
-        {
-            self.save(
-                Some(&row),
-                &json!({"hidden":version(&data["auth"])?,"auth":null}),
-            )?;
-        } else {
-            self.saved.remove(&row)?;
+        // Handover may have saved a rotation of the outgoing credential.
+        // Recheck both identities after the wait, before touching either file.
+        let current = self.visible(key)?;
+        if current.login.user != row.login.user || identity(&record(&current)?)? != owner {
+            return Err(Error::Conflict);
         }
+        let active = self.home.snapshot().await?.current()?;
+        let active = active.as_ref().map(identity).transpose()?;
+        if active.as_ref() == Some(&owner) || switched.is_some() && active != switched {
+            return Err(Error::Conflict);
+        }
+        self.saved.remove(&current)?;
         self.invalidate(key);
         dir.clear().await?;
         Ok(())
