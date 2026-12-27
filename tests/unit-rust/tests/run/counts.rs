@@ -28,7 +28,7 @@ impl PriceLookup for Tariff {
     }
 }
 
-fn amount(row: &Record, micros: u32) {
+pub(super) fn amount(row: &Record, micros: u32) {
     assert_eq!(row.cost, None);
     assert_eq!(
         row.charge(&Tariff).unwrap().cost_usd,
@@ -36,7 +36,7 @@ fn amount(row: &Record, micros: u32) {
     );
 }
 
-fn counts(r: &Record) -> (i64, i64, i64, i64, i64) {
+pub(super) fn counts(r: &Record) -> (i64, i64, i64, i64, i64) {
     (
         r.input,
         r.output,
@@ -46,7 +46,7 @@ fn counts(r: &Record) -> (i64, i64, i64, i64, i64) {
     )
 }
 
-async fn records(r: &Rig) -> Vec<Record> {
+pub(super) async fn records(r: &Rig) -> Vec<Record> {
     r.gateway.services().shutdown().await.unwrap();
     let ledger = SqliteLedger::open(r.home.home()).unwrap();
     let page = ledger

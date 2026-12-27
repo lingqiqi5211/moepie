@@ -172,6 +172,28 @@ pub struct Attempt {
     #[serde(flatten)]
     pub result: ResultInfo,
 }
+/// Pricing inputs only. The final tier is the current prompt when it has
+/// non-cache input or output. No caller, account, response or credential data.
+#[derive(Clone, Debug, Serialize)]
+pub struct RouteUsage {
+    pub provider: String,
+    pub model: String,
+    #[serde(rename = "in")]
+    pub input: i64,
+    #[serde(rename = "out")]
+    pub output: i64,
+    #[serde(skip_serializing_if = "zero")]
+    pub cache_read: i64,
+    #[serde(skip_serializing_if = "zero")]
+    pub cache_write: i64,
+    #[serde(skip_serializing_if = "zero")]
+    pub reasoning: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cache_unknown: bool,
+}
+fn zero(n: &i64) -> bool {
+    *n == 0
+}
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Route {
     pub id: u64,
@@ -190,6 +212,8 @@ pub struct Route {
     pub order: Vec<Lane>,
     pub left: Vec<Lane>,
     pub tries: Vec<Attempt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<RouteUsage>,
     pub done: bool,
     pub ms: u64,
     #[serde(flatten)]
