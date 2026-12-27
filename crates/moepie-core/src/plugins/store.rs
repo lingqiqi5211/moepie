@@ -136,6 +136,7 @@ impl Entry {
 }
 
 mod git_cache;
+mod git_user;
 mod install;
 mod npm_version;
 mod registry;

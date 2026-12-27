@@ -70,6 +70,7 @@ impl Store {
             .map(String::from)
     }
     fn manifest(&self) -> io::Result<()> {
+        self.check_bun_files()?;
         let file = self.dir.join("package.json");
         let Some(data) = fs_store::read(&file)? else {
             return fs_store::write_atomic(
@@ -79,15 +80,15 @@ impl Store {
             );
         };
         let mut stream = serde_json::Deserializer::from_slice(&data).into_iter::<Config>();
-        if !matches!(stream.next(), Some(Ok(_))) {
+        let Some(Ok(doc)) = stream.next() else {
             return Err(io::Error::other("unreadable plugin manifest"));
-        }
+        };
         let end = stream.byte_offset();
         if !data[end..].iter().all(u8::is_ascii_whitespace) {
             fs_store::write_atomic(&file.with_extension("json.broken"), &data, Access::Private)?;
             fs_store::write_atomic(&file, &data[..end], Access::Private)?;
         }
-        Ok(())
+        self.strip_git_users(&doc, &data[..end])
     }
     pub(super) async fn command(
         &self,
@@ -312,14 +313,21 @@ impl Store {
         Ok(())
     }
     fn prune_cache(&self) {
-        let root = self.runtime.env.cache.join("bun/install-cache");
+        let bun = self.runtime.env.cache.join("bun");
+        let root = bun.join("install-cache");
+        if !bun::directory(&self.runtime.env.cache)
+            || !bun::directory(&bun)
+            || !bun::directory(&root)
+        {
+            return;
+        }
         let mut dirs = vec![(root, String::new())];
         while let Some((dir, scope)) = dirs.pop() {
             let Ok(items) = fs::read_dir(dir) else {
                 continue;
             };
             for item in items.take(4096).flatten() {
-                if !item.file_type().is_ok_and(|t| t.is_dir()) {
+                if !bun::directory(&item.path()) {
                     continue;
                 }
                 let name = item.file_name().to_string_lossy().into_owned();

@@ -94,6 +94,170 @@ impl Repo {
 }
 
 #[tokio::test]
+async fn legacy_http_credentials_are_removed_before_bun() {
+    let s = TestSandbox::new();
+    let mut repo = Repo::new(&s).await;
+    let dir = s.path("data/plugins");
+    fs::create_dir_all(&dir).unwrap();
+    // No external URL can be executed, even before the repair exists.
+    repo.store
+        .runtime
+        .env
+        .vars
+        .push(("MAGPIE_BUN".into(), s.path("missing-bun").into_os_string()));
+    let old = "git+https://user:fixture-value@repo.test/team/a.git";
+    let clean = "git+https://repo.test/team/a.git";
+    let ssh = "git+ssh://git@repo.test/team/a.git";
+    let pj = dir.join("package.json");
+    let lock = dir.join("bun.lock");
+    let manifest =
+        json!({"dependencies":{"a":format!("{old}#main"),"b":ssh,"c":"^1.0.0"},"private":true});
+    fs::write(&pj, manifest.to_string()).unwrap();
+    let before = format!(
+        r#"{{"workspaces":{{"":{{"dependencies":{{"a":"{old}#main",}},}},}},"packages":{{"a":["a@{old}#0123456789abcdef",{{}}],"b":["b@{ssh}#0123456789abcdef",{{}}],}},}}"#
+    );
+    fs::write(&lock, &before).unwrap();
+    let cache = s.path("cache/bun/install-cache");
+    fs::create_dir_all(&cache).unwrap();
+    for (name, origin) in [
+        ("old.git", old),
+        ("clean.git", clean),
+        ("other.git", "git+https://other@repo.test/team/another.git"),
+        ("ssh.git", ssh),
+    ] {
+        repo.git(&cache, &["init", "-q", "--bare", name]).await;
+        repo.git(
+            &cache.join(name),
+            &["remote", "add", "origin", origin.trim_start_matches("git+")],
+        )
+        .await;
+    }
+    #[cfg(unix)]
+    {
+        let outside = s.path("outside.git");
+        repo.git(s.home(), &["init", "-q", "--bare", "outside.git"])
+            .await;
+        repo.git(
+            &outside,
+            &["remote", "add", "origin", old.trim_start_matches("git+")],
+        )
+        .await;
+        moepie_unit_tests::link(&outside, &cache.join("link.git"));
+        let linked = cache.join("config-link.git");
+        repo.git(&cache, &["init", "-q", "--bare", "config-link.git"])
+            .await;
+        fs::remove_file(linked.join("config")).unwrap();
+        std::os::unix::fs::symlink(outside.join("config"), linked.join("config")).unwrap();
+    }
+    assert!(repo.store.add_exact("fixture").await.is_err());
+    assert_eq!(
+        fs::read_to_string(&pj).unwrap(),
+        manifest.to_string().replace(old, clean)
+    );
+    assert_eq!(
+        fs::read_to_string(&lock).unwrap(),
+        before.replace(old, clean)
+    );
+    assert!(!cache.join("old.git").exists());
+    for name in ["clean.git", "other.git", "ssh.git"] {
+        assert!(cache.join(name).join("config").is_file());
+    }
+    #[cfg(unix)]
+    {
+        assert!(cache.join("link.git").is_symlink());
+        assert!(cache.join("config-link.git/config").is_symlink());
+        assert!(
+            fs::read_to_string(s.path("outside.git/config"))
+                .unwrap()
+                .contains("fixture-value")
+        );
+        fs::remove_file(&lock).unwrap();
+        fs::write(s.path("outside.lock"), &before).unwrap();
+        std::os::unix::fs::symlink(s.path("outside.lock"), &lock).unwrap();
+        fs::write(&pj, manifest.to_string()).unwrap();
+        assert!(repo.store.add_exact("fixture").await.is_err());
+        assert!(lock.is_symlink());
+        assert_eq!(fs::read_to_string(s.path("outside.lock")).unwrap(), before);
+        assert_eq!(fs::read_to_string(pj).unwrap(), manifest.to_string());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ssh_username_refreshes_only_an_exact_safe_origin() {
+    let s = TestSandbox::new();
+    let mut repo = Repo::new(&s).await;
+    let a = repo.commit("a").await;
+    let ssh = "ssh://git@repo.test/team/plugin.git";
+    let spec = format!("git+{ssh}#main");
+    assert_eq!(store::clean_spec(&spec).unwrap(), spec);
+    // Git rewrites this one fixture URL to a local path. Only file transport is allowed.
+    let origin = repo.url.trim_start_matches("git+");
+    fs::write(
+        s.path("gitconfig"),
+        format!("[url \"{origin}\"]\n insteadOf = {ssh}\n"),
+    )
+    .unwrap();
+    let cache = s.path("cache/bun/install-cache");
+    fs::create_dir_all(&cache).unwrap();
+    let bare = cache.join("fixture.git");
+    repo.git(&cache, &["clone", "--bare", origin, "fixture.git"])
+        .await;
+    let dir = s.path("data/plugins");
+    fs::create_dir_all(dir.join("node_modules/fixture-git")).unwrap();
+    fs::write(
+        dir.join("package.json"),
+        json!({"dependencies":{"fixture-git":spec}}).to_string(),
+    )
+    .unwrap();
+    fs::write(dir.join("node_modules/fixture-git/.bun-tag"), &a).unwrap();
+    repo.store
+        .change(|l| {
+            l.plugins.push(store::Entry {
+                spec: spec.clone(),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+    let b = repo.commit("b").await;
+    let item = store::Waiting {
+        spec,
+        package: "fixture-git".into(),
+        version: a.clone(),
+        latest: b.clone(),
+        git: true,
+    };
+    repo.intercept(&s, "echo update >> \"$HOME/attempts\"");
+    for (url, extra) in [
+        ("ssh://other@repo.test/team/plugin.git", ""),
+        ("ssh://git@repo.test/team/Plugin.git", ""),
+        ("ssh://git@repo.test/team/plugin", ""),
+        (ssh, "[include]\n path = ignored"),
+        (ssh, "[core]\n sshCommand = false"),
+        (ssh, ""),
+    ] {
+        fs::write(
+            bare.join("config"),
+            format!("[core]\n bare = true\n[remote \"origin\"]\n url = {url}\n{extra}\n"),
+        )
+        .unwrap();
+        let err = repo.store.update(&item).await.unwrap_err();
+        assert!(
+            err.to_string().contains("Git revision did not advance"),
+            "{err}"
+        );
+        let attempts = fs::read_to_string(s.path("attempts")).unwrap();
+        fs::remove_file(s.path("attempts")).unwrap();
+        let exact = url == ssh && extra.is_empty();
+        assert_eq!(attempts.lines().count(), if exact { 2 } else { 1 });
+        assert_eq!(
+            repo.git(&bare, &["rev-parse", "main"]).await,
+            if exact { &b } else { &a }.as_str()
+        );
+    }
+}
+
+#[tokio::test]
 async fn branch_updates_follow_the_installed_revision() {
     let s = TestSandbox::new();
     let repo = Repo::new(&s).await;

@@ -11,12 +11,21 @@ impl Store {
         let Ok(url) = url::Url::parse(&remote) else {
             return Ok(false);
         };
-        if !url.username().is_empty() || url.password().is_some() || url.query().is_some() {
+        let ssh_user = url.scheme() == "ssh"
+            && url
+                .username()
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            && !url.username().starts_with('-');
+        if (!url.username().is_empty() && !ssh_user)
+            || url.password().is_some()
+            || url.query().is_some()
+        {
             return Ok(false);
         }
         let bun = self.runtime.env.cache.join("bun");
         let root = bun.join("install-cache");
-        if !directory(&bun) || !directory(&root) {
+        if !directory(&self.runtime.env.cache) || !directory(&bun) || !directory(&root) {
             return Ok(false);
         }
         for entry in fs::read_dir(root)?.take(4096).flatten() {
@@ -25,7 +34,7 @@ impl Store {
                 || !directory(&dir)
                 || !directory(&dir.join("refs"))
                 || !directory(&dir.join("objects"))
-                || !matches_origin(&dir, &remote)
+                || origin(&dir).as_deref() != Some(remote.as_str())
             {
                 continue;
             }
@@ -63,24 +72,22 @@ impl Store {
 
 // Recognize the simple bare-clone config Git writes for Bun. Skip ambiguous
 // origins and config includes. Paths on case-sensitive hosts must match exactly.
-fn matches_origin(dir: &Path, remote: &str) -> bool {
+pub(super) fn origin(dir: &Path) -> Option<String> {
     let file = dir.join("config");
     if !file
         .symlink_metadata()
         .is_ok_and(|m| m.is_file() && m.len() <= 65536)
     {
-        return false;
+        return None;
     }
-    let Ok(config) = fs::read_to_string(file) else {
-        return false;
-    };
+    let config = fs::read_to_string(file).ok()?;
     let mut section = "";
     let mut bare = false;
-    let mut matched = false;
+    let mut matched = None;
     for line in config.lines().map(str::trim) {
         if line.starts_with('[') {
             if !matches!(line, "[core]" | "[remote \"origin\"]") {
-                return false;
+                return None;
             }
             section = line;
         } else if let Some((key, value)) = line.split_once('=') {
@@ -88,10 +95,14 @@ fn matches_origin(dir: &Path, remote: &str) -> bool {
             match (section, key.trim()) {
                 ("[core]", "bare") => bare = value == "true",
                 ("[remote \"origin\"]", "url") => {
-                    if matched || value.trim_matches('"').trim_start_matches("git+") != remote {
-                        return false;
+                    if matched.is_some() {
+                        return None;
                     }
-                    matched = true;
+                    let url = value
+                        .strip_prefix('"')
+                        .and_then(|v| v.strip_suffix('"'))
+                        .unwrap_or(value);
+                    matched = Some(url.strip_prefix("git+").unwrap_or(url).to_owned());
                 }
                 (
                     "[core]",
@@ -102,9 +113,11 @@ fn matches_origin(dir: &Path, remote: &str) -> bool {
                     | "symlinks",
                 ) => {}
                 ("[remote \"origin\"]", "fetch") => {}
-                _ => return false,
+                _ => return None,
             }
+        } else if !line.is_empty() && !line.starts_with(['#', ';']) {
+            return None;
         }
     }
-    bare && matched
+    matched.filter(|_| bare)
 }
