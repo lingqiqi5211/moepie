@@ -4,7 +4,10 @@ use super::{
     startup::{self, Running},
     *,
 };
-use std::sync::{Arc, RwLock};
+use std::sync::{
+    Arc, RwLock,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::JoinSet,
@@ -41,6 +44,7 @@ pub struct Limits {
     pub options: Duration,
     pub stop: Duration,
     pub renewal: Duration,
+    pub stable: Duration,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -51,6 +55,7 @@ impl Default for Limits {
             options: OPTIONS_TIMEOUT,
             stop: SHUTDOWN_TIMEOUT,
             renewal: RENEWAL_TIMEOUT,
+            stable: Duration::from_secs(600),
         }
     }
 }
@@ -66,6 +71,14 @@ pub struct Snapshot {
     pub pid: Option<u32>,
     pub plugins: Vec<Outcome>,
     pub loads: Arc<RwLock<Loads>>,
+    successful_call: Arc<AtomicBool>,
+}
+
+impl Snapshot {
+    /// E2 reports a completed ordinary RPC against the generation that served it.
+    pub fn record_call_success(&self) {
+        self.successful_call.store(true, Ordering::Relaxed);
+    }
 }
 
 enum Action {
@@ -184,14 +197,24 @@ struct Owner {
     failed: bool,
 }
 impl Owner {
+    fn detach(&mut self) -> Option<Running> {
+        let host = self.running.take()?;
+        if host.started.elapsed() >= self.limits.stable
+            || host.successful_call.load(Ordering::Relaxed)
+        {
+            self.crashes = 0;
+        }
+        Some(host)
+    }
     fn retire(&mut self) {
-        if let Some(host) = self.running.take() {
+        if let Some(host) = self.detach() {
             self.retiring.spawn(host.session.stop(self.limits));
         }
     }
     async fn crash(&mut self) {
+        let host = self.detach();
         self.crashes += 1;
-        if let Some(host) = self.running.take()
+        if let Some(host) = host
             && host.session.reap().await.is_err()
         {
             self.failed = true;
@@ -236,6 +259,7 @@ impl Owner {
                 pid: None,
                 plugins: vec![],
                 loads: Arc::default(),
+                successful_call: Arc::default(),
             });
         }
         if self.crashes >= MAX_CRASHES {
@@ -281,6 +305,7 @@ impl Owner {
             pid: h.session.child.id(),
             plugins: h.reports.clone(),
             loads: h.session.loads.clone(),
+            successful_call: h.successful_call.clone(),
         })
     }
 }

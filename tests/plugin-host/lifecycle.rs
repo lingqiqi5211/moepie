@@ -44,6 +44,7 @@ fn host(s: &TestSandbox, mode: &'static str, specs: &[&str]) -> Host {
         options: Duration::from_secs(2),
         probe: Duration::from_secs(2),
         stop: Duration::from_millis(200),
+        stable: Duration::from_secs(90),
         renewal: Duration::from_secs(4),
     };
     Host::new(
@@ -105,6 +106,50 @@ async fn lazy_restarts_coalesce_and_stop_after_three_crashes() {
     assert_eq!(starts(&s), 4);
     h.shutdown().await.unwrap();
 }
+#[tokio::test]
+async fn stable_runs_restart_the_crash_count_at_one() {
+    let s = TestSandbox::new();
+    let h = host(&s, "crash", &["ok"]);
+    for n in 1..=5 {
+        h.get().await.unwrap();
+        assert_eq!(starts(&s), n);
+        if n <= 3 {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(90)).await;
+            tokio::time::resume();
+        }
+        assert!(matches!(
+            h.set_provider_options(Default::default()).await,
+            Err(Failure::Exit)
+        ));
+    }
+    assert!(matches!(h.get().await, Err(Failure::Suspended)));
+    assert_eq!(starts(&s), 5);
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_success_in_the_current_generation_breaks_a_crash_streak() {
+    let s = TestSandbox::new();
+    let h = host(&s, "crash", &["ok"]);
+    let first = h.get().await.unwrap();
+    for n in 1..=4 {
+        let current = h.get().await.unwrap();
+        assert_eq!(starts(&s), n);
+        if n == 2 {
+            current.record_call_success();
+        } else {
+            first.record_call_success();
+        }
+        assert!(matches!(
+            h.set_provider_options(Default::default()).await,
+            Err(Failure::Exit)
+        ));
+    }
+    assert!(matches!(h.get().await, Err(Failure::Suspended)));
+    h.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn missed_probe_replaces_only_an_unresponsive_process() {
     for (mode, count) in [("slow", 1), ("hung", 2)] {
@@ -235,6 +280,7 @@ fn lifetime_and_log_limits_are_the_contract() {
         .map(|d| d.as_secs()),
         [120, 20, 2, 5, 2, 15, 600]
     );
+    assert_eq!(l.stable, Duration::from_secs(600));
     assert_eq!(MAX_LOG_LINE, 4 << 20);
     assert_eq!(MAX_LINE_BYTES, 32 << 20);
     let line = diagnostic(

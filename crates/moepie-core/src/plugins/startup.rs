@@ -164,6 +164,8 @@ impl Progress {
 pub(super) struct Running {
     pub session: Session,
     pub reports: Vec<Outcome>,
+    pub started: Instant,
+    pub successful_call: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub(super) async fn start(
@@ -203,7 +205,12 @@ pub(super) async fn start(
                         },
                     );
                 }
-                return Ok(Running { session, reports });
+                return Ok(Running {
+                    session,
+                    reports,
+                    started: Instant::now(),
+                    successful_call: Default::default(),
+                });
             }
             Err(error) => {
                 if error == Failure::Stopped {
