@@ -121,7 +121,7 @@ async fn catalog_counts_only_authorized_oversized_rows_and_keeps_a_later_small_r
         lan: true,
         ..Default::default()
     };
-    let order = vec![
+    let order: Vec<String> = vec![
         "pool/first".into(),
         "blocked/large".into(),
         "pool/second".into(),
