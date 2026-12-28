@@ -336,7 +336,7 @@ impl Projection {
 
     /// Keep provider and per-user settings pinned to the same public seat.
     /// A malformed account proxy must not fall through to a different route.
-    fn proxies(&self, providers: &ProviderSet) -> rpc::Proxies {
+    pub fn proxies(&self, providers: &ProviderSet) -> rpc::Proxies {
         use crate::logins::proxy::Route;
         let mut choices = rpc::Proxies::new();
         for (id, seats) in &self.channels {
