@@ -84,6 +84,16 @@ async fn trust_moves_from_no_and_confirms_only_the_stable_private_workspace() {
     .await
     .unwrap();
     assert!(result.is_ok());
+    let mut input = Vec::new();
+    let foreign = format!(
+        "Quick safety check\r\n/unrelated/{path}\r\n❯ No, exit\r\n  Yes, I trust this folder\r\n"
+    );
+    let mut output = foreign.as_bytes();
+    assert!(matches!(
+        ready(&mut input, &mut output, Some(&work)).await,
+        Err(Fault::Start(StartError::InteractiveUnavailable(_)))
+    ));
+    assert!(input.is_empty());
     drop(work);
     fs::remove_dir_all(root).unwrap();
 }

@@ -25,7 +25,18 @@ struct Offered {
 
 impl EarlyTools {
     pub(super) fn offer(&mut self, id: String, name: String, input: Value) -> io::Result<()> {
-        if self.offered.insert(id, Offered { name, input, message: None }).is_some() {
+        if self
+            .offered
+            .insert(
+                id,
+                Offered {
+                    name,
+                    input,
+                    message: None,
+                },
+            )
+            .is_some()
+        {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(())
@@ -47,9 +58,13 @@ impl EarlyTools {
                 continue;
             }
             if let Some(offered) = block["id"].as_str().and_then(|id| self.offered.get_mut(id)) {
-                if block["name"].as_str().and_then(|alias| channel.name(alias)) != Some(&offered.name)
+                if block["name"].as_str().and_then(|alias| channel.name(alias))
+                    != Some(&offered.name)
                     || block["input"] != offered.input
-                    || offered.message.as_deref().is_some_and(|previous| previous != id)
+                    || offered
+                        .message
+                        .as_deref()
+                        .is_some_and(|previous| previous != id)
                 {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
