@@ -18,6 +18,16 @@ fn terminal_prompt_requires_the_live_input_between_two_rules() {
 }
 
 #[test]
+fn answers_fragmented_terminal_queries_and_ignores_them_in_strings() {
+    let mut screen = Screen::new();
+    screen.receive(b"\x1b[2;3H\x1b[6");
+    assert!(screen.take_answers().is_empty());
+    screen.receive(b"n\x1b[c\x1b]title \x1b[6n\x07");
+    assert_eq!(screen.take_answers(), b"\x1b[2;3R\x1b[?1;2c");
+    assert!(screen.take_answers().is_empty());
+}
+
+#[test]
 fn only_an_explicitly_selected_trust_option_can_be_confirmed() {
     let mut screen = Screen::new();
     screen.receive("Quick safety check\r\n❯ No, exit\r\n  Yes, I trust this folder\r\n".as_bytes());

@@ -159,6 +159,10 @@ async fn ready(
             ));
         }
         screen.receive(&bytes[..read]);
+        let answers = screen.take_answers();
+        if !answers.is_empty() {
+            stdin.write_all(&answers).await?;
+        }
         match screen.prompt() {
             Prompt::Ready => return Ok(()),
             Prompt::Blocked(why) => return Err(unavailable(why)),

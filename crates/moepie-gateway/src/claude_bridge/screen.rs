@@ -19,6 +19,7 @@ pub(super) struct Screen {
     mode: Mode,
     parameters: Vec<u8>,
     utf8: Vec<u8>,
+    answers: Vec<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -40,6 +41,7 @@ impl Screen {
             mode: Mode::Plain,
             parameters: Vec::with_capacity(32),
             utf8: Vec::with_capacity(4),
+            answers: Vec::new(),
         }
     }
 
@@ -85,6 +87,10 @@ impl Screen {
         }
     }
 
+    pub(super) fn take_answers(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.answers)
+    }
+
     fn character(&mut self, byte: u8) {
         self.utf8.push(byte);
         match std::str::from_utf8(&self.utf8) {
@@ -121,6 +127,12 @@ impl Screen {
         let count = first.max(1);
         let column = self.column.min(COLS - 1);
         match byte {
+            b'n' if raw == "6" => {
+                use std::io::Write;
+                write!(self.answers, "\x1b[{};{}R", self.row + 1, column + 1)
+                    .expect("writing to a byte vector succeeds");
+            }
+            b'c' if matches!(raw, "" | "0") => self.answers.extend_from_slice(b"\x1b[?1;2c"),
             b'H' | b'f' => {
                 self.row = count.saturating_sub(1).min(ROWS - 1);
                 self.column = second.saturating_sub(1).min(COLS - 1);
