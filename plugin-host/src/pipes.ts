@@ -48,13 +48,13 @@ function consoleText(text: string) {
   });
 }
 
-// Bun on Windows writes synchronously to stderr pipes. A full pipe would
-// prevent even the shutdown frame and its timer from running. Serialize
-// asynchronous writes there to preserve the order of console calls.
+// On Windows Bun.write can block synchronously for short strings and
+// buffers when the pipe is full. Blob writes stay asynchronous even for
+// small messages, so the shutdown frame and timer can still run.
 let queued = Promise.resolve();
 function writeLog(line: string) {
   if (process.platform === "win32") {
-    queued = queued.then(async () => { await Bun.write(Bun.stderr, line); }).catch(() => {});
+    queued = queued.then(async () => { await Bun.write(Bun.stderr, new Blob([line])); }).catch(() => {});
   } else {
     process.stderr.write(line);
   }

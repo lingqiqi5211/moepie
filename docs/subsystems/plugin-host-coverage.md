@@ -102,8 +102,8 @@ are local to Rust. Treat all reason text and stderr as private input. Before
 logging or display strip controls, suppress request bodies and account data,
 redact credentials and local paths with core outage rules, then clip to 2048
 UTF-8 bytes. Plugin names may be shown after the same checks. Route console
-output to stderr. Before queueing a console
-message, keep the first 32 KiB plus four bytes of each line, ending at a
+output to stderr. Before queueing a console message, keep the first 32 KiB
+plus four bytes of each line, ending at a
 UTF-8 boundary. This matches the Rust diagnostic scanner and leaves room
 for the next line in the pipe. Rust still drains raw stderr line by line,
 dropping excess bytes after 4 MiB until the next LF. Never log wire bytes,
@@ -112,8 +112,9 @@ At shutdown, close renewal admission and wait for saves before draining
 queued stderr for up to one second. A transition from a positive renewal
 count to zero allows up to two seconds to finish draining and exit, always
 within 15 seconds of shutdown. Without renewal the original two seconds
-cover everything. On Windows, issue console writes asynchronously in order
-so an unread pipe cannot block the shutdown handler. On Unix, an empty line
+cover everything. On Windows, queue console writes as ordered `Blob`s.
+Bun 1.5.0 can block on a short string or buffer when the pipe fills, which
+also blocks the shutdown handler. On Unix, an empty line
 serves as a write barrier and the log reader discards it. Rust drains the
 reader within the original 2 s or 15 s deadline.
 
