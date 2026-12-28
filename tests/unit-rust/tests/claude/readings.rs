@@ -1,4 +1,4 @@
-use super::accounts::{key, put, row, setup};
+use super::accounts::{get, host, key, put, row, setup};
 use moepie_core::{
     accounts::{
         Library,
@@ -71,6 +71,42 @@ async fn switched_mid_read_drops_other_seats_result_and_keeps_original_time() {
         })
         .await;
     assert!(matches!(missing, Err(UsageError::Temporary)));
+}
+
+#[tokio::test]
+async fn changed_legacy_owner_does_not_replace_saved_credential() {
+    let (tmp, _) = setup();
+    let root = tmp.path();
+    let mut saved = row("a");
+    saved["profile"]
+        .as_object_mut()
+        .unwrap()
+        .remove("accountUuid");
+    let logins = json!([saved]);
+    let library = root.join("logins.json");
+    put(&library, &logins);
+    let credentials = root.join("home/.credentials.json");
+    put(&credentials, &saved["auth"]);
+    put(
+        root.join("home/.claude.json"),
+        &json!({"oauthAccount":saved["profile"]}),
+    );
+    let h = host(root, None);
+    let mut replaced = saved["auth"].clone();
+    replaced["claudeAiOauth"]["accessToken"] = "synthetic-other-legacy-owner".into();
+    replaced["claudeAiOauth"]["expiresAt"] = 400.into();
+    let a = key("a");
+    let reading = h
+        .read_usage(&a, &TimeZone::UTC, |run| async {
+            assert!(run.active());
+            put(&credentials, &replaced);
+            (run, Ok("Current session: 100% used".into()))
+        })
+        .await;
+    assert!(matches!(reading, Err(UsageError::Invalid)));
+    assert_eq!(get(library), logins);
+    assert_eq!(get(credentials), replaced);
+    assert!(h.kept(&a).is_none());
 }
 
 #[tokio::test]
