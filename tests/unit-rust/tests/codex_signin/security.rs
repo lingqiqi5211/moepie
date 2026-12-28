@@ -3,6 +3,8 @@ use super::*;
 mod review;
 #[path = "security/secondary_auto.rs"]
 mod secondary_auto;
+#[path = "security/stale_home.rs"]
+mod stale_home;
 use moepie_core::{
     accounts::{Source, codex::Auth},
     secrets::Security,
@@ -69,6 +71,20 @@ fn disabled_unreadable_or_conflicting_settings_never_start_security() {
         assert!(!h.path("logins.json").exists());
     }
 }
+fn keychain_account(path: &Path) -> String {
+    let path = path.canonicalize().unwrap();
+    let mark = moepie_core::accounts::codex::challenge(path.to_str().unwrap().as_bytes());
+    let mut bits = 0u128;
+    for b in mark.bytes().take(11) {
+        bits = bits * 64
+            + b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                .iter()
+                .position(|x| *x == b)
+                .unwrap() as u128;
+    }
+    format!("cli|{:016x}", bits >> 2)
+}
+
 #[test]
 fn keychain_canonical_name_single_prompt_stat_refusal_and_retry() {
     let h = home();
@@ -86,17 +102,7 @@ fn keychain_canonical_name_single_prompt_stat_refusal_and_retry() {
     assert!(local.discover(h.home(), at).unwrap().present());
     assert_eq!(calls(&h, "get"), 1);
     assert_eq!(calls(&h, "stat"), 2);
-    let path = h.path(".codex").canonicalize().unwrap();
-    let mark = moepie_core::accounts::codex::challenge(path.to_str().unwrap().as_bytes());
-    let mut bits = 0u128;
-    for b in mark.bytes().take(11) {
-        bits = bits * 64
-            + b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-                .iter()
-                .position(|x| *x == b)
-                .unwrap() as u128;
-    }
-    let expected = format!("cli|{:016x}", bits >> 2);
+    let expected = keychain_account(&h.path(".codex"));
     assert!(
         fs::read_to_string(h.path("calls"))
             .unwrap()

@@ -38,7 +38,10 @@ fn usable(row: &SavedLogin) -> Result<Auth, Error> {
     auth.refresh().ok_or(Error::Refused)?;
     Ok(auth)
 }
-fn stored_target<'a>(rows: &'a [SavedLogin], key: &AccountKey) -> Result<&'a SavedLogin, Error> {
+pub(super) fn stored_target<'a>(
+    rows: &'a [SavedLogin],
+    key: &AccountKey,
+) -> Result<&'a SavedLogin, Error> {
     let mut targets = rows.iter().filter(|r| r.login.key == *key);
     let row = targets.next().ok_or(Error::Missing)?;
     if targets.next().is_some() {
@@ -244,8 +247,12 @@ impl Codex {
             .as_ref()
             .map(|auth| save_outgoing(db, &rows, want, (before, auth), now))
             .transpose()?;
+        let recapture = || match &rollback {
+            Some((saved, _)) => self.capture_after_saving(root, before, saved, now),
+            None => self.capture(root, now, true),
+        };
         let change = || {
-            if self.capture(root, now, true)? != *before {
+            if recapture()? != *before {
                 return Err(Error::Conflict);
             }
             let current_rows = db.sign_in_rows(ID)?;
@@ -263,18 +270,16 @@ impl Codex {
         let written = match change() {
             Ok(written) => written,
             Err(error) => {
-                if let Some((saved, state)) = rollback
-                    && self
-                        .capture(root, now, true)
-                        .is_ok_and(|actual| actual == *before)
+                if let Some((saved, state)) = &rollback
+                    && recapture().is_ok_and(|actual| actual == *before)
                 {
                     let patch = raw(json!({}))?;
                     handle
                         .save(
                             &[Replacement {
-                                previous: Some(&saved),
+                                previous: Some(saved),
                                 record: &patch,
-                                state: Some(state),
+                                state: Some(*state),
                             }],
                             now,
                         )
@@ -283,18 +288,10 @@ impl Codex {
                 return Err(error);
             }
         };
-        self.finish_write(written, (root, before), now, || {
-            let Some((saved, _)) = &rollback else {
-                return Ok(());
-            };
-            let rows = db.sign_in_rows(ID)?;
-            if !stored_target(&rows, &saved.login.key)
-                .is_ok_and(|current| current.record.get() == saved.record.get())
-            {
-                return Err(Error::Conflict);
-            }
-            Ok(())
-        })?;
+        let outgoing = rollback
+            .as_ref()
+            .map(|(saved, _)| storage::CommittedBookmark::Outgoing(saved));
+        self.finish_write(written, (root, before), now, outgoing)?;
         storage::mark(root, storage::GONE, &main.path, None)
     }
     pub fn forget(&self, db: &Arc<Library>, key: &AccountKey, now: Timestamp) -> Result<(), Error> {

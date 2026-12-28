@@ -214,12 +214,21 @@ impl Checkout {
         }
         .map_err(|_| Error::Recovery)?;
         if let Some(written) = written {
+            let record = Record::read(&current).map_err(|_| Error::Recovery)?;
+            let home = written
+                .retiring_home(&self.before)
+                .map(Path::to_path_buf)
+                .or_else(|| record.home.filter(|p| !p.is_empty()).map(PathBuf::from));
+            let bookmark = storage::CommittedBookmark::Updated {
+                key: &self.key,
+                home: home.as_deref(),
+            };
             local
                 .finish_write(
                     written,
                     (fresh.sign_in_root(), &self.before),
                     now,
-                    || Ok(()),
+                    Some(bookmark),
                 )
                 .map_err(|_| Error::Recovery)?;
         }

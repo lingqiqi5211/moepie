@@ -1,9 +1,11 @@
 //! Blocking boundary for a Codex home. Never run this from Source::logins.
+mod bookmarks;
 use super::{super::disk::Disk, *};
 use crate::{clock::SystemClock, logins::Secret, secrets::Error as KeyError};
+pub(super) use bookmarks::{Bookmarks, CommittedBookmark};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs,
     sync::Mutex,
 };
@@ -34,6 +36,7 @@ pub(super) struct Capture {
     pub entries: Vec<Entry>,
     pub removed: Items,
     pub gone: Items,
+    empty_bookmark_homes: BTreeMap<String, PathBuf>,
 }
 pub(super) struct Written {
     entry: Entry,
@@ -332,40 +335,6 @@ impl Cache {
         }
     }
 }
-#[derive(Default)]
-pub(super) struct Bookmarks {
-    pub(super) present: bool,
-    homes: HashSet<PathBuf>,
-}
-impl Bookmarks {
-    pub(super) fn load(root: &Path) -> Self {
-        let mut bookmarks = Self::default();
-        let Ok(file) = Disk::new(root, Arc::new(SystemClock)).load() else {
-            return bookmarks;
-        };
-        for row in file.rows.0.iter().filter(|row| row.agent() == ID) {
-            let Ok(record) = row
-                .saved(ID)
-                .map_err(Error::from)
-                .and_then(|r| Record::read(&r))
-            else {
-                continue;
-            };
-            if record.auth().is_err() {
-                continue;
-            }
-            bookmarks.present |= row.visible();
-            if file.damaged.is_none()
-                && !record.access_only.unwrap_or(false)
-                && let Some(path) = record.home.map(PathBuf::from).filter(|p| p.is_absolute())
-            {
-                bookmarks.homes.insert(path);
-            }
-        }
-        bookmarks
-    }
-}
-
 struct Home {
     path: PathBuf,
     auto_config: Option<Vec<u8>>,
@@ -384,7 +353,7 @@ impl Home {
         }
         // Only compare the canonical path obtained from the existing scan.
         let path = canonical(dir).ok()?;
-        if !bookmarks.homes.contains(&path)
+        if !bookmarks.homes.contains_key(&path)
             && !removed.get(&path).is_some_and(|digest| {
                 digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
             })
@@ -605,17 +574,56 @@ impl Codex {
     ) -> Result<Capture, Error> {
         let removed = markers(root, REMOVED)?;
         let gone = markers(root, GONE)?;
-        let entries = self
-            .homes(bookmarks, &removed)?
-            .into_iter()
-            .map(|home| self.read_home(home, now, fresh))
-            .collect::<Result<Vec<_>, _>>()?;
+        let homes = self.homes(bookmarks, &removed)?;
+        let mut entries = Vec::with_capacity(homes.len());
+        let mut empty_bookmark_homes = BTreeMap::new();
+        for home in homes {
+            let supplemental = home.auto_config.is_some();
+            let entry = self.read_home(home, now, fresh)?;
+            if supplemental
+                && entry.bytes.is_none()
+                && matches!(entry.target, Target::Auto(_))
+                && let Some(ids) = bookmarks.homes.get(&entry.path)
+            {
+                empty_bookmark_homes.extend(ids.iter().map(|id| (id.clone(), entry.path.clone())));
+            }
+            entries.push(entry);
+        }
         Ok(Capture {
             entries,
             removed,
             gone,
+            empty_bookmark_homes,
         })
     }
+
+    pub(super) fn capture_after_saving(
+        &self,
+        root: &Path,
+        before: &Capture,
+        saved: &SavedLogin,
+        now: Timestamp,
+    ) -> Result<Capture, Error> {
+        if !before
+            .empty_bookmark_homes
+            .contains_key(&saved.login.key.id)
+        {
+            return self.capture(root, now, true);
+        }
+        Self::allowed(root)?;
+        let disk = Disk::new(root, Arc::new(SystemClock));
+        let file = disk.current()?;
+        let change = CommittedBookmark::Outgoing(saved);
+        change.check(&file, None)?;
+        let mut bookmarks = Bookmarks::from_loaded(&file);
+        bookmarks.retain_previous_home(before, change.key());
+        let capture = self.capture_homes(root, &bookmarks, now, true)?;
+        if disk.primary()? != file.bytes {
+            return Err(Error::Conflict);
+        }
+        Ok(capture)
+    }
+
     pub(super) fn replace(
         &self,
         old: &Entry,
@@ -687,28 +695,53 @@ impl Codex {
         written: Written,
         (root, before): (&Path, &Capture),
         now: Timestamp,
-        confirm_commit: impl FnOnce() -> Result<(), Error>,
+        bookmark: Option<CommittedBookmark<'_>>,
     ) -> Result<(), Error> {
         let Some(superseded) = written.superseded else {
             return Ok(());
         };
         Self::allowed(root)?;
-        let bookmarks = Bookmarks::load(root);
+        let bookmark = bookmark.ok_or(Error::Conflict)?;
+        let disk = Disk::new(root, Arc::new(SystemClock));
+        let committed = disk.current()?;
         let entry = written.entry;
-        let file = entry.path.join("auth.json");
+        let main = &before.entries[0].path;
+        bookmark.check(&committed, Some(&entry))?;
+        let mut bookmarks = Bookmarks::from_loaded(&committed);
         if canonical(&entry.path)? != entry.path
-            || entry.path != before.entries[0].path && !bookmarks.homes.contains(&entry.path)
-            || self
-                .homes(&bookmarks, &markers(root, REMOVED)?)?
-                .iter()
-                .map(|home| &home.path)
-                .ne(before.entries.iter().map(|old| &old.path))
-            || !entry.unchanged(&self.read_entry(entry.path.clone(), now, true)?)
+            || entry.path != *main && !bookmarks.homes.contains_key(&entry.path)
         {
             return Err(Error::Conflict);
         }
-        confirm_commit()?;
-        if read(&file)?.as_deref() != Some(superseded.as_slice()) {
+        let previous_home = bookmarks.retain_previous_home(before, bookmark.key());
+        let homes = self.homes(&bookmarks, &markers(root, REMOVED)?)?;
+        if homes
+            .iter()
+            .map(|home| &home.path)
+            .ne(before.entries.iter().map(|old| &old.path))
+        {
+            return Err(Error::Conflict);
+        }
+        for (home, old) in homes.into_iter().zip(&before.entries) {
+            let expected = if home.path == entry.path {
+                &entry
+            } else if previous_home == Some(home.path.as_path()) {
+                old
+            } else {
+                continue;
+            };
+            if canonical(&home.path)? != home.path
+                || (home.auto_config.is_some()
+                    && read(&home.path.join("config.toml"))? != home.auto_config)
+                || !expected.unchanged(&self.read_home(home, now, true)?)
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        let file = entry.path.join("auth.json");
+        if disk.primary()? != committed.bytes
+            || read(&file)?.as_deref() != Some(superseded.as_slice())
+        {
             return Err(Error::Conflict);
         }
         fs::remove_file(file).map_err(|_| Error::Storage)

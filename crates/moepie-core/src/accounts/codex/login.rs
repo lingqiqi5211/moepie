@@ -114,20 +114,28 @@ impl Pending {
             }
         };
         let committed = ticket.commit(connection, now, saved_seat, || true);
-        if committed.is_err() {
-            // Never restore over an external change. Only the exact write we
-            // just observed is eligible for compensation.
-            Codex::allowed(&self.root).map_err(|_| Error::Recovery)?;
-            self.local
-                .undo(&written, old, now)
-                .map_err(|_| Error::Recovery)?;
-        } else {
+        if let Ok(receipt) = &committed {
             storage::mark(&self.root, storage::GONE, &old.path, None)
                 .map_err(|_| Error::Recovery)?;
             storage::mark(&self.root, storage::REMOVED, &old.path, None)
                 .map_err(|_| Error::Recovery)?;
             self.local
-                .finish_write(written, (&self.root, &self.before), now, || Ok(()))
+                .finish_write(
+                    written,
+                    (&self.root, &self.before),
+                    now,
+                    Some(storage::CommittedBookmark::Updated {
+                        key: &receipt.key,
+                        home: (index != 0).then_some(old.path.as_path()),
+                    }),
+                )
+                .map_err(|_| Error::Recovery)?;
+        } else {
+            // Never restore over an external change. Only the exact write we
+            // just observed is eligible for compensation.
+            Codex::allowed(&self.root).map_err(|_| Error::Recovery)?;
+            self.local
+                .undo(&written, old, now)
                 .map_err(|_| Error::Recovery)?;
         }
         backup.clear()?;
