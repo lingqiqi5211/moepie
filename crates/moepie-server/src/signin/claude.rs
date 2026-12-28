@@ -19,7 +19,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    sync::{Notify, oneshot},
+    sync::{Notify, oneshot, watch},
     task::JoinHandle,
     time::{Instant, sleep, sleep_until, timeout},
 };
@@ -99,7 +99,7 @@ impl Adapter for Login {
                 self.cli.loopback,
             )
             .await?;
-            let flow = External::start(self.cli.sign_in()?, proxy).await?;
+            let flow = External::start(self.cli.sign_in()?, proxy, net.launch.clone()).await?;
             Ok(Challenge::External(flow))
         })
     }
@@ -204,20 +204,23 @@ pub struct External {
 }
 
 impl External {
-    async fn start(dir: SignIn, proxy: ChildProxy) -> Result<Self, Error> {
+    async fn start(
+        dir: SignIn,
+        proxy: ChildProxy,
+        launch: Option<watch::Receiver<bool>>,
+    ) -> Result<Self, Error> {
         let (offer, link) = oneshot::channel();
         let (send, recv) = oneshot::channel();
         let (cancel, stop) = oneshot::channel();
         // Dropping the launch future closes stop as well, including shutdown
         // while waiting for the CLI to present a challenge.
         let worker = tokio::spawn(async move {
-            let result = tokio::select! {
-                biased;
-                _ = stop => Err(Error::Canceled),
-                result = interact(&dir,&proxy,offer,recv) => result,
-            };
+            let _launch = launch;
+            let result = run_cli(&dir, &proxy, offer, recv, stop).await;
             proxy.close().await;
-            dir.clear().await?;
+            let cleared = dir.clear().await;
+            drop(dir);
+            cleared?;
             result
         });
         let Ok(link) = link.await else {
@@ -255,23 +258,51 @@ impl External {
     }
 }
 
-async fn interact(
+async fn run_cli(
     dir: &SignIn,
     proxy: &ChildProxy,
     offer: oneshot::Sender<Link>,
-    mut recv: oneshot::Receiver<String>,
+    recv: oneshot::Receiver<String>,
+    stop: oneshot::Receiver<()>,
 ) -> Result<Connection, Error> {
-    let mut child = proxy
-        .apply(dir.start())
-        .spawn()
-        .map_err(|_| Error::Unavailable)?;
+    let mut child = None;
+    let login = async {
+        let process = proxy
+            .apply(dir.start())
+            .spawn()
+            .map_err(|_| Error::Unavailable)?;
+        interact(dir, child.insert(process), offer, recv).await
+    };
+    let result = tokio::select! {
+        biased;
+        _ = stop => Err(Error::Canceled),
+        result = login => result,
+    };
+    if let Err(error) = result {
+        // The CLI can still write its private directory until the whole
+        // process group exits. Dropping Child only starts termination.
+        if let Some(mut child) = child {
+            child.kill().await.map_err(|_| Error::Unavailable)?;
+        }
+        return Err(error);
+    }
+    // Once started, the bounded status command must finish before cleanup.
+    dir.finish(|cmd| proxy.apply(cmd)).await
+}
+
+async fn interact(
+    dir: &SignIn,
+    child: &mut Child,
+    offer: oneshot::Sender<Link>,
+    mut recv: oneshot::Receiver<String>,
+) -> Result<(), Error> {
     let mut stdin = child.stdin.take().ok_or(Error::Unavailable)?;
     let mut stdout = child.stdout.take().ok_or(Error::Unavailable)?;
     let mut stderr = child.stderr.take().ok_or(Error::Unavailable)?;
     let mut output = [LinkOutput::default(), LinkOutput::default()];
     let challenge = timeout(
         Duration::from_secs(30),
-        read_link(dir, &mut child, &mut stdout, &mut stderr, &mut output),
+        read_link(dir, child, &mut stdout, &mut stderr, &mut output),
     )
     .await
     .unwrap_or(Err(Error::Timeout))
@@ -294,7 +325,7 @@ async fn interact(
     if !status.success() {
         return Err(Error::Refused);
     }
-    dir.finish(|cmd| proxy.apply(cmd)).await
+    Ok(())
 }
 
 async fn drain(a: &mut (impl AsyncRead + Unpin), b: &mut (impl AsyncRead + Unpin)) {

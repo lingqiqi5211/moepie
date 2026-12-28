@@ -89,12 +89,16 @@ async fn blocking<T: Send + 'static>(
 pub struct Network {
     clients: Arc<Clients>,
     choice: Option<String>,
+    // Only set during begin. A child that outlives that future keeps a
+    // receiver until its private files and credentials have been cleared.
+    launch: Option<tokio::sync::watch::Receiver<bool>>,
 }
 impl Network {
     fn new(clients: Arc<Clients>, route: &Route) -> Self {
         Self {
             clients,
             choice: route.choice().map(str::to_owned),
+            launch: None,
         }
     }
     pub async fn send(&self, request: reqwest::Request) -> Result<(u16, Vec<u8>), Error> {

@@ -30,6 +30,14 @@ link appears before timeout or process exit, suggest `claude auth login` on
 that machine. The short link is never displayed or sent to the child. A user
 can sign in directly in Claude Code for discovery when discovery is enabled.
 
+An interrupted launch can lose its caller before a login ID exists. The
+worker holds the host shutdown receiver until it has waited for the process
+group, closed the proxy and attempted to clear the isolated credentials and
+directory. A status check already in progress keeps its 15-second bound.
+The `stalled_cli` tests cover shutdown during launch, a dropped caller and
+the short-link timeout. A fake keychain helper checks that the CLI has
+exited before the host clears the service for that directory.
+
 After a successful commit, activation checks the original snapshot again.
 If the user changed it, the saved account remains connected and the host
 reports the activation warning. A setup token is eligible only for replies.
