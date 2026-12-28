@@ -190,6 +190,16 @@ impl Reply {
         None
     }
 
+    pub(super) fn forget_message(&mut self, id: &str) {
+        if self
+            .message
+            .as_ref()
+            .is_some_and(|message| message["id"] == id)
+        {
+            self.message = None;
+        }
+    }
+
     pub(super) fn next_round(&mut self) {
         self.message = None;
         self.stream = Stream::Pending;

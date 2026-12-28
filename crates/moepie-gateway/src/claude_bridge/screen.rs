@@ -7,7 +7,7 @@ const COLS: usize = 120;
 pub(super) enum Prompt {
     Drawing,
     Ready,
-    Trust,
+    Trust { yes: bool, path_shown: bool },
     Blocked(&'static str),
 }
 
@@ -180,13 +180,7 @@ impl Screen {
         }
     }
 
-    pub(super) fn mentions(&self, text: &str) -> bool {
-        self.cells
-            .iter()
-            .any(|row| row.iter().collect::<String>().contains(text))
-    }
-
-    pub(super) fn prompt(&self) -> Prompt {
+    pub(super) fn prompt(&self, paths: &[&str]) -> Prompt {
         let rows: Vec<String> = self.cells.iter().map(|row| row.iter().collect()).collect();
         let active: Vec<&str> = rows
             .iter()
@@ -195,33 +189,88 @@ impl Screen {
             .collect();
         let tail = &active[active.len().saturating_sub(12)..];
         let text = tail.join(" ");
-        if text.contains("Bypass Permissions") && text.contains("I accept") {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.contains("Bypass Permissions") {
             return Prompt::Blocked("Claude Code asks to enable Bypass Permissions");
         }
+        if [
+            "Select login method",
+            "Choose a login method",
+            "Log in with your Claude account",
+            "/oauth/authorize",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
+        {
+            return Prompt::Blocked("Claude Code requires sign-in before opening its prompt");
+        }
+        if text.contains("Security notes:") {
+            return Prompt::Blocked("Claude Code requires interactive onboarding");
+        }
         if text.contains("Do you trust the files in this folder")
+            || text.contains("Do you trust this folder")
             || text.contains("Quick safety check")
         {
-            return if tail
-                .iter()
-                .any(|row| row.starts_with('❯') && row.contains("Yes, I trust"))
-            {
-                Prompt::Trust
-            } else {
-                Prompt::Blocked("Claude Code asks whether to trust the workspace")
-            };
-        }
-        if text.contains("Select login method") || text.contains("Choose a login method") {
-            return Prompt::Blocked("Claude Code requires sign-in before opening its prompt");
+            return trust(tail, paths.iter().any(|path| displayed_path(tail, path)));
         }
         if tail
             .windows(3)
-            .any(|rows| rule(rows[0]) && rows[1] == "❯" && rule(rows[2]))
+            .any(|rows| rule(rows[0]) && input(rows[1]) && rule(rows[2]))
         {
             Prompt::Ready
         } else {
             Prompt::Drawing
         }
     }
+}
+
+fn displayed_path(rows: &[&str], path: &str) -> bool {
+    rows.iter().enumerate().any(|(start, _)| {
+        let mut remaining = path;
+        for row in &rows[start..] {
+            if *row == remaining {
+                return true;
+            }
+            // A long absolute path can fill one row and continue on the next.
+            if row.chars().count() != COLS {
+                break;
+            }
+            let Some(rest) = remaining.strip_prefix(row) else {
+                break;
+            };
+            remaining = rest;
+        }
+        false
+    })
+}
+
+fn trust(rows: &[&str], path_shown: bool) -> Prompt {
+    let mut no = None;
+    let mut yes = None;
+    for row in rows {
+        let selected = row.starts_with('❯');
+        let option = row.strip_prefix('❯').unwrap_or(row).trim();
+        match option {
+            "No, exit" if no.is_none() => no = Some(selected),
+            "Yes, I trust this folder" if yes.is_none() => yes = Some(selected),
+            "No, exit" | "Yes, I trust this folder" => return Prompt::Drawing,
+            _ => {}
+        }
+    }
+    match (no, yes) {
+        (Some(no), Some(yes)) if no != yes => Prompt::Trust { yes, path_shown },
+        _ => Prompt::Drawing,
+    }
+}
+
+fn input(row: &str) -> bool {
+    row == "❯"
+        || row.strip_prefix("❯\u{a0}").is_some_and(|placeholder| {
+            !placeholder.trim().is_empty()
+                && !["No, exit", "Yes, I trust"]
+                    .iter()
+                    .any(|option| placeholder.trim_start().starts_with(option))
+        })
 }
 
 fn rule(row: &str) -> bool {

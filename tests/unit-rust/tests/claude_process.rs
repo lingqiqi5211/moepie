@@ -20,9 +20,10 @@ enum Case {
     Tools { print: bool },
     Resume { print: bool },
     Disconnect,
+    McpFirst,
 }
 
-const CASES: [(&str, Case); 5] = [
+const CASES: [(&str, Case); 6] = [
     (
         "print_tools_roundtrip_and_cleanup",
         Case::Tools { print: true },
@@ -40,6 +41,7 @@ const CASES: [(&str, Case); 5] = [
         Case::Resume { print: false },
     ),
     ("print_client_disconnect_reaps_the_child", Case::Disconnect),
+    ("interactive_pty_mcp_before_transcript", Case::McpFirst),
 ];
 
 async fn exercise(case: Case) {
@@ -49,6 +51,7 @@ async fn exercise(case: Case) {
         }
         Case::Resume { print } => cases::resume(print).await,
         Case::Disconnect => cases::disconnect().await,
+        Case::McpFirst => tools::mcp_before_transcript(|root| program::install(root, false)).await,
     }
 }
 

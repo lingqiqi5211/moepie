@@ -1,12 +1,13 @@
 use super::{
     StartError,
+    interactive_ready::ready,
+    launch::Workspace,
     native::{Exchange, Fault},
     reply::{Output, Reply},
-    screen::{Prompt, Screen},
     transcript::Transcript,
 };
 use moepie_protocol::ir::{Content, Request, Role};
-use std::{io, path::Path, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 use tokio::{
     io::{self as async_io, AsyncReadExt, AsyncWriteExt},
     process::{ChildStdin, ChildStdout},
@@ -21,21 +22,16 @@ const PASTE_LIMIT: usize = 256 * 1024;
 pub(super) struct Turn {
     transcript: Transcript,
     text: String,
-    work_name: String,
+    trust: Option<Arc<Workspace>>,
 }
 
 impl Turn {
-    pub(super) fn new(work: &Path, text: String, transcript: Transcript) -> io::Result<Self> {
-        let work_name = work
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(io::ErrorKind::InvalidInput)?
-            .to_owned();
-        Ok(Self {
+    pub(super) fn new(text: String, transcript: Transcript, trust: Option<Arc<Workspace>>) -> Self {
+        Self {
             transcript,
             text,
-            work_name,
-        })
+            trust,
+        }
     }
 
     pub(super) fn evidence(&mut self) -> (&mut Transcript, serde_json::Value) {
@@ -52,11 +48,14 @@ impl Turn {
         exchange: &mut Exchange<'_>,
     ) -> Result<Vec<u8>, Fault> {
         let ready_by = exchange.call.deadline.min(Instant::now() + PROMPT_WAIT);
-        timeout_at(ready_by, ready(&mut stdin, &mut stdout, &self.work_name))
-            .await
-            .map_err(|_| {
-                unavailable("Claude Code did not show its interactive prompt before the deadline")
-            })??;
+        timeout_at(
+            ready_by,
+            ready(&mut stdin, &mut stdout, self.trust.as_deref()),
+        )
+        .await
+        .map_err(|_| {
+            unavailable("Claude Code did not show its interactive prompt before the deadline")
+        })??;
         // After startup the rendered screen is no longer an input source, but
         // the terminal must keep draining while the client executes tools.
         let (closed, terminal) = oneshot::channel();
@@ -119,6 +118,11 @@ impl Turn {
                 }
                 None => {}
             }
+            if !closed && let Some(tools) = &mut exchange.tools {
+                tools
+                    .before_transcript(exchange.call, exchange.cancel, exchange.send, &mut reply)
+                    .await?;
+            }
         }
     }
 
@@ -163,46 +167,6 @@ fn terminal_result(output: Output) -> Result<Vec<u8>, Fault> {
         Output::Finished(bytes) => Ok(bytes),
         Output::Failed(failure) => Err(Fault::Model(failure)),
         _ => Err(Fault::Interrupted),
-    }
-}
-
-async fn ready(
-    stdin: &mut ChildStdin,
-    stdout: &mut ChildStdout,
-    work_name: &str,
-) -> Result<(), Fault> {
-    let mut screen = Screen::new();
-    let mut bytes = [0; 4096];
-    // The work directory is private and empty, but initial mode still cannot
-    // accept a permissions bypass or make choices on a user's login screens.
-    let mut trusted = false;
-    loop {
-        let read = stdout.read(&mut bytes).await?;
-        if read == 0 {
-            return Err(unavailable(
-                "Claude Code ended before showing its interactive prompt",
-            ));
-        }
-        screen.receive(&bytes[..read]);
-        let answers = screen.take_answers();
-        if !answers.is_empty() {
-            stdin.write_all(&answers).await?;
-        }
-        match screen.prompt() {
-            Prompt::Ready => return Ok(()),
-            Prompt::Blocked(why) => return Err(unavailable(why)),
-            Prompt::Trust if !screen.mentions(work_name) => {
-                return Err(unavailable(
-                    "Claude Code asks to trust a folder the bridge cannot verify",
-                ));
-            }
-            Prompt::Trust if !trusted => {
-                trusted = true;
-                stdin.write_all(b"\r").await?;
-                screen = Screen::new();
-            }
-            Prompt::Trust | Prompt::Drawing => {}
-        }
     }
 }
 

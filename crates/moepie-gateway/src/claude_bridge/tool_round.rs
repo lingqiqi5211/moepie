@@ -2,6 +2,7 @@
 //! same authorized process. The tool child's IDs never identify a caller.
 use super::{
     Invocation, Proxy,
+    early_tools::EarlyTools,
     history::{History, Scope, Settings},
     native::{Chunk, Fault, Pipe},
     reply::Reply,
@@ -187,6 +188,8 @@ pub(super) struct Tools {
     parked: Arc<Parked>,
     seen: HashSet<String>,
     history: Option<History>,
+    queued: Option<(Instant, Call)>,
+    early: EarlyTools,
 }
 
 impl Tools {
@@ -203,6 +206,8 @@ impl Tools {
             parked,
             seen: HashSet::new(),
             history: None,
+            queued: None,
+            early: EarlyTools::default(),
         })
     }
 
@@ -221,6 +226,51 @@ impl Tools {
 
     pub(super) async fn close(self) {
         self.channel.close().await;
+    }
+
+    pub(super) fn late_transcript(
+        &mut self,
+        reply: &mut Reply,
+        message: &mut Value,
+    ) -> io::Result<bool> {
+        self.early.reconcile(&self.channel, reply, message)
+    }
+
+    pub(super) async fn before_transcript(
+        &mut self,
+        call: &Invocation,
+        cancel: &Cancel,
+        output: &mut Pipe,
+        reply: &mut Reply,
+    ) -> Result<(), Fault> {
+        if self.queued.is_none()
+            && let Ok(callback) = self.channel.calls.try_recv()
+        {
+            self.queued = Some((Instant::now() + Duration::from_secs(1), callback));
+        }
+        let Some((due, callback)) = &self.queued else {
+            return Ok(());
+        };
+        if callback.reply.is_closed() {
+            self.queued = None;
+            return Ok(());
+        }
+        if Instant::now() < *due {
+            return Ok(());
+        }
+        let name = self.channel.qualified(&callback.name).ok_or_else(invalid)?;
+        let nonce = logins::nonce().map_err(|_| invalid())?;
+        let mut message = json!({"id":format!("msg_{nonce}"), "type":"message", "role":"assistant",
+        "model":call.model, "stop_reason":"tool_use", "content":[{
+            "type":"tool_use", "id":callback.id, "name":name, "input":callback.arguments
+        }]});
+        self.early.offer(
+            callback.id.clone(),
+            callback.name.clone(),
+            callback.arguments.clone(),
+        )?;
+        self.early.add_usage(&mut message);
+        self.call(call, cancel, (output, reply), message).await
     }
 
     pub(super) async fn call(
@@ -270,6 +320,7 @@ impl Tools {
             .send(Ok(Chunk::Parked(Bytes::from(bytes))))
             .await
             .map_err(|_| Fault::Interrupted)?;
+        self.early.sent();
         let Resume {
             output: next,
             mut results,
@@ -345,7 +396,10 @@ impl Tools {
                 name,
                 arguments,
                 reply,
-            } = self.channel.calls.recv().await.ok_or_else(invalid)?;
+            } = match self.queued.take() {
+                Some((_, queued)) => queued,
+                None => self.channel.calls.recv().await.ok_or_else(invalid)?,
+            };
             let Some((public, expected)) = wanted.get(&id) else {
                 continue;
             };

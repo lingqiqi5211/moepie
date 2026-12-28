@@ -150,6 +150,15 @@ impl ToolChannel {
         lookup(&self.definitions, alias)
     }
 
+    pub(super) fn qualified(&self, name: &str) -> Option<String> {
+        let (alias, _) = self
+            .definitions
+            .names
+            .iter()
+            .find(|(_, original)| original == name)?;
+        Some(format!("{PREFIX}{alias}"))
+    }
+
     pub(super) async fn close(mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());

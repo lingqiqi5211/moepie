@@ -15,6 +15,11 @@ async fn interactive_tools_are_scoped_to_their_parked_run_and_ledger() {
     fixture::roundtrip(false, programs).await;
 }
 
+#[tokio::test]
+async fn interactive_mcp_before_transcript_delivers_the_tool_once() {
+    fixture::mcp_before_transcript(programs).await;
+}
+
 fn programs(root: &Path) -> Cli {
     let exe = env::current_exe().unwrap();
     let exe = format!("'{}'", exe.to_str().unwrap().replace('\'', "'\\''"));

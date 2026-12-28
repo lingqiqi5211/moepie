@@ -362,7 +362,7 @@ pub(super) fn same_transcript(file: &fs::File, path: &Path) -> io::Result<bool> 
     Ok(open.created()? == named.created()? && open.len() == named.len())
 }
 
-fn config_path(path: PathBuf) -> PathBuf {
+pub(super) fn config_path(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     if let Some(path) = path.to_str().and_then(|value| value.strip_prefix(r"\\?\")) {
         if let Some(path) = path.strip_prefix("UNC\\") {

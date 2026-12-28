@@ -429,7 +429,7 @@ impl Source {
     fn prepare(
         call: &Invocation,
         run: &Run,
-        work: &Workspace,
+        work: &Arc<Workspace>,
         prior: Option<&Saved>,
         mut command: Command,
     ) -> Result<(Self, Command), Fault> {
@@ -456,10 +456,10 @@ impl Source {
                 let text =
                     interactive::prompt(&call.request, prior.is_some()).map_err(Fault::Start)?;
                 let turn = interactive::Turn::new(
-                    work.path(),
                     text,
                     transcript.expect("interactive transcript"),
-                )?;
+                    prior.is_none().then(|| Arc::clone(work)),
+                );
                 Self::Interactive(Box::new(turn))
             }
             Mode::Print => {
@@ -596,8 +596,18 @@ impl Exchange<'_> {
     pub(super) async fn record(
         &mut self,
         reply: &mut Reply,
-        record: Record,
+        mut record: Record,
     ) -> Result<Output, Fault> {
+        if self.call.mode == Mode::Interactive
+            && let Some(tools) = &mut self.tools
+            && let Record::Assistant {
+                message,
+                sidechain: false,
+            } = &mut record
+            && tools.late_transcript(reply, message)?
+        {
+            return Ok(Output::Waiting);
+        }
         if self.tools.is_some() && matches!(record, Record::StreamEvent { .. }) {
             return Ok(Output::Waiting);
         }

@@ -1,8 +1,10 @@
 //! Shared lifecycle and turn handling for the Claude subscription bridge.
 
+mod early_tools;
 mod history;
 mod host;
 mod interactive;
+mod interactive_ready;
 mod launch;
 mod limits;
 mod native;

@@ -115,6 +115,48 @@ pub(super) async fn bind() -> tokio::net::TcpListener {
     listener
 }
 
+pub(super) async fn mcp_before_transcript(programs: impl FnOnce(&Path) -> Cli) {
+    let (temp, _) = setup();
+    let root = temp.path();
+    let gateway = Gateway::start(root, GatewaySettings::default(), programs(root)).await;
+    let send = |messages: Value| {
+        gateway
+            .client
+            .post(&gateway.endpoint)
+            .header("anthropic-version", "2023-06-01")
+            .header("x-session-id", "mcp-first")
+            .json(
+                &json!({"model":format!("claude/{MODEL}"),"max_tokens":30,"stream":true,
+                "messages":messages,"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}),
+            )
+            .send()
+    };
+    let user = json!({"role":"user","content":format!("{INPUT} TEST-MCP-FIRST")});
+    let response = send(json!([user])).await.unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert!(status.is_success(), "{status}: {body}");
+    let tool = decode_reply(&body);
+    assert_eq!(tool["stop_reason"], "tool_use");
+    assert_eq!(tool["content"].as_array().unwrap().len(), 1);
+    assert_eq!(tool["content"][0]["name"], "lookup");
+    assert_eq!(tool["content"][0]["input"], json!({"item":"synthetic"}));
+    let response = send(json!([user, {"role":"assistant","content":tool["content"]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":tool["content"][0]["id"],"content":"mcp first answer"}]}])).await.unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert!(status.is_success(), "{status}: {body}");
+    let reply = decode_reply(&body);
+    assert_eq!(
+        reply["content"],
+        json!([{"type":"text","text":"mcp first answer"}])
+    );
+    assert_eq!(reply["usage"]["input_tokens"], 18);
+    assert_eq!(reply["usage"]["output_tokens"], 8);
+    gateway.shutdown().await;
+    assert_eq!(workspaces(root), 0);
+}
+
 pub(super) async fn roundtrip(print: bool, programs: impl FnOnce(&Path) -> Cli) {
     let (temp, _) = setup();
     let root = temp.path();
@@ -314,12 +356,14 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
     assert_eq!(allowed, full_name);
     let mut terminal = session.map(|_| terminal_input());
     let mut painter = None;
+    let mut mcp_first = false;
     let mut output: Box<dyn Write> = if let Some(session) = session {
         show_prompt();
         let prompt = paste(terminal.as_mut().unwrap());
         assert!(prompt.contains(INPUT));
         exit_on_signal(&prompt);
         painter = prompt.contains("TEST-PAINT").then(paint);
+        mcp_first = prompt.contains("TEST-MCP-FIRST");
         let (cwd, path) = transcript_path(session);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut transcript = fs::File::create(path).unwrap();
@@ -348,24 +392,25 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         record
     };
     let tool_input = json!({"item":"synthetic"});
-    writeln!(
-        output,
-        "{}",
-        assistant(
-            "msg_tools",
-            "tool_use",
-            json!([{"type":"tool_use", "id":"toolu_fake", "name":full_name,"input":tool_input}]),
-            (7, 3)
-        )
-    )
-    .unwrap();
-    output.flush().unwrap();
+    let use_row = assistant(
+        "msg_tools",
+        "tool_use",
+        json!([{"type":"tool_use", "id":"toolu_fake", "name":full_name,"input":tool_input}]),
+        (7, 3),
+    );
+    if !mcp_first {
+        writeln!(output, "{use_row}").unwrap();
+        output.flush().unwrap();
+    }
     let response = tool.request(
         2,
         "tools/call",
         json!({"name":alias,"arguments":tool_input,"_meta":{"claudecode/toolUseId":"toolu_fake"}}),
     );
     assert_eq!(response["result"]["isError"], false, "{response}");
+    if mcp_first {
+        writeln!(output, "{use_row}\n{use_row}").unwrap();
+    }
     if let Some(painter) = painter {
         painter.join().unwrap();
     }

@@ -179,6 +179,10 @@ impl Workspace {
         &self.path
     }
 
+    pub(super) fn real_path(&self) -> &Path {
+        &self.real
+    }
+
     pub(super) fn unchanged(&self) -> bool {
         self.path.canonicalize().is_ok_and(|path| path == self.real)
             && self.pin.as_ref().is_some_and(|pin| {
