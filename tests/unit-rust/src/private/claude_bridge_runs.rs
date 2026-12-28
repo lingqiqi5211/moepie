@@ -48,7 +48,7 @@ async fn disconnect_keeps_the_slot_until_the_worker_finishes_cleanup() {
     tokio::select! {
         biased;
         () = &mut shutdown => panic!("shutdown returned before the process and lease were gone"),
-        () = async {},
+        () = async {} => {},
     }
     assert_eq!(done_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty));
     assert!(matches!(
