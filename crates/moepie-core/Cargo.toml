@@ -47,4 +47,4 @@ libc.workspace = true
 nix = { workspace = true, features = ["term"] }
 
 [target.'cfg(windows)'.dependencies]
-portable-pty = "=0.9.0"
+portable-pty = { version = "=0.9.0", features = ["serde_support"] }
