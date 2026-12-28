@@ -22,7 +22,7 @@ impl FileLock {
     /// A busy writer times out. On a filesystem without a lock service, only
     /// writers in this process are serialized. Never remove the lock file.
     pub fn take(path: &Path, wait: Duration) -> io::Result<FileLock> {
-        Self::take_open(path, wait, open(path, false, true)?)
+        Self::take_open(path, wait, open(path, Open::Standard)?)
     }
 
     /// The caller owns the parent directory and decides whether to create
@@ -32,7 +32,7 @@ impl FileLock {
         wait: Duration,
         create: bool,
     ) -> io::Result<FileLock> {
-        let guard = Self::take_open(path, wait, open(path, true, create)?)?;
+        let guard = Self::take_open(path, wait, open(path, Open::Protected { create })?)?;
         if !guard.names_file(path)? {
             return Err(ErrorKind::NotFound.into());
         }
@@ -152,7 +152,16 @@ impl Drop for FileLock {
     }
 }
 
-fn open(path: &Path, protected: bool, create: bool) -> io::Result<File> {
+enum Open {
+    Standard,
+    Protected { create: bool },
+}
+
+fn open(path: &Path, mode: Open) -> io::Result<File> {
+    let (protected, create) = match mode {
+        Open::Standard => (false, true),
+        Open::Protected { create } => (true, create),
+    };
     let mut options = OpenOptions::new();
     options
         .read(true)

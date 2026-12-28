@@ -112,7 +112,10 @@ impl Claude {
         locks.check()?;
         let current = snapshot.current()?;
         expected.verify(&snapshot, current.as_ref())?;
-        let kept = self.save_outgoing(&expected, current, &target, home_gate, &locks)?;
+        let kept = self.save_outgoing(&expected, current, &target, || {
+            home_gate.check()?;
+            locks.check()
+        })?;
         if kept {
             drop(locks);
             self.sync_proxy(Some((&owner, &fresh.login.user)), home_gate)
@@ -152,11 +155,9 @@ impl Claude {
         expected: &Expected,
         current: Option<Value>,
         target: &Value,
-        gate: &Gate,
-        locks: &Locks,
+        check: impl Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        gate.check()?;
-        locks.check()?;
+        check()?;
         if let Some(old) = current {
             let same = identity(&old)? == identity(target)?;
             if !same || matches!(expected, Expected::Owner(_)) {
@@ -167,8 +168,7 @@ impl Claude {
                     Hold::Release
                 };
                 let rows = self.rows()?;
-                gate.check()?;
-                locks.check()?;
+                check()?;
                 self.keep(&rows, old, hold)?;
                 return Ok(keep_current);
             }
