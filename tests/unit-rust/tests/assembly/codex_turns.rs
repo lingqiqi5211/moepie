@@ -36,6 +36,10 @@ const USAGE: &str = "/backend-api/wham/usage";
 const MODEL: &str = "gpt-5.4";
 const MAIL: &str = "a@example.invalid";
 const TEAM: &str = "x.eyJlbWFpbCI6ImFAZXhhbXBsZS5pbnZhbGlkIiwiaHR0cHM6Ly9hcGkub3BlbmFpLmNvbS9hdXRoIjp7ImNoYXRncHRfcGxhbl90eXBlIjoidGVhbSJ9fQ.x";
+const CAPPED: &str = concat!(
+    "event: codex.rate_limits\n",
+    "data: {\"type\":\"codex.rate_limits\",\"rate_limits\":{\"primary\":{\"used_percent\":80,\"window_minutes\":300}}}\n\n"
+);
 const ANSWER: &str = concat!(
     "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture\",\"model\":\"gpt-5.4\"}}\n\n",
     "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"ok\"}\n\n",
@@ -66,9 +70,12 @@ impl Vendor {
         let routes = Router::new()
             .route(RESPONSES, post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
                 let expired = expire_turn && headers["authorization"] == "Bearer stale-one";
+                let capped = expire_usage && headers["chatgpt-account-id"] == "ws-one";
                 turns.posts.lock().unwrap().push((headers, body));
                 if expired {
                     (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"token_expired"}}))).into_response()
+                } else if capped {
+                    ([("content-type", "text/event-stream")], format!("{CAPPED}{ANSWER}")).into_response()
                 } else {
                     ([("content-type", "text/event-stream")], ANSWER).into_response()
                 }
@@ -80,7 +87,7 @@ impl Vendor {
                 if expire_usage && token == "Bearer stale-one" {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"token_expired"}}))).into_response();
                 }
-                let used = if seat == "ws-one" { 91.0 } else { 12.0 };
+                let used = if seat == "ws-one" { 76.0 } else { 12.0 };
                 Json(json!({"plan_type":"team","rate_limit":{
                     "primary_window":{"used_percent":used,"limit_window_seconds":18000,"reset_after_seconds":3600},
                     "secondary_window":{"used_percent":7,"limit_window_seconds":604800,"reset_after_seconds":86400}
@@ -123,6 +130,8 @@ impl Rig {
         let mut p = codex::provider();
         p.models.push(MODEL.into());
         if cap {
+            p.routing
+                .insert("routing".into(), to_raw_value("order").unwrap());
             p.billing.insert(
                 "accountCaps".into(),
                 to_raw_value(&json!({ (MAIL): 80 })).unwrap(),
@@ -141,8 +150,8 @@ impl Rig {
         fs::create_dir(home.path(".codex")).unwrap();
         fs::write(home.path(".codex/auth.json"), one.to_string()).unwrap();
         fs::write(home.path("logins.json"), json!([
-            {"id":"one","user":MAIL,"agent":"codex","auth":one},
-            {"id":"two","user":"a@example.invalid · ws-two","agent":"codex","auth":auth("ws-two", "second")}
+            {"id":"one","user":MAIL,"agent":"codex","auth":one,"on":true},
+            {"id":"two","user":"a@example.invalid · ws-two","agent":"codex","auth":auth("ws-two", "second"),"on":true}
         ]).to_string()).unwrap();
         let local = Codex::isolated(home.home(), home.path(".codex"), None);
         let mut runtime = Runtime::with_codex(home.home(), Arc::new(SystemClock), local).unwrap();
@@ -272,7 +281,9 @@ async fn production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger() 
         .unwrap();
     assert_eq!(snap.accounts["codex"].len(), 2);
     let key = rig.key(Some("two"));
-    assert_eq!(rig.turn(&key, Some("one"), false).await.status(), 404);
+    let denied = rig.turn(&key, Some("one"), false).await;
+    let status = denied.status();
+    assert_eq!(status, 404, "{}", denied.text().await.unwrap());
     assert!(vendor.calls.posts.lock().unwrap().is_empty());
 
     let response = rig.turn(&key, Some("two"), false).await;
@@ -354,10 +365,12 @@ async fn capped_seat_usage_get_recovers_once_and_changes_the_next_route() {
     let vendor = Vendor::start(false, true).await;
     let rig = Rig::start(&vendor, true).await;
     let key = rig.key(None);
-    for _ in 0..2 {
+    for turn in 1..=2 {
         let response = rig.turn(&key, None, false).await;
-        assert_eq!(response.status(), 200);
-        assert!(response.text().await.unwrap().contains("ok"));
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert_eq!(status, 200, "turn {turn}: {body}");
+        assert!(body.contains("ok"), "turn {turn}: {body}");
     }
     assert_eq!(
         *vendor.calls.usage.lock().unwrap(),
@@ -370,6 +383,8 @@ async fn capped_seat_usage_get_recovers_once_and_changes_the_next_route() {
     {
         let posts = vendor.calls.posts.lock().unwrap();
         assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].0["chatgpt-account-id"], "ws-one");
+        assert_eq!(posts[0].0["authorization"], "Bearer fresh-one");
         assert_eq!(posts[1].0["chatgpt-account-id"], "ws-two");
         assert_eq!(posts[1].0["authorization"], "Bearer second");
     }
