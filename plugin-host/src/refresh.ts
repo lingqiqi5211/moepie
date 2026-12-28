@@ -14,7 +14,7 @@ type Storage = {
   file: string;
   read: (slot: string) => unknown;
   // Compare the revision under the short write lock, including for a refusal.
-  commit: (slot: string, revision: string, body?: ObjectMap) => boolean;
+  commit: (slot: string, revision: string, body?: ObjectMap) => Promise<boolean>;
   notify: (slot: string, result: "expired" | "renewed", seen: string, next?: string) => void;
 };
 
@@ -80,7 +80,7 @@ export class Refreshes {
         value = await hook.refresh!(forHook(stored), slot.split("#")[0]!);
       } catch (error) {
         const result = object(error).signIn === "expired" ? "expired" : "temporary";
-        if (!this.storage.commit(slot, seen)) return "changed";
+        if (!await this.storage.commit(slot, seen)) return "changed";
         this.failures.set(slot, { at: Date.now(), revision: seen, result });
         if (result === "expired") this.storage.notify(slot, result, seen);
         return result;
@@ -89,7 +89,7 @@ export class Refreshes {
       // Evaluate any getters, serialization hooks and errors before the write lock.
       const fields = object(JSON.parse(JSON.stringify(value)));
       const body = seatBody({ ...object(stored), ...fields, type: "oauth" }, stored);
-      if (!this.storage.commit(slot, seen, body)) return "changed";
+      if (!await this.storage.commit(slot, seen, body)) return "changed";
       this.storage.notify(slot, "renewed", seen, revision(body));
       return "renewed";
     } finally { release(); }

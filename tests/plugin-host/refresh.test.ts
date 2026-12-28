@@ -20,7 +20,7 @@ function fixture() {
   const lifetime = new Renewals(async count => { events.push(count); });
   const host = () => new Refreshes({ file,
     read: key => slots.get(key),
-    commit(key, seen, body) {
+    async commit(key, seen, body) {
       if (revision(slots.get(key)) !== seen) return false;
       if (body) { slots.set(key, body); events.push("saved"); }
       return true;

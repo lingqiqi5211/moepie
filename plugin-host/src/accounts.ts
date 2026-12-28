@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { authFile, changeAuth, editAuth, readAuth } from "./auth.ts";
+import { authFile, changeAuth, editAuth, editAuthWhenReady, readAuth } from "./auth.ts";
 import type { Renewals } from "./lifetime.ts";
 import { send } from "./pipes.ts";
 import { object, text } from "./projection.ts";
@@ -82,7 +82,9 @@ export class Accounts {
   private readonly refreshes: Refreshes;
   constructor(private readonly lifetime: Renewals, private readonly invalidate?: (key: string) => void) {
     this.refreshes = new Refreshes({ file: authFile, read,
-      commit: (key, seen, body) => editAuth(all => {
+      // An admitted renewal may save after its request detaches. Only the
+      // slot revision under the write lock can supersede that save.
+      commit: (key, seen, body) => editAuthWhenReady(() => undefined, all => {
         if (revision(own(all, key)) !== seen) return { result: false };
         return body ? { id: key, body, result: true } : { result: true };
       }),
