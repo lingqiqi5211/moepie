@@ -162,6 +162,34 @@ impl Command {
         self
     }
 
+    /// Extract only the internally constructed CLI arguments and allowed
+    /// guest environment. Windows paths and the selected program travel via
+    /// the separately verified launch binding.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn guest_launch(&self, interactive: bool) -> io::Result<wsl_wire::Launch> {
+        let utf8 = |value: &OsStr| {
+            value
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| io::Error::from(ErrorKind::InvalidData))
+        };
+        let command = self.0.as_std();
+        let arguments = command.get_args().map(utf8).collect::<io::Result<_>>()?;
+        let environment = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                let key = key.to_str().filter(|key| wsl_wire::guest_env(key))?;
+                Some(utf8(value?).map(|value| (key.to_owned(), value)))
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(wsl_wire::Launch {
+            interactive,
+            arguments,
+            environment,
+        })
+    }
+
     /// Login handoff only. The gateway must outlive the short-lived Run launcher,
     /// so it cannot be put in the launcher's kill-on-close job.
     #[cfg(windows)]
