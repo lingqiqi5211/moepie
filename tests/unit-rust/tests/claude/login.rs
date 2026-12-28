@@ -20,6 +20,11 @@ use tokio::net::TcpListener;
 #[test]
 fn opener() {
     if let Some(text) = std::env::var_os("D1_SYNTHETIC_URL") {
+        // Emit both links from the running helper. Starting a second test
+        // binary under load can otherwise use the entire browser grace period.
+        if let Ok(printed) = std::env::var("D1_PRINT_BEFORE_OPEN") {
+            eprintln!("{printed}");
+        }
         assert_eq!(claude::browser(std::slice::from_ref(&text)), Some(true));
         assert_eq!(claude::browser(&[text]), Some(false));
     }
@@ -47,7 +52,7 @@ fn fixture(root: &Path, port: u16, mode: &str) -> (SignIns, Scope) {
         "opener",
         &format!(
             r#"export D1_SYNTHETIC_URL="$1"
-exec '{}' --exact login::opener"#,
+exec '{}' --exact login::opener --nocapture"#,
             std::env::current_exe().unwrap().display()
         ),
     );
@@ -90,8 +95,8 @@ case MODE in
   printed-ansi) printf '\033[36m\033[4m%s\033[24m\033[0m\n' "${base}https://platform.claude.com/oauth/code/callback" >&2;;
   printed-eof) printf '%s' "${base}https://platform.claude.com/oauth/code/callback" >&2; exec 2>&-;;
   printed-first)
-    printf '%s\n' "${base}https://platform.claude.com/oauth/code/callback" >&2
-    "$BROWSER" "${base}http://localhost:PORT/callback";;
+    D1_PRINT_BEFORE_OPEN="${base}https://platform.claude.com/oauth/code/callback" \
+      "$BROWSER" "${base}http://localhost:PORT/callback";;
   printed-last)
     "$BROWSER" "${base}http://localhost:PORT/callback"
     printf '%s\n' "${base}https://platform.claude.com/oauth/code/callback" >&2;;
@@ -313,7 +318,11 @@ async fn browser_and_printed_code_are_single_use_and_never_fetched() {
         }
         let id = &start.login_id;
         assert!(start.paste_callback);
-        assert_eq!(start.callback_port, (mode != "printed").then_some(port));
+        assert_eq!(
+            start.callback_port,
+            (mode != "printed").then_some(port),
+            "{mode}"
+        );
         assert!(host.submit(&scope, id, "sample#wrong").is_err());
         let input = if mode == "printed" {
             "sample#only-this-attempt".to_owned()
