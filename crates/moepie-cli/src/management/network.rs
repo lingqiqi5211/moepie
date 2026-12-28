@@ -6,7 +6,9 @@ use super::{
 use crate::{failure, output};
 use moepie_core::{
     catalog::{Fetcher, LiveCache, MetadataCache, RefreshInput},
-    providers::{ProviderSet, ProviderSettings as Provider, ProviderStore, probe::Probe},
+    providers::{
+        ProviderSet, ProviderSettings as Provider, ProviderStore, client_shapes, probe::Probe,
+    },
 };
 use std::{io, time::Duration};
 
@@ -162,12 +164,21 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
     }
     let (id, models) = words.split_first().ok_or_else(invalid)?;
     let p = providers::lookup(set, id)?;
-    if client == "claude-code" {
-        return Err(failure(
-            1,
-            "no Claude Code request has come through moepie yet. This version cannot capture Claude Code headers.",
-        ));
-    }
+    let client_headers = if client == "claude-code" {
+        if !Probe::claude_relay(p, ctx.now) {
+            return Err(failure(
+                1,
+                "Claude Code tests require a Messages relay with an enabled provider key",
+            ));
+        }
+        Some(
+            client_shapes::load_claude(ctx.root)
+                .map_err(|_| failure(1, "Could not read saved Claude Code features"))?
+                .ok_or_else(|| failure(1, "no Claude Code request has come through moepie yet. Run Claude Code through moepie once, then test again."))?,
+        )
+    } else {
+        None
+    };
     if p.decisions_only() && !client.is_empty() {
         return Err(invalid());
     }
@@ -178,7 +189,7 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
         catalog: &frame.generation.catalog,
         groups: &frame.generation.groups,
         now: ctx.now,
-        client_headers: None,
+        client_headers: client_headers.as_ref(),
     };
     let wait = Probe::timeout(models);
     let rows = runtime()?
