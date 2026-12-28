@@ -145,7 +145,7 @@ impl Host {
         if checkout.access_only && (expired || revoked) {
             let _ = self.mark_access_only(checkout).await;
             true
-        } else if expired {
+        } else if expired || revoked {
             // Renewal owns the operation after subscription, including when
             // the downstream disconnects while awaiting its result.
             let _ = tokio::time::timeout(

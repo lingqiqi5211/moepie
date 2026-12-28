@@ -41,6 +41,7 @@ const USAGE: &str = "/backend-api/wham/usage";
 const MODELS: &str = "/backend-api/codex/models";
 const MODEL: &str = "gpt-5.4";
 const MAIL: &str = "a@example.invalid";
+const SECOND_USER: &str = "a@example.invalid · ws-two";
 const TEAM: &str = "x.eyJlbWFpbCI6ImFAZXhhbXBsZS5pbnZhbGlkIiwiaHR0cHM6Ly9hcGkub3BlbmFpLmNvbS9hdXRoIjp7ImNoYXRncHRfcGxhbl90eXBlIjoidGVhbSJ9fQ.x";
 const CAPPED: &str = concat!(
     "event: codex.rate_limits\n",
@@ -58,6 +59,7 @@ struct Calls {
     usage: Mutex<Vec<(String, String)>>,
     usage_rejection: Mutex<Option<(StatusCode, &'static str)>>,
     oauth: Mutex<Vec<Value>>,
+    oauth_error: Mutex<Option<(StatusCode, &'static str)>>,
     models: Mutex<Vec<(String, String)>>,
     empty_models: Mutex<bool>,
     hold_turn: AtomicBool,
@@ -84,6 +86,7 @@ impl hyper::body::Body for OpenStream {
 enum Expiry {
     None,
     Turn,
+    TurnRevoked,
     Usage,
 }
 
@@ -109,8 +112,12 @@ impl Vendor {
         );
         let routes = Router::new()
             .route(RESPONSES, post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
-                let rejected = if matches!(expiry, Expiry::Turn) && headers["authorization"] == "Bearer stale-one" {
-                    Some("token_expired")
+                let rejected = if headers["authorization"] == "Bearer stale-one" {
+                    match expiry {
+                        Expiry::Turn => Some("token_expired"),
+                        Expiry::TurnRevoked => Some("token_revoked"),
+                        _ => None,
+                    }
                 } else if headers["chatgpt-account-id"] == "ws-two" {
                     *turns.reject_second.lock().unwrap()
                 } else {
@@ -169,7 +176,10 @@ impl Vendor {
             }))
             .route("/oauth/token", post(move |Json(body): Json<Value>| async move {
                 oauth.oauth.lock().unwrap().push(body);
-                Json(json!({"access_token":"fresh-one","refresh_token":"fresh-rotate-one"}))
+                if let Some((status, code)) = *oauth.oauth_error.lock().unwrap() {
+                    return (status, Json(json!({"error":code}))).into_response();
+                }
+                Json(json!({"access_token":"fresh-one","refresh_token":"fresh-rotate-one"})).into_response()
             }));
         let task = tokio::spawn(axum::serve(socket, routes).into_future());
         Self { addr, calls, task }
@@ -203,9 +213,9 @@ impl Rig {
         KeyStore::create(&home.path("v2").join(access::FILE_NAME)).unwrap();
         let mut p = codex::provider();
         p.models.push(MODEL.into());
+        p.routing
+            .insert("routing".into(), to_raw_value("order").unwrap());
         if cap {
-            p.routing
-                .insert("routing".into(), to_raw_value("order").unwrap());
             p.billing.insert(
                 "accountCaps".into(),
                 to_raw_value(&json!({ (MAIL): 80 })).unwrap(),
@@ -225,7 +235,7 @@ impl Rig {
         fs::write(home.path(".codex/auth.json"), one.to_string()).unwrap();
         fs::write(home.path("logins.json"), json!([
             {"id":"one","user":MAIL,"agent":"codex","auth":one,"on":true},
-            {"id":"two","user":"a@example.invalid · ws-two","agent":"codex","auth":auth("ws-two", "second"),"on":true}
+            {"id":"two","user":SECOND_USER,"agent":"codex","auth":auth("ws-two", "second"),"on":true}
         ]).to_string()).unwrap();
         let local = Codex::isolated(home.home(), home.path(".codex"), None);
         let mut runtime = Runtime::with_codex(home.home(), Arc::new(SystemClock), local).unwrap();

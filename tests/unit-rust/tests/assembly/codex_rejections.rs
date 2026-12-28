@@ -49,6 +49,113 @@ async fn unrelated_unauthorized_does_not_renew_or_mark_sign_in_rejected() {
 }
 
 #[tokio::test]
+async fn revoked_turn_with_refused_oauth_lapses_the_saved_seat() {
+    let vendor = Vendor::start(Expiry::TurnRevoked, 76).await;
+    *vendor.calls.oauth_error.lock().unwrap() =
+        Some((StatusCode::UNAUTHORIZED, "refresh_token_revoked"));
+    let rig = Rig::start(&vendor, false).await;
+    fs::remove_file(rig.home.path(".codex/auth.json")).unwrap();
+    rig.runtime.reload().unwrap();
+    let key = rig.key(None);
+    for _ in 0..2 {
+        let response = rig.turn(&key, None, false).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["choices"][0]["message"]["content"],
+            "ok"
+        );
+    }
+    {
+        let posts = vendor.calls.posts.lock().unwrap();
+        let seats: Vec<_> = posts
+            .iter()
+            .map(|(h, _)| h["chatgpt-account-id"].to_str().unwrap())
+            .collect();
+        assert_eq!(seats, ["ws-one", "ws-two", "ws-two"]);
+    }
+    {
+        let oauth = vendor.calls.oauth.lock().unwrap();
+        assert_eq!(oauth.len(), 1);
+        assert_eq!(oauth[0]["refresh_token"], "rotate-stale-one");
+        assert_eq!(oauth[0]["refresh_reason"], "unauthorized_recovery");
+    }
+    let saved: Value =
+        serde_json::from_slice(&fs::read(rig.home.path("logins.json")).unwrap()).unwrap();
+    assert_eq!(saved[0]["lapsed"], "Sign in again");
+    assert!(saved[1]["lapsed"].is_null());
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.status == 200 && row.provider_account == SECOND_USER)
+    );
+    assert_eq!((rows[0].tries, rows[1].tries), (1, 2));
+}
+
+#[tokio::test]
+async fn revoked_turn_with_temporary_oauth_failure_recovers_on_the_next_refresh() {
+    let vendor = Vendor::start(Expiry::TurnRevoked, 76).await;
+    *vendor.calls.oauth_error.lock().unwrap() =
+        Some((StatusCode::BAD_GATEWAY, "temporarily_unavailable"));
+    let rig = Rig::start(&vendor, false).await;
+    let key = rig.key(Some("one"));
+    let logins = rig.home.path("logins.json");
+    let before = fs::read(&logins).unwrap();
+    let response = rig.turn(&key, Some("one"), false).await;
+    assert_eq!(response.status(), 401);
+    let _ = response.bytes().await.unwrap();
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert_eq!(fs::read(&logins).unwrap(), before);
+    assert!(!rig.home.path("codex-signin-gone.json").exists());
+
+    *vendor.calls.oauth_error.lock().unwrap() = None;
+    let response = rig.turn(&key, Some("one"), false).await;
+    assert_eq!(response.status(), 401);
+    let _ = response.bytes().await.unwrap();
+    let response = rig.turn(&key, Some("one"), false).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 2);
+    {
+        let posts = vendor.calls.posts.lock().unwrap();
+        let tokens: Vec<_> = posts
+            .iter()
+            .map(|(h, _)| h["authorization"].to_str().unwrap())
+            .collect();
+        assert_eq!(
+            tokens,
+            ["Bearer stale-one", "Bearer stale-one", "Bearer fresh-one"]
+        );
+    }
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter()
+            .all(|row| row.tries == 1 && row.provider_account == MAIL)
+    );
+}
+
+#[tokio::test]
+async fn oauth_server_error_does_not_lapse_the_home_credential() {
+    let vendor = Vendor::start(Expiry::Turn, 76).await;
+    *vendor.calls.oauth_error.lock().unwrap() =
+        Some((StatusCode::BAD_GATEWAY, "refresh_token_expired"));
+    let rig = Rig::start(&vendor, false).await;
+    let key = rig.key(Some("one"));
+    let path = rig.home.path(".codex/auth.json");
+    let old = fs::read(&path).unwrap();
+    let response = rig.turn(&key, Some("one"), false).await;
+    assert_eq!(response.status(), 401);
+    let _ = response.bytes().await.unwrap();
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert_eq!(fs::read(&path).unwrap(), old);
+    assert!(!rig.home.path("codex-signin-gone.json").exists());
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].status, rows[0].tries), (401, 1));
+}
+
+#[tokio::test]
 async fn revoked_usage_rechecks_once_and_excludes_the_rejected_credential() {
     let vendor = Vendor::start(Expiry::None, 76).await;
     *vendor.calls.usage_rejection.lock().unwrap() =
