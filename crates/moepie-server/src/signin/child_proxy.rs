@@ -5,9 +5,13 @@ use crate::outbound::Clients;
 
 #[path = "proxy_http.rs"]
 mod http;
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/tests/assembly/plugin_relay.rs"]
+mod relay_tests;
 use axum::http::uri::Authority;
 use moepie_core::{
     logins::{Error, nonce, proxy::Route},
+    plugins::rpc::{MAX_CALLS, MAX_STREAMS},
     proc::Command,
 };
 use reqwest::Url;
@@ -18,6 +22,11 @@ use tokio::{
     task::{JoinHandle, JoinSet},
     time::timeout,
 };
+
+enum Admission {
+    Wait(usize),
+    Refuse(usize),
+}
 
 pub struct ChildProxy {
     address: Option<Url>,
@@ -49,7 +58,7 @@ impl ChildProxy {
                 if !loopback {
                     return Err(Error::Proxy);
                 }
-                let (address, worker) = Self::bridge(proxy)?;
+                let (address, worker) = Self::bridge(proxy, Admission::Wait(32))?;
                 Ok(Self {
                     address: Some(address),
                     worker: Some(worker),
@@ -62,7 +71,7 @@ impl ChildProxy {
         }
     }
 
-    fn bridge(proxy: Url) -> Result<(Url, JoinHandle<()>), Error> {
+    fn bridge(proxy: Url, admission: Admission) -> Result<(Url, JoinHandle<()>), Error> {
         let bind = || {
             std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
                 .map_err(|_| Error::Proxy)
@@ -97,9 +106,15 @@ impl ChildProxy {
             let mut active = JoinSet::new();
             loop {
                 tokio::select! {
+                    biased;
                     _ = active.join_next(), if !active.is_empty() => {},
-                    next = listener.accept(), if active.len() < 32 => {
+                    next = listener.accept(), if !matches!(admission, Admission::Wait(n) if active.len() >= n) => {
                         let Ok((stream, _)) = next else { break };
+                        // Pooled CONNECT tunnels can outlive their calls. At the
+                        // limit, close the new socket instead of queuing forever.
+                        if matches!(admission, Admission::Refuse(n) if active.len() >= n) {
+                            continue;
+                        }
                         let route = route.clone();
                         active.spawn(async move { http::serve(stream, &route.0, &route.1).await });
                     }
@@ -148,7 +163,10 @@ impl Drop for ChildProxy {
 }
 
 pub(crate) fn for_plugin(proxy: Url) -> Option<(String, JoinHandle<()>)> {
-    let (address, worker) = ChildProxy::bridge(proxy).ok()?;
+    // One listener serves every seat on this route. Allow one socket per
+    // concurrent call plus a second set for pooled streaming connections.
+    let budget = Admission::Refuse(MAX_CALLS + MAX_STREAMS);
+    let (address, worker) = ChildProxy::bridge(proxy, budget).ok()?;
     Some((address.into(), worker))
 }
 

@@ -12,8 +12,9 @@ const probe = `
   if (e.ALL_PROXY === 'http://mine.invalid' && !http && !https && !e.NODE_USE_ENV_PROXY) result = 'mine';
   else if (e.NODE_USE_ENV_PROXY === '0' && e.NO_PROXY === 'own.invalid' && https) result = 'custom';
   else if (e.NODE_USE_ENV_PROXY === '1') {
-    if (pair('http://a.invalid', 'http://a.invalid') && !e.NO_PROXY) result = 'selected';
-    if (pair('http://h.invalid', 'https://s.invalid') && e.NO_PROXY === 'one.invalid,two.invalid' &&
+    const local = 'localhost,127.0.0.1,::1';
+    if (pair('http://a.invalid', 'http://a.invalid') && e.NO_PROXY === local) result = 'selected';
+    if (pair('http://h.invalid', 'https://s.invalid') && e.NO_PROXY === local + ',one.invalid,two.invalid' &&
         (process.platform === 'win32' || e.no_proxy === e.NO_PROXY)) result = 'global';
   } else if (pair(undefined, undefined) && !e.ALL_PROXY && !e.NO_PROXY && !e.NODE_USE_ENV_PROXY) result = 'direct';
   process.stdout.write(result);
@@ -34,6 +35,62 @@ test("a failed relay cannot send a child direct, or block its unrelated sibling"
   expect([via.HTTP_PROXY, via.HTTPS_PROXY]).toEqual(["http://a.invalid", "http://a.invalid"]);
   expect(childEnvironment(original)).toEqual(original);
 });
+
+test("children keep loopback, translate system exceptions and preserve explicit overrides", () => {
+  const local = "localhost,127.0.0.1,::1";
+  const system = { ...global, system: true, bypass: [" <local> ", "<LOCAL>", "*.corp.invalid ", "*", "127.0.0.1", "", "host"] };
+  expect(through("", () => childEnvironment({}), system).NO_PROXY).toBe(local + ",.corp.invalid,host");
+  for (const scheme of ["http", "https"]) {
+    const single = { http: "", https: "", bypass: [], [scheme]: "a.invalid" };
+    expect(through("", () => childEnvironment({}), single).NO_PROXY).toBe(local);
+  }
+  const inherited = { ...global, bypass: ["*.corp.invalid", "[::1]:8123", "*", "10.0.0.0/8"] };
+  expect(through("", () => childEnvironment({}), inherited).NO_PROXY).toBe(local + ",*.corp.invalid,[::1]:8123,*,10.0.0.0/8");
+  expect(through("a.invalid", () => childEnvironment({}), system).NO_PROXY).toBe(local);
+  const custom = through("", () => childEnvironment({ no_proxy: "custom.invalid" }), system);
+  expect(custom.no_proxy).toBe("custom.invalid");
+  expect(custom.NO_PROXY).toBeUndefined();
+  expect(through("", () => childEnvironment({}), { ...system, http: "", https: "direct" })).toEqual({});
+});
+
+test("a plugin child with a relay still reaches its local gateway directly", async () => {
+  await using box = new Sandbox();
+  let callbacks = 0, forwarded = 0;
+  const local = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    if (new URL(req.url).pathname !== "/api/hello") return new Response(null, { status: 404 });
+    callbacks++;
+    return new Response("local");
+  } });
+  const relay = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+    forwarded++;
+    return new Response("relay");
+  } });
+  try {
+    const script = `
+      const get = async url => (await fetch(url, { signal: AbortSignal.timeout(3000) })).text();
+      const here = await get('http://' + process.env.MAGPIE_ADDR + '/api/hello');
+      const via = ${JSON.stringify(relay.url.href)};
+      const configured = process.env.HTTP_PROXY === via && process.env.HTTPS_PROXY === via;
+      process.stdout.write(here + (configured ? '-configured' : '-missing'));`;
+    box.plugin("local", `
+      export default () => ({ auth:{provider:'local'}, provider:{id:'local', async models() {
+        const child = Bun.spawn([process.execPath, '--no-install', '--no-env-file', '-e', ${JSON.stringify(script)}], {
+          env: { ...process.env, MAGPIE_ADDR: ${JSON.stringify(local.url.host)} }, stdout: 'pipe', stderr: 'ignore',
+        });
+        const model = await new Response(child.stdout).text();
+        if (await child.exited) throw Error();
+        return { [model]: {} };
+      }} });`);
+    const host = await box.host(15000);
+    const via = relay.url.href;
+    host.send({ v: "1", id: 2, method: "providers", global: { http: via, https: via, httpSocks: true, httpsSocks: true, bypass: [] } });
+    const rows = (await host.until("providers")).providers;
+    host.send({ v: "1", id: 3, method: "shutdown" });
+    await host.stopped();
+    expect(rows[0]!.models.map(m => m.id)).toEqual(["local-configured"]);
+    expect([callbacks, forwarded]).toEqual([1, 0]);
+  } finally { await Promise.all([local.stop(true), relay.stop(true)]); }
+}, 18000);
 
 test("concurrent listing hooks start children on the seat's own route", async () => {
   await using box = new Sandbox();

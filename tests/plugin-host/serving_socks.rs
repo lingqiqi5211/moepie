@@ -130,8 +130,19 @@ async fn live_bun_routes_socks_by_seat_for_plain_http_and_connect() {
         sandbox.path("fixture.ts"),
         r#"
         const baseURL = 'http://vendor.invalid:8080';
+        async function checkChildCallback() {
+          const child = Bun.spawn([process.execPath, '--no-install', '--no-env-file', '-e', `
+            const { HTTP_PROXY, HTTPS_PROXY, MAGPIE_ADDR } = process.env;
+            if (!HTTP_PROXY || HTTP_PROXY !== HTTPS_PROXY || !MAGPIE_ADDR) process.exit(2);
+            const reply = await fetch('http://' + MAGPIE_ADDR + '/api/hello', { signal: AbortSignal.timeout(4000) });
+            if (reply.status !== 200) process.exit(3);
+            await reply.arrayBuffer();
+          `], { stdout:'ignore', stderr:'ignore' });
+          if (await child.exited !== 0) throw Error('local callback failed');
+        }
         export default () => ({
           provider: { id:'example-local', async models() {
+            await checkChildCallback();
             const name = await fetch(baseURL + '/list?q=1').then(r => r.text());
             await fetch('https://vendor.invalid/tls').catch(() => {});
             return { [name]: {} };

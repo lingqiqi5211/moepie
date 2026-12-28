@@ -85,6 +85,18 @@ function bypass(name: string, url: URL, { bypass, system }: ProxyPolicy) {
 
 const socks = (proxy: string) => /^socks5h?:/i.test(proxy);
 
+// Child clients parse NO_PROXY themselves. Only platform exceptions use the
+// Windows <local> token and wildcard syntax translated by the legacy host.
+function childBypass(policy?: ProxyPolicy) {
+  const names = new Set(["localhost", "127.0.0.1", "::1"]);
+  for (const raw of policy?.bypass ?? []) {
+    const entry = raw.trim();
+    const name = policy?.system ? entry.replace(/^\*/, "") : entry;
+    if (name && !(policy?.system && name.toLowerCase() === "<local>")) names.add(name);
+  }
+  return [...names].join(",");
+}
+
 // Apply the same selected route to one child. A plugin's own proxy wins, even
 // on a direct seat. Never switch Bun's process-wide proxy between requests.
 export function childEnvironment(source: object): Record<string, unknown> {
@@ -107,8 +119,10 @@ export function childEnvironment(source: object): Record<string, unknown> {
   const http = inherit(scope.global?.http), https = inherit(scope.global?.https);
   set("HTTP_PROXY", http);
   set("HTTPS_PROXY", https);
-  if (!scope.choice && scope.global) set("NO_PROXY", scope.global.bypass.join(","));
-  if (http || https) set("NODE_USE_ENV_PROXY", "1");
+  if (http || https) {
+    set("NO_PROXY", childBypass(scope.choice ? undefined : scope.global));
+    set("NODE_USE_ENV_PROXY", "1");
+  }
   return env;
 }
 
