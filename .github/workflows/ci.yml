@@ -123,7 +123,32 @@ jobs:
           # Keep the concurrency inside each test, including its child processes.
           cat > /work/test-runner.sh <<'RUNNER'
           case "${1##*/}" in
-            moepie_server-*|migrate_recovery-*|plugin_bun-*|signin-*)
+            plugin_bun-*)
+              # Even serial launches have timed out in this guest. Run each
+              # selected case once in a fresh process with its usual deadline.
+              cases=$("$@" --list --format terse) || exit $?
+              status=0
+              while IFS= read -r entry; do
+                case "$entry" in
+                  *': test') python3 -I -B /work/workspace/tests/support/idroid.py "$@" --exact "${entry%: test}" </dev/null || status=$? ;;
+                  *) echo "Unexpected test listing: $entry" >&2; exit 1 ;;
+                esac
+              done <<< "$cases"
+              exit "$status"
+              ;;
+            plugin_host-*|proc-*|accounts-*|budget-*|fs_store-*|usage_storage-*)
+              # A paused clock or a kill followed by an unbounded wait cannot
+              # wake a missed child exit. Keep these tests concurrent.
+              exec python3 -I -B /work/workspace/tests/support/idroid.py "$@"
+              ;;
+            moepie_server-*|signin-*|signin_security-*|codex_signin-*)
+              # A command deadline kills the helper, but waiting for its exit
+              # is still asynchronous. Keep its descriptors private and give
+              # Tokio the same wakeups as the plugin processes.
+              export RUST_TEST_THREADS=1
+              exec python3 -I -B /work/workspace/tests/support/idroid.py "$@"
+              ;;
+            migrate_recovery-*)
               export RUST_TEST_THREADS=1
               ;;
           esac

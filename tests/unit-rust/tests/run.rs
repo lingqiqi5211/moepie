@@ -30,6 +30,8 @@ mod account;
 mod cases;
 #[path = "run/continuing.rs"]
 mod continuing;
+#[path = "run/counts.rs"]
+mod counts;
 #[path = "run/credentials.rs"]
 mod credentials;
 #[path = "run/disclosure.rs"]

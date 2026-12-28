@@ -33,6 +33,18 @@ impl Auth {
         let raw = serde_json::from_slice(bytes).map_err(|_| Error::Storage)?;
         Self::decode(raw)
     }
+    pub(super) fn read_local(bytes: &[u8]) -> Result<Option<Self>, Error> {
+        let raw: Value = serde_json::from_slice(bytes).map_err(|_| Error::Storage)?;
+        let mode = raw.get("auth_mode");
+        if !text(&raw["OPENAI_API_KEY"]).is_empty()
+            && mode.is_none_or(|value| matches!(value.as_str(), Some("" | "apikey")))
+            && raw["tokens"].is_null()
+        {
+            return Ok(None);
+        }
+        Self::decode(raw).map(Some)
+    }
+
     pub(super) fn decode(raw: Value) -> Result<Self, Error> {
         if !text(&raw["OPENAI_API_KEY"]).is_empty()
             || !matches!(text(&raw["auth_mode"]), "" | "chatgpt")
@@ -169,7 +181,11 @@ pub fn naming(rows: &[Workspace<'_>], seat: &str, base: &str) -> Result<String, 
         return Ok(existing.user.into());
     }
     let taken = |name: &str| rows.iter().any(|x| normalized(x.user) == normalized(name));
-    if !taken(base) {
+    if !taken(base)
+        && !rows
+            .iter()
+            .any(|r| legacy::original(r.user).is_some_and(|s| normalized(s) == normalized(base)))
+    {
         return Ok(base.into());
     }
     let (_, workspace) = seat.split_once('\n').ok_or(Error::Conflict)?;

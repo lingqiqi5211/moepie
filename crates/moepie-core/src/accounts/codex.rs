@@ -1,5 +1,6 @@
 //! Only explicitly selected directories may touch Codex's local storage.
 mod identity;
+pub(crate) mod legacy;
 mod login;
 pub use login::Pending;
 mod operations;
@@ -18,6 +19,7 @@ use crate::{
 use identity::Record;
 pub use identity::{Auth, challenge, naming, saved_seat};
 pub use projection::View;
+pub(crate) use projection::local_id;
 use serde_json::value::RawValue;
 use std::{
     path::{Path, PathBuf},

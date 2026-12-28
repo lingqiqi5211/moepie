@@ -10,6 +10,8 @@ The files are under `tests/unit-rust/tests/` unless the table gives another path
 
 | Name | File | Test |
 | --- | --- | --- |
+| Cached prompts | `run/counts.rs` | `cached_chat_handoff_charges_two_calls_and_preserves_the_prompt` and `native_cache_counts_keep_hourly_writes_and_reasoning_inside_their_totals` reopen SQLite after streamed and buffered replies. They check uncached input, reads, all writes, the hourly subset and the price of each call, including a paid rejection. |
+| Gateway tariff | `tests/conformance/tests/baseline/ledger.rs` | `cached_prompt_charges_match_the_reference` queries both CLIs with the same four upstream replies and price tiers. The 185,670-token Chat prompt stays below the 200,000-token tier. |
 | Defaults | `usage_record.rs` | `legacy_required_fields_and_distinct_zero_values` |
 | Fields | `usage_record.rs` | `record_keeps_every_legacy_field_without_body_or_management_ids` |
 | Wide | `usage_record.rs` | `wide_legacy_counts_and_original_zone_survive_reopening` |

@@ -3,10 +3,12 @@
 `moepie_server::signin` hosts interactive sign-in and renewal for adapters
 that use `logins.json`. Construct one `SignIns` and one `Renewals` per gateway
 runtime. Keep both across provider reloads. Await both `shutdown()` calls
-before dropping the runtime. The management routes, vendor registrations and
-request-path calls are still pending. The CLI dispatches `accounts add <agent>`
-to `management::accounts::run`. Its production registry is empty until the
-built-in adapters land. Tests supply a loopback adapter to `accounts::add`.
+before dropping the runtime. `gateway::Running::with_host` owns these hosts in
+`sign_in`. The management routes and request-path calls are still pending.
+`Registry::builtins` registers [Codex](codex-signin-coverage.md) when the runtime
+has an explicit local account source. Production `accounts add codex` uses the
+same registry. `Runtime::open`, `Installation::open` and library CLI entry
+points stay isolated. Tests supply a loopback adapter to `accounts::add`.
 Bun owns plugin secrets, renewal and `plugin-auth.json` independently.
 
 ## Calling the hosts
@@ -67,6 +69,16 @@ inside the login writer. A late cancel cannot reverse a winning commit. Failed
 login writes publish nothing. If the account commits and the proxy write then
 fails, return `connected` with the saved ID. Read `Warning::ProxyNotSaved`
 separately. `AccountLogin.failure` is reserved for `failed`.
+
+Adapters can use `prepare_activation(root, target)` to capture a local login
+before the challenge. The host runs `Activation::activate` on a blocking thread
+only after `Ticket::commit` succeeds and releases both writer locks. The adapter
+must recheck the captured login before activating the saved key. Activation
+failure leaves the account connected and returns `NotActivated`, or
+`ProxyNotSavedAndNotActivated` if the proxy also failed. See
+`codex_signin::activation` for cancellation, storage failure, an external
+change and both warnings together. Codex uses its own conditional write before
+bookmark commit and compensates that write on conflict.
 
 ### Choosing a proxy
 
@@ -153,7 +165,8 @@ The following references use 0.1.17 and the device and proxy changes in
 | --- | --- |
 | `ImportBoxFinishesThePastedSignIn`, `ImportBoxFinishesAPastedClaudeCode`, `ImportTellsAddressesFromAccounts` | D4, the management UI and D1 choose the input type. This host accepts only the callback for the named attempt. |
 | `SignInRevokedWords`, `RevokedSideLoginMarkedTillSignedInAgain`, `RevokedSignInLeavesOthersMarks`, `UpsertLoginKeepsRevokedMarkForTheSameSignIn` | Vendor adapters own refusal classification, imported credential comparison and lapse reporting. The host checks changed rows and clears prior marks on verified sign-in. |
-| `CodexSignInSignsInWhenSignedOut`, `CodexLoginSavedBeforeWorkspaces`, `ChatGPTSignOutGoesThroughItsProxy` | B1 owns Codex workspace lookup, local login and sign-out. |
+| `CodexSignInSignsInWhenSignedOut`, `CodexLoginSavedBeforeWorkspaces` | See [Codex login and storage](codex-signin-coverage.md). |
+| `ChatGPTSignOutGoesThroughItsProxy` | The SIWC account adapter owns the remote revoke. The 0.1.17 caller dispatches `ChatGPTAPIID` in `logins.go` to `chatgpt_api.go`. Codex removes the verified local login. |
 | `ClaudeSignInAddsAnAccount`, `ClaudeSignInByPaste`, `ClaudeSignInByPastedAddress`, `ClaudeSavedAccountDir`, `ClaudeSignInOverStaleCredentials`, `ClaudeSignInGoesThroughItsProxy`, `ClaudeSignInBridgesASOCKSProxy` | D1 owns Claude's code format, local state and proxy bridge. D2 covers `ClaudeSignInThroughMiseWrapper` and `ClaudeSignInWrapperThatNeverStarts` with real child processes. |
 | `CopilotSignInPollKeepsFailing`, `CopilotSignInPollHiccup`, `CopilotSignInUserHangs` | D3 classifies vendor responses and selects polling behavior. |
 | `PluginSignInGoesThroughItsProxy`, `DevinCLIGoesThroughItsProxy` | E2 and the plugin adapters own external CLI behavior and plugin storage. |

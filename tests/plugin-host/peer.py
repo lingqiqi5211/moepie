@@ -6,6 +6,15 @@ mode = sys.argv[1]
 def emit(kind, **fields):
     print(json.dumps(dict(v="1", type=kind, **fields)), flush=True)
 
+def wait_for_release(phase):
+    # Announce the transition on the same pipe as the preceding renewal.
+    emit("load", provider="test", account=None, loads={phase: 1})
+    deadline = time.monotonic() + 10
+    while not os.path.exists(f"release-{phase}"):
+        if time.monotonic() >= deadline:
+            sys.exit(2)
+        time.sleep(.01)
+
 for line in sys.stdin:
     req = json.loads(line)
     method = req["method"]
@@ -48,15 +57,15 @@ for line in sys.stdin:
             emit("renewing", count=1)
             if mode == "never":
                 time.sleep(30)
-            time.sleep(.25)
-            with open("saved", "a") as f:
+            wait_for_release("saving")
+            with open(f"saved-{os.getpid()}", "w", newline="\n") as f:
                 f.write("saved\n")
             emit("renewing", count=0)
-            time.sleep(.04)
+            wait_for_release("flushing")
             print("saved by", os.getpid(), file=sys.stderr, flush=True)
         emit("stopped", id=call)
         if mode in ("renew", "heavy"):
             time.sleep(.02)
-            with open("exited", "a") as f:
+            with open(f"exited-{os.getpid()}", "w", newline="\n") as f:
                 f.write(str(os.getpid()) + "\n")
         break

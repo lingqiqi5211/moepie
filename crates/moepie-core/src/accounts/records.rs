@@ -4,7 +4,10 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::value::to_raw_value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
 type Fields = BTreeMap<String, Box<RawValue>>;
 
@@ -71,6 +74,7 @@ fn timestamp<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Timest
 }
 
 pub(super) struct Row {
+    pub(super) alias: Option<codex::legacy::Alias>,
     data: Legacy,
     raw: Box<RawValue>,
 }
@@ -94,18 +98,31 @@ impl Row {
             _ if raw.get() == "null" => Legacy::default(),
             _ => return Err(Error::InvalidData),
         };
-        Ok(Self { data, raw })
+        Ok(Self {
+            data,
+            raw,
+            alias: None,
+        })
     }
 
     pub(super) fn agent(&self) -> &str {
         &self.data.agent
     }
 
+    pub(super) fn user(&self) -> &str {
+        self.alias.as_ref().map_or(&self.data.user, |a| &a.user)
+    }
     pub(super) fn id(&self) -> String {
-        let d = &self.data;
-        if !d.id.is_empty() {
-            return d.id.clone();
+        if let Some(alias) = &self.alias {
+            return alias.id.clone();
         }
+        if !self.data.id.is_empty() {
+            return self.data.id.clone();
+        }
+        self.name_id()
+    }
+    pub(super) fn name_id(&self) -> String {
+        let d = &self.data;
         let digest = Sha256::digest(format!(
             "magpie login\n{}\n{}",
             d.agent,
@@ -127,7 +144,7 @@ impl Row {
                 id: self.id(),
             },
             agent: d.agent.clone(),
-            user: d.user.clone(),
+            user: self.user().to_owned(),
             plan: d.plan.clone(),
             seen: d.seen,
             active: false,
@@ -165,14 +182,17 @@ impl Row {
 
     pub(super) fn renew(
         &mut self,
-        auth: &RawValue,
-        plan: Option<&str>,
+        (auth, plan): (&RawValue, Option<&str>),
+        home: Option<&Path>,
         now: Timestamp,
     ) -> Result<(), Error> {
         self.patch(|fields| {
             put(fields, "auth", auth)?;
             if let Some(plan) = plan.filter(|p| !p.is_empty()) {
                 put(fields, "plan", plan)?;
+            }
+            if let Some(home) = home {
+                put(fields, "home", home)?;
             }
             put(fields, "renewed", now.to_string())?;
             fields.remove("lapsed");
@@ -191,7 +211,9 @@ impl Row {
     fn patch(&mut self, edit: impl FnOnce(&mut Fields) -> Result<(), Error>) -> Result<(), Error> {
         let mut fields = decode(&self.raw)?;
         edit(&mut fields)?;
-        *self = Self::parse(to_raw_value(&fields).map_err(|_| Error::InvalidData)?)?;
+        let mut next = Self::parse(to_raw_value(&fields).map_err(|_| Error::InvalidData)?)?;
+        next.alias = self.alias.take();
+        *self = next;
         Ok(())
     }
 
@@ -207,13 +229,15 @@ impl Row {
         let d = &self.data;
         let due =
             !d.off_until.is_empty() && !d.off_until.parse::<Timestamp>().is_ok_and(|at| at > now);
-        if !due && !d.id.is_empty() {
+        if !due && (!d.id.is_empty() || self.alias.is_some()) {
             return Ok(());
         }
-        let id = self.id();
+        let id = self.alias.is_none().then(|| self.id());
         let on = d.on || !d.paused;
         self.patch(|fields| {
-            put(fields, "id", id)?;
+            if let Some(id) = id {
+                put(fields, "id", id)?;
+            }
             if due {
                 set_state(
                     fields,
@@ -242,6 +266,45 @@ fn set_state(fields: &mut Fields, state: LoginState) -> Result<(), Error> {
 #[derive(Default)]
 pub(super) struct Records(pub Vec<Row>);
 
+pub(super) fn source_rows(rows: &Records, source: &dyn Source) -> Result<Vec<SavedLogin>, Error> {
+    rows.0
+        .iter()
+        .filter(|row| row.agent() == source.agent())
+        .map(|row| row.saved(source.provider()))
+        .collect()
+}
+
+pub(super) fn valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && !value.contains(['/', '@', '#'])
+        && !value.contains(char::is_whitespace)
+        && !value.contains(char::is_control)
+}
+
+pub(super) fn project(
+    rows: &Records,
+    source: &dyn Source,
+    now: Timestamp,
+) -> Result<Vec<Login>, Error> {
+    if !valid_identifier(source.provider()) {
+        return Err(Error::InvalidData);
+    }
+    let saved = source_rows(rows, source)?;
+    let logins = source.logins(&saved, now)?;
+    let mut ids = HashSet::new();
+    for login in &logins {
+        if login.key.provider != source.provider()
+            || login.agent != source.agent()
+            || !valid_identifier(&login.key.id)
+            || login.user.trim().is_empty()
+            || !ids.insert(login.key.id.to_lowercase())
+        {
+            return Err(Error::InvalidData);
+        }
+    }
+    Ok(logins)
+}
+
 impl Records {
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
@@ -252,8 +315,29 @@ impl Records {
             .into_iter()
             .map(Row::parse)
             .collect::<Result<Vec<_>, _>>()?;
+        codex::legacy::distinguish(&mut rows);
         sort(&mut rows);
         Ok(Self(rows))
+    }
+
+    pub(super) fn remove(&mut self, index: usize) -> Result<(), Error> {
+        let Some(old) = self.0.remove(index).alias else {
+            return Ok(());
+        };
+        let mut group = self
+            .0
+            .iter_mut()
+            .filter(|row| row.alias.as_ref().is_some_and(|a| a.group == old.group));
+        if let Some(last) = group.next()
+            && group.next().is_none()
+        {
+            let alias = last.alias.take().ok_or(Error::Conflict)?;
+            last.patch(|fields| {
+                put(fields, "id", alias.id)?;
+                put(fields, "user", alias.user)
+            })?;
+        }
+        Ok(())
     }
 
     pub(super) fn encode_targeted(&mut self, original: Option<&[u8]>) -> Result<Vec<u8>, Error> {
@@ -265,7 +349,7 @@ impl Records {
             serde_json::from_slice(data).map_err(|_| Error::InvalidData)?;
         let unchanged: HashSet<_> = before.into_iter().flatten().map(RawValue::get).collect();
         for row in &mut self.0 {
-            if row.data.id.is_empty() && !unchanged.contains(row.raw.get()) {
+            if row.alias.is_none() && row.data.id.is_empty() && !unchanged.contains(row.raw.get()) {
                 let id = row.id();
                 row.patch(|fields| put(fields, "id", id))?;
             }
@@ -360,7 +444,8 @@ impl Records {
                 .previous
                 .map(|old| self.checked(source, old))
                 .transpose()?;
-            let row = replacement(source, item)?;
+            let alias = index.and_then(|i| self.0[i].alias.clone());
+            let row = replacement(source, item, alias)?;
             let id = row.id().to_lowercase();
             if index.is_none() && !inserted.insert(normalized(&row.data.user)) {
                 return Err(Error::Conflict);
@@ -370,7 +455,7 @@ impl Records {
                     && self.0.iter().any(|r| {
                         r.agent() == source.agent()
                             && (r.id().to_lowercase() == id
-                                || normalized(&r.data.user) == normalized(&row.data.user))
+                                || normalized(r.user()) == normalized(&row.data.user))
                     })
             {
                 return Err(Error::Conflict);
@@ -392,7 +477,11 @@ impl Records {
     }
 }
 
-fn replacement(source: &dyn Source, item: &Replacement<'_>) -> Result<Row, Error> {
+fn replacement(
+    source: &dyn Source,
+    item: &Replacement<'_>,
+    alias: Option<codex::legacy::Alias>,
+) -> Result<Row, Error> {
     let mut fields: Fields = match item.previous {
         Some(old) => decode(&old.record)?,
         None => BTreeMap::new(),
@@ -402,9 +491,18 @@ fn replacement(source: &dyn Source, item: &Replacement<'_>) -> Result<Row, Error
         {
             continue;
         }
+        if let Some(a) = &alias
+            && matches!(key.as_str(), "id" | "user")
+        {
+            let expected = if key == "id" { &a.id } else { &a.user };
+            if decode::<String>(&value)? != *expected {
+                return Err(Error::Conflict);
+            }
+            continue;
+        }
         fields.insert(key, value);
     }
-    if let Some(old) = item.previous {
+    if let Some(old) = item.previous.filter(|_| alias.is_none()) {
         let id = &old.login.key.id;
         if let Some(value) = fields.get("id") {
             let supplied = decode::<Option<String>>(value)?.unwrap_or_default();
@@ -417,7 +515,8 @@ fn replacement(source: &dyn Source, item: &Replacement<'_>) -> Result<Row, Error
     if let Some(state) = item.state {
         set_state(&mut fields, state)?;
     }
-    let row = Row::parse(to_raw_value(&fields).map_err(|_| Error::InvalidData)?)?;
+    let mut row = Row::parse(to_raw_value(&fields).map_err(|_| Error::InvalidData)?)?;
+    row.alias = alias;
     if row.agent() != source.agent() || row.data.user.trim().is_empty() {
         return Err(Error::Conflict);
     }

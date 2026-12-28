@@ -82,6 +82,26 @@ test("shared factories and ordered config keep functions, switch ownership and o
   expect(result.code).toBe(0);
 });
 
+test("console preserves each diagnostic prefix and the lines after an oversized message", async () => {
+  const result = await run([
+    `export default () => {
+      console.log('before\\n' + 'x'.repeat(4200000) + 'discard\\nafter');
+      console.info('a'.repeat(32768) + '🌐discard\\n' + 'b'.repeat(32769) + '🌐discard');
+      console.warn('界'.repeat(10925));
+      console.warn('end');
+      return {};
+    }`,
+  ], (f, write) => {
+    if (f.type === "initialized") write({ v: "1", method: "shutdown", id: 2 });
+  });
+  expect(result.code).toBe(0);
+  const lines = result.stderr.trimEnd().split("\n");
+  expect(lines.map(line => Buffer.byteLength(line))).toEqual([6, 32772, 5, 32772, 32769, 32772, 3]);
+  expect(lines).toEqual([
+    "before", "x".repeat(32772), "after", "a".repeat(32768) + "🌐", "b".repeat(32769), "界".repeat(10924), "end",
+  ]);
+});
+
 test("a damaged auth file recovers the backup before adding a sign-in", async () => {
   const result = await run([
     `export default async ({client}) => {await client.auth.set({path:{id:'p#2'},body:{type:'oauth',refresh:'fixture'}});return {}}`,

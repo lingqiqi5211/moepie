@@ -13,9 +13,19 @@ fn lane(c: &Candidate) -> trace::Lane {
     l.effort = c.row.member.effort.clone();
     l
 }
+// Protocol input includes reads and fills. The ledger prices these separately.
+// An hourly fill is already part of write. Subtract before narrowing to i64.
+fn uncached(input: u64, read: u64, write: u64) -> u64 {
+    input.saturating_sub(read).saturating_sub(write)
+}
 fn tokens(row: &mut Record, u: Usage) {
     let count = |v: Option<u64>| v.unwrap_or_default().min(i64::MAX as u64) as i64;
-    row.input = count(u.input);
+    row.input = uncached(
+        u.input.unwrap_or_default(),
+        u.cache_read.unwrap_or_default(),
+        u.cache_write.unwrap_or_default(),
+    )
+    .min(i64::MAX as u64) as i64;
     row.output = count(u.output);
     row.cache_read = count(u.cache_read);
     row.cache_write = count(u.cache_write);

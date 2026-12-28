@@ -16,6 +16,13 @@ use std::{fs, sync::Arc};
 mod activation;
 #[path = "codex_signin/network.rs"]
 mod network;
+#[path = "codex_signin/review.rs"]
+mod review;
+#[cfg(unix)]
+#[path = "codex_signin/security.rs"]
+mod security;
+#[path = "codex_signin/workspaces.rs"]
+mod workspaces;
 #[test]
 fn helper_program() {
     if let Some(role) = moepie_unit_tests::role() {
@@ -137,7 +144,7 @@ fn attempt(h: &TestSandbox) -> (Ticket, moepie_core::accounts::codex::Pending, C
 }
 #[test]
 fn first_login_only_commits_after_claim_and_checks_provider_and_local_generation() {
-    for race in ["cancel", "insert", "login", "config", "none"] {
+    for race in ["cancel", "insert", "login", "other-home", "config", "none"] {
         let h = home();
         let (ticket, pending, c) = attempt(&h);
         match race {
@@ -147,6 +154,7 @@ fn first_login_only_commits_after_claim_and_checks_provider_and_local_generation
                 providers(&h).insert(p).unwrap();
             }
             "login" => put(&h, ".codex", auth("ws-two", "external")),
+            "other-home" => put(&h, ".codex-other", auth("ws-one", "elsewhere")),
             "config" => {
                 fs::create_dir_all(h.path(".codex")).unwrap();
                 fs::write(
@@ -168,6 +176,12 @@ fn first_login_only_commits_after_claim_and_checks_provider_and_local_generation
             assert!(receipt.is_err(), "{race}");
             assert_eq!(fs::read(h.path("v2/providers.json")).unwrap(), before);
             assert!(!h.path("logins.json").exists());
+            if race == "other-home" {
+                assert_eq!(
+                    read(&h, ".codex-other/auth.json"),
+                    auth("ws-one", "elsewhere")
+                );
+            }
             if race == "login" {
                 assert_eq!(read(&h, ".codex/auth.json"), auth("ws-two", "external"));
             } else {
@@ -213,23 +227,51 @@ fn access_only_reimport_keeps_id_and_never_switches_or_steals_a_home() {
     let db = library(&h);
     let local = local(&h);
     let now = Timestamp::UNIX_EPOCH;
-    let import = |token: &str| {
-        let mut value = auth("ws-one", token);
+    let bytes = |workspace, token| {
+        let mut value = auth(workspace, token);
         value["tokens"]
             .as_object_mut()
             .unwrap()
             .remove("refresh_token");
-        local.import_access_only(&db, value.to_string().as_bytes(), now)
+        value.to_string().into_bytes()
     };
+    let import = |token| local.import_access_only(&db, &bytes("ws-one", token), now);
     let k = import("first").unwrap();
-    assert!(import("first").is_err());
+    let path = h.path("logins.json");
+    let before = fs::read(&path).unwrap();
+    let backup = h.path("logins.json.bak");
+    assert!(!backup.exists());
+    let reopened = library(&h);
+    assert_eq!(
+        local.import_access_only(&reopened, &bytes("ws-one", "first"), now),
+        Ok(k.clone())
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!backup.exists());
+    assert_eq!(
+        local.import_access_only(&reopened, &bytes("ws-two", "first"), now),
+        Err(Error::Conflict)
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
     assert!(local.switch(&db, &k, now).is_err());
     let first = local.checkout(&db, &k, now).unwrap();
     assert!(first.access_only);
     local
         .reject_access_only(&db, &k, &first.auth.observed().unwrap(), now)
         .unwrap();
-    assert!(local.checkout(&db, &k, now).is_err());
+    let rejected = fs::read(&path).unwrap();
+    let prior_backup = fs::read(&backup).unwrap();
+    let reopened = library(&h);
+    assert_eq!(
+        local.import_access_only(&reopened, &bytes("ws-one", "first"), now),
+        Ok(k.clone())
+    );
+    assert!(matches!(
+        local.checkout(&reopened, &k, now),
+        Err(Error::Refused)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), rejected);
+    assert_eq!(fs::read(&backup).unwrap(), prior_backup);
     assert_eq!(import("second").unwrap(), k);
     assert!(
         local
@@ -240,13 +282,62 @@ fn access_only_reimport_keeps_id_and_never_switches_or_steals_a_home() {
         local.checkout(&db, &k, now).unwrap().auth.access().0,
         b"second"
     );
-    put(&h, ".codex-other", auth("ws-one", "outside"));
-    assert!(import("third").is_err());
+    let before = fs::read(&path).unwrap();
+    let dir = ".codex-other";
+    put(&h, dir, auth("ws-one", "outside"));
+    let local_file = h.path(dir).join("auth.json");
+    let outside = fs::read(&local_file).unwrap();
+    assert_eq!(import("second"), Err(Error::Conflict));
+    assert_eq!(import("third"), Err(Error::Conflict));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(local_file).unwrap(), outside);
     assert!(!h.path(".codex/auth.json").exists());
 }
 #[test]
+fn access_only_reimport_rejects_unconfirmed_saved_owners() {
+    for (scenario, other) in [
+        ("ordinary", None),
+        ("same-seat", Some(("two", "ws-one", "other"))),
+        ("same-key", Some(("one", "ws-two", "other"))),
+        ("same-token", Some(("two", "ws-two", "first"))),
+        ("unknown-seat", Some(("two", "", "first"))),
+        ("disabled", None),
+    ] {
+        let h = home();
+        let local = local(&h);
+        let db = library(&h);
+        let one = auth("ws-one", "first");
+        let mut rows = vec![
+            json!({"agent":"codex","id":"one","user":"first","auth":one,"accessOnly":scenario != "ordinary"}),
+        ];
+        if let Some((id, workspace, token)) = other {
+            rows.push(json!({"agent":"codex","id":id,"user":"second","auth":auth(workspace, token),"accessOnly":true}));
+        }
+        if scenario == "disabled" {
+            fs::write(h.path("settings.json"), r#"{"noAccountDiscovery":true}"#).unwrap();
+        }
+        let path = h.path("logins.json");
+        let before = serde_json::to_vec_pretty(&rows).unwrap();
+        fs::write(&path, &before).unwrap();
+        assert_eq!(
+            local.import_access_only(&db, one.to_string().as_bytes(), Timestamp::UNIX_EPOCH),
+            Err(if scenario == "disabled" {
+                Error::Unavailable
+            } else {
+                Error::Conflict
+            }),
+            "{scenario}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!h.path("logins.json.bak").exists());
+        assert!(!h.path(".codex/auth.json").exists());
+    }
+}
+#[test]
 fn late_rotation_keeps_the_new_token_private_without_restoring_the_old_login() {
-    for change in ["switch", "exit", "renew", "config", "bookmark", "none"] {
+    for change in [
+        "switch", "exit", "renew", "config", "bookmark", "row", "sibling", "none",
+    ] {
         let h = home();
         let db = library(&h);
         let local = local(&h);
@@ -273,6 +364,12 @@ fn late_rotation_keeps_the_new_token_private_without_restoring_the_old_login() {
             )
             .unwrap(),
             "bookmark" => fs::write(h.path("logins.json"), "[]").unwrap(),
+            "row" => {
+                let mut changed = bookmark.clone();
+                changed[0]["on"] = json!(true);
+                fs::write(h.path("logins.json"), changed.to_string()).unwrap();
+            }
+            "sibling" => put(&h, ".codex-other", auth("ws-two", "sibling")),
             _ => (),
         }
         let before = fs::read(h.path(".codex/auth.json")).ok();

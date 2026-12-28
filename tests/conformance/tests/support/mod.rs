@@ -61,6 +61,7 @@ fn build(command: &str, target: &str, args: &[&str]) -> PathBuf {
 enum Fixture<'a> {
     Proxy(&'a str),
     Catalog,
+    Ledger,
     Routing(Value),
 }
 
@@ -226,10 +227,10 @@ impl Target {
                 }
             }
         }
-        if matches!(fixture, Some(Fixture::Catalog)) {
-            catalog::write(&home, self.legacy, &providers);
-        } else {
-            self.write_config(&home, &mut cmd, providers, fixture.is_none());
+        match fixture {
+            Some(Fixture::Catalog) => catalog::write(&home, self.legacy, &providers),
+            Some(Fixture::Ledger) => catalog::write_ledger(&home, self.legacy, &providers),
+            _ => self.write_config(&home, &mut cmd, providers, fixture.is_none()),
         }
         if let Some(keys) = keys {
             let path = home.path(".config/moepie/caller-keys.json");

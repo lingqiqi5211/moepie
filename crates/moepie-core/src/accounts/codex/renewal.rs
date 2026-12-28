@@ -52,21 +52,25 @@ impl Codex {
             for (i, entry) in before.entries.iter().enumerate() {
                 if let Some(auth) = entry.auth()?
                     && projection::local_id(&auth.seat) == key.id
-                    && before.removed.get(&entry.path) != Some(&auth.hash())
+                    && !before.was_removed(i, &auth.hash())
                 {
                     let rows = db.sign_in_rows(ID)?;
                     if operations::unique(&rows, &auth.seat)?.is_some() {
                         return Err(Error::Conflict);
                     }
-                    let user = projection::name(&rows, &auth.seat, &auth.user)?;
+                    let user = View::capture(&before).name(&rows, &auth.seat, &auth.user)?;
                     found = Some((auth, user, false, Some(i)));
                     break;
                 }
             }
             found.ok_or(Error::Missing)?
         };
+        legacy::checked(db.sign_in_root(), &user)?;
         let auth = if let Some(i) = held {
             let entry = &before.entries[i];
+            if entry.target == storage::Target::Invalid {
+                return Err(Error::Unavailable);
+            }
             let local = entry.auth()?.ok_or(Error::Conflict)?;
             if before.gone.get(&entry.path) == Some(&local.hash()) {
                 return Err(Error::Refused);
@@ -96,20 +100,33 @@ impl Codex {
         now: Timestamp,
     ) -> Result<Checkout, Error> {
         let mut out = self.checkout(db, key, now)?;
-        if out.access_only || out.auth.refresh().is_none() {
-            return Err(Error::Refused);
-        }
+        out.check_rotation()?;
         if out.saved.is_none() {
             self.remember_local(db, key, &out.before, now)?;
             out = self.checkout(db, key, now)?;
+            out.check_rotation()?;
         }
-        if out.saved.is_none() || out.access_only {
+        if out.saved.is_none() {
             return Err(Error::Conflict);
         }
         Ok(out)
     }
 }
 impl Checkout {
+    fn check_rotation(&self) -> Result<(), Error> {
+        if self.access_only || self.auth.refresh().is_none() {
+            return Err(Error::Refused);
+        }
+        self.before.verify_ownership()?;
+        if self
+            .held
+            .is_some_and(|i| !self.before.entries[i].writable())
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+
     fn validate(
         &self,
         local: &Codex,
@@ -181,17 +198,40 @@ impl Checkout {
         let current = self
             .validate(local, &fresh, now)
             .map_err(|_| Error::Recovery)?;
-        if let Some(i) = self.held {
-            local
-                .replace(&self.before.entries[i], Some(bytes), now)
-                .map_err(|_| Error::Recovery)?;
-        }
+        let written = self
+            .held
+            .map(|i| local.write_to(&self.before.entries[i], Some(bytes), now, true))
+            .transpose()
+            .map_err(|_| Error::Recovery)?;
         // A spent refresh token must never be restored. A later bookmark
         // failure leaves the current local generation and a private copy.
-        fresh
-            .saved(ID)
-            .and_then(|h| h.renew(&current, &auth, Some(&next.plan), now))
-            .map_err(|_| Error::Recovery)?;
+        let retiring_home = written.as_ref().and_then(|w| w.retiring_home(&self.before));
+        match retiring_home {
+            Some(home) => fresh.renew_codex_home(&current, (&auth, Some(&next.plan)), home, now),
+            None => fresh
+                .saved(ID)
+                .and_then(|h| h.renew(&current, &auth, Some(&next.plan), now)),
+        }
+        .map_err(|_| Error::Recovery)?;
+        if let Some(written) = written {
+            let record = Record::read(&current).map_err(|_| Error::Recovery)?;
+            let home = written
+                .retiring_home(&self.before)
+                .map(Path::to_path_buf)
+                .or_else(|| record.home.filter(|p| !p.is_empty()).map(PathBuf::from));
+            let bookmark = storage::CommittedBookmark::Updated {
+                key: &self.key,
+                home: home.as_deref(),
+            };
+            local
+                .finish_write(
+                    written,
+                    (fresh.sign_in_root(), &self.before),
+                    now,
+                    Some(bookmark),
+                )
+                .map_err(|_| Error::Recovery)?;
+        }
         backup.clear()
     }
 }

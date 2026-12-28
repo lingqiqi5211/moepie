@@ -1,6 +1,9 @@
 use super::*;
 #[path = "network/grants.rs"]
 mod grants;
+#[cfg(unix)]
+#[path = "network/review.rs"]
+mod review;
 use axum::{
     Router,
     http::{StatusCode, Uri},
@@ -109,6 +112,98 @@ async fn rotate_once_across_waiters_and_keep_current_on_permanent_failure() {
     assert_eq!(body["refresh_token"], "rotate-first");
     assert_eq!(body["refresh_reason"], "scheduled");
     assert_eq!(body.as_object().unwrap().len(), 4);
+}
+#[tokio::test]
+async fn permanent_refusals_follow_the_endpoint_code_and_current_generation() {
+    for (status, body, gone) in [
+        (
+            401,
+            json!({"error":{"code":"refresh_token_invalidated"}}),
+            true,
+        ),
+        (400, json!({"error":{"code":"refresh_token_expired"}}), true),
+        (400, json!({"error":"refresh_token_reused"}), true),
+        (403, json!({"code":"REFRESH_TOKEN_INVALIDATED"}), true),
+        (400, json!({"error":"invalid_grant"}), true),
+        (401, json!({"error":"unauthorized_client"}), true),
+        (401, json!("proxy response"), false),
+        (401, Value::Null, false),
+        (400, json!({"error":"invalid_request"}), false),
+        (403, json!({"error":"invalid_grant"}), false),
+        (500, json!({"error":"server_error"}), false),
+        (502, json!("upstream error"), false),
+        (429, json!({"error":{"code":"rate_limit_exceeded"}}), false),
+    ] {
+        let h = home();
+        initial(&h);
+        let vendor = Vendor::serve(vec![(status, body)]).await;
+        let (adapter, rt) = host(h.home(), vendor.addr, vendor.addr.port());
+        let renew = adapter.renewals(rt);
+        let result = renew
+            .renew_for(key("one"), previous(), Reason::Unauthorized)
+            .await;
+        assert_eq!(
+            result.err(),
+            Some(if gone { Error::Refused } else { Error::Network })
+        );
+        renew.shutdown().await;
+        assert_eq!(h.path("codex-signin-gone.json").exists(), gone);
+        let db = library(&h);
+        let local = local(&h);
+        let current = || local.checkout(&db, &key("one"), Timestamp::UNIX_EPOCH);
+        assert_eq!(current().is_err(), gone);
+        put(&h, ".codex", auth("ws-one", "newer"));
+        assert_eq!(current().unwrap().auth.access().0, b"newer");
+        let calls = vendor.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&calls[0].1).unwrap()["refresh_reason"],
+            "unauthorized_recovery"
+        );
+    }
+}
+#[tokio::test]
+async fn saved_workspace_rotation_and_access_only_never_touch_the_primary() {
+    let h = home();
+    initial(&h);
+    let rows = json!([{"agent":"codex","id":"one","user":"A","auth":auth("ws-one","first")},{"agent":"codex","id":"two","user":"B","auth":auth("ws-two","second"),"on":true},{"agent":"codex","id":"three","user":"C","auth":auth("ws-three","third"),"on":true,"accessOnly":true}]);
+    fs::write(h.path("logins.json"), rows.to_string()).unwrap();
+    let vendor = Vendor::serve(vec![rotated()]).await;
+    let (adapter, rt) = host(h.home(), vendor.addr, vendor.addr.port());
+    let renew = adapter.renewals(rt);
+    let observed = |i: usize| {
+        Auth::parse(rows[i]["auth"].to_string().as_bytes())
+            .unwrap()
+            .observed()
+            .unwrap()
+    };
+    assert!(matches!(
+        renew
+            .renew_for(key("three"), observed(2), Reason::Forced)
+            .await,
+        Err(Error::Refused)
+    ));
+    assert!(matches!(
+        renew.renew(key("two"), observed(0)).await,
+        Err(Error::Conflict)
+    ));
+    assert!(vendor.calls.lock().unwrap().is_empty());
+    let result = renew
+        .renew_for(key("two"), observed(1), Reason::Forced)
+        .await
+        .unwrap();
+    assert_eq!(result.access.0, b"fresh");
+    renew.shutdown().await;
+    let after = read(&h, "logins.json");
+    assert_eq!(after[0], rows[0]);
+    assert_eq!(after[2], rows[2]);
+    assert_eq!(after[1]["auth"]["tokens"]["refresh_token"], "fresh-r");
+    assert_eq!(read(&h, ".codex/auth.json"), rows[0]["auth"]);
+    let calls = vendor.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let body = serde_json::from_str::<Value>(&calls[0].1).unwrap();
+    assert_eq!(body["refresh_reason"], "forced");
+    assert_eq!(body["refresh_token"], "rotate-second");
 }
 pub(super) fn worker(role: &str) {
     assert!(matches!(role, "left" | "right"));
