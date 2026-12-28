@@ -52,7 +52,8 @@ exec '{}' --exact login::opener"#,
         ),
     );
     let script = r#"
-[ "$PWD" = "$CLAUDE_CONFIG_DIR" ] || exit 6
+# The shell can resolve a symlink in TMPDIR when it enters the directory.
+[ . -ef "$CLAUDE_CONFIG_DIR" ] || exit 6
 [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_BASE_URL:-}${ANTHROPIC_API_KEY:-}${ALL_PROXY:-}" ] || exit 7
 if [ MODE = routed ]; then
   IFS= read -r expected < "${0%/*}/expected-proxy" || exit 7
@@ -146,8 +147,11 @@ printf '%s' "$3" > "$root/cleared-service"
 
 async fn printed_challenge(mode: &str) {
     let tmp = tempfile::tempdir().unwrap();
+    let alias = tmp.path().join("alias");
+    fs::create_dir(tmp.path().join("data")).unwrap();
+    std::os::unix::fs::symlink("data", &alias).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (host, scope) = fixture(tmp.path(), listener.local_addr().unwrap().port(), mode);
+    let (host, scope) = fixture(&alias, listener.local_addr().unwrap().port(), mode);
     let start = host.add(scope.clone(), None).await.unwrap();
     assert_eq!(start.callback_port, None);
     assert!(!start.link_only);

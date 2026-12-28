@@ -558,7 +558,7 @@ async fn isolated_usage_reads_through_the_accounts_proxy_and_cleans_up() {
         .unwrap();
     let script = r#"
 [ "$1" = -p ] && [ "$2" = /usage ] && [ "$3" = --output-format ] && [ "$4" = json ] || exit 2
-[ "$PWD" != "$CLAUDE_CONFIG_DIR" ] && [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] || exit 3
+[ ! . -ef "$CLAUDE_CONFIG_DIR" ] && [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] || exit 3
 [ -z "${ANTHROPIC_API_KEY:-}${CLAUDE_CODE_OAUTH_TOKEN:-}${BROWSER:-}${ALL_PROXY:-}" ] || exit 4
 [ "$HTTPS_PROXY" = http://PROXY_ADDR/ ] && [ "$HTTP_PROXY" = "$HTTPS_PROXY" ] || exit 5
 [ "$DISABLE_TELEMETRY" = 1 ] && [ "$ENABLE_CLAUDEAI_MCP_SERVERS" = 0 ] || exit 6
