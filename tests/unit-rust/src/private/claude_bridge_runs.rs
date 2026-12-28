@@ -4,6 +4,18 @@ use tokio::{sync::oneshot, time::timeout};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
+impl Runs {
+    pub(in crate::claude_bridge) fn start<F: Future<Output = ()> + Send + 'static>(
+        &self,
+        account: AccountKey,
+        expires: Instant,
+        work: impl FnOnce(Cancel) -> F + Send + 'static,
+    ) -> Result<Ticket, Admission> {
+        let (registration, cancel) = self.register(&account, 0)?;
+        Ok(registration.spawn(cancel, expires, work))
+    }
+}
+
 fn key(id: &str) -> AccountKey {
     AccountKey {
         provider: "claude".into(),

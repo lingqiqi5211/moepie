@@ -1,5 +1,6 @@
 //! Shared lifecycle and turn handling for the Claude subscription bridge.
 
+mod history;
 mod host;
 mod interactive;
 mod launch;
@@ -20,6 +21,7 @@ mod tool_wire;
 mod transcript;
 mod turns;
 
+pub(crate) use history::tool_result_ids;
 pub(crate) use host::Attempt;
 pub use host::{ChildProxy, Host, Invocation, Mode, Proxy, StartError, endpoint};
 #[doc(hidden)]

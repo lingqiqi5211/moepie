@@ -37,6 +37,47 @@ fn turn(role: Role, parts: Vec<Part>) -> Turn {
     Turn { role, parts }
 }
 
+/// A completed assistant reply is a candidate boundary for process reuse.
+/// The bridge still has to match the prefix and the authorized run scope.
+fn next_turn(turns: &[Turn]) -> Option<(&[Turn], &[Turn])> {
+    if turns.last()?.role != Role::User {
+        return None;
+    }
+    let last_reply = turns.iter().rposition(|turn| {
+        turn.role == Role::Assistant
+            && !turn.parts.is_empty()
+            && !turn
+                .parts
+                .iter()
+                .any(|part| matches!(part.content, Content::Call { .. }))
+    })?;
+    let (prefix, tail) = turns.split_at(last_reply + 1);
+    let mut calls = HashMap::new();
+    for turn in tail {
+        for part in &turn.parts {
+            match (&part.content, turn.role) {
+                (Content::Call { id, .. }, Role::Assistant) => {
+                    if id.is_empty() || calls.insert(id.as_str(), false).is_some() {
+                        return None;
+                    }
+                }
+                (Content::Result { call_id, .. }, Role::User) => {
+                    let delivered = calls.get_mut(call_id.as_str())?;
+                    if std::mem::replace(delivered, true) {
+                        return None;
+                    }
+                }
+                (Content::Call { .. } | Content::Result { .. }, _) => return None,
+                _ => {}
+            }
+        }
+    }
+    calls
+        .into_values()
+        .all(|delivered| delivered)
+        .then_some((prefix, tail))
+}
+
 #[test]
 fn continues_after_the_last_completed_reply_and_preserves_client_tool_history() {
     let mut turns = vec![

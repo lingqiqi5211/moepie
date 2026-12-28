@@ -1,48 +1,6 @@
 use moepie_protocol::ir::{Choice, Content, Part, Request, Role, Turn};
 use std::collections::{HashMap, HashSet};
 
-/// A completed assistant reply is a candidate boundary for process reuse.
-/// The bridge still has to match the prefix and the authorized run scope.
-#[cfg(test)]
-pub(super) fn next_turn(turns: &[Turn]) -> Option<(&[Turn], &[Turn])> {
-    if turns.last()?.role != Role::User {
-        return None;
-    }
-    let last_reply = turns.iter().rposition(|turn| {
-        turn.role == Role::Assistant
-            && !turn.parts.is_empty()
-            && !turn
-                .parts
-                .iter()
-                .any(|part| matches!(part.content, Content::Call { .. }))
-    })?;
-    let (prefix, tail) = turns.split_at(last_reply + 1);
-    let mut calls = HashMap::new();
-    for turn in tail {
-        for part in &turn.parts {
-            match (&part.content, turn.role) {
-                (Content::Call { id, .. }, Role::Assistant) => {
-                    if id.is_empty() || calls.insert(id.as_str(), false).is_some() {
-                        return None;
-                    }
-                }
-                (Content::Result { call_id, .. }, Role::User) => {
-                    let delivered = calls.get_mut(call_id.as_str())?;
-                    if std::mem::replace(delivered, true) {
-                        return None;
-                    }
-                }
-                (Content::Call { .. } | Content::Result { .. }, _) => return None,
-                _ => {}
-            }
-        }
-    }
-    calls
-        .into_values()
-        .all(|delivered| delivered)
-        .then_some((prefix, tail))
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum CallError {
     Undeclared,

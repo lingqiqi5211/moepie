@@ -505,7 +505,7 @@ impl Exchange<'_> {
             let output = reply.receive(record)?;
             if let Some(message) = reply.take_tool_message() {
                 tools
-                    .call(self.call, self.cancel, self.send, reply, message)
+                    .call(self.call, self.cancel, (self.send, reply), message)
                     .await?;
             }
             return Ok(output);

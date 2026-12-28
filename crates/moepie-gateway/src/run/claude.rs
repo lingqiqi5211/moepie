@@ -68,6 +68,7 @@ impl Request {
             generation: self.frame.generation.serial,
             runs_most: self.frame.generation.settings.claude_runs_most,
             proxy: proxy.clone(),
+            tool_result_ids: Vec::new(),
             stream,
         })
     }
@@ -77,7 +78,7 @@ impl Request {
         model: &'a Model,
         lane: super::passing::Lane<'_>,
         pending: Option<Pending>,
-        attempt: Attempt,
+        mut attempt: Attempt,
     ) -> Result<Prepared<'a>, Box<Response>> {
         let super::passing::Lane { c, ask } = lane;
         let dest = Protocol::Messages;
@@ -114,6 +115,13 @@ impl Request {
             let body = request::encode_for(&ir, dest, rules);
             (body, Tools::Cross(Names::from_tools(&ir.tools), ir.aliases))
         };
+        if self.ir.turns.last().is_some_and(|turn| {
+            turn.parts
+                .iter()
+                .any(|part| matches!(part.content, Content::Result { .. }))
+        }) {
+            attempt.tool_result_ids = claude_bridge::tool_result_ids(ask.protocol, ask.body);
+        }
         let url = claude_bridge::endpoint();
         let mut encoding = prepare::Encoding::account(&self.g, c, dest, &model.upstream, &url);
         encoding.translated = matches!(tools, Tools::Cross(..));

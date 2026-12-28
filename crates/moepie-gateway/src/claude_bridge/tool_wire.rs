@@ -48,7 +48,7 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<[u8; 32]> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut tag = [0; 32];
-    for (out, pair) in tag.iter_mut().zip(bytes.chunks_exact(2)) {
+    for (out, pair) in tag.iter_mut().zip(bytes.as_chunks::<2>().0) {
         let pair = std::str::from_utf8(pair).map_err(|_| io::ErrorKind::InvalidInput)?;
         *out = u8::from_str_radix(pair, 16).map_err(|_| io::ErrorKind::InvalidInput)?;
     }

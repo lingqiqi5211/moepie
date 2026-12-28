@@ -58,6 +58,8 @@ pub struct Invocation {
     pub runs_most: i64,
     pub proxy: Arc<dyn Proxy>,
     pub request: ir::Request,
+    #[doc(hidden)]
+    pub tool_result_ids: Vec<String>,
     pub stream: bool,
     pub deadline: Instant,
 }
@@ -91,6 +93,7 @@ pub(crate) struct Attempt {
     pub generation: u64,
     pub runs_most: i64,
     pub proxy: Arc<dyn Proxy>,
+    pub tool_result_ids: Vec<String>,
     pub stream: bool,
 }
 
@@ -129,6 +132,7 @@ impl Attempt {
                 runs_most: self.runs_most,
                 proxy: self.proxy.clone(),
                 request,
+                tool_result_ids: self.tool_result_ids.clone(),
                 stream: self.stream,
                 deadline: dispatch.deadline,
             }),

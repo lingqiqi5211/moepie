@@ -98,14 +98,14 @@ impl ToolChannel {
         let (send, calls) = mpsc::channel(MAX_ACTIVE);
         let (ready, listed) = watch::channel(false);
         let (stop, stopped) = oneshot::channel();
-        let worker = tokio::spawn(serve(
-            listener,
+        let state = ChannelState {
             key,
-            definitions.clone(),
+            definitions: definitions.clone(),
             send,
             ready,
-            stopped,
-        ));
+            accepted: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let worker = tokio::spawn(serve(listener, Arc::new(state), stopped));
         Ok(Self {
             capability,
             definitions,
@@ -159,20 +159,10 @@ impl Drop for ToolChannel {
 
 async fn serve(
     listener: TcpListener,
-    key: hmac::Key,
-    definitions: Arc<Definitions>,
-    send: mpsc::Sender<Call>,
-    ready: watch::Sender<bool>,
+    state: Arc<ChannelState>,
     mut stopped: oneshot::Receiver<()>,
 ) {
     let mut peers = JoinSet::new();
-    let state = Arc::new(ChannelState {
-        key,
-        definitions,
-        send,
-        ready,
-        accepted: std::sync::atomic::AtomicUsize::new(0),
-    });
     loop {
         tokio::select! {
             biased;

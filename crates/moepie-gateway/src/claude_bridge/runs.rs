@@ -173,17 +173,6 @@ impl Runs {
         ))
     }
 
-    #[cfg(test)]
-    pub(super) fn start<F: Future<Output = ()> + Send + 'static>(
-        &self,
-        account: AccountKey,
-        expires: Instant,
-        work: impl FnOnce(Cancel) -> F + Send + 'static,
-    ) -> Result<Ticket, Admission> {
-        let (registration, cancel) = self.register(&account, 0)?;
-        Ok(registration.spawn(cancel, expires, work))
-    }
-
     /// D1 holds both gates while it drains the destination and the home.
     /// An unclassified start may already hold either marker. Lagged listeners
     /// don't know the destination and must interrupt all existing runs.

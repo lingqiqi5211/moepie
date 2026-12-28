@@ -1,7 +1,8 @@
 //! Keep the assistant tool-call reply and its later client result on the
 //! same authorized process. The tool child's IDs never identify a caller.
 use super::{
-    Invocation, Mode,
+    Invocation,
+    history::{History, Scope, Settings},
     native::{Chunk, Fault, Pipe},
     reply::Reply,
     runs::{Cancel, Ticket},
@@ -9,10 +10,9 @@ use super::{
     tool_wire::{self, MAX_ACTIVE, MAX_CALLS, WAIT},
     turns::PendingTools,
 };
-use crate::session::SessionKey;
 use axum::body::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use moepie_core::{accounts::AccountKey, logins, proc::Command};
+use moepie_core::{logins, proc::Command};
 use moepie_protocol::ir::{Content, Request, Role};
 use serde_json::{Value, json};
 use std::{
@@ -31,36 +31,15 @@ use tokio::{
 #[path = "../../../../tests/unit-rust/src/private/claude_bridge_tool_round.rs"]
 mod tests;
 
-#[derive(Clone, Eq, Hash, PartialEq)]
-struct Scope {
-    session: SessionKey,
-    generation: u64,
-    account: AccountKey,
-    user: String,
-    model: String,
-    mode: Mode,
-}
-
-impl Scope {
-    fn of(call: &Invocation) -> Self {
-        Self {
-            session: call.session,
-            generation: call.generation,
-            account: call.account.clone(),
-            user: call.user.clone(),
-            model: call.model.clone(),
-            mode: call.mode,
-        }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Parked(Mutex<HashMap<Scope, Slot>>);
 
 struct Slot {
     nonce: String,
     due: Instant,
-    calls: HashMap<String, Offered>,
+    ids: Vec<String>,
+    history: History,
+    settings: Settings,
     pending: PendingTools,
     ticket: Ticket,
     resume: oneshot::Sender<Resume>,
@@ -74,6 +53,7 @@ struct Offered {
 struct Resume {
     output: Pipe,
     results: HashMap<String, Value>,
+    history: History,
 }
 
 struct Parking<'a> {
@@ -103,9 +83,15 @@ impl Parked {
             entries.remove(&scope);
             return None;
         }
-        let results = slot.results(&call.request)?;
+        let (results, history) = slot.results(call)?;
         let slot = entries.remove(&scope)?;
-        slot.resume.send(Resume { output, results }).ok()?;
+        slot.resume
+            .send(Resume {
+                output,
+                results,
+                history,
+            })
+            .ok()?;
         Some(slot.ticket)
     }
 
@@ -127,35 +113,19 @@ impl Parked {
 }
 
 impl Slot {
-    fn results(&mut self, request: &Request) -> Option<HashMap<String, Value>> {
-        let (tail, history) = request.turns.split_last()?;
-        let last = history.last()?;
+    fn results(&mut self, call: &Invocation) -> Option<(HashMap<String, Value>, History)> {
+        let request = &call.request;
+        let (tail, prefix) = request.turns.split_last()?;
         if tail.role != Role::User
-            || last.role != Role::Assistant
-            || tail.parts.len() != self.calls.len()
+            || tail.parts.len() != self.ids.len()
+            || call.tool_result_ids != self.ids
+            || History::of(prefix) != self.history
+            || Settings::of(request) != self.settings
         {
             return None;
         }
-        let mut declared = HashSet::new();
-        for part in &last.parts {
-            if let Content::Call {
-                id,
-                name,
-                arguments,
-            } = &part.content
-            {
-                let planned = self.calls.get(id)?;
-                let input = serde_json::from_str::<Value>(arguments).ok()?;
-                if &planned.name != name || planned.input != input || !declared.insert(id) {
-                    return None;
-                }
-            }
-        }
-        if declared.len() != self.calls.len() {
-            return None;
-        }
         let mut results = HashMap::new();
-        for part in &tail.parts {
+        for (part, expected) in tail.parts.iter().zip(&self.ids) {
             let Content::Result {
                 call_id,
                 parts,
@@ -164,6 +134,9 @@ impl Slot {
             else {
                 return None;
             };
+            if call_id != expected {
+                return None;
+            }
             let content: Vec<Value> = parts
                 .iter()
                 .map(|part| result_part(&part.content))
@@ -175,7 +148,7 @@ impl Slot {
         let reply = self.pending.claim(&request.turns)?;
         debug_assert_eq!(reply.results.len(), results.len());
         debug_assert!(reply.user.is_empty());
-        Some(results)
+        Some((results, self.history.then(tail)))
     }
 }
 
@@ -208,6 +181,7 @@ pub(super) struct Tools {
     channel: ToolChannel,
     parked: Arc<Parked>,
     seen: HashSet<String>,
+    history: Option<History>,
 }
 
 impl Tools {
@@ -216,6 +190,7 @@ impl Tools {
             channel: ToolChannel::open(request).await?,
             parked,
             seen: HashSet::new(),
+            history: None,
         })
     }
 
@@ -240,12 +215,24 @@ impl Tools {
         &mut self,
         call: &Invocation,
         cancel: &Cancel,
-        output: &mut Pipe,
-        reply: &mut Reply,
+        downstream: (&mut Pipe, &mut Reply),
         mut message: Value,
     ) -> Result<(), Fault> {
+        let (output, reply) = downstream;
         let wanted = self.offer(&mut message)?;
-        let (calls, mut callbacks, pending) = timeout(
+        let ids = message["content"]
+            .as_array()
+            .ok_or_else(invalid)?
+            .iter()
+            .filter(|block| block["type"] == "tool_use")
+            .map(|block| block["id"].as_str().map(str::to_owned).ok_or_else(invalid))
+            .collect::<io::Result<Vec<_>>>()?;
+        let history = self
+            .history
+            .unwrap_or_else(|| History::of(&call.request.turns))
+            .assistant(&message)
+            .ok_or_else(invalid)?;
+        let (mut callbacks, pending) = timeout(
             Duration::from_secs(8),
             self.callbacks(&call.request, wanted),
         )
@@ -257,7 +244,9 @@ impl Tools {
         let slot = Slot {
             nonce,
             due,
-            calls,
+            ids,
+            history,
+            settings: Settings::of(&call.request),
             pending,
             ticket: cancel.ticket(),
             resume,
@@ -271,6 +260,7 @@ impl Tools {
         let Resume {
             output: next,
             mut results,
+            history,
         } = {
             let mut closed = callbacks
                 .values_mut()
@@ -288,6 +278,7 @@ impl Tools {
             let result = results.remove(&id).ok_or(Fault::Interrupted)?;
             deliver.send(result).map_err(|_| Fault::Interrupted)?;
         }
+        self.history = Some(history);
         reply.next_round();
         Ok(())
     }
@@ -332,12 +323,7 @@ impl Tools {
         &mut self,
         request: &Request,
         mut wanted: HashMap<String, (String, Offered)>,
-    ) -> io::Result<(
-        HashMap<String, Offered>,
-        HashMap<String, oneshot::Sender<Value>>,
-        PendingTools,
-    )> {
-        let mut calls = HashMap::new();
+    ) -> io::Result<(HashMap<String, oneshot::Sender<Value>>, PendingTools)> {
         let mut callbacks = HashMap::new();
         let mut pending = PendingTools::default();
         while !wanted.is_empty() {
@@ -356,11 +342,10 @@ impl Tools {
             pending
                 .register(request, public, &name)
                 .map_err(|_| invalid())?;
-            let (public, expected) = wanted.remove(&id).ok_or_else(invalid)?;
-            callbacks.insert(public.clone(), reply);
-            calls.insert(public, expected);
+            let (public, _) = wanted.remove(&id).ok_or_else(invalid)?;
+            callbacks.insert(public, reply);
         }
-        Ok((calls, callbacks, pending))
+        Ok((callbacks, pending))
     }
 }
 

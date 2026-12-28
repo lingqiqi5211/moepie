@@ -1,7 +1,10 @@
 use super::*;
-use crate::claude_bridge::{ChildProxy, Proxy, runs::Runs};
+use crate::{
+    claude_bridge::{ChildProxy, Mode, Proxy, runs::Runs},
+    session::SessionKey,
+};
 use futures_util::future::BoxFuture;
-use moepie_core::accounts::claude::Run;
+use moepie_core::accounts::{AccountKey, claude::Run};
 use moepie_protocol::{Protocol, request};
 use tokio::sync::mpsc;
 
@@ -17,13 +20,21 @@ impl Proxy for UnusedProxy {
 }
 
 fn continuation_for(generation: u64, session: u8) -> Invocation {
-    let request = request::parse(Protocol::Messages, br#"{
+    let request = request::parse(
+        Protocol::Messages,
+        br#"{
         "model":"claude-test", "messages":[
             {"role":"user","content":"test"},
-            {"role":"assistant","content":[{"type":"tool_use","id":"toolu_synthetic","name":"lookup","input":{"item":7}}]},
-            {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_synthetic","content":"answer"}]}],
+            {"role":"assistant","content":[
+                {"type":"tool_use","id":"toolu_synthetic","name":"lookup","input":{"item":7}},
+                {"type":"tool_use","id":"toolu_other","name":"lookup","input":{"item":8}}]},
+            {"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"toolu_synthetic","content":"answer"},
+                {"type":"tool_result","tool_use_id":"toolu_other","content":"another answer"}]}],
         "tools":[{"name":"lookup","input_schema":{"type":"object"}}]
-    }"#).unwrap();
+    }"#,
+    )
+    .unwrap();
     Invocation {
         mode: Mode::Interactive,
         account: AccountKey {
@@ -42,6 +53,7 @@ fn continuation_for(generation: u64, session: u8) -> Invocation {
         runs_most: 0,
         proxy: Arc::new(UnusedProxy),
         request,
+        tool_result_ids: vec!["toolu_synthetic".into(), "toolu_other".into()],
         stream: true,
         deadline: Instant::now() + Duration::from_secs(10),
     }
@@ -54,9 +66,9 @@ async fn parked_tool_result_is_one_use_and_bound_to_the_original_live_generation
     let runs = Runs::new(Some(2));
     let slot = |due| {
         let mut pending = PendingTools::default();
-        pending
-            .register(&original.request, "toolu_synthetic", "lookup")
-            .unwrap();
+        for id in &original.tool_result_ids {
+            pending.register(&original.request, id, "lookup").unwrap();
+        }
         let (resume, receiver) = oneshot::channel();
         let ticket = runs
             .start(
@@ -71,13 +83,9 @@ async fn parked_tool_result_is_one_use_and_bound_to_the_original_live_generation
             Slot {
                 nonce: logins::nonce().unwrap(),
                 due,
-                calls: HashMap::from([(
-                    "toolu_synthetic".into(),
-                    Offered {
-                        name: "lookup".into(),
-                        input: json!({"item":7}),
-                    },
-                )]),
+                ids: original.tool_result_ids.clone(),
+                history: History::of(&original.request.turns[..2]),
+                settings: Settings::of(&original.request),
                 pending,
                 ticket,
                 resume,
@@ -103,10 +111,28 @@ async fn parked_tool_result_is_one_use_and_bound_to_the_original_live_generation
             .continue_run(&continuation_for(7, 2), pipe())
             .is_none()
     );
+    let mut changed_history = continuation_for(7, 1);
+    changed_history.request.turns[0].parts[0].content = Content::Text("different history".into());
+    assert!(table.continue_run(&changed_history, pipe()).is_none());
+    let mut changed_settings = continuation_for(7, 1);
+    changed_settings.request.tools[0].description = "different settings".into();
+    assert!(table.continue_run(&changed_settings, pipe()).is_none());
+    let mut reordered = continuation_for(7, 1);
+    reordered.tool_result_ids.swap(0, 1);
+    reordered.request.turns[2].parts.swap(0, 1);
+    assert!(table.continue_run(&reordered, pipe()).is_none());
+    let mut repeated = continuation_for(7, 1);
+    repeated.tool_result_ids.push("toolu_other".into());
+    assert!(table.continue_run(&repeated, pipe()).is_none());
+    let mut missing = continuation_for(7, 1);
+    missing.tool_result_ids.pop();
+    assert!(table.continue_run(&missing, pipe()).is_none());
     let ticket = table.continue_run(&original, pipe()).unwrap();
+    let results = result.await.unwrap().results;
+    assert_eq!(results["toolu_synthetic"]["content"][0]["text"], "answer");
     assert_eq!(
-        result.await.unwrap().results["toolu_synthetic"]["content"][0]["text"],
-        "answer"
+        results["toolu_other"]["content"][0]["text"],
+        "another answer"
     );
     assert!(table.continue_run(&original, pipe()).is_none());
     drop(active);
