@@ -21,6 +21,11 @@ const SEATS: usize = 256;
 const WINDOWS: usize = 16;
 const IN_FLIGHT: usize = 4;
 
+pub(super) enum Sample {
+    Reply,
+    Usage(Option<String>),
+}
+
 #[derive(Default)]
 pub(super) struct Cache(Mutex<State>);
 #[derive(Default)]
@@ -123,12 +128,9 @@ impl Cache {
         checkout: &Checkout,
         sent: Instant,
         values: Vec<Limit>,
-        plan: Option<String>,
+        sample: Sample,
         now: Timestamp,
     ) {
-        if values.is_empty() && plan.is_none() {
-            return;
-        }
         let mut state = self.lock();
         let Some(entry) = state.entries.get_mut(&checkout.key).filter(|entry| {
             entry.snapshot.ptr_eq(&checkout.snapshot)
@@ -139,10 +141,15 @@ impl Cache {
         }) else {
             return;
         };
-        if let Some(plan) = plan
-            && entry.plan.as_ref().is_none_or(|(at, _)| sent >= *at)
-        {
-            entry.plan = Some((sent, plan));
+        if let Sample::Usage(plan) = sample {
+            // A recovered GET may have used a newer account snapshot than the
+            // one that reserved the refresh. Carry its interval with the data.
+            entry.tried = Some(entry.tried.map_or(sent, |last| last.max(sent)));
+            if let Some(plan) = plan
+                && entry.plan.as_ref().is_none_or(|(at, _)| sent >= *at)
+            {
+                entry.plan = Some((sent, plan));
+            }
         }
         entry.used = Instant::now();
         for mut limit in values.into_iter().take(WINDOWS) {
@@ -302,8 +309,13 @@ impl Host {
         }
         let now = self.runtime.clock.now();
         let sample = limits::usage(&observed.1, now).ok_or(Error::Network)?;
-        self.quotas
-            .note(&ready.checkout, sent, sample.limits, sample.plan, now);
+        self.quotas.note(
+            &ready.checkout,
+            sent,
+            sample.limits,
+            Sample::Usage(sample.plan),
+            now,
+        );
         Ok(())
     }
 }

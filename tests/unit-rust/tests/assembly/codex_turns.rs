@@ -1,8 +1,5 @@
 //! The production host, listener and ledger, with only the vendor addresses replaced.
-#[path = "../../../support/home.rs"]
-mod home;
-
-use super::*;
+use super::{peers::home::TestSandbox, *};
 use axum::{
     Json,
     body::Bytes,
@@ -59,7 +56,7 @@ struct Vendor {
     task: JoinHandle<io::Result<()>>,
 }
 impl Vendor {
-    async fn start(expire_turn: bool, expire_usage: bool) -> Self {
+    async fn start(expire_turn: bool, expire_usage: bool, usage_percent: u8) -> Self {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let SocketAddr::V4(addr) = socket.local_addr().unwrap() else {
             unreachable!()
@@ -87,7 +84,7 @@ impl Vendor {
                 if expire_usage && token == "Bearer stale-one" {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"token_expired"}}))).into_response();
                 }
-                let used = if seat == "ws-one" { 76.0 } else { 12.0 };
+                let used = if seat == "ws-one" { usage_percent } else { 12 };
                 Json(json!({"plan_type":"team","rate_limit":{
                     "primary_window":{"used_percent":used,"limit_window_seconds":18000,"reset_after_seconds":3600},
                     "secondary_window":{"used_percent":7,"limit_window_seconds":604800,"reset_after_seconds":86400}
@@ -108,7 +105,7 @@ impl Drop for Vendor {
 }
 
 struct Rig {
-    home: home::TestSandbox,
+    home: TestSandbox,
     runtime: Arc<Runtime>,
     control: Control,
     stop: oneshot::Sender<()>,
@@ -117,7 +114,7 @@ struct Rig {
 }
 impl Rig {
     async fn start(vendor: &Vendor, cap: bool) -> Self {
-        let home = home::TestSandbox::create();
+        let home = TestSandbox::create();
         Inputs::initialize(
             home.home(),
             GatewaySettings {
@@ -270,7 +267,7 @@ impl Rig {
 
 #[tokio::test]
 async fn production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger() {
-    let vendor = Vendor::start(false, false).await;
+    let vendor = Vendor::start(false, false, 76).await;
     let rig = Rig::start(&vendor, false).await;
     let frame = rig.runtime.pin();
     let snap = frame
@@ -281,9 +278,7 @@ async fn production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger() 
         .unwrap();
     assert_eq!(snap.accounts["codex"].len(), 2);
     let key = rig.key(Some("two"));
-    let denied = rig.turn(&key, Some("one"), false).await;
-    let status = denied.status();
-    assert_eq!(status, 404, "{}", denied.text().await.unwrap());
+    assert_eq!(rig.turn(&key, Some("one"), false).await.status(), 404);
     assert!(vendor.calls.posts.lock().unwrap().is_empty());
 
     let response = rig.turn(&key, Some("two"), false).await;
@@ -325,14 +320,14 @@ async fn production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger() 
         assert_eq!(row.provider_account, "a@example.invalid · ws-two");
         assert_eq!(
             (row.input, row.output, row.cache_read, row.tries),
-            (8, 2, 3, 1)
+            (5, 2, 3, 1)
         );
     }
 }
 
 #[tokio::test]
 async fn expired_generation_renews_for_a_later_turn_without_resending() {
-    let vendor = Vendor::start(true, false).await;
+    let vendor = Vendor::start(true, false, 76).await;
     let rig = Rig::start(&vendor, false).await;
     let key = rig.key(Some("one"));
     let response = rig.turn(&key, Some("one"), false).await;
@@ -362,15 +357,13 @@ async fn expired_generation_renews_for_a_later_turn_without_resending() {
 
 #[tokio::test]
 async fn capped_seat_usage_get_recovers_once_and_changes_the_next_route() {
-    let vendor = Vendor::start(false, true).await;
+    let vendor = Vendor::start(false, true, 76).await;
     let rig = Rig::start(&vendor, true).await;
     let key = rig.key(None);
     for turn in 1..=2 {
         let response = rig.turn(&key, None, false).await;
-        let status = response.status();
-        let body = response.text().await.unwrap();
-        assert_eq!(status, 200, "turn {turn}: {body}");
-        assert!(body.contains("ok"), "turn {turn}: {body}");
+        assert_eq!(response.status(), 200, "turn {turn}");
+        assert!(response.text().await.unwrap().contains("ok"), "turn {turn}");
     }
     assert_eq!(
         *vendor.calls.usage.lock().unwrap(),
@@ -390,4 +383,28 @@ async fn capped_seat_usage_get_recovers_once_and_changes_the_next_route() {
     }
     let rows = rig.ledger().await;
     assert_eq!(rows.len(), 2);
+}
+
+#[tokio::test]
+async fn usage_already_over_cap_keeps_the_first_turn_off_that_seat() {
+    let vendor = Vendor::start(false, false, 91).await;
+    let rig = Rig::start(&vendor, true).await;
+    let key = rig.key(None);
+    let response = rig.turn(&key, None, false).await;
+    assert_eq!(response.status(), 200);
+    assert!(response.text().await.unwrap().contains("ok"));
+    {
+        let reads = vendor.calls.usage.lock().unwrap();
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].0, "ws-one");
+        let posts = vendor.calls.posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
+        assert!(posts[0].0["authorization"] == "Bearer second");
+    }
+    assert!(vendor.calls.oauth.lock().unwrap().is_empty());
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].provider_account, "a@example.invalid · ws-two");
+    assert_eq!(rows[0].tries, 1);
 }

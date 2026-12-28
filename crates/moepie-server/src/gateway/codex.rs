@@ -220,8 +220,13 @@ impl Accounts for Host {
     }
 
     fn codex_limits(&self, checkout: &Checkout, sent: tokio::time::Instant, limits: Vec<Limit>) {
-        self.quotas
-            .note(checkout, sent, limits, None, self.runtime.clock.now());
+        self.quotas.note(
+            checkout,
+            sent,
+            limits,
+            quota::Sample::Reply,
+            self.runtime.clock.now(),
+        );
     }
 }
 
