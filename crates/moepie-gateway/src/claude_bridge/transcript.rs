@@ -293,7 +293,7 @@ impl Drop for Transcript {
             // Only the exact random filename read and verified for this turn.
             drop(reader);
             drop(handle);
-            let _ = fs::remove_file(path);
+            remove_transcript(&path);
         }
     }
 }
@@ -397,8 +397,18 @@ impl Drop for Saved {
     fn drop(&mut self) {
         if self.unchanged() {
             drop(self.file.take());
-            let _ = fs::remove_file(&self.path);
+            remove_transcript(&self.path);
         }
+    }
+}
+
+fn remove_transcript(path: &Path) {
+    if fs::remove_file(path).is_ok()
+        && let Some(project) = path.parent()
+    {
+        // A resumed workspace can contain earlier sessions or concurrent
+        // forks. Only remove the project directory when it is empty.
+        let _ = fs::remove_dir(project);
     }
 }
 

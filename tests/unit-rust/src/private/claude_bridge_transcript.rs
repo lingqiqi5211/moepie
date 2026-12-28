@@ -2,6 +2,35 @@ use super::*;
 use serde_json::json;
 use std::io::Write;
 
+#[test]
+fn unsaved_print_transcript_is_removed_after_a_verified_user_turn() {
+    let storage = std::env::temp_dir().join(format!(
+        "claude-transcript-test-{}",
+        logins::nonce().unwrap()
+    ));
+    fs::create_dir(&storage).unwrap();
+    let work = storage.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut turn = Transcript::new(&storage, &work).unwrap();
+    let path = turn.paths[0].clone();
+    let project = path.parent().unwrap();
+    fs::create_dir_all(project).unwrap();
+    let prompt = json!([{"type":"text","text":"synthetic cancelled Print turn"}]);
+    let user = json!({"type":"user","sessionId":turn.id(),"cwd":work,"message":{"content":prompt}});
+    fs::write(&path, format!("{user}\n")).unwrap();
+    assert!(!matches!(
+        turn.save(&prompt, "synthetic", |_| false),
+        Ok(Some(_))
+    ));
+    drop(turn);
+    let cleaned = !path.exists() && !project.exists();
+    fs::remove_dir_all(storage).unwrap();
+    assert!(
+        cleaned,
+        "the verified transcript and empty project remained"
+    );
+}
+
 #[tokio::test]
 async fn transcript_accepts_this_workspace_turn_and_preserves_a_replaced_file() {
     let storage = std::env::temp_dir().join(format!(
