@@ -5,7 +5,7 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
-    paths: [Dockerfile, .dockerignore, .github/workflows/docker.yml]
+    paths: [Dockerfile, .dockerignore, .github/workflows/docker.yml, go.mod, go.sum, "third_party/**"]
   workflow_dispatch:
     inputs:
       version:
