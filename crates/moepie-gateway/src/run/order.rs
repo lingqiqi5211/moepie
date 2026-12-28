@@ -274,6 +274,12 @@ impl Order {
         // failure can open a reserve, never a full local queue.
         self.drop_where(|c| c.provider.id == provider && c.row.reserve > 0);
     }
+    pub fn claude_full(&mut self, r: &Request) {
+        // The local process budget is shared by all seats in this request.
+        let local = |c: &Candidate| r.claude_host(c).is_some();
+        self.drop_where(local);
+        self.patience.exclude(local);
+    }
     fn drop_where(&mut self, exclude: impl Fn(&Candidate) -> bool) {
         self.queue.retain(|x| !exclude(x));
         self.small.retain(|x| !exclude(x));

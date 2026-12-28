@@ -4,7 +4,8 @@ use moepie_core::{
     clock::SystemClock,
     gateway_settings::{GatewaySettings, Inputs},
     proc::Command,
-    providers::{ProviderFile, ProviderStore},
+    providers::{ProviderFile, ProviderSettings, ProviderStore},
+    routes::groups::GroupFile,
     usage::{Filter, Ledger, Page, SqliteLedger},
 };
 use moepie_gateway::claude_bridge::{Host, Invocation, Mode, StartError};
@@ -57,7 +58,7 @@ impl Host for Fake {
                 ));
             }
             assert_eq!(call.account.provider, "claude");
-            assert_eq!(call.account.id, "a");
+            assert!(matches!(call.account.id.as_str(), "a" | "b"));
             assert_eq!(call.model, MODEL);
             assert_eq!(call.request.format.is_some(), call.mode == Mode::Print);
             assert!(
@@ -168,14 +169,22 @@ async fn model_requests(settings: GatewaySettings, interactive: bool, expected: 
     let (temp, _) = setup();
     let root = temp.path();
     Inputs::initialize(root, settings).unwrap();
-    put(root.join("logins.json"), &json!([row("a")]));
+    let seats = if full {
+        json!([row("a"), row("b")])
+    } else {
+        json!([row("a")])
+    };
+    put(root.join("logins.json"), &seats);
     let mut provider = claude::provider();
     provider.models.push(MODEL.into());
     provider.proxy = Some("direct".into());
-    ProviderFile::open(&root.join("v2/providers.json"))
-        .unwrap()
-        .insert(provider)
-        .unwrap();
+    let providers = ProviderFile::open(&root.join("v2/providers.json")).unwrap();
+    providers.insert(provider).unwrap();
+    let relay = if full {
+        Some(keyed_fallback(root, &providers).await)
+    } else {
+        None
+    };
     let cli = Cli {
         root: root.into(),
         executable: root.join("unused"),
@@ -258,6 +267,24 @@ async fn model_requests(settings: GatewaySettings, interactive: bool, expected: 
             assert!(text.contains("message_stop"), "{text}");
         }
     }
+    if let Some((stop_relay, relay)) = relay {
+        fake.full_once.store(true, Ordering::Release);
+        let response = requester
+            .post(&url)
+            .json(&json!({
+                "model":"group/budget-fallback", "max_tokens":30,
+                "messages":[{"role":"user","content":"synthetic request"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        assert_eq!(status, reqwest::StatusCode::OK, "{text}");
+        assert!(text.contains("answered by keyed relay"), "{text}");
+        stop_relay.send(()).unwrap();
+        tokio::time::timeout(LIMIT, relay).await.unwrap().unwrap();
+    }
     stop.send(()).unwrap();
     tokio::time::timeout(LIMIT, gateway).await.unwrap().unwrap();
     running.shutdown().await.unwrap();
@@ -265,7 +292,7 @@ async fn model_requests(settings: GatewaySettings, interactive: bool, expected: 
     let attempts = fake.attempts.lock().unwrap();
     let launched = fake.launched.lock().unwrap();
     let failures = usize::from(refused || full);
-    assert_eq!(*attempts, vec![expected; 2 + failures]);
+    assert_eq!(*attempts, vec![expected; 2 + failures + usize::from(full)]);
     assert_eq!(*launched, [expected; 2]);
     let ledger = SqliteLedger::open(&root.join("v2")).unwrap();
     let rows = ledger
@@ -273,14 +300,24 @@ async fn model_requests(settings: GatewaySettings, interactive: bool, expected: 
         .unwrap();
     let mut successful = 0;
     let mut unavailable = 0;
+    let mut relayed = 0;
     for row in rows.items {
         let record = row.record;
+        if record.provider == "keyed-fallback" {
+            relayed += 1;
+            assert_eq!((record.status, record.tries), (200, 2));
+            assert_eq!((record.input, record.output), (9, 4));
+            continue;
+        }
         if record.status == 400 {
             assert_eq!(record.tries, 0);
             continue;
         }
         assert_eq!(record.provider, "claude");
-        assert_eq!(record.provider_account, "me@example.invalid");
+        assert!(
+            record.provider_account == "me@example.invalid"
+                || full && record.provider_account == "me@example.invalid · b"
+        );
         assert_eq!(record.tries, 1);
         let tokens = (
             record.input,
@@ -302,7 +339,55 @@ async fn model_requests(settings: GatewaySettings, interactive: bool, expected: 
     }
     assert_eq!(successful, 2);
     assert_eq!(unavailable, failures);
+    assert_eq!(relayed, usize::from(full));
     ledger.close().unwrap();
+}
+
+async fn keyed_fallback(
+    root: &std::path::Path,
+    providers: &ProviderFile,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    assert!(!matches!(address.port(), 3425 | 3430));
+    let mut keyed = ProviderSettings::new("keyed-fallback");
+    keyed.endpoints.anthropic = Some(format!("http://{address}"));
+    keyed.proxy = Some("direct".into());
+    keyed.models.push(MODEL.into());
+    keyed.add_key("synthetic-keyed-fallback", None).unwrap();
+    providers.insert(keyed).unwrap();
+    let groups = GroupFile::open(&root.join("v2/groups.json")).unwrap();
+    let config = serde_json::from_value(json!({"groups":[{
+        "id":"budget-fallback", "name":"Budget fallback", "routing":"order",
+        "members":[format!("claude/{MODEL}"), format!("keyed-fallback/{MODEL}")]
+    }]}))
+    .unwrap();
+    groups
+        .replace(&groups.snapshot().revision(), config)
+        .unwrap();
+    let app = axum::Router::new().route(
+        "/v1/messages",
+        axum::routing::post(|| async {
+            axum::Json(
+                json!({"id":"msg_keyed", "type":"message", "role":"assistant", "model":MODEL,
+            "content":[{"type":"text","text":"answered by keyed relay"}],
+            "stop_reason":"end_turn", "usage":{"input_tokens":9,"output_tokens":4}}),
+            )
+        }),
+    );
+    let (stop, exit) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = exit.await;
+            })
+            .await
+            .unwrap();
+    });
+    (stop, task)
 }
 
 async fn model_request(

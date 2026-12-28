@@ -46,7 +46,10 @@ impl Ready<'_> {
             model: name.unwrap_or(&model.upstream),
             ..*lane.ask
         };
-        let mut reply = if !call.plan.test_off && continuing::eligible(&self, &ask) {
+        // The hold stage has committed this reply to delivery. Claude Code
+        // cannot extend its interrupted reply through the upstream prefill API.
+        let native = matches!(self.prepared.backend, crate::send::Backend::Claude(_));
+        let mut reply = if !native && !call.plan.test_off && continuing::eligible(&self, &ask) {
             continuing::open(self, call, lane, (&ask, name.is_none()), order)
         } else {
             let delivery = self.prepared.delivery;
@@ -73,6 +76,28 @@ pub(super) enum ResultOf<'a> {
     Looped,
     Skip(Response),
 }
+fn claude_refusal<'a>(
+    sent: &Result<reqwest::Response, crate::send::SendError>,
+    client: Protocol,
+    run: &Request,
+    order: &mut Order,
+) -> Option<ResultOf<'a>> {
+    use crate::send::SendError;
+    match sent {
+        Err(SendError::ClaudeInteractiveUnavailable(why)) => Some(ResultOf::Terminal(Box::new(
+            Failure::transport(SendError::ClaudeInteractiveUnavailable(why), client),
+        ))),
+        Err(SendError::ClaudeFull) => {
+            order.claude_full(run);
+            Some(ResultOf::Failed(Box::new(Failure::transport(
+                SendError::ClaudeFull,
+                client,
+            ))))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Passing {
     pub again: u32,
@@ -213,14 +238,8 @@ impl Request {
                 .comments
                 .wait(ask.protocol, self.started, true, send)
                 .await;
-            match up {
-                Err(error @ crate::send::SendError::ClaudeInteractiveUnavailable(_)) => {
-                    return ResultOf::Terminal(Box::new(Failure::transport(error, ask.protocol)));
-                }
-                Err(error @ crate::send::SendError::ClaudeFull) => {
-                    return ResultOf::Failed(Box::new(Failure::transport(error, ask.protocol)));
-                }
-                _ => (),
+            if let Some(refusal) = claude_refusal(&up, ask.protocol, self, order) {
+                return refusal;
             }
             let mut f = match self
                 .accept(up, rules, alive, (&model.provider, ask.protocol))
