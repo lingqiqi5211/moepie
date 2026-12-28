@@ -13,9 +13,12 @@ export default function sample({ directory }: { directory: string },
   const oauth = { type: "oauth", prompts: [{ type: "text", key: "name", message: "Name" }],
     authorize(inputs: Record<string, string>) {
       return { method: "code", url: "https://login.invalid/?state=valid&redirect_uri=https%3A%2F%2Fapp.invalid%2Fdone",
-        instructions: "Use this test page", callback: (code: string) => code === "accepted" ?
-          { type: "success", accountId: inputs.name, access: "synthetic-expired", refresh: "synthetic-refresh", expires: 1, custom: "retained" } :
-          { type: "failed" } };
+        instructions: "Use this test page", callback: (code: string) => {
+          if (code !== "accepted" && code !== "reconnected") return { type: "failed" };
+          const reconnect = code === "reconnected";
+          return { type: "success", accountId: inputs.name, refresh: "synthetic-refresh", custom: "retained",
+            access: reconnect ? "synthetic-saved" : "synthetic-expired", expires: reconnect ? 4102444800000 : 1 };
+        } };
     } };
   return {
     config(config: { provider: Record<string, unknown> }) {

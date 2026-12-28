@@ -492,6 +492,36 @@ async fn runtime_login_renews_and_signs_out_the_exact_seat_across_reopen() {
     assert_eq!(seat(&service, "example-peer", "peer").await, peer);
     service.verify("reopened", "saved-1").await;
     let revision = provider_revision(&service);
+    let mut reconnect = service
+        .runtime
+        .plugin_login(PluginLoginTarget::Existing(person.clone()), &revision, 1)
+        .await
+        .unwrap();
+    reconnect
+        .authorize([(String::from("name"), String::from("person"))].into())
+        .await
+        .unwrap();
+    reconnect
+        .callback(Some(
+            "https://app.invalid/done?state=valid&code=reconnected".into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(read(), current);
+    reconnect.commit().await.unwrap();
+    let mut updated = current.clone();
+    updated["example-local"]["access"] = json!("synthetic-saved");
+    assert_eq!(read(), updated);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(s.path("plugin-auth.json.bak")).unwrap())
+            .unwrap(),
+        current
+    );
+    service.close().await;
+    let service = Service::open(&s, token.clone()).await;
+    assert_eq!(seat(&service, "example-local", "person").await, person);
+    service.verify("reconnected", "saved-1").await;
+    let revision = provider_revision(&service);
     service
         .runtime
         .plugin_sign_out(person.clone(), &revision)
