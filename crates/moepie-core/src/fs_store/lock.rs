@@ -22,7 +22,24 @@ impl FileLock {
     /// A busy writer times out. On a filesystem without a lock service, only
     /// writers in this process are serialized. Never remove the lock file.
     pub fn take(path: &Path, wait: Duration) -> io::Result<FileLock> {
-        let file = open(path)?;
+        Self::take_open(path, wait, open(path, false, true)?)
+    }
+
+    /// The caller owns the parent directory and decides whether to create
+    /// the file. On Windows the handle denies file deletion and rename.
+    pub(crate) fn take_protected(
+        path: &Path,
+        wait: Duration,
+        create: bool,
+    ) -> io::Result<FileLock> {
+        let guard = Self::take_open(path, wait, open(path, true, create)?)?;
+        if !guard.names_file(path)? {
+            return Err(ErrorKind::NotFound.into());
+        }
+        Ok(guard)
+    }
+
+    fn take_open(path: &Path, wait: Duration, file: File) -> io::Result<FileLock> {
         let start = Instant::now();
         let mut guard = Self::reserve(path, wait, Path::canonicalize)?;
         if wait_for_lock(wait.saturating_sub(start.elapsed()), || file.try_lock())? {
@@ -57,6 +74,28 @@ impl FileLock {
     /// False on a lockless volume. Other machines cannot be excluded there.
     pub fn cross_process(&self) -> bool {
         self.file.is_some()
+    }
+
+    /// Call on a protected lock, whose handle denies deletion on Windows.
+    pub(crate) fn names_file(&self, path: &Path) -> io::Result<bool> {
+        let Some(file) = &self.file else {
+            return Ok(false);
+        };
+        let held = file.metadata()?;
+        let named = fs::symlink_metadata(path)?;
+        if !held.is_file() || !named.is_file() {
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Ok((held.dev(), held.ino()) == (named.dev(), named.ino()))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            Ok(named.file_attributes() & 0x400 == 0 && held.created()? == named.created()?)
+        }
     }
 }
 
@@ -113,13 +152,26 @@ impl Drop for FileLock {
     }
 }
 
-fn open(path: &Path) -> io::Result<File> {
+fn open(path: &Path, protected: bool, create: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    options.read(true).write(true).create(create).truncate(false);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+        if protected {
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+    }
+    #[cfg(windows)]
+    if protected {
+        use std::os::windows::fs::OpenOptionsExt;
+        options
+            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
     match options.open(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {
+        Err(e) if !protected && e.kind() == ErrorKind::NotFound => {
             if let Some(dir) = path.parent() {
                 fs::create_dir_all(dir)?;
             }

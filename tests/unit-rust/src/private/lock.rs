@@ -1,5 +1,5 @@
 use std::{
-    fs::TryLockError,
+    fs::{self, TryLockError},
     io::{self, ErrorKind},
     path::{Path, absolute},
     time::Duration,
@@ -33,6 +33,49 @@ fn a_failed_name_lookup_keeps_the_local_lock() {
     }
     drop(second);
     FileLock::reserve(&resolved, Duration::ZERO, denied).unwrap();
+}
+
+#[test]
+fn protected_lock_detects_or_prevents_name_reuse() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("settings.lock");
+    let original = temp.path().join("original.lock");
+    let guard = FileLock::take_protected(&path, Duration::ZERO, true).unwrap();
+    assert!(guard.names_file(&path).unwrap());
+    #[cfg(unix)]
+    {
+        fs::rename(&path, &original).unwrap();
+        assert_eq!(guard.names_file(&path).unwrap_err().kind(), ErrorKind::NotFound);
+        fs::write(&path, b"new object").unwrap();
+        assert!(!guard.names_file(&path).unwrap());
+        assert!(guard.names_file(&original).unwrap());
+    }
+    #[cfg(windows)]
+    {
+        let error = fs::rename(&path, &original).unwrap_err();
+        assert!(matches!(error.raw_os_error(), Some(5 | 32 | 33)), "{error}");
+        assert!(guard.names_file(&path).unwrap());
+        drop(guard);
+        fs::rename(&path, &original).unwrap();
+    }
+}
+
+#[test]
+fn a_protected_lookup_does_not_create_a_missing_parent_or_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("absent");
+    let path = parent.join("marker.lock");
+    assert_eq!(
+        FileLock::take_protected(&path, Duration::ZERO, true).unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    assert!(!parent.exists());
+    fs::create_dir(parent).unwrap();
+    assert_eq!(
+        FileLock::take_protected(&path, Duration::ZERO, false).unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    assert!(!path.exists());
 }
 
 #[test]
