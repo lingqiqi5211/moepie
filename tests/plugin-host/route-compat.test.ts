@@ -57,6 +57,31 @@ test("inherited routes apply protocol, environment and system exceptions, and LA
   await expect(through("socks5://127.0.0.1:1", () => send("https://192.0.2.10"), env)).rejects.toThrow("proxy");
 });
 
+test("NO_PROXY supports CIDR, bracketed IPv6 and exact ports", async () => {
+  const send = routedFetch(Object.assign((_input: Parameters<typeof fetch>[0], init?: RequestInit & { proxy?: string }) =>
+    Promise.resolve(new Response(init?.proxy || "direct")), fetch));
+  const https = "http://relay.invalid:82";
+  const env = { http: https, https, bypass: [
+    "192.0.2.0/24", "[2001:0db8::1]", "[2001:db8::2]:8443", "198.51.100.10:443", "2001:db8:1::/48",
+    "198.51.100.0/99", "198.51.100.0/", "198.51.100.0/24/1", "2001:db8::/129", "2001:db8::443",
+  ] };
+  for (const [url, expected] of [
+    ["http://192.0.2.10", "direct"], ["http://192.0.3.10", https],
+    ["https://[2001:db8::1]", "direct"], ["https://[2001:db8::2]:8443", "direct"],
+    ["https://[2001:db8::2]", https], ["https://198.51.100.10", "direct"],
+    ["https://198.51.100.10:8443", https], ["https://[2001:db8:1::2]", "direct"],
+    ["https://[2001:db8::443]:8080", "direct"], ["https://[2001:db8:2::2]", https],
+    ["http://198.51.100.10", https], ["https://198.51.100.11", https],
+  ] as const) expect(await through("", () => send(url).then(r => r.text()), env)).toBe(expected);
+  expect(await through(https, () => send("http://192.0.2.10").then(r => r.text()), env)).toBe(https);
+
+  // A selected SOCKS route is refused before DNS. This also keeps the domain
+  // mismatch case offline while checking the decision at the actual URL.
+  const domain = { ...env, https: "socks5://127.0.0.1:1", bypass: ["api.invalid:8443"] };
+  expect(await through("", () => send("https://api.invalid:8443").then(r => r.text()), domain)).toBe("direct");
+  await expect(through("", () => send("https://api.invalid"), domain)).rejects.toThrow("proxy");
+});
+
 test("cold inventory binds both seats without calling either models hook", async () => {
   await using box = new Sandbox();
   box.plugin("local", `export default () => ({

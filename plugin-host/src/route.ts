@@ -49,12 +49,35 @@ function onLAN(name: string) {
   return lan;
 }
 
-function bypass(name: string, { bypass, system }: ProxyPolicy) {
+function inNetwork(name: string, entry: string) {
+  const [ip, bits, extra] = entry.split("/", 3);
+  const family = isIP(name);
+  if (extra != null || !family || !ip || ip.includes("%") || isIP(ip) !== family || !bits || !/^\d+$/.test(bits)) return false;
+  const prefix = Number(bits);
+  if (prefix > (family === 6 ? 128 : 32)) return false;
+  const block = new BlockList();
+  block.addSubnet(ip, prefix, ipFamily(ip));
+  return block.check(name, ipFamily(name));
+}
+
+function bypass(name: string, url: URL, { bypass, system }: ProxyPolicy) {
   return bypass.some(raw => {
-    const entry = raw.trim().toLowerCase();
+    let entry = raw.trim().toLowerCase();
     if (!entry) return false;
     if (entry === "*") return true;
     if (system && entry === "<local>") return !isIP(name) && !name.includes(".");
+    if (!system) {
+      if (entry.includes("/")) return inNetwork(name, entry);
+      // An unbracketed IPv6 literal has no port, even when its last word is numeric.
+      const port = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(entry);
+      if (port) {
+        const actual = url.port || (url.protocol === "https:" ? "443" : url.protocol === "http:" ? "80" : "");
+        if (!actual || Number(port[2]) !== Number(actual)) return false;
+        entry = port[1]!;
+      }
+      if (entry.startsWith("[") && entry.endsWith("]")) entry = entry.slice(1, -1);
+      if (isIP(entry) === 6) return inNetwork(name, `${entry}/128`);
+    }
     const domain = entry.replace(/^\*?\./, "");
     return name === domain || ((!system || domain !== entry) && name.endsWith(`.${domain}`));
   });
@@ -66,7 +89,7 @@ async function proxyFor(url: URL, { choice, global }: NonNullable<ReturnType<typ
   const name = hostName(url.hostname);
   if (choice === "direct" || local(name)) return "";
   if (choice) return choice;
-  if (!global || bypass(name, global)) return "";
+  if (!global || bypass(name, url, global)) return "";
   const candidate = url.protocol === "https:" ? global.https : url.protocol === "http:" ? global.http : "";
   if (!candidate || candidate === "direct") return "";
   const proxy = address(candidate);
