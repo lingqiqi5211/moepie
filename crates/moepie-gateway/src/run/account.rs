@@ -5,6 +5,7 @@ use crate::{
     codex::{
         dispatch::Attempt,
         host::Login,
+        images::Images,
         seals::{self, Requirements, Route},
         upstream,
     },
@@ -262,7 +263,7 @@ impl Request {
             return prepare::prepare(&self.g, model, &local, pending, self.wire_options(c));
         }
         let (dest, tools, attempt) = match self.login(c).await {
-            Ok(login) => self.signed(model, &local, c, login)?,
+            Ok(login) => self.signed(model, &local, c, login).await?,
             Err(err) => {
                 let base = match agent(c) {
                     "gemini" => moepie_protocol::vendor::CODE_ASSIST,
@@ -386,17 +387,18 @@ impl Request {
             name: &model.upstream,
             dest: p.delivery.dest,
             entry: &self.g.backend,
+            images: &self.g.listener.codex_images,
             opts: self.wire_options(c),
         };
         let attempt = match self.login(c).await {
-            Ok(login) => turn.sign(login, ir.0).ok()?,
+            Ok(login) => turn.sign(login, ir.0).await.ok()?,
             Err(err) => Attempt::Refresh(p.backend.url(), err),
         };
         p.body = axum::body::Bytes::copy_from_slice(attempt.bytes());
         p.backend = Backend::Account(attempt);
         Some(())
     }
-    fn signed(
+    async fn signed(
         &self,
         m: &Model,
         ask: &Ask<'_>,
@@ -419,6 +421,7 @@ impl Request {
             dest,
             opts,
             entry: &self.g.backend,
+            images: &self.g.listener.codex_images,
         };
         if c.provider.is_vertex() && ask.protocol == dest {
             let Login::Vertex { token } = login else {
@@ -450,7 +453,7 @@ impl Request {
                 std::mem::take(&mut request.aliases),
             )
         };
-        let attempt = turn.sign(login, request)?;
+        let attempt = turn.sign(login, request).await?;
         Ok((dest, tools, attempt))
     }
 }
@@ -461,6 +464,7 @@ struct Turn<'a> {
     name: &'a str,
     dest: Protocol,
     entry: &'a crate::codex::backend::Entry,
+    images: &'a std::sync::Arc<Images>,
     opts: prepare::Options<'a>,
 }
 impl Turn<'_> {
@@ -503,7 +507,7 @@ impl Turn<'_> {
             .map(|(_, request)| Attempt::Http(request))
             .map_err(|_| bad(self.ask))
     }
-    fn sign(&self, login: Login, request: ir::Request) -> Result<Attempt, Box<Response>> {
+    async fn sign(&self, login: Login, request: ir::Request) -> Result<Attempt, Box<Response>> {
         let (ask, name, c, dest, opts) = (self.ask, self.name, self.c, self.dest, &self.opts);
         let encode = || {
             if ask.protocol == dest && dest == Protocol::Responses {
@@ -533,6 +537,7 @@ impl Turn<'_> {
                     platform: &platform,
                 };
                 let body = opts.extra(encode(), ask.protocol)?;
+                let body = self.images.fit(body.into()).await.into();
                 let p = if self.entry.compact() {
                     self.entry.resign(ask.headers, body, (c, &creds))
                 } else {

@@ -4,6 +4,7 @@ pub mod compact;
 pub(crate) mod dispatch;
 mod frames;
 pub mod host;
+pub(crate) mod images;
 pub mod limits;
 mod listing;
 pub mod models;
