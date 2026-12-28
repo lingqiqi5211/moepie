@@ -85,6 +85,98 @@ fn whole_duplicate_assistant_rows_use_one_messages_reply() {
 }
 
 #[test]
+fn verified_text_can_start_a_reply_but_its_cli_result_must_finish_it() {
+    let mut reply = Reply::new("claude-test".into(), false);
+    let text = || assistant(json!([{"type":"text","text":"answer"}]));
+    assert!(matches!(reply.release_text().unwrap(), Output::Waiting));
+    reply.receive(text()).unwrap();
+    let Output::Bytes(mut body) = reply.release_text().unwrap() else {
+        panic!("missing verified text");
+    };
+    let head = str::from_utf8(&body).unwrap();
+    assert!(head.contains("answer") && !head.contains("event: message_stop"));
+    reply.receive(text()).unwrap();
+    assert!(matches!(reply.release_text().unwrap(), Output::Waiting));
+    let Output::Finished(tail) = reply.receive(finish()).unwrap() else {
+        panic!("missing completion");
+    };
+    body.extend(tail);
+    let mut reference = Reply::new("claude-test".into(), false);
+    reference.receive(text()).unwrap();
+    assert!(
+        matches!(reference.receive(finish()).unwrap(), Output::Finished(expected) if expected == body)
+    );
+}
+
+#[test]
+fn incomplete_or_tool_assistant_records_do_not_release_text() {
+    for (reason, content) in [
+        (Value::Null, json!([{"type":"text","text":"draft"}])),
+        (json!("end_turn"), json!([{"type":"text","text":"  "}])),
+        (
+            json!("tool_use"),
+            json!([{"type":"text","text":"tool preamble"}, {"type":"tool_use","id":"unchecked"}]),
+        ),
+    ] {
+        let Record::Assistant { mut message, .. } = assistant(content) else {
+            unreachable!()
+        };
+        message["stop_reason"] = reason;
+        let mut reply = Reply::new("claude-test".into(), false);
+        reply
+            .receive(Record::Assistant {
+                message,
+                sidechain: false,
+            })
+            .unwrap();
+        assert!(matches!(reply.release_text().unwrap(), Output::Waiting));
+    }
+}
+
+#[test]
+fn final_assistant_update_cannot_replace_the_already_delivered_frames() {
+    let mut reply = Reply::new("claude-test".into(), false);
+    let text = || assistant(json!([{"type":"text","text":"answer"}]));
+    reply.receive(text()).unwrap();
+    assert!(matches!(reply.release_text().unwrap(), Output::Bytes(_)));
+    let Record::Assistant { mut message, .. } = text() else {
+        unreachable!()
+    };
+    message["usage"]["input_tokens"] = 999.into();
+    reply
+        .receive(Record::Assistant {
+            message,
+            sidechain: false,
+        })
+        .unwrap();
+    assert!(reply.receive(finish()).is_err());
+}
+
+#[test]
+fn released_text_cannot_be_reinterpreted_as_a_tool_round() {
+    let mut reply = Reply::new("claude-test".into(), false);
+    reply
+        .receive(assistant(json!([{"type":"text","text":"answer"}])))
+        .unwrap();
+    assert!(matches!(reply.release_text().unwrap(), Output::Bytes(_)));
+    let Record::Assistant { mut message, .. } =
+        assistant(json!([{"type":"tool_use","id":"unchecked"}]))
+    else {
+        unreachable!()
+    };
+    message["stop_reason"] = "tool_use".into();
+    assert!(
+        reply
+            .receive(Record::Assistant {
+                message,
+                sidechain: false
+            })
+            .is_err()
+    );
+    assert!(reply.take_tool_message().is_none());
+}
+
+#[test]
 fn cli_error_or_incomplete_stream_cannot_become_success() {
     let mut reply = Reply::new("claude-test".into(), false);
     reply

@@ -579,16 +579,7 @@ async fn print_reply(
         }
         match exchange.record(&mut reply, record).await? {
             Output::Waiting => {}
-            Output::Bytes(bytes) => {
-                if let Some(evidence) = &mut exchange.evidence {
-                    evidence.add(&bytes);
-                }
-                exchange
-                    .send
-                    .send(Ok(Chunk::Bytes(Bytes::from(bytes))))
-                    .await
-                    .map_err(|_| Fault::Interrupted)?;
-            }
+            Output::Bytes(bytes) => exchange.publish_bytes(bytes).await?,
             Output::Finished(bytes) => {
                 limits.finish();
                 return Ok(bytes);
@@ -607,18 +598,40 @@ impl Exchange<'_> {
         reply: &mut Reply,
         record: Record,
     ) -> Result<Output, Fault> {
-        if let Some(tools) = &mut self.tools {
-            if matches!(record, Record::StreamEvent { .. }) {
-                return Ok(Output::Waiting);
-            }
-            let output = reply.receive(record)?;
-            if let Some(message) = reply.take_tool_message() {
-                tools
-                    .call(self.call, self.cancel, (self.send, reply), message)
-                    .await?;
-            }
-            return Ok(output);
+        if self.tools.is_some() && matches!(record, Record::StreamEvent { .. }) {
+            return Ok(Output::Waiting);
         }
-        Ok(reply.receive(record)?)
+        let assistant = matches!(
+            record,
+            Record::Assistant {
+                sidechain: false,
+                ..
+            }
+        );
+        let output = reply.receive(record)?;
+        if let Some(tools) = &mut self.tools
+            && let Some(message) = reply.take_tool_message()
+        {
+            tools
+                .call(self.call, self.cancel, (self.send, reply), message)
+                .await?;
+        }
+        if assistant
+            && self.call.stream
+            && (self.call.mode == Mode::Interactive || self.tools.is_some())
+        {
+            return Ok(reply.release_text()?);
+        }
+        Ok(output)
+    }
+
+    pub(super) async fn publish_bytes(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
+        if let Some(evidence) = &mut self.evidence {
+            evidence.add(&bytes);
+        }
+        self.send
+            .send(Ok(Chunk::Bytes(Bytes::from(bytes))))
+            .await
+            .map_err(|_| Fault::Interrupted)
     }
 }

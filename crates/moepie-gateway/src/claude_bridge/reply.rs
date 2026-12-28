@@ -4,6 +4,7 @@ use moepie_protocol::{
     reply::{ReplyMeta, Translation, kind},
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
 pub(super) enum Output {
@@ -18,6 +19,7 @@ pub(super) struct Reply {
     schema: bool,
     message: Option<Value>,
     stream: Stream,
+    released: Option<(usize, [u8; 32])>,
 }
 
 #[derive(Default)]
@@ -37,6 +39,7 @@ impl Reply {
             schema,
             message: None,
             stream: Stream::Pending,
+            released: None,
         }
     }
 
@@ -106,6 +109,14 @@ impl Reply {
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or_else(invalid)?;
+        if self.released.is_some()
+            && (!message["stop_reason"].is_null() && message["stop_reason"] != "end_turn"
+                || message["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|block| block["type"] != "text")))
+        {
+            return Err(invalid());
+        }
         if let Some(previous) = &mut self.message {
             if previous["id"] != id {
                 return Err(invalid());
@@ -135,6 +146,38 @@ impl Reply {
         Ok(Output::Waiting)
     }
 
+    pub(super) fn release_text(&mut self) -> io::Result<Output> {
+        let Some(message) = self.message.as_ref().filter(|message| {
+            self.released.is_none()
+                && matches!(self.stream, Stream::Pending)
+                && !self.schema
+                && message["role"] == "assistant"
+                && message["stop_reason"] == "end_turn"
+                && message["content"].as_array().is_some_and(|blocks| {
+                    blocks
+                        .iter()
+                        .all(|block| block["type"] == "text" && block["text"].is_string())
+                        && blocks.iter().any(|block| {
+                            block["text"]
+                                .as_str()
+                                .is_some_and(|text| !text.trim().is_empty())
+                        })
+                })
+        }) else {
+            return Ok(Output::Waiting);
+        };
+        let mut body = self.whole(message)?;
+        // The local Messages encoder writes each SSE event on its own lines.
+        // Keep the stop reason and final usage gated by the real CLI result.
+        let (head, _) = str::from_utf8(&body)
+            .map_err(|_| invalid())?
+            .split_once("\nevent: message_delta\n")
+            .ok_or_else(invalid)?;
+        body.truncate(head.len() + 1);
+        self.released = Some((body.len(), Sha256::digest(&body).into()));
+        Ok(Output::Bytes(body))
+    }
+
     pub(super) fn take_tool_message(&mut self) -> Option<Value> {
         if matches!(self.stream, Stream::Pending)
             && self
@@ -150,6 +193,7 @@ impl Reply {
     pub(super) fn next_round(&mut self) {
         self.message = None;
         self.stream = Stream::Pending;
+        self.released = None;
     }
 
     pub(super) fn tool_message(&self, message: Value) -> io::Result<Vec<u8>> {
@@ -175,7 +219,15 @@ impl Reply {
         {
             return Err(invalid());
         }
-        self.whole(&message).map(Output::Finished)
+        let mut body = self.whole(&message)?;
+        if let Some((length, digest)) = self.released.take() {
+            let head = body.get(..length).ok_or_else(invalid)?;
+            if <[u8; 32]>::from(Sha256::digest(head)) != digest {
+                return Err(invalid());
+            }
+            body.drain(..length);
+        }
+        Ok(Output::Finished(body))
     }
 
     fn whole(&self, message: &Value) -> io::Result<Vec<u8>> {

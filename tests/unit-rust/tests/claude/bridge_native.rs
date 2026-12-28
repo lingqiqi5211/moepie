@@ -35,6 +35,7 @@ enum Scenario {
     InteractiveFollowup,
     InteractiveLimit,
     InteractiveCleanup,
+    StructuredDeadline { print: bool, text: bool },
     LoginPrompt,
 }
 
@@ -48,6 +49,7 @@ impl Scenario {
                 | Self::PrintCut
                 | Self::PrintAfterFirstDeadline
                 | Self::PrintBoundary(_)
+                | Self::StructuredDeadline { print: true, .. }
         )
     }
 }
@@ -119,6 +121,20 @@ async fn native_interactive_stores_its_limit_sample_before_returning_the_error()
 #[tokio::test]
 async fn native_interactive_gives_the_terminal_child_time_to_remove_its_lock() {
     native_requests(Scenario::InteractiveCleanup).await;
+}
+
+#[tokio::test]
+async fn native_interactive_releases_verified_text_before_the_terminal_result() {
+    for text in [true, false] {
+        native_requests(Scenario::StructuredDeadline { print: false, text }).await;
+    }
+}
+
+#[tokio::test]
+async fn native_print_with_tools_releases_verified_text_before_the_cli_result() {
+    for text in [true, false] {
+        native_requests(Scenario::StructuredDeadline { print: true, text }).await;
+    }
 }
 
 #[tokio::test]
@@ -220,12 +236,13 @@ async fn native_requests(scenario: Scenario) {
     )
     .unwrap();
     put(root.join("logins.json"), &json!([row("a")]));
-    let delayed = matches!(scenario, Scenario::PrintAfterFirstDeadline);
+    let structured = matches!(scenario, Scenario::StructuredDeadline { .. });
+    let delayed = matches!(scenario, Scenario::PrintAfterFirstDeadline) || structured;
     let mut provider = claude::provider();
     provider.models.push(MODEL.into());
     provider.proxy = Some("direct".into());
     if delayed {
-        provider.options.first_token_seconds = 1;
+        provider.options.first_token_seconds = if structured { 2 } else { 1 };
     }
     let providers = ProviderFile::open(&root.join("v2/providers.json")).unwrap();
     providers.insert(provider).unwrap();
@@ -243,6 +260,12 @@ async fn native_requests(scenario: Scenario) {
         }
         Scenario::PrintCut => script(&program, &PRINT.replace("cut=0", "cut=1")),
         Scenario::PrintAfterFirstDeadline => script(&program, &PRINT.replace("delay=0", "delay=2")),
+        Scenario::StructuredDeadline { print: true, text } => {
+            script(
+                &program,
+                &BUFFERED_PRINT.replace("emit=0", if text { "emit=1" } else { "emit=0" }),
+            );
+        }
         _ => terminal_program(root, &program, &helper, scenario),
     }
     let cli = Cli {
@@ -292,7 +315,8 @@ async fn native_requests(scenario: Scenario) {
         Scenario::PrintCut
         | Scenario::PrintAfterFirstDeadline
         | Scenario::InteractiveLimit
-        | Scenario::InteractiveCleanup => &[(true, RequestTurn::First)],
+        | Scenario::InteractiveCleanup
+        | Scenario::StructuredDeadline { .. } => &[(true, RequestTurn::First)],
         Scenario::PrintBoundary(boundary) => &[
             (false, RequestTurn::First),
             (true, RequestTurn::Boundary(boundary)),
@@ -329,6 +353,9 @@ async fn native_requests(scenario: Scenario) {
         if delayed {
             body["model"] = "group/budget-fallback".into();
         }
+        if matches!(scenario, Scenario::StructuredDeadline { print: true, .. }) {
+            body["tools"] = json!([{"name":"lookup","input_schema":{"type":"object"}}]);
+        }
         let mut request = client
             .post(format!("http://{address}/v1/{path}"))
             .header("anthropic-version", "2023-06-01")
@@ -336,7 +363,12 @@ async fn native_requests(scenario: Scenario) {
         if matches!(turn, RequestTurn::Boundary(Boundary::Agent)) {
             request = request.header("x-claude-code-agent-id", "synthetic-different-agent");
         }
-        let response = request.json(&body).send().await.unwrap();
+        let request = request.json(&body);
+        if let Scenario::StructuredDeadline { text, .. } = scenario {
+            check_first_byte(request, root, text).await;
+            continue;
+        }
+        let response = request.send().await.unwrap();
         let status = response.status();
         let body = response.text().await.unwrap();
         if matches!(scenario, Scenario::InteractiveLimit) {
@@ -398,7 +430,7 @@ async fn native_requests(scenario: Scenario) {
         provider: "claude".into(),
         id: "a".into(),
     });
-    if scenario.print() || matches!(scenario, Scenario::InteractiveLimit) {
+    if (scenario.print() && !structured) || matches!(scenario, Scenario::InteractiveLimit) {
         let reading = reading.unwrap();
         assert_eq!(reading.windows.len(), 1);
         assert_eq!(reading.windows[0].used, 40.0);
@@ -433,6 +465,20 @@ async fn native_requests(scenario: Scenario) {
         return;
     }
     assert_eq!(list.items.len(), requests.len());
+    if let Scenario::StructuredDeadline { text: false, .. } = scenario {
+        let record = &list.items[0].record;
+        assert_eq!(
+            (
+                record.input,
+                record.output,
+                record.cache_read,
+                record.cache_write
+            ),
+            (9, 4, 0, 0)
+        );
+        ledger.close().unwrap();
+        return;
+    }
     for row in list.items {
         assert_eq!(row.record.provider_account, "me@example.invalid");
         assert_eq!(
@@ -450,6 +496,53 @@ async fn native_requests(scenario: Scenario) {
         );
     }
     ledger.close().unwrap();
+}
+
+async fn check_first_byte(request: reqwest::RequestBuilder, root: &Path, text: bool) {
+    let started = tokio::time::Instant::now();
+    let mut response = request.send().await.unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    let mut body = Vec::new();
+    let wanted = if text {
+        "synthetic native reply"
+    } else {
+        "answered by keyed relay"
+    };
+    while let Some(chunk) = response.chunk().await.unwrap() {
+        body.extend_from_slice(&chunk);
+        if String::from_utf8_lossy(&body).contains(wanted) {
+            break;
+        }
+    }
+    assert!(
+        String::from_utf8_lossy(&body).contains(wanted),
+        "{:?}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(
+        root.join("synthetic-first-byte-started").is_file(),
+        "expected the local child to receive the prompt (text={text}, elapsed={:?}): {}",
+        started.elapsed(),
+        String::from_utf8_lossy(&body)
+    );
+    if text {
+        assert!(!String::from_utf8_lossy(&body).contains("event: message_stop"));
+        tokio::time::sleep_until(started + Duration::from_millis(2200)).await;
+        fs::write(root.join("synthetic-first-byte-finish"), b"finish").unwrap();
+    } else {
+        assert!(started.elapsed() >= Duration::from_secs(2));
+    }
+    while let Some(chunk) = response.chunk().await.unwrap() {
+        body.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8(body).unwrap();
+    assert!(!body.contains("unverified synthetic text"), "{body}");
+    if text {
+        assert_eq!(body.matches("event: message_stop").count(), 1, "{body}");
+        assert_eq!(body.matches(wanted).count(), 1, "{body}");
+    } else {
+        assert!(!body.contains("synthetic native reply"), "{body}");
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -553,6 +646,16 @@ exec {exe} --exact bridge_native::pty_helper --nocapture
     );
     let marker = literal(&root.join("print-was-launched"));
     let limit = u8::from(matches!(scenario, Scenario::InteractiveLimit));
+    let deadline = match scenario {
+        Scenario::StructuredDeadline { text, .. } => {
+            format!(
+                "export SYNTHETIC_D2_DEADLINE={}\nexport SYNTHETIC_D2_DEADLINE_ROOT={}\n",
+                u8::from(text),
+                literal(root)
+            )
+        }
+        _ => String::new(),
+    };
     let cleanup = if matches!(scenario, Scenario::InteractiveCleanup) {
         format!("export SYNTHETIC_D2_CLEANUP={}\n", literal(root))
     } else {
@@ -580,7 +683,7 @@ while [ "$#" -gt 0 ]; do
 done
 export SYNTHETIC_D2_BLOCKED={blocked}
 export SYNTHETIC_D2_LIMIT={limit}
-{cleanup}exec {exe} --exact bridge_native::fake_interactive --nocapture
+{deadline}{cleanup}exec {exe} --exact bridge_native::fake_interactive --nocapture
 "#
         ),
     );
@@ -702,14 +805,35 @@ fn fake_interactive() {
         let _ = stdin.read(&mut [0]);
         return;
     }
-    for row in [
-        json!({"type":"user","cwd":cwd,"sessionId":session,"message":{"role":"user","content":text}}),
-        json!({"type":"assistant","cwd":cwd,"sessionId":"different","message":{"content":[{"type":"text","text":"wrong session"}]}}),
-        json!({"type":"assistant","cwd":cwd,"sessionId":session,"uuid":CUT,"message":{"id":"msg_native","type":"message","role":"assistant","content":[{"type":"text","text":reply}],"model":MODEL,"stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":2}}}),
-        json!({"type":"system","subtype":"turn_duration","cwd":cwd,"sessionId":session}),
-    ] {
-        writeln!(transcript, "{row}").unwrap();
+    let user = json!({"type":"user","cwd":cwd,"sessionId":session,"message":{"role":"user","content":text}});
+    let assistant = json!({"type":"assistant","cwd":cwd,"sessionId":session,"uuid":CUT,"message":{"id":"msg_native","type":"message","role":"assistant","content":[{"type":"text","text":reply}],"model":MODEL,"stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":2}}});
+    let done = json!({"type":"system","subtype":"turn_duration","cwd":cwd,"sessionId":session});
+    let mut wrong = assistant.clone();
+    wrong["sessionId"] = "different".into();
+    wrong["message"]["content"][0]["text"] = "unverified synthetic text".into();
+    writeln!(transcript, "{user}\n{wrong}").unwrap();
+    if let Ok(emit) = env::var("SYNTHETIC_D2_DEADLINE") {
+        let root = PathBuf::from(env::var_os("SYNTHETIC_D2_DEADLINE_ROOT").unwrap());
+        assert_eq!(
+            fs::canonicalize(root.join("v2")).unwrap(),
+            cwd.parent().unwrap()
+        );
+        fs::write(root.join("synthetic-first-byte-started"), b"started").unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        if emit == "1" {
+            writeln!(transcript, "{assistant}").unwrap();
+        }
+        for _ in 0..200 {
+            if root.join("synthetic-first-byte-finish").is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(root.join("synthetic-first-byte-finish").is_file());
+    } else {
+        writeln!(transcript, "{assistant}").unwrap();
     }
+    writeln!(transcript, "{done}").unwrap();
     if let Some((root, lock, runtime, mut signal)) = cleanup {
         assert_eq!(runtime.block_on(signal.recv()), Some(()));
         fs::remove_file(lock).unwrap();
@@ -720,6 +844,30 @@ fn fake_interactive() {
 }
 
 const CUT: &str = "22222222-2222-4222-8222-222222222222";
+
+const BUFFERED_PRINT: &str = r#"#!/bin/sh
+set -eu
+[ "$1" = '-p' ]
+[ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]
+[ -z "${ANTHROPIC_API_KEY:-}" ]
+case "$*" in *--allowedTools*) ;; *) exit 9;; esac
+IFS= read -r request
+case "$request" in *'synthetic-native-input'*) ;; *) exit 9;; esac
+emit=0
+: > ../../synthetic-first-byte-started
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"unverified synthetic text"}}}'
+/bin/sleep 0.25
+if [ "$emit" = 1 ]; then
+  printf '%s\n' '{"type":"assistant","message":{"id":"msg_native","type":"message","role":"assistant","content":[{"type":"text","text":"synthetic native reply"}],"model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":2}}}'
+fi
+attempt=0
+while [ ! -f ../../synthetic-first-byte-finish ]; do
+  [ "$attempt" -lt 200 ] || exit 9
+  attempt=$((attempt + 1))
+  /bin/sleep 0.05
+done
+printf '%s\n' '{"type":"result","subtype":"success"}'
+"#;
 
 const PRINT: &str = r#"#!/bin/sh
 set -eu

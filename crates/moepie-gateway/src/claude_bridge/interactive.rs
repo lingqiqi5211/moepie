@@ -148,9 +148,10 @@ impl Turn {
                     .map_err(|_| Fault::Interrupted)?;
                 continue;
             }
-            let output = exchange.record(reply, record).await?;
-            if !matches!(output, Output::Waiting) {
-                return Ok(Some(output));
+            match exchange.record(reply, record).await? {
+                Output::Bytes(bytes) => exchange.publish_bytes(bytes).await?,
+                Output::Waiting => {}
+                output => return Ok(Some(output)),
             }
         }
         Ok(Some(Output::Waiting))
