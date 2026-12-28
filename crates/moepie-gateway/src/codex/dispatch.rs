@@ -133,15 +133,26 @@ impl Attempt {
             }
             Self::Google(r) => google(d.execute(&g.client, replace(r)?, None).await?),
             Self::Codex(p, key, checkout) => {
-                let p = p.with_body(&body).map_err(|_| SendError::Transport)?;
+                let mut p = p.with_body(&body).map_err(|_| SendError::Transport)?;
+                if let Some(local) = checkout.as_ref().and_then(|c| c.loopback) {
+                    p.with_loopback(local);
+                }
                 let key = key.clone();
                 let policy = Dispatch {
                     proxy: checkout.as_ref().map_or(d.proxy, |a| a.proxy.as_deref()),
                     ..*d
                 };
+                let sent = tokio::time::Instant::now();
                 let r = send(g, &policy, p).await?;
                 let Some(accounts) = g.services().accounts.clone() else { return Ok(r) };
-                Ok(limits::observe(r, g.services().clock.clone(), move |v| accounts.limits(&key,v)))
+                let checkout = checkout.clone();
+                Ok(limits::observe(r, g.services().clock.clone(), move |limits| {
+                    if let Some(checkout) = &checkout {
+                        accounts.codex_limits(checkout, sent, limits);
+                    } else {
+                        accounts.limits(&key, limits);
+                    }
+                }))
             }
         }
     }

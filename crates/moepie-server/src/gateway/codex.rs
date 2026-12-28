@@ -1,15 +1,18 @@
 //! Production signing for the built-in Codex subscription provider.
+mod quota;
+
 use crate::{
     live::Runtime,
-    signin::{Renewals, codex::Reason},
+    signin::{Network, Renewals, codex::Reason},
 };
 use moepie_core::{
     accounts::{
         AccountKey, Discovery, Store,
         codex::{self, ID},
     },
+    allowance::Limit,
     clock::Timestamp,
-    logins::{Error, proxy::Route},
+    logins::{Error, proxy::Route, rotation_lock},
 };
 use moepie_gateway::{
     codex::host::{Checkout, Login, Refresh, Signed},
@@ -23,14 +26,20 @@ const REFRESH_LEAD: Duration = Duration::from_secs(5 * 60);
 
 type Work<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+#[derive(Clone)]
 pub(super) struct Host {
     runtime: Arc<Runtime>,
     renewals: Arc<Renewals>,
+    quotas: Arc<quota::Cache>,
 }
 
 impl Host {
     pub(super) fn new(runtime: Arc<Runtime>, renewals: Arc<Renewals>) -> Self {
-        Self { runtime, renewals }
+        Self {
+            runtime,
+            renewals,
+            quotas: Arc::default(),
+        }
     }
 
     async fn issue(
@@ -53,38 +62,12 @@ impl Host {
             generation: frame.generation.clone(),
             key,
             user: user.clone(),
-            model: candidate.row.member.model.clone(),
+            model: Some(candidate.row.member.model.clone()),
             revision: candidate.provider.revision(),
             test_off,
         };
-        let runtime = self.runtime.clone();
-        let (ask, prior) = blocking(move || {
-            let old = ask.checkout(&runtime)?;
-            Ok((ask, old))
-        })
-        .await?;
-        let observed = prior.0.auth.observed()?;
-        let (actual, proxy) =
-            if !prior.0.access_only && expiring(&prior.0.auth, self.runtime.clock.now()) {
-                let renewed = self
-                    .renewals
-                    .renew_for(ask.key.clone(), observed, Reason::Expiry)
-                    .await?;
-                let runtime = self.runtime.clone();
-                blocking(move || {
-                    let (actual, proxy) = ask.checkout(&runtime)?;
-                    if actual.access_only || actual.auth.observed()? != renewed.observed {
-                        return Err(Error::Conflict);
-                    }
-                    Ok((actual, proxy))
-                })
-                .await?
-            } else {
-                prior
-            };
+        let actual = self.ready(&ask).await?;
         let access = String::from_utf8(actual.auth.access().0).map_err(|_| Error::Unavailable)?;
-        let observed = actual.auth.observed()?;
-        let id = id.clone();
         Ok(Signed {
             login: Login::ChatGpt {
                 id: id.clone(),
@@ -94,33 +77,48 @@ impl Host {
                 platform: platform(),
                 prompt: String::new(),
             },
-            codex: Some(Box::new(Checkout {
-                key: AccountKey {
-                    provider: ID.into(),
-                    id,
-                },
-                observed,
-                access_only: actual.access_only,
-                proxy,
-            })),
+            codex: Some(Box::new(actual.checkout)),
         })
+    }
+
+    async fn ready(&self, ask: &Authorized) -> Result<Ready, Error> {
+        let prior = self.checkout(ask).await?;
+        if prior.checkout.access_only || !expiring(&prior.auth, self.runtime.clock.now()) {
+            return Ok(prior);
+        }
+        self.renew(ask, &prior.checkout, Reason::Expiry).await
+    }
+
+    async fn checkout(&self, ask: &Authorized) -> Result<Ready, Error> {
+        let ask = ask.clone();
+        let rt = self.runtime.clone();
+        let ready = blocking(move || ask.checkout(&rt)).await?;
+        self.quotas.confirm(&ready.checkout);
+        Ok(ready)
+    }
+
+    async fn renew(
+        &self,
+        ask: &Authorized,
+        prior: &Checkout,
+        reason: Reason,
+    ) -> Result<Ready, Error> {
+        let next = self
+            .renewals
+            .renew_for(ask.key.clone(), prior.observed.clone(), reason)
+            .await?;
+        let fresh = self.checkout(ask).await?;
+        if fresh.checkout.access_only || fresh.checkout.observed != next.observed {
+            return Err(Error::Conflict);
+        }
+        Ok(fresh)
     }
 
     async fn rejected(&self, checkout: &Checkout, body: &[u8]) -> bool {
         let expired = expired_reply(body);
         let revoked = moepie_core::outage::revoked_sign_in(401, body);
         if checkout.access_only && (expired || revoked) {
-            let rt = self.runtime.clone();
-            let key = checkout.key.clone();
-            let observed = checkout.observed.clone();
-            let _ = blocking(move || {
-                rt.poll().map_err(|_| Error::Storage)?;
-                let frame = rt.pin();
-                let local = rt.codex.as_ref().ok_or(Error::Unavailable)?;
-                let db = frame.accounts.as_ref().ok_or(Error::Storage)?;
-                local.reject_access_only(db, &key, &observed, rt.clock.now())
-            })
-            .await;
+            let _ = self.mark_access_only(checkout).await;
             true
         } else if expired {
             // Renewal owns the operation after subscription, including when
@@ -138,6 +136,38 @@ impl Host {
         } else {
             false
         }
+    }
+
+    async fn mark_access_only(&self, checkout: &Checkout) -> Result<(), Error> {
+        let rt = self.runtime.clone();
+        let checkout = checkout.clone();
+        blocking(move || {
+            rt.poll().map_err(|_| Error::Storage)?;
+            let frame = rt.pin();
+            let local = rt.codex.as_ref().ok_or(Error::Unavailable)?;
+            let db = frame.accounts.as_ref().ok_or(Error::Storage)?;
+            local.reject_access_only(db, &checkout.key, &checkout.observed, rt.clock.now())
+        })
+        .await
+    }
+
+    async fn mark_renewed(&self, checkout: &Checkout) -> Result<(), Error> {
+        let rt = self.runtime.clone();
+        let checkout = checkout.clone();
+        blocking(move || {
+            let _rotation = rotation_lock(&rt.root, Duration::from_secs(60))?;
+            rt.poll().map_err(|_| Error::Storage)?;
+            let frame = rt.pin();
+            let local = rt.codex.as_ref().ok_or(Error::Unavailable)?;
+            let db = frame.accounts.as_ref().ok_or(Error::Storage)?;
+            let now = rt.clock.now();
+            let current = local.checkout(db, &checkout.key, now)?;
+            if current.access_only || current.auth.observed()? != checkout.observed {
+                return Err(Error::Conflict);
+            }
+            current.refused(local, db, now)
+        })
+        .await
     }
 }
 
@@ -164,7 +194,7 @@ impl Accounts for Host {
         frame: &'a Frame,
         now: Timestamp,
     ) -> Work<'a, Option<Readings>> {
-        Box::pin(async move { frame.subscription_readings(now) })
+        Box::pin(self.read_frame(frame, now))
     }
 
     fn sign<'a>(
@@ -188,20 +218,33 @@ impl Accounts for Host {
     fn codex_unauthorized<'a>(&'a self, checkout: &'a Checkout, body: &'a [u8]) -> Work<'a, bool> {
         Box::pin(self.rejected(checkout, body))
     }
+
+    fn codex_limits(&self, checkout: &Checkout, sent: tokio::time::Instant, limits: Vec<Limit>) {
+        self.quotas
+            .note(checkout, sent, limits, None, self.runtime.clock.now());
+    }
 }
 
+struct Ready {
+    auth: codex::Auth,
+    checkout: Checkout,
+    network: Network,
+}
+
+#[derive(Clone)]
 struct Authorized {
     generation: Arc<Generation>,
     key: AccountKey,
     user: String,
-    model: String,
+    model: Option<String>,
     revision: String,
     test_off: bool,
 }
 impl Authorized {
     // Re-read the authoritative row after admission and again after renewal.
     // A token rotation may publish a new frame without changing authorization.
-    fn checkout(&self, rt: &Runtime) -> Result<(codex::Checkout, Option<String>), Error> {
+    fn checkout(&self, rt: &Runtime) -> Result<Ready, Error> {
+        let checked_at = tokio::time::Instant::now();
         rt.poll().map_err(|_| Error::Storage)?;
         let frame = rt.pin();
         let g = &frame.generation;
@@ -215,7 +258,10 @@ impl Authorized {
                 .provider_off_until
                 .get(ID)
                 .is_some_and(|at| *at > now)
-            || g.groups.model_disabled(ID, &self.model)
+            || self
+                .model
+                .as_ref()
+                .is_some_and(|model| g.groups.model_disabled(ID, model))
         {
             return Err(Error::Conflict);
         }
@@ -240,19 +286,22 @@ impl Authorized {
         {
             return Err(Error::Conflict);
         }
-        let original = g
-            .groups
-            .lookup(&format!("{ID}/{}", self.model))
-            .map(|entry| entry.original.as_str());
-        if !self.model.eq_ignore_ascii_case("codex-auto-review")
-            && row.models.as_ref().is_some_and(|list| {
-                !list.is_empty()
-                    && !list
-                        .iter()
-                        .any(|m| m == &self.model || Some(m.as_str()) == original)
-            })
-        {
-            return Err(Error::Conflict);
+        if let Some(model) = &self.model {
+            let model_id = format!("{ID}/{model}");
+            let old = self.generation.groups.lookup(&model_id);
+            let current = g.groups.lookup(&model_id);
+            let route = |e: &moepie_core::catalog::Entry| (e.original.clone(), e.upstream.clone());
+            if old.map(route) != current.map(route)
+                || (!model.eq_ignore_ascii_case("codex-auto-review")
+                    && row.models.as_ref().is_some_and(|list| {
+                        !list.is_empty()
+                            && !list
+                                .iter()
+                                .any(|m| m == model || current.is_some_and(|e| m == &e.original))
+                    }))
+            {
+                return Err(Error::Conflict);
+            }
         }
         let local = rt.codex.as_ref().ok_or(Error::Unavailable)?;
         let login = local.checkout(db, &self.key, now)?;
@@ -260,7 +309,22 @@ impl Authorized {
             return Err(Error::Conflict);
         }
         let route = Route::choose(provider, Some(&login.user), None)?;
-        Ok((login, route.choice().map(str::to_owned)))
+        let checkout = Checkout {
+            key: self.key.clone(),
+            observed: login.auth.observed()?,
+            access_only: login.access_only,
+            proxy: route.choice().map(str::to_owned),
+            snapshot: Arc::downgrade(&snapshot),
+            checked_at,
+            loopback: rt
+                .codex_fixture
+                .and_then(moepie_gateway::codex::host::Loopback::new),
+        };
+        Ok(Ready {
+            auth: login.auth,
+            checkout,
+            network: Network::new(frame.connections.clients.clone(), &route),
+        })
     }
 }
 

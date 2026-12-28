@@ -92,6 +92,8 @@ pub struct Runtime {
     pub(crate) root: PathBuf,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) codex: Option<Codex>,
+    // Set only by the in-crate assembly tests, never loaded from settings.
+    pub(crate) codex_fixture: Option<std::net::SocketAddrV4>,
     zone: TimeZone,
     slot: RwLock<Arc<Frame>>,
     published: tokio::sync::watch::Sender<()>,
@@ -137,6 +139,7 @@ impl Runtime {
                 return Ok(Self {
                     root: root.to_owned(),
                     codex,
+                    codex_fixture: None,
                     clock,
                     zone,
                     slot: RwLock::new(Arc::new(frame)),

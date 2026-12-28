@@ -348,6 +348,13 @@ pub trait Accounts: Send + Sync {
         Box::pin(async { false })
     }
     fn limits(&self, _key: &str, _limits: Vec<moepie_core::allowance::Limit>) {}
+    fn codex_limits(
+        &self,
+        _checkout: &crate::codex::host::Checkout,
+        _sent: tokio::time::Instant,
+        _limits: Vec<moepie_core::allowance::Limit>,
+    ) {
+    }
     fn signed_in(&self) -> &str {
         ""
     }

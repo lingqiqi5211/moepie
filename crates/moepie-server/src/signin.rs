@@ -86,7 +86,7 @@ pub struct Network {
     choice: Option<String>,
 }
 impl Network {
-    fn new(clients: Arc<Clients>, route: &Route) -> Self {
+    pub(crate) fn new(clients: Arc<Clients>, route: &Route) -> Self {
         Self {
             clients,
             choice: route.choice().map(str::to_owned),

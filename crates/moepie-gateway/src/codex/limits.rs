@@ -23,24 +23,96 @@ struct Reading {
 impl Reading {
     fn limit(self, now: Timestamp) -> Option<Limit> {
         let minutes = u64::try_from(self.window_minutes?).ok()?;
-        let used = self.used_percent?;
-        if minutes == 0 || !used.is_finite() {
-            return None;
-        }
-        let resets = if let Some(at) = self.reset_at.filter(|&n| n > 0) {
-            Timestamp::from_second(at).ok()
-        } else {
-            self.reset_after_seconds
-                .filter(|&s| s > 0)
-                .and_then(|s| now.checked_add(Duration::from_secs(s as u64)).ok())
-        };
-        Some(Limit {
-            used,
-            resets,
-            span: Duration::from_secs(minutes.checked_mul(60)?),
-            ..Default::default()
-        })
+        limit(
+            self.used_percent?,
+            minutes.checked_mul(60)?,
+            self.reset_at,
+            self.reset_after_seconds,
+            now,
+        )
     }
+}
+
+fn limit(
+    used: f64,
+    seconds: u64,
+    at: Option<i64>,
+    after: Option<i64>,
+    now: Timestamp,
+) -> Option<Limit> {
+    if seconds == 0 || !used.is_finite() || used < 0.0 {
+        return None;
+    }
+    let resets = if let Some(at) = at.filter(|&n| n > 0) {
+        Timestamp::from_second(at).ok()
+    } else {
+        after
+            .filter(|&s| s > 0)
+            .and_then(|s| now.checked_add(Duration::from_secs(s as u64)).ok())
+    };
+    let name = if seconds.is_multiple_of(86400) {
+        format!("{} days", seconds / 86400)
+    } else if seconds.is_multiple_of(3600) {
+        format!("{} hours", seconds / 3600)
+    } else {
+        "Allowance".to_owned()
+    };
+    Some(Limit {
+        used,
+        resets,
+        span: Duration::from_secs(seconds),
+        name,
+        ..Default::default()
+    })
+}
+
+pub struct Usage {
+    pub plan: Option<String>,
+    pub limits: Vec<Limit>,
+}
+
+pub fn usage(body: &[u8], now: Timestamp) -> Option<Usage> {
+    #[derive(Deserialize)]
+    struct Snapshot {
+        plan_type: Option<String>,
+        rate_limit: Windows,
+    }
+    #[derive(Deserialize)]
+    struct Windows {
+        primary_window: Option<Window>,
+        secondary_window: Option<Window>,
+    }
+    #[derive(Deserialize)]
+    struct Window {
+        used_percent: f64,
+        limit_window_seconds: u64,
+        reset_at: Option<i64>,
+        reset_after_seconds: Option<i64>,
+    }
+    let data: Snapshot = serde_json::from_slice(body).ok()?;
+    let plan = data.plan_type.filter(|p| {
+        !p.is_empty()
+            && p.len() <= 60
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    });
+    let limits = [
+        data.rate_limit.primary_window,
+        data.rate_limit.secondary_window,
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|w| {
+        limit(
+            w.used_percent,
+            w.limit_window_seconds,
+            w.reset_at,
+            w.reset_after_seconds,
+            now,
+        )
+    })
+    .collect();
+    Some(Usage { plan, limits })
 }
 
 pub fn headers(h: &HeaderMap, now: Timestamp) -> Vec<Limit> {

@@ -64,7 +64,14 @@ impl ChatGpt {
 }
 pub(super) fn register(registry: &mut Registry, runtime: &Runtime) {
     if let Some(local) = runtime.codex.clone() {
-        let adapter = Arc::new(ChatGpt::new(local, runtime.clock.clone()));
+        let adapter = ChatGpt::new(local, runtime.clock.clone());
+        let adapter = if let Some(addr) = runtime.codex_fixture {
+            ChatGpt::fixture(adapter.local, adapter.clock, addr.into(), addr.port())
+                .expect("isolated OAuth fixture")
+        } else {
+            adapter
+        };
+        let adapter = Arc::new(adapter);
         registry.register(ID, adapter.clone(), Some(adapter));
     }
 }

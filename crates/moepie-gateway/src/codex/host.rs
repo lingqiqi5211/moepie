@@ -2,7 +2,11 @@
 //! serialization implementation. Evidence is indexed by authenticated key ID.
 use super::seals::{DigestKey, Writer};
 use crate::session::Session;
-use moepie_core::{accounts::AccountKey, logins::Observed};
+use moepie_core::{
+    accounts::{AccountKey, Snapshot},
+    logins::Observed,
+};
+use std::{net::SocketAddrV4, sync::Weak};
 
 /// A configured account's authorization for one exchange.
 pub struct Signed {
@@ -10,11 +14,33 @@ pub struct Signed {
     pub codex: Option<Box<Checkout>>,
 }
 
+#[derive(Clone)]
 pub struct Checkout {
     pub key: AccountKey,
     pub observed: Observed,
     pub access_only: bool,
     pub proxy: Option<String>,
+    pub snapshot: Weak<Snapshot>,
+    pub checked_at: tokio::time::Instant,
+    #[doc(hidden)]
+    pub loopback: Option<Loopback>,
+}
+
+/// Explicit isolated test endpoint. Runtime configuration cannot supply one.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Loopback(SocketAddrV4);
+impl Loopback {
+    pub fn new(addr: SocketAddrV4) -> Option<Self> {
+        (addr.ip().is_loopback() && ![0, 1455, 3425, 3430].contains(&addr.port()))
+            .then_some(Self(addr))
+    }
+    pub fn apply(self, url: &mut reqwest::Url) {
+        url.set_scheme("http").expect("HTTP fixture scheme");
+        url.set_ip_host((*self.0.ip()).into())
+            .expect("IPv4 fixture host");
+        url.set_port(Some(self.0.port())).expect("fixture port");
+    }
 }
 
 pub enum Login {
