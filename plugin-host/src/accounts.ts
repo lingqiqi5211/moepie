@@ -124,11 +124,14 @@ export class Accounts {
     return id;
   }
 
-  inspect(key: string, value: unknown) {
-    const seen = revision(value);
+  private observedBinding(key: string, seen: string) {
     const prior = this.bindings.get(key);
-    if (prior && prior.seen !== seen) this.changed(key, seen);
-    return { key, binding: this.bind(key, seen), seat: seatRef(provider(key), value), ...identity(value) };
+    return prior && prior.seen !== seen ? this.changed(key, seen) : this.bind(key, seen);
+  }
+
+  inspect(key: string, value: unknown) {
+    const binding = this.observedBinding(key, revision(value));
+    return { key, binding, seat: seatRef(provider(key), value), ...identity(value) };
   }
 
   check(key: string, binding: string, value: unknown) {
@@ -159,6 +162,7 @@ export class Accounts {
   changed(key: string, seen: string) {
     const binding = this.bind(key, seen);
     void send({ v: "1", type: "auth", provider: provider(key), account: key, binding });
+    return binding;
   }
 
   async change(id: string, body?: object, renewal?: { seen: string; owns: () => boolean }) {
@@ -211,7 +215,7 @@ export class Accounts {
       if (revision(auth) !== seen) throw new Refusal("account_changed");
       return auth && forHook(auth);
     };
-    const binding = this.bind(key, after), seat = seatRef(provider(key), current);
+    const binding = this.observedBinding(key, after), seat = seatRef(provider(key), current);
     const proof = () => this.proof(key, binding, seat, observed.version);
     const finishProof = (captured: SignInProof) => {
       if (this.bindings.get(key)?.id !== binding) return;

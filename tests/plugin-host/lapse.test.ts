@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Sandbox } from "./hosts.ts";
+import { localPi } from "./local-pi.ts";
 
 const list = { v: "1", method: "providers", id: 2 } as const;
 const stop = { v: "1", method: "shutdown", id: 3 } as const;
@@ -135,6 +136,129 @@ test("a pending reply keeps evidence through a re-login of only the other slot",
     host.send({ ...stop, id: 6 });
     await host.stopped();
   }
+});
+
+test("listing without inventory announces a replacement before its model evidence", async () => {
+  await using box = new Sandbox();
+  box.plugin("lapse", `export default () => ({
+    auth: {provider:'local', methods:[{type:'api'}]},
+    provider: {id:'local', models(_, {auth}) {
+      if (auth?.key === 'fixture-private-new') throw {signIn:'expired'};
+      return {m:{}};
+    }},
+  });`);
+  const host = await box.host();
+  host.send({ v: "1", id: 2, method: "apiKey", params: {
+    provider: "local", account: "", binding: "", index: 0, inputs: {}, proxy: "direct",
+  }, key: "fixture-private-old" });
+  host.send({ v: "1", id: 3, method: "commitLogin", handle: (await host.until("prepared")).handle });
+  const original = await host.until("auth");
+  expect((await host.until("saved")).account).toBe("local");
+  box.save({ local: { type: "api", key: "fixture-private-new" } });
+  host.send({ ...list, id: 4 });
+  const { providers } = await host.until("providers");
+  const listed = providers[0]!.accounts[0]!.binding;
+  expect(listed).not.toBe(original.binding);
+  expect(host.seen.flatMap(frame => frame.type === "auth" || frame.type === "signIn"
+    ? [[frame.type, frame.account, frame.binding]] : [])).toEqual([
+    ["auth", "local", original.binding], ["auth", "local", listed], ["signIn", "local", listed],
+  ]);
+  host.send({ ...stop, id: 5 });
+  await host.stopped();
+});
+
+test("an old fetch refusal stays unproven after that fetch saves and reads another credential", async () => {
+  await using box = new Sandbox();
+  box.plugin("lapse", `export default ({client}) => ({
+    auth: {provider:'local', loader: async get => ({baseURL:'https://local.invalid', async fetch() {
+      const auth = await get();
+      if (auth.key === 'fixture-private-new') return new Response(null, {status:200});
+      const reply = new Response(null, {status:401});
+      await client.auth.set({id:'local', body:{...auth, key:'fixture-private-new'}});
+      if ((await get()).key !== 'fixture-private-new') throw new Error('missing saved credential');
+      return reply;
+    }})},
+    provider: {id:'local', models: () => ({m:{}})},
+  });`);
+  box.save({ local: { type: "api", key: "fixture-private-old" } });
+  const host = await box.host();
+  host.send(list);
+  const { binding } = (await host.until("providers")).providers[0]!.accounts[0]!;
+  const request = { v: "1", method: "fetch", window: 524288, params: {
+    account: "local", provider: "local", binding, proxy: "direct", method: "POST", model: "m",
+    path: "/chat/completions", headers: {}, session: "fixture",
+  } } as const;
+  host.send({ ...request, id: 3 });
+  const rotated = await host.until("auth");
+  const refusal = await host.until("head");
+  expect(refusal.status).toBe(401);
+  expect(refusal.proof).toBeUndefined();
+  expect(rotated.binding).not.toBe(binding);
+  expect(box.read().local.key).toBe("fixture-private-new");
+  host.send({ ...request, id: 4, params: { ...request.params, binding: rotated.binding } });
+  const accepted = await host.until("head");
+  expect(accepted.status).toBe(200);
+  expect(accepted.proof?.binding).toBe(rotated.binding);
+  host.send({ ...stop, id: 5 });
+  await host.stopped();
+});
+
+test("Pi credential modification does not make that turn evidence for the new binding", async () => {
+  await using box = new Sandbox();
+  box.save({ localpi: { type: "api", key: "fixture-private-original" } });
+  localPi(box);
+  const host = await box.host();
+  host.send(list);
+  const { binding } = (await host.until("providers")).providers[0]!.accounts[0]!;
+  const ask = (id: number, binding: string, text: string) => host.send({ v: "1", id, method: "fetch", window: 524288,
+    params: { account: "localpi", provider: "localpi", binding, proxy: "direct", method: "POST", model: "think",
+      path: "/v1/messages", headers: {}, session: "fixture" },
+    body: Buffer.from(JSON.stringify({ model: "think", stream: false, messages: [{ role: "user", content: text }] })).toString("base64"),
+  });
+  ask(3, binding, "edit");
+  const rotated = await host.until("auth");
+  const edited = await host.until("head");
+  expect(edited.status).toBe(200);
+  expect(edited.proof).toBeUndefined();
+  expect(rotated.binding).not.toBe(binding);
+  expect(box.read().localpi.key).toBe("fixture-private-edited");
+  await host.until("end");
+  ask(4, rotated.binding, "hello");
+  const fresh = await host.until("head");
+  expect(fresh.status).toBe(200);
+  expect(fresh.proof?.binding).toBe(rotated.binding);
+  host.send({ ...stop, id: 5 });
+  await host.stopped();
+});
+
+test("a model hook that changes credentials keeps its own result on the original binding", async () => {
+  await using box = new Sandbox();
+  box.plugin("lapse", `export default ({client}) => ({
+    auth: {provider:'local'},
+    provider: {id:'local', async models(_, {auth}) {
+      if (auth.key === 'fixture-private-old') {
+        await client.auth.set({id:'local', body:{...auth, key:'fixture-private-new'}});
+        return {oldModel:{}};
+      }
+      return {freshModel:{}};
+    }},
+  });`);
+  box.save({ local: { type: "api", key: "fixture-private-old" } });
+  const host = await box.host();
+  host.send({ ...list, inventory: true });
+  const before = (await host.until("providers")).providers[0]!.accounts[0]!.binding;
+  host.send({ ...list, id: 3 });
+  const rotated = await host.until("auth");
+  const old = (await host.until("providers")).providers[0]!;
+  expect(old.accounts[0]!.binding).toBe(before);
+  expect(old.models.map(model => model.id)).toEqual(["oldModel"]);
+  expect(rotated.binding).not.toBe(before);
+  host.send({ ...list, id: 4 });
+  const fresh = (await host.until("providers")).providers[0]!;
+  expect(fresh.accounts[0]!.binding).toBe(rotated.binding);
+  expect(fresh.models.map(model => model.id)).toEqual(["freshModel"]);
+  host.send({ ...stop, id: 5 });
+  await host.stopped();
 });
 
 test("a late usage reading keeps the order of its original binding observation", async () => {
