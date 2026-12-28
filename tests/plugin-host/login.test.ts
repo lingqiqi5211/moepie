@@ -318,6 +318,29 @@ function guarded(box: Sandbox, before = Date.now() + 5000): WriteGuard {
   return { before, config };
 }
 
+test("a commit deadline crossed after taking the auth marker is a clean refusal", async () => {
+  await using box = new Sandbox();
+  box.plugin("local", `import { existsSync } from 'node:fs';
+    export default () => {
+      const now = Date.now;
+      Date.now = () => now() + (existsSync('expire-on-lock') && existsSync('plugin-auth.json.lock') ? 60_000 : 0);
+      return { auth: { provider: 'local', methods: [{ type: 'api' }] } };
+    };`);
+  box.save({ foreign: { preserve: [1, 2] } });
+  const host = await box.host(), send = sender(host);
+  send({ method: "apiKey", params: form({}, 0), key: "fixture-private-new" });
+  const { handle } = await host.until("prepared");
+  const guard = guarded(box, Date.now() + 30_000);
+  writeFileSync(join(box.dir, "expire-on-lock"), "1");
+  send({ method: "commitLogin", handle, guard });
+  expect((await host.until("error")).code).toBe("invalid_state");
+  expect(box.read()).toEqual({ foreign: { preserve: [1, 2] } });
+  expect(existsSync(box.file + ".bak")).toBe(false);
+  expect(existsSync(box.file + ".lock")).toBe(false);
+  send({ method: "shutdown" });
+  await host.stopped();
+});
+
 test("waiting writers recheck same-size same-mtime configuration, cancellation and deadlines under the lock", async () => {
   await using box = sandbox();
   box.save({ foreign: { preserve: [1,2] } });

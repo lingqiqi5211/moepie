@@ -94,19 +94,23 @@ export async function saveLogin(accounts: Accounts, plan: ReturnType<typeof prep
     for (const slot of [...touched].filter(slot => seen.has(slot)).sort()) {
       locks.push(await lockRenew(authFile, slot, check));
     }
-    const accepted = await editAuthWhenReady(check, now => {
-      check();
-      if (!write.allowed() || locks.some(lock => !lock.owns())) return { result: false };
+    const refused = await editAuthWhenReady<"invalid_state" | "account_changed" | undefined>(check, now => {
+      try { check(); }
+      catch (error) {
+        if (error instanceof Refusal && error.code === "invalid_state") return { result: error.code };
+        throw error;
+      }
+      if (!write.allowed() || locks.some(lock => !lock.owns())) return { result: "account_changed" };
       if (account) {
         try { accounts.check(account, binding, own(now, account)); }
-        catch { return { result: false }; }
+        catch { return { result: "account_changed" }; }
       }
       for (const slot of touched) {
-        if ((seen.get(slot) ?? revision(undefined)) !== revision(own(now, slot))) return { result: false };
+        if ((seen.get(slot) ?? revision(undefined)) !== revision(own(now, slot))) return { result: "account_changed" };
       }
-      return { id, body, duplicates, reconnect, result: true, saved: saved => { version = saved; } };
+      return { id, body, duplicates, reconnect, result: undefined, saved: saved => { version = saved; } };
     });
-    if (!accepted) throw new Refusal("account_changed");
+    if (refused) throw new Refusal(refused);
   } finally {
     for (const lock of locks.reverse()) lock.release();
   }
