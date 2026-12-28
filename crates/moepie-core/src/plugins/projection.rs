@@ -4,6 +4,7 @@
 mod seats;
 mod sign_in;
 
+pub use super::rpc::MovedLapse;
 use super::{Snapshot, listed::Published, rpc};
 use crate::{
     accounts::{self, AccountKey, Library, Source, Store},

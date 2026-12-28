@@ -10,7 +10,7 @@ pub use readings::{Card, Outcome as CheckinOutcome, Reading, Resets, Reward, Tar
 pub use relay::Bridge;
 mod sign_in;
 pub(super) use sign_in::AuthVersion;
-pub use sign_in::{SignInNotice, SignInProof};
+pub use sign_in::{MovedLapse, SignInNotice, SignInProof};
 mod upload;
 
 use super::*;

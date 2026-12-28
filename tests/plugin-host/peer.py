@@ -30,14 +30,22 @@ for line in sys.stdin:
                 sys.exit(1)
             emit("progress", id=call, index=i, phase="import", done=True)
         emit("initialized", id=call, plugins=[dict(spec=p["spec"], ok=True, provides=["p"], reason=None) for p in req["params"]["plugins"]])
+    elif method == "providers" and mode in ("lapse-crash", "lapse-heavy"):
+        emit("providers", id=call, providers=[dict(
+            id="p", spec=spec["spec"], name="Synthetic", npm="", api="", single=False,
+            icon="", maxConcurrency=0, maxAccounts=0, methods=[], options=[], models=[],
+            usage=False, checkin=False, fellBack=False, decide=False, searches=False,
+            accounts=[dict(key="p", binding=f"fixture-{os.getpid()}", seat="fixture-seat",
+                           accountId="fixture", type="api", models=None, fellBack=False)],
+        )])
     elif method == "setProviderOptions":
-        if mode == "crash":
+        if mode in ("crash", "lapse-crash"):
             sys.exit(1)
         if mode in ("hung", "slow", "late"):
             continue
         if mode in ("renew", "heavy", "never"):
             emit("renewing", count=2)
-        if mode == "heavy":
+        if mode in ("heavy", "lapse-heavy"):
             emit("heavy", count=700)
         emit("optionsSet", id=call)
     elif method == "ping" and mode == "slow":

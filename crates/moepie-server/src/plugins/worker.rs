@@ -102,6 +102,21 @@ impl Files {
         })
     }
 
+    fn listener_move_from(&self, old: &Self) -> bool {
+        if self.disabled
+            || old.disabled
+            || self.targets != old.targets
+            || self.init.gateway.is_none()
+            || old.init.gateway.is_none()
+            || self.init.gateway == old.init.gateway
+        {
+            return false;
+        }
+        let mut init = self.init.clone();
+        init.gateway.clone_from(&old.init.gateway);
+        init == old.init
+    }
+
     async fn inspect(store: &Arc<Store>, runtime: &Runtime) -> Option<Self> {
         let store = store.clone();
         let mut files = tokio::task::spawn_blocking(move || Self::read(&store))
@@ -217,6 +232,29 @@ impl Worker {
                 .await
     }
 
+    async fn apply_moved_lapses(&mut self) -> bool {
+        if !self.lapses.has_moved() {
+            return false;
+        }
+        if self.files.disabled
+            || self
+                .routing
+                .as_ref()
+                .is_none_or(|route| !route.matches(&self.runtime.pin()))
+        {
+            self.lapses.cancel_move();
+            return false;
+        }
+        let runtime = self.runtime.clone();
+        let stop = self.stop.clone();
+        let gateway = self.files.init.gateway.clone();
+        self.lapses
+            .apply_moved(self.listing.current(), &self.runtime, move || {
+                !*stop.borrow() && runtime.plugins.serves(gateway.as_deref())
+            })
+            .await
+    }
+
     async fn answered(&mut self) {
         let current = self.listing.current();
         self.changes = current
@@ -245,13 +283,15 @@ impl Worker {
         self.first = false;
         self.fallback = fallback;
         self.next = Instant::now() + delay;
-        self.lapses = Lapses::default();
+        self.lapses.relisted();
         self.apply_lapses().await;
+        self.apply_moved_lapses().await;
         self.publish();
     }
 
     async fn poll(&mut self) {
         let Some(files) = Files::inspect(&self.store, &self.runtime).await else {
+            self.lapses.cancel_move();
             return;
         };
         let options = files.init.provider_options != self.files.init.provider_options;
@@ -266,16 +306,31 @@ impl Worker {
             || files.disabled != self.files.disabled
             || files.targets != self.files.targets;
         let account_change = self.files.auth != files.auth || self.files.logins != files.logins;
-        if self
+        let retired = self.changes.is_some() && !self.listing.current().answered();
+        if retired {
+            self.lapses.cancel_move();
+        }
+        let rerouted = self
             .routing
             .as_ref()
-            .is_some_and(|route| !route.matches(&self.runtime.pin()))
-        {
+            .is_some_and(|route| !route.matches(&self.runtime.pin()));
+        if rerouted {
+            self.lapses.cancel_move();
             self.listing.cancel_pending();
             self.pending = false;
             self.stale = true;
         }
         if restart || options {
+            if !rerouted
+                && !options
+                && !self.reload_requested
+                && files.listener_move_from(&self.files)
+            {
+                self.apply_lapses().await;
+                self.lapses.listener_moved(&self.listing.current());
+            } else {
+                self.lapses.cancel_move();
+            }
             self.reload_requested = false;
             self.listing.invalidate(&files.init);
             self.pending = false;
@@ -283,7 +338,8 @@ impl Worker {
             self.publish();
             if restart {
                 self.first = true;
-                let _ = self.host.reload(files.init.clone()).await;
+                let replacement = self.host.reload(files.init.clone()).await;
+                self.lapses.replacement_started(replacement.ok());
             } else if self
                 .host
                 .set_provider_options(files.init.provider_options.clone())
@@ -294,10 +350,7 @@ impl Worker {
                 let _ = self.host.reload(files.init.clone()).await;
             }
             self.stale = true;
-        } else if account_change
-            || Instant::now() >= self.next
-            || (self.changes.is_some() && !self.listing.current().answered())
-        {
+        } else if account_change || Instant::now() >= self.next || retired {
             self.stale = true;
         }
         self.files = files;
@@ -318,6 +371,9 @@ impl Worker {
         }
         let mut beat = tokio::time::interval(Duration::from_secs(1));
         beat.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        // A replacement listing can arrive near the existing retry deadline.
+        let mut moved = tokio::time::interval(Duration::from_millis(100));
+        moved.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             let runtime = &self.runtime;
             let routing = self.routing.as_ref();
@@ -326,7 +382,12 @@ impl Worker {
                 _ = address.changed() => self.poll().await,
                 _ = beat.tick() => {
                     self.poll().await;
-                    if self.apply_lapses().await { self.publish(); }
+                    let changed = self.apply_lapses().await;
+                    if self.apply_moved_lapses().await || changed { self.publish(); }
+                },
+                _ = moved.tick(), if self.lapses.has_moved() && self.listing.current().answered() => {
+                    self.poll().await;
+                    if self.apply_moved_lapses().await { self.publish(); }
                 },
                 Some(()) = installed.recv() => {
                     self.reload_requested = true;
@@ -354,7 +415,10 @@ impl Worker {
                 }
                 event = async { self.changes.as_mut().unwrap().recv().await }, if self.changes.is_some() => {
                     if !matches!(&event, Ok(change) if change.said.is_some()) {
-                        if matches!(event, Err(broadcast::error::RecvError::Closed)) { self.changes = None; }
+                        if matches!(event, Err(broadcast::error::RecvError::Closed)) {
+                            self.changes = None;
+                            self.lapses.cancel_move();
+                        }
                         self.stale = true;
                     }
                     if self.apply_lapses().await { self.publish(); }

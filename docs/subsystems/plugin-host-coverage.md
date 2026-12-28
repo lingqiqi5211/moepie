@@ -230,6 +230,14 @@ children. The installer sets the selected registry URL for Bun. The local
 servers in `tests/plugin-host/download_settings.rs` and `download.rs` check
 changes between calls, credential boundaries and recovery.
 
+Package removal uses a local Bun and `bun remove --offline --ignore-scripts`.
+It can proceed with damaged download settings. Bun reports missing cached
+files or dependencies without contacting a registry. The saved plugin list
+changes only after removal succeeds. When an installation has no entry point,
+the installer uses the same Bun for offline cleanup and reports the missing
+entry even if cleanup fails. The loopback tests exercise both errors and
+count registry requests. [npm_remove.rs](../../tests/plugin-host/npm_remove.rs)
+
 ## Offline checks
 
 Run `cargo test --locked -p moepie-unit-tests --test plugin_host --test plugin_bun`
