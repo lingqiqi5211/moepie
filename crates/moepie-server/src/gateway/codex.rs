@@ -238,7 +238,13 @@ impl Accounts for Host {
                 return None;
             }
             match &server.accounts {
-                Some(library) => Subscriptions::new(library.clone()).read(generation, now),
+                Some(library) => Subscriptions::new(library.clone())
+                    .with_claude(
+                        self.runtime
+                            .claude_accounts()
+                            .map(|host| host.cached_usage()),
+                    )
+                    .read(generation, now),
                 None => Some(Readings::default()),
             }
         })

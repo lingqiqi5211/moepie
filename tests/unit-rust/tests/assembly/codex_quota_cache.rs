@@ -33,6 +33,7 @@ fn snapshot() -> Arc<Snapshot> {
         unavailable: Arc::default(),
         next_change: None,
         codex_credentials: Arc::default(),
+        claude_owners: Arc::default(),
     })
 }
 

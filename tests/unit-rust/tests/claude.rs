@@ -25,6 +25,8 @@ mod readings;
 mod refresh;
 #[path = "claude/removal.rs"]
 mod removal;
+#[path = "claude/routing.rs"]
+mod routing;
 #[path = "claude/runtime.rs"]
 mod runtime;
 #[path = "claude/usage.rs"]

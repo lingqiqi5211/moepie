@@ -55,6 +55,7 @@ impl Store for Library {
             accounts,
             next_change,
             codex_credentials: state.facts.codex_credentials.clone(),
+            claude_owners: state.facts.claude_owners.clone(),
         });
         state.cached = Some((providers.clone(), now, snapshot.clone()));
         Ok(snapshot)
