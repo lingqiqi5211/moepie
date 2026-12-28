@@ -147,7 +147,9 @@ impl SqliteLedger {
     /// Failed turns count. Limit the result before reading any detail records.
     pub fn codex_choices(&self, key: &str, now: jiff::Timestamp) -> Result<Vec<String>, Error> {
         let (db, _) = self.reader()?;
-        let from = now.saturating_sub(jiff::SignedDuration::from_hours(30 * 24));
+        let from = now
+            .checked_sub(std::time::Duration::from_secs(30 * 86400))
+            .unwrap_or(jiff::Timestamp::MIN);
         let sql = format!(
             "WITH choices AS (
                 SELECT line->>'req' AS requested, sec, nano, id
