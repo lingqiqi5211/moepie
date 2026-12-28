@@ -51,21 +51,26 @@ struct Pending {
     done: watch::Receiver<()>,
     key: AccountKey,
     observed: Observed,
+    access_only: bool,
     phase: Phase,
 }
 #[derive(PartialEq, Eq)]
 enum Phase {
     Reading,
-    Renewing,
+    // While publication blocks new claims, each of the other IN_FLIGHT - 1
+    // readers can send at most an initial GET and a recheck. Discard these
+    // identities as soon as this checkout returns.
+    Renewing { covered: Vec<Observed> },
     Rechecking,
 }
 impl Pending {
-    fn matches(&self, key: &AccountKey, observed: &Observed) -> bool {
-        // Rotation may publish the replacement before the caller gets it back.
-        // Reserve the workspace across that gap, then only the token being checked.
+    fn reserves(&self, key: &AccountKey, observed: &Observed, access_only: bool) -> bool {
+        // Only renewable credentials can be published by a rotation. A manual
+        // access-only replacement has its own reader even in the same workspace.
         self.key == *key
+            && self.access_only == access_only
             && match self.phase {
-                Phase::Renewing => self.observed.seat == observed.seat,
+                Phase::Renewing { .. } => self.observed.seat == observed.seat,
                 Phase::Reading | Phase::Rechecking => self.observed == *observed,
             }
     }
@@ -180,13 +185,17 @@ impl Cache {
         key: &AccountKey,
         snapshot: &Weak<Snapshot>,
         observed: &Observed,
+        access_only: bool,
     ) -> Option<Flight> {
         let now = Instant::now();
         let mut state = self.lock();
         // Another seat can publish a new snapshot while this GET is in flight.
         if state.closed
             || state.flights.len() >= IN_FLIGHT
-            || state.flights.iter().any(|p| p.matches(key, observed))
+            || state
+                .flights
+                .iter()
+                .any(|p| p.reserves(key, observed, access_only))
         {
             return None;
         }
@@ -212,6 +221,7 @@ impl Cache {
             done: waiting,
             key: key.clone(),
             observed: observed.clone(),
+            access_only,
             phase: Phase::Reading,
         });
         Some(Flight {
@@ -285,11 +295,10 @@ impl Cache {
                 };
                 // An expired or rejected credential must be rechecked after
                 // rotation before the seat can take another turn.
-                if state
-                    .flights
-                    .iter()
-                    .any(|p| p.phase != Phase::Reading && p.matches(&key, &current.observed))
-                {
+                if state.flights.iter().any(|p| {
+                    p.phase != Phase::Reading
+                        && p.reserves(&key, &current.observed, current.access_only)
+                }) {
                     row.disabled = true;
                     row.test_off = false;
                     continue;
@@ -341,22 +350,36 @@ impl Flight {
     fn attempted(&self, checkout: &Checkout, sent: Instant) -> Result<(), Error> {
         let waiting = self.done.subscribe();
         let mut state = self.cache.lock();
-        // Checkout or renewal may have changed the token since claim. Another
-        // request that already started probing that token owns its sample.
-        if state
-            .flights
+        let flights = &mut state.flights;
+        let index = flights
             .iter()
-            .any(|p| !p.done.same_channel(&waiting) && p.matches(&checkout.key, &checkout.observed))
+            .position(|p| p.done.same_channel(&waiting))
+            .ok_or(Error::Unavailable)?;
+        // Reserving a workspace during publication does not own its next GET.
+        // Elect the first reader of the exact credential under the cache lock.
+        let covered = matches!(&flights[index].phase,
+            Phase::Renewing { covered } if covered.contains(&checkout.observed));
+        let same_scope =
+            |p: &Pending| p.reserves(&checkout.key, &checkout.observed, checkout.access_only);
+        if covered
+            || flights.iter().enumerate().any(|(i, p)| {
+                i != index && !matches!(p.phase, Phase::Renewing { .. }) && same_scope(p)
+            })
         {
+            flights.swap_remove(index);
             return Err(Error::Busy);
         }
-        let pending = state
-            .flights
-            .iter_mut()
-            .find(|p| p.done.same_channel(&waiting))
-            .ok_or(Error::Unavailable)?;
+        for (i, other) in flights.iter_mut().enumerate() {
+            if i != index
+                && same_scope(other)
+                && let Phase::Renewing { covered } = &mut other.phase
+            {
+                covered.push(checkout.observed.clone());
+            }
+        }
+        let pending = &mut flights[index];
         pending.observed = checkout.observed.clone();
-        if pending.phase == Phase::Renewing {
+        if matches!(pending.phase, Phase::Renewing { .. }) {
             pending.phase = Phase::Rechecking;
         }
         if let Some(entry) = state
@@ -382,7 +405,9 @@ impl Flight {
             item.phase = if checkout.access_only {
                 Phase::Rechecking
             } else {
-                Phase::Renewing
+                Phase::Renewing {
+                    covered: Vec::new(),
+                }
             };
         }
     }
@@ -444,10 +469,12 @@ impl Host {
                 let Some(seat) = snapshot.codex_credentials.get(&row.login.key) else {
                     continue;
                 };
-                let Some(flight) =
-                    self.quotas
-                        .claim(&row.login.key, &Arc::downgrade(&snapshot), &seat.observed)
-                else {
+                let Some(flight) = self.quotas.claim(
+                    &row.login.key,
+                    &Arc::downgrade(&snapshot),
+                    &seat.observed,
+                    seat.access_only,
+                ) else {
                     continue;
                 };
                 let host = self.clone();

@@ -76,11 +76,15 @@ failure may retain the last list within the same authorized scope.
 A turn waits up to four seconds for initial quota reads. The listener owns up
 to four background reads. Each has a 20-second network budget that includes
 renewal and one recheck. During proactive renewal or recovery from a 401, the
-cache reserves the account and workspace through publication of the new token.
-Once the quota GET begins it reserves only the credential under test. A manual
-replacement or another workspace can then proceed. A second rejection is
-published even if the requesting turn has already finished. Shutdown stops new
-reads and waits for the existing ones before stopping the sign-in workers.
+cache reserves the renewable credentials for that account and workspace until
+publication finishes. A manual access-only replacement has a separate reader.
+When renewals overlap, the cache chooses one reader for each exact credential
+under the same lock. A pending renewal remembers which credentials the other
+readers checked, even if a reader finishes before that renewal returns. Once
+the quota GET begins it reserves only the credential under test. The gateway
+records a second rejection even if the requesting turn has already finished.
+Shutdown stops new reads and waits for existing reads before stopping the
+sign-in workers.
 
 `slow_quota_renewal_survives_routing_and_finishes_before_shutdown` pauses OAuth
 past the routing wait and holds the second GET until shutdown starts. Both
@@ -92,8 +96,10 @@ renewal. These slow cases use the production clock. Five on-time cases pause
 the Tokio clock while exercising real loopback I/O under a wall-clock watchdog.
 `quota_recheck_keeps_one_get_when_another_seat_changes` changes another
 login mid-read. The cache tests check coalescing by account and credential,
-publication before checkout returns, manual replacement and shutdown with two
-active reads.
+publication before checkout returns, three overlapping renewals, manual
+replacement and shutdown with two active reads. The four on-time cap tests
+check the 91% sample immediately after the first response, before shutdown
+waits for outstanding reads.
 
 ## Account adapter regressions and integration
 

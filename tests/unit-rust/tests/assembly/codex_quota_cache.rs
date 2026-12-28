@@ -2,6 +2,24 @@ use super::*;
 use moepie_core::accounts::Discovery;
 
 impl crate::Running {
+    pub(crate) fn usage_sample(&self, seat: &str) -> Box<dyn Fn() -> Option<f64> + Send + Sync> {
+        let cache = Arc::downgrade(&self.codex.as_ref().unwrap().quotas);
+        let key = AccountKey {
+            provider: ID.into(),
+            id: seat.into(),
+        };
+        Box::new(move || {
+            let cache = cache.upgrade()?;
+            let state = cache.lock();
+            let row = state.entries.get(&key)?;
+            let (_, limit) = row
+                .windows
+                .values()
+                .find(|(_, limit)| limit.span == Duration::from_secs(18_000))?;
+            Some(limit.used)
+        })
+    }
+
     pub(crate) fn usage_drain_observer(&self) -> Box<dyn Fn() -> bool + Send + Sync> {
         let cache = Arc::downgrade(&self.codex.as_ref().unwrap().quotas);
         Box::new(move || cache.upgrade().is_some_and(|c| c.lock().closed))
@@ -51,7 +69,7 @@ fn limit(used: f64) -> Limit {
 }
 
 fn claim(cache: &Arc<Cache>, who: &Checkout) -> Option<Flight> {
-    cache.claim(&who.key, &who.snapshot, &who.observed)
+    cache.claim(&who.key, &who.snapshot, &who.observed, who.access_only)
 }
 
 #[tokio::test]
@@ -87,11 +105,116 @@ fn in_flight_usage_follows_credentials_across_publications() {
     assert!(claim(&cache, &same).is_none());
     let second = claim(&cache, &new).unwrap();
     assert_eq!(first.attempted(&new, Instant::now()), Err(Error::Busy));
-    drop(first);
     assert_eq!(cache.lock().flights.len(), 1);
+    drop(first);
     second.attempted(&new, Instant::now()).unwrap();
     drop(second);
     assert!(cache.lock().flights.is_empty());
+}
+
+#[test]
+fn overlapping_renewals_leave_one_owner_for_the_same_recheck() {
+    for proactive in [false, true] {
+        for reversed in [false, true] {
+            let cache = Arc::new(Cache::default());
+            let (a, b, c) = (snapshot(), snapshot(), snapshot());
+            let old = checkout(&a, Instant::now(), "one", b"original");
+            let replacement = checkout(&b, Instant::now(), "one", b"edited");
+            let fresh = checkout(&c, Instant::now(), "one", b"rotated");
+            let first = claim(&cache, &old).unwrap();
+            let second = claim(&cache, &replacement).unwrap();
+            if proactive {
+                // Both checkouts found the edited credential about to expire.
+                first.recovering(&replacement);
+            } else {
+                first.attempted(&old, Instant::now()).unwrap();
+                second.attempted(&replacement, Instant::now()).unwrap();
+                first.recovering(&old);
+            }
+            second.recovering(&replacement);
+            assert!(claim(&cache, &fresh).is_none());
+            let (early, late) = if reversed {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            // Keep both handles alive until both decisions have been made.
+            let results = [
+                early.attempted(&fresh, Instant::now()),
+                late.attempted(&fresh, Instant::now()),
+            ];
+            assert_eq!(results, [Ok(()), Err(Error::Busy)]);
+            drop(late);
+            assert_eq!(projected(&cache, &fresh), (true, false));
+            assert!(claim(&cache, &fresh).is_none());
+            drop(early);
+            assert_eq!(projected(&cache, &fresh), (false, true));
+        }
+    }
+}
+
+#[test]
+fn a_delayed_renewal_does_not_repeat_an_already_finished_recheck() {
+    let cache = Arc::new(Cache::default());
+    let (a, b, c) = (snapshot(), snapshot(), snapshot());
+    let old = checkout(&a, Instant::now(), "one", b"original");
+    let edited = checkout(&b, Instant::now(), "one", b"edited");
+    let fresh = checkout(&c, Instant::now(), "one", b"rotated");
+    let first = claim(&cache, &old).unwrap();
+    let second = claim(&cache, &edited).unwrap();
+    first.recovering(&old);
+    second.recovering(&edited);
+    second.attempted(&fresh, Instant::now()).unwrap();
+    drop(second);
+    assert_eq!(first.attempted(&fresh, Instant::now()), Err(Error::Busy));
+}
+
+#[test]
+fn overlapping_rotations_only_deduplicate_credentials_that_were_read() {
+    for last in [b"first".as_slice(), b"second", b"unseen"] {
+        let cache = Arc::new(Cache::default());
+        let (a, b, c) = (snapshot(), snapshot(), snapshot());
+        let one = checkout(&a, Instant::now(), "one", b"original");
+        let two = checkout(&b, Instant::now(), "one", b"edited");
+        let three = checkout(&c, Instant::now(), "one", b"edited again");
+        let first = claim(&cache, &one).unwrap();
+        let second = claim(&cache, &two).unwrap();
+        let delayed = claim(&cache, &three).unwrap();
+        first.recovering(&one);
+        second.recovering(&two);
+        delayed.recovering(&three);
+        for (reader, token) in [(first, b"first".as_slice()), (second, b"second")] {
+            let next = checkout(&a, Instant::now(), "one", token);
+            reader.attempted(&next, Instant::now()).unwrap();
+        }
+        let next = checkout(&a, Instant::now(), "one", last);
+        let expected = if last == b"unseen" {
+            Ok(())
+        } else {
+            Err(Error::Busy)
+        };
+        assert_eq!(delayed.attempted(&next, Instant::now()), expected);
+    }
+}
+
+#[test]
+fn an_old_renewal_cannot_cancel_a_replacement_access_only_read() {
+    for already_claimed in [true, false] {
+        let cache = Arc::new(Cache::default());
+        let (a, b) = (snapshot(), snapshot());
+        let old = checkout(&a, Instant::now(), "one", b"original");
+        let mut manual = checkout(&b, Instant::now(), "one", b"edited");
+        manual.access_only = true;
+        let first = claim(&cache, &old).unwrap();
+        first.attempted(&old, Instant::now()).unwrap();
+        let second = already_claimed.then(|| claim(&cache, &manual).unwrap());
+        first.recovering(&old);
+        let second = second.unwrap_or_else(|| claim(&cache, &manual).unwrap());
+        assert_eq!(second.attempted(&manual, Instant::now()), Ok(()));
+        assert_eq!(projected(&cache, &manual), (false, true));
+        second.recovering(&manual);
+        assert_eq!(projected(&cache, &manual), (true, false));
+    }
 }
 
 fn projected(cache: &Cache, who: &Checkout) -> (bool, bool) {
@@ -104,7 +227,7 @@ fn projected(cache: &Cache, who: &Checkout) -> (bool, bool) {
         who.key.clone(),
         codex::Observation {
             observed: who.observed.clone(),
-            access_only: false,
+            access_only: who.access_only,
         },
     )]));
     let mut readings = Readings::default();

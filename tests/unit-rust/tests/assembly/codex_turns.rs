@@ -245,6 +245,7 @@ struct Rig {
     control: Control,
     stop: oneshot::Sender<()>,
     usage_draining: Box<dyn Fn() -> bool + Send + Sync>,
+    first_usage: Box<dyn Fn() -> Option<f64> + Send + Sync>,
     task: JoinHandle<io::Result<()>>,
     client: reqwest::Client,
 }
@@ -313,6 +314,7 @@ impl Rig {
         .unwrap();
         let control = server.control();
         let usage_draining = server.running.usage_drain_observer();
+        let first_usage = server.running.usage_sample("one");
         let (stop, rx) = oneshot::channel();
         let task = tokio::spawn(server.run(async {
             let _ = rx.await;
@@ -328,6 +330,7 @@ impl Rig {
             control,
             stop,
             usage_draining,
+            first_usage,
             task,
             client,
         }
@@ -586,12 +589,12 @@ async fn renewed_usage_over_cap_keeps_the_first_turn_off_that_seat() {
     let vendor = Vendor::start(Expiry::Usage, 91).await;
     let rig = Rig::start(&vendor, true).await;
     let response = rig.turn_before_quota_deadline(&rig.key(None)).await;
+    assert_eq!((rig.first_usage)(), Some(91.));
     assert_eq!(response.status(), 200);
     assert_eq!(
         response.json::<Value>().await.unwrap()["choices"][0]["message"]["content"],
         "ok"
     );
-    let rows = rig.ledger().await;
     assert_eq!(
         *vendor.calls.usage.lock().unwrap(),
         [
@@ -606,6 +609,7 @@ async fn renewed_usage_over_cap_keeps_the_first_turn_off_that_seat() {
         assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
         assert_eq!(posts[0].0["authorization"], "Bearer second");
     }
+    let rows = rig.ledger().await;
     assert_eq!(rows.len(), 1);
     assert_eq!(
         (rows[0].provider_account.as_str(), rows[0].tries),
@@ -624,10 +628,9 @@ async fn proactively_renewed_usage_applies_the_cap_to_the_first_turn() {
     );
     let started = std::time::Instant::now();
     let response = rig.turn_before_quota_deadline(&rig.key(None)).await;
+    assert_eq!((rig.first_usage)(), Some(91.));
     assert_eq!(response.status(), 200);
     let _ = response.bytes().await.unwrap();
-    // Only shutdown guarantees that background usage reads have completed.
-    let rows = rig.ledger().await;
     {
         let oauth = vendor.calls.oauth.lock().unwrap();
         assert_eq!(oauth.len(), 1, "turn took {:?}", started.elapsed());
@@ -644,6 +647,7 @@ async fn proactively_renewed_usage_applies_the_cap_to_the_first_turn() {
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
     }
+    let rows = rig.ledger().await;
     assert_eq!(rows.len(), 1);
     assert_eq!(
         (rows[0].provider_account.as_str(), rows[0].tries),
@@ -656,9 +660,9 @@ async fn renewing_one_seat_does_not_drop_the_other_seats_cap() {
     let vendor = Vendor::start(Expiry::Usage, 91).await;
     let rig = Rig::with_caps(&vendor, [80, 10]).await;
     let response = rig.turn_before_quota_deadline(&rig.key(None)).await;
+    assert_eq!((rig.first_usage)(), Some(91.));
     let status = response.status();
     let _ = response.bytes().await.unwrap();
-    rig.ledger().await;
     let mut usage = vendor.calls.usage.lock().unwrap().clone();
     usage.sort();
     assert_eq!(
@@ -672,6 +676,7 @@ async fn renewing_one_seat_does_not_drop_the_other_seats_cap() {
     assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
     assert!(vendor.calls.posts.lock().unwrap().is_empty());
     assert_eq!(status, 429);
+    rig.ledger().await;
 }
 
 #[tokio::test]
@@ -705,9 +710,9 @@ async fn renewing_one_seat_preserves_the_other_seats_cached_cap_during_an_outage
         .second_usage_outage
         .store(true, Ordering::Relaxed);
     let response = rig.turn_before_quota_deadline(&key).await;
+    assert_eq!((rig.first_usage)(), Some(91.));
     assert_eq!(response.status(), 429);
     let _ = response.bytes().await.unwrap();
-    rig.ledger().await;
     let mut usage = vendor.calls.usage.lock().unwrap().clone();
     usage.sort();
     assert_eq!(
@@ -721,6 +726,7 @@ async fn renewing_one_seat_preserves_the_other_seats_cached_cap_during_an_outage
     );
     assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
     assert!(vendor.calls.posts.lock().unwrap().is_empty());
+    rig.ledger().await;
 }
 
 #[tokio::test]
