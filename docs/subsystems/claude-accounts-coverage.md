@@ -48,6 +48,11 @@ reports the activation warning. A setup token is eligible only for replies.
 
 ## Running a child and switching accounts
 
+The [subscription bridge](claude-bridge-coverage.md) owns model requests,
+tool continuations and process cleanup. A native request follows the steps
+below. A WSL request reserves the saved account directory with
+`Claude::prepare_guest_reply`, even for the active seat.
+
 1. Call `Claude::prepare_run` with the account key and `Purpose::Reply`,
    `Purpose::WarmUp` or `Purpose::Usage`. Keep the returned `Run` alive until
    the child and its descendants stop. A matching active seat uses the home
