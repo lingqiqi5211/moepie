@@ -1,14 +1,22 @@
-// No network or persistent writes. The response identifies which generation and
-// which of the two kinds of credential actually served the request.
+// No network. Replies name the serving generation and account class.
+// Test markers record stream cancellation and the single OAuth renewal.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-type Credential = { key: string };
-export default function sample({ directory }: { directory: string }, { version }: { version: number }) {
-  const id = "example-local";
+type Credential = { key?: string; access?: string; refresh?: string; accountId?: string; expires?: number };
+export default function sample({ directory }: { directory: string },
+  { version, id = "example-local", interactive = false }: { version: number; id?: string; interactive?: boolean }) {
   const baseURL = "https://example.invalid/v1";
-  const names = new Map([["synthetic-free", "free"], ["synthetic-saved", "saved"], ["synthetic-other", "other"]]);
-  const keyFor = (key: string) => names.get(key) ?? "invalid";
+  const names = new Map([["synthetic-free", "free"], ["synthetic-saved", "saved"], ["synthetic-fresh", "saved"], ["synthetic-other", "other"]]);
+  const keyFor = (row: Credential) => names.get(row.key ?? row.access ?? "") ?? "invalid";
+  const keyless = { type: "api", keyless: true, authorize: async () => ({ type: "success", key: "synthetic-free" }) };
+  const oauth = { type: "oauth", prompts: [{ type: "text", key: "name", message: "Name" }],
+    authorize(inputs: Record<string, string>) {
+      return { method: "code", url: "https://login.invalid/?state=valid&redirect_uri=https%3A%2F%2Fapp.invalid%2Fdone",
+        instructions: "Use this test page", callback: (code: string) => code === "accepted" ?
+          { type: "success", accountId: inputs.name, access: "synthetic-expired", refresh: "synthetic-refresh", expires: 1, custom: "retained" } :
+          { type: "failed" } };
+    } };
   return {
     config(config: { provider: Record<string, unknown> }) {
       config.provider[id] = { npm: "@ai-sdk/openai-compatible", api: baseURL };
@@ -16,17 +24,28 @@ export default function sample({ directory }: { directory: string }, { version }
     provider: {
       id,
       models(_: unknown, { auth }: { auth: Credential }) {
-        const model = `${keyFor(auth.key)}-${version}`;
-        return { [model]: { name: model }, forbidden: { name: "forbidden" } };
+        if (!auth) return {};
+        const model = `${keyFor(auth)}-${version}`;
+        const listed = { [model]: { name: model } };
+        return interactive ? listed : { ...listed, forbidden: { name: "forbidden" } };
       },
     },
     auth: {
       provider: id,
-      methods: [{ type: "api", keyless: true, authorize: async () => ({ type: "success", key: "synthetic-free" }) }],
+      methods: interactive ? [keyless, oauth, { type: "api" }] : [keyless],
+      refresh(auth: Credential, provider: string) {
+        if (auth.refresh !== "synthetic-refresh" || auth.accountId !== "person" || provider !== "example-local") {
+          throw new Error("unexpected renewal seat");
+        }
+        writeFileSync(join(directory, "refreshed.txt"), provider + "\n", { flag: "ax" });
+        return { access: "synthetic-fresh", expires: 4102444800000 };
+      },
       async loader(get: () => Promise<Credential>) {
-        return { baseURL, async fetch(_: string, request: RequestInit) {
-          const { key } = await get();
-          const model = `${keyFor(key)}-${version}`;
+        const credential = await get();
+        return { baseURL, apiKey: credential.key ?? credential.access, async fetch(_: string, request: RequestInit) {
+          const current = await get();
+          const key = current.key ?? current.access;
+          const model = `${keyFor(current)}-${version}`;
           const headers = new Headers(request.headers);
           const payload = JSON.parse(String(request.body));
           if (headers.get("authorization") !== `Bearer ${key}` || headers.has("x-magpie-account") ||

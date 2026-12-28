@@ -1,6 +1,92 @@
 //! Private OpenCode login operations on a single host generation. The caller
 //! owns session and revision checks. No credential is returned on success.
 use super::*;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+// Fixed paths shared with the Bun login write guard. Missing files are distinct
+// from unreadable files, including dangling links. No credentials are opened.
+const INPUTS: [&str; 5] = [
+    "plugins.json",
+    "plugins.json.bak",
+    "settings.json",
+    "v2/providers.json",
+    "v2/gateway.json",
+];
+const CONFIG_LIMIT: u64 = 8 << 20;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ConfigRevision([Option<String>; INPUTS.len()]);
+
+impl ConfigRevision {
+    pub fn read(root: &Path) -> io::Result<Self> {
+        let mut values: [Option<String>; INPUTS.len()] = Default::default();
+        for (slot, name) in std::iter::zip(&mut values, INPUTS) {
+            *slot = fingerprint(&root.join(name))?;
+        }
+        Ok(Self(values))
+    }
+}
+
+fn fingerprint(path: &Path) -> io::Result<Option<String>> {
+    if let Err(error) = fs::symlink_metadata(path) {
+        return if error.kind() == io::ErrorKind::NotFound {
+            Ok(None)
+        } else {
+            Err(error)
+        };
+    }
+    let invalid = || io::Error::other("invalid plugin login configuration file");
+    let stat = fs::metadata(path)?;
+    if !stat.is_file() || stat.len() > CONFIG_LIMIT {
+        return Err(invalid());
+    }
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid());
+    }
+    let mut file = file.take(CONFIG_LIMIT + 1);
+    let mut bytes = [0; 16 << 10];
+    let mut digest = Sha256::new();
+    loop {
+        let n = file.read(&mut bytes)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&bytes[..n]);
+    }
+    if file.limit() == 0 {
+        return Err(invalid());
+    }
+    Ok(Some(format!("{:x}", digest.finalize())))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteGuard {
+    config: ConfigRevision,
+    before: u64,
+}
+impl WriteGuard {
+    fn new(config: ConfigRevision, end: Instant) -> Result<Self> {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Failure::Timeout.into());
+        }
+        let before = SystemTime::now()
+            .checked_add(left)
+            .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+            .and_then(|at| at.as_millis().try_into().ok())
+            .ok_or(Failure::Timeout)?;
+        Ok(Self { config, before })
+    }
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,9 +290,33 @@ impl Snapshot {
     }
 
     pub async fn commit_login(&self, handle: String, end: Instant) -> Result<String> {
+        self.save_login(handle, None, end).await
+    }
+
+    pub async fn commit_login_checked(
+        &self,
+        handle: String,
+        config: ConfigRevision,
+        end: Instant,
+    ) -> Result<String> {
+        self.save_login(handle, Some(WriteGuard::new(config, end)?), end)
+            .await
+    }
+
+    async fn save_login(
+        &self,
+        handle: String,
+        guard: Option<WriteGuard>,
+        end: Instant,
+    ) -> Result<String> {
         self.login(
             end,
-            |v, id| ToHost::CommitLogin { v, id, handle },
+            |v, id| ToHost::CommitLogin {
+                v,
+                id,
+                handle,
+                guard,
+            },
             |reply| match reply {
                 FromHost::Saved { account, .. } => Some(account),
                 _ => None,
@@ -221,7 +331,35 @@ impl Snapshot {
     }
 
     pub async fn sign_out(&self, params: Target, end: Instant) -> Result<()> {
-        self.login(end, |v, id| ToHost::SignOut { v, id, params }, ack)
+        self.remove_login(params, None, end).await
+    }
+
+    pub async fn sign_out_checked(
+        &self,
+        params: Target,
+        config: ConfigRevision,
+        end: Instant,
+    ) -> Result<()> {
+        self.remove_login(params, Some(WriteGuard::new(config, end)?), end)
             .await
+    }
+
+    async fn remove_login(
+        &self,
+        params: Target,
+        guard: Option<WriteGuard>,
+        end: Instant,
+    ) -> Result<()> {
+        self.login(
+            end,
+            |v, id| ToHost::SignOut {
+                v,
+                id,
+                params,
+                guard,
+            },
+            ack,
+        )
+        .await
     }
 }

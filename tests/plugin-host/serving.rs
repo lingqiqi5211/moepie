@@ -2,12 +2,14 @@
 use super::*;
 use moepie_core::{
     access::{self, AccountRef},
+    accounts::AccountKey,
     fs_store::{Access, write_atomic},
     gateway_settings::{GatewaySettings, Inputs},
     providers::{ProviderFile, ProviderStore},
     usage::{Ledger, SqliteLedger},
 };
 use moepie_server::{
+    PluginLoginTarget,
     assembly::{Environment, GatewayServer},
     live::Runtime,
 };
@@ -58,6 +60,9 @@ impl Service {
         let keys = KeyStore::create(&s.path("v2").join(access::FILE_NAME)).unwrap();
         let key = keys.add("client", NewKey::Generated).unwrap();
         keyed::edit(&keys, &key, Edit::Quotas(true), SystemClock.now());
+        Self::open(s, key.secret().to_owned()).await
+    }
+    async fn open(s: &TestSandbox, token: String) -> Self {
         let runtime = Arc::new(Runtime::open(s.home(), Arc::new(SystemClock)).unwrap());
         let mut vars = s.environment();
         let bun = std::env::var_os("MOEPIE_TEST_BUN").unwrap_or_else(|| "bun".into());
@@ -83,7 +88,7 @@ impl Service {
         }));
         Self {
             base: format!("http://{addr}/v1"),
-            token: key.secret().to_owned(),
+            token,
             stop,
             job,
             metadata,
@@ -307,4 +312,246 @@ async fn server_starts_idle_reloads_and_switches_between_private_and_keyless() {
         saved
     );
     assert!(!s.path("logins.json").exists());
+}
+
+fn interactive(s: &TestSandbox, provider: &str, owner: &str) {
+    let plugins = json!({"plugins":[
+        {"spec":s.path("fixture.ts"), "options":{"id":provider,"version":1,"interactive":true}},
+        {"spec":s.path("replacement.ts"), "options":{"id":provider,"version":1,"interactive":true}},
+        {"spec":s.path("peer.ts"), "options":{"id":"example-peer","version":1,"interactive":true}}
+    ],"prefer":{(provider):s.path(owner)}});
+    write_atomic(
+        &s.path("plugins.json"),
+        plugins.to_string().as_bytes(),
+        Access::Private,
+    )
+    .unwrap();
+}
+
+async fn seat(service: &Service, provider: &str, user: &str) -> AccountKey {
+    timeout(Duration::from_secs(15), async {
+        loop {
+            let response = client()
+                .get(format!(
+                    "{}/magpie/accounts?provider={provider}&models=1",
+                    service.base
+                ))
+                .header("x-api-key", &service.token)
+                .send()
+                .await
+                .unwrap();
+            if let Ok(body) = response.error_for_status() {
+                let data = body.text().await.unwrap();
+                assert!(!data.contains("synthetic-"));
+                let rows: Value = serde_json::from_str(&data).unwrap();
+                if let Some(row) = rows["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["label"] == user)
+                {
+                    return AccountKey {
+                        provider: provider.into(),
+                        id: row["id"].as_str().unwrap().into(),
+                    };
+                }
+            }
+            sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("login seat did not publish: {provider}/{user}"))
+}
+
+fn provider_revision(service: &Service) -> String {
+    service
+        .runtime
+        .pin()
+        .generation
+        .providers
+        .get("example-local")
+        .unwrap()
+        .revision()
+}
+
+#[tokio::test]
+async fn runtime_login_renews_and_signs_out_the_exact_seat_across_reopen() {
+    let s = TestSandbox::new();
+    for path in ["fixture.ts", "replacement.ts", "peer.ts"] {
+        fs::write(s.path(path), include_bytes!("serving.ts")).unwrap();
+    }
+    let auth = s.path("plugin-auth.json");
+    let seeded = json!({
+        "example-local#other":{"type":"api","accountId":"other","key":"synthetic-other"},
+        "example-peer":{"type":"api","accountId":"peer","key":"synthetic-other"},
+        "unknown":{"metadata":{"untouched":[1,2]}}
+    });
+    write_atomic(&auth, seeded.to_string().as_bytes(), Access::Private).unwrap();
+    interactive(&s, "example-local", "fixture.ts");
+    let service = Service::start(&s).await;
+    let other = seat(&service, "example-local", "other").await;
+    let peer = seat(&service, "example-peer", "peer").await;
+    let revision = provider_revision(&service);
+    let runtime = &service.runtime;
+    let new = || PluginLoginTarget::New("example-local".into());
+    let read = || serde_json::from_slice::<Value>(&fs::read(&auth).unwrap()).unwrap();
+
+    let mut choice = runtime.plugin_login(new(), &revision, 1).await.unwrap();
+    assert_eq!(
+        choice
+            .prompt(Default::default())
+            .await
+            .unwrap()
+            .unwrap()
+            .key,
+        "name"
+    );
+    let answers = [("name".to_owned(), "person".to_owned())].into();
+    let page = choice.authorize(answers).await.unwrap();
+    assert!(page.paste && page.url.starts_with("https://login.invalid/"));
+    assert!(!page.instructions.contains("synthetic-"));
+    assert_eq!(read(), seeded);
+    choice
+        .callback(Some(
+            "https://app.invalid/done?state=valid&code=accepted".into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(read(), seeded);
+    choice.commit().await.unwrap();
+    let person = seat(&service, "example-local", "person").await;
+    assert_ne!(person, other);
+    service.verify("after-login-and-refresh", "saved-1").await;
+    let current = read();
+    assert_eq!(current["example-local"]["access"], "synthetic-fresh");
+    assert_eq!(current["example-local"]["custom"], "retained");
+    for k in ["example-local#other", "example-peer", "unknown"] {
+        assert_eq!(current[k], seeded[k]);
+    }
+    assert_eq!(
+        fs::read_to_string(s.path("refreshed.txt")).unwrap(),
+        "example-local\n"
+    );
+
+    let mut wrong = runtime
+        .plugin_login(PluginLoginTarget::Existing(person.clone()), &revision, 2)
+        .await
+        .unwrap();
+    assert!(
+        wrong
+            .api_key(
+                [("email".into(), "another".into())].into(),
+                "synthetic-other".into()
+            )
+            .await
+            .is_err()
+    );
+    let mut canceled = runtime.plugin_login(new(), &revision, 2).await.unwrap();
+    canceled
+        .api_key(
+            [("email".into(), "canceled".into())].into(),
+            "synthetic-other".into(),
+        )
+        .await
+        .unwrap();
+    canceled.cancel().await.unwrap();
+    let mut moved = runtime.plugin_login(new(), &revision, 2).await.unwrap();
+    moved
+        .api_key(
+            [("email".into(), "moved".into())].into(),
+            "synthetic-other".into(),
+        )
+        .await
+        .unwrap();
+    let file = ProviderFile::open(&s.path("v2/providers.json")).unwrap();
+    let changed = file
+        .update("example-local", &revision, |p| {
+            p.proxy = Some("direct".into());
+            Ok(())
+        })
+        .unwrap();
+    assert!(moved.commit().await.is_err());
+    assert_eq!(read(), current);
+    let revision = changed.get("example-local").unwrap().revision();
+    let mut stale = runtime.plugin_login(new(), &revision, 2).await.unwrap();
+    stale
+        .api_key(
+            [("email".into(), "stale".into())].into(),
+            "synthetic-other".into(),
+        )
+        .await
+        .unwrap();
+    interactive(&s, "example-local", "replacement.ts");
+    assert!(stale.commit().await.is_err());
+    assert_eq!(read(), current);
+
+    let token = service.token.clone();
+    service.close().await;
+    let service = Service::open(&s, token.clone()).await;
+    assert_eq!(seat(&service, "example-local", "person").await, person);
+    assert_eq!(seat(&service, "example-peer", "peer").await, peer);
+    service.verify("reopened", "saved-1").await;
+    let revision = provider_revision(&service);
+    service
+        .runtime
+        .plugin_sign_out(person.clone(), &revision)
+        .await
+        .unwrap();
+    let after = read();
+    assert!(after.get("example-local").is_none());
+    for k in ["example-local#other", "example-peer", "unknown"] {
+        assert_eq!(after[k], seeded[k]);
+    }
+    assert!(!s.path("logins.json").exists());
+    assert!(!s.path("logins.json.bak").exists());
+    service.close().await;
+    let service = Service::open(&s, token).await;
+    assert_eq!(seat(&service, "example-local", "other").await, other);
+    assert_eq!(seat(&service, "example-peer", "peer").await, peer);
+    assert!(
+        service
+            .list("magpie/accounts?provider=example-local", &service.token)
+            .await
+            .iter()
+            .all(|row| row["id"] != person.id)
+    );
+    assert!(!service.ask("saved-1").await.status().is_success());
+    let revision = provider_revision(&service);
+    let mut delayed = service
+        .runtime
+        .plugin_login(new(), &revision, 2)
+        .await
+        .unwrap();
+    delayed
+        .api_key(
+            [("email".into(), "delayed".into())].into(),
+            "synthetic-other".into(),
+        )
+        .await
+        .unwrap();
+    let mut stopped = service
+        .runtime
+        .plugin_login(new(), &revision, 2)
+        .await
+        .unwrap();
+    stopped
+        .api_key(
+            [("email".into(), "stopped".into())].into(),
+            "synthetic-other".into(),
+        )
+        .await
+        .unwrap();
+    policy(&s, json!(true));
+    assert!(delayed.commit().await.is_err());
+    assert!(
+        service
+            .runtime
+            .plugin_sign_out(other, &revision)
+            .await
+            .is_err()
+    );
+    service.close().await;
+    policy(&s, json!(false));
+    assert!(stopped.commit().await.is_err());
+    assert_eq!(read(), after);
 }

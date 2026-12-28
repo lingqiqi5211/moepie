@@ -16,17 +16,25 @@ use std::{
 };
 use tokio::sync::{Notify, watch};
 
+mod login;
 mod worker;
+pub use login::{Login, LoginError, LoginPage, LoginTarget};
 
 #[derive(Default)]
 pub(crate) struct Directory {
-    current: watch::Sender<Option<Arc<Published>>>,
+    current: watch::Sender<Option<Arc<Publication>>>,
     environment: OnceLock<Environment>,
+}
+
+struct Publication {
+    rows: Arc<Published>,
+    origin: worker::Origin,
 }
 
 #[derive(Clone)]
 pub(crate) struct View {
-    observed: watch::Receiver<Option<Arc<Published>>>,
+    observed: watch::Receiver<Option<Arc<Publication>>>,
+    publication: Option<Arc<Publication>>,
     pub projection: Option<Arc<Projection>>,
 }
 
@@ -51,6 +59,7 @@ impl Runtime {
 }
 
 pub(crate) struct Serving {
+    runtime: Arc<Runtime>,
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<io::Result<()>>,
 }
@@ -63,12 +72,17 @@ impl Serving {
     ) -> Option<Self> {
         let env = runtime.plugins.environment.get()?.clone();
         let (stop, signal) = watch::channel(false);
-        let task = tokio::spawn(worker::listen(runtime, env, client, wake, signal));
-        Some(Self { stop, task })
+        let task = tokio::spawn(worker::listen(runtime.clone(), env, client, wake, signal));
+        Some(Self {
+            runtime,
+            stop,
+            task,
+        })
     }
 
     pub fn stop(&self) {
         self.stop.send_replace(true);
+        self.runtime.plugins.current.send_replace(None);
     }
 
     pub async fn finish(self) -> io::Result<()> {
@@ -88,10 +102,10 @@ impl Directory {
     ) -> View {
         let mut observed = self.current.subscribe();
         // Never keep the watch read guard across a disk read.
-        let current = observed.borrow_and_update().clone();
-        let projection = current.map(|publication| {
+        let publication = observed.borrow_and_update().clone();
+        let projection = publication.as_ref().map(|publication| {
             Projection::build(
-                publication,
+                publication.rows.clone(),
                 root,
                 clock.clone(),
                 now,
@@ -101,6 +115,7 @@ impl Directory {
         });
         View {
             observed,
+            publication,
             projection,
         }
     }

@@ -22,24 +22,19 @@ function steady<T>(attempt: () => T): T {
   }
 }
 
-function acquire() {
-  const start = Date.now();
-  const marker = crypto.randomUUID();
-  for (;;) {
-    try {
-      steady(() => writeFileSync(lock, marker, { flag: "wx", mode: 0o600 }));
-      return marker;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() - start > 20_000) throw e;
-    }
+function tryAcquire(marker: string, end: number) {
+  try { steady(() => writeFileSync(lock, marker, { flag: "wx", mode: 0o600 })); }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() > end) throw failure("Cannot lock saved sign-ins", e);
     try {
       if (Date.now() - statSync(lock).mtimeMs > 10_000) {
         const owner = readFileSync(lock, "utf8");
         if (Date.now() - statSync(lock).mtimeMs > 10_000 && readFileSync(lock, "utf8") === owner) unlinkSync(lock);
       }
     } catch { /* another writer just finished */ }
-    Bun.sleepSync(5);
+    return false;
   }
+  return true;
 }
 
 function save(path: string, bytes: string | Uint8Array) {
@@ -100,10 +95,28 @@ type Decision<T> = { result: T } | { result: T; id: string; body?: object; dupli
 
 // A decision without an id is a pure refusal, even for a damaged primary.
 // A decision with an id and no body deletes the slot. No hooks run under lock.
-export function editAuth<T>(decide: (snapshot: Readonly<Record<string, unknown>>) => Decision<T>): T {
+type Decide<T> = (snapshot: Readonly<Record<string, unknown>>) => Decision<T>;
+
+export function editAuth<T>(decide: Decide<T>): T {
   if (publicOnly) throw new Error("Account discovery disabled");
-  let marker: string;
-  try { marker = acquire(); } catch (error) { throw failure("Cannot lock saved sign-ins", error); }
+  const marker = crypto.randomUUID(), end = Date.now() + 20_000;
+  while (!tryAcquire(marker, end)) Bun.sleepSync(5);
+  return editLocked(marker, decide);
+}
+
+// Login operations must still receive abort, retirement and shutdown frames
+// while a legacy writer holds the lock. The decision is synchronous once held.
+export async function editAuthWhenReady<T>(check: () => void, decide: Decide<T>): Promise<T> {
+  if (publicOnly) throw new Error("Account discovery disabled");
+  const marker = crypto.randomUUID(), end = Date.now() + 20_000;
+  for (;;) {
+    check();
+    if (tryAcquire(marker, end)) return editLocked(marker, decide);
+    await Bun.sleep(5);
+  }
+}
+
+function editLocked<T>(marker: string, decide: Decide<T>): T {
   let failed = false;
   try {
     const { current, healthy, all } = state();

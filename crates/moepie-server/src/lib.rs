@@ -27,4 +27,9 @@ pub mod wsl;
 
 pub use gateway::Running;
 pub use openapi::{openapi, openapi_json};
+#[doc(hidden)]
+pub use plugins::{
+    Login as PluginLogin, LoginError as PluginLoginError, LoginPage as PluginLoginPage,
+    LoginTarget as PluginLoginTarget,
+};
 pub use serve::{DEFAULT_ADDR, healthcheck, local_addr, serve};

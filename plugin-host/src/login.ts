@@ -1,19 +1,20 @@
 import { Refusal, signingIn } from "./accounts.ts";
 import { publicOnly } from "./auth.ts";
 import type { Context, Hooks } from "./context.ts";
+import { matchesConfig } from "./login-revision.ts";
 import { Issued, PiLogin } from "./pi-login.ts";
 import { piLogin, type OAuth } from "./pi-provider.ts";
 import { object, text } from "./projection.ts";
 import { through } from "./route.ts";
 import { credential, observe, prepareLogin, saveLogin, signOut } from "./settle.ts";
-import type { Form, LoginReply, LoginRequest, Question } from "./wire.ts";
+import type { Form, LoginReply, LoginRequest, Question, WriteGuard } from "./wire.ts";
 
 type Auth = NonNullable<Hooks["auth"]>;
 type Method = NonNullable<Auth["methods"]>[number];
 type Reply = Extract<LoginRequest, { method: "callback" }>["reply"];
 type Attempt = {
   start: ReturnType<typeof observe>; auth: Auth; expires: number; timer: ReturnType<typeof setTimeout>;
-  pi?: PiLogin; proxy: string; finish?: (reply: Reply) => unknown; plan?: ReturnType<typeof prepareLogin>;
+  pi?: PiLogin; proxy: string; finish?: (reply: Reply) => unknown; plan?: ReturnType<typeof prepareLogin>; saving?: boolean;
 };
 
 async function prompt(m: Method, inputs: Form["inputs"]): Promise<Question | null> {
@@ -100,12 +101,26 @@ export class Logins {
     return a;
   }
 
+  private write(signal: AbortSignal, guard: WriteGuard | undefined, live: () => boolean, claim: () => void = () => {}) {
+    const active = () => !signal.aborted && !this.retired && live() && (!guard || Date.now() < guard.before);
+    return {
+      check: () => { if (!active()) throw new Refusal("invalid_state"); },
+      allowed: () => {
+        if (!active() || (guard && !matchesConfig(guard)) || !active()) return false;
+        // Claim in the synchronous section. A later cancel may not report that
+        // an attempt was discarded after its write has already started.
+        claim();
+        return true;
+      },
+    };
+  }
+
   async run(request: LoginRequest, signal: AbortSignal): Promise<LoginReply> {
     const accounts = this.context.accounts;
     if (!accounts || this.retired || publicOnly) throw new Refusal("invalid_state");
     signal.throwIfAborted();
     if (request.method === "signOut") {
-      signOut(accounts, request.params);
+      await signOut(accounts, request.params, this.write(signal, request.guard, () => true));
       return { type: "ack" };
     }
     if ("handle" in request) {
@@ -117,9 +132,12 @@ export class Logins {
       }
       if (request.method === "commitLogin") {
         const plan = a.plan;
-        if (!plan) throw new Refusal("invalid_state");
-        this.drop(handle);
-        return { type: "saved", account: saveLogin(accounts, plan, a.expires) };
+        if (!plan || a.saving) throw new Refusal("invalid_state");
+        a.saving = true;
+        const write = this.write(signal, request.guard, () => this.attempts.get(handle) === a && Date.now() < a.expires,
+          () => this.drop(handle));
+        try { return { type: "saved", account: await saveLogin(accounts, plan, write) }; }
+        finally { this.drop(handle); }
       }
       const finish = a.finish;
       if (!finish || request.method !== "callback") throw new Refusal("invalid_state");

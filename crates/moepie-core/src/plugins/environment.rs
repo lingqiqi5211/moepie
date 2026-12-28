@@ -101,6 +101,7 @@ impl Environment {
             "pipes.ts",
             "calls.ts",
             "login.ts",
+            "login-revision.ts",
             "settle.ts",
             "transport.ts",
             "route.ts",

@@ -96,6 +96,19 @@ impl Files {
     }
 }
 
+pub(super) struct Origin {
+    store: Arc<Store>,
+    init: Init,
+    targets: Vec<Stamp>,
+    disabled: bool,
+}
+impl Origin {
+    pub(super) fn current(&self) -> io::Result<bool> {
+        let now = Files::read(&self.store)?;
+        Ok(!self.disabled && !now.disabled && self.init == now.init && self.targets == now.targets)
+    }
+}
+
 struct Worker {
     runtime: Arc<Runtime>,
     wake: Arc<Notify>,
@@ -119,7 +132,17 @@ impl Worker {
             return;
         }
         let rows = self.listing.current();
-        let update = (!rows.providers.is_empty()).then_some(rows);
+        let update = (!rows.providers.is_empty()).then(|| {
+            Arc::new(Publication {
+                rows,
+                origin: Origin {
+                    store: self.store.clone(),
+                    init: self.files.init.clone(),
+                    targets: self.files.targets.clone(),
+                    disabled: self.files.disabled,
+                },
+            })
+        });
         self.runtime.plugins.current.send_replace(update);
         self.wake.notify_one();
     }

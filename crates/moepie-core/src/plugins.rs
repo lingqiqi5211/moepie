@@ -117,6 +117,8 @@ pub enum ToHost {
         v: Version,
         id: Id,
         handle: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guard: Option<rpc::login::WriteGuard>,
     },
     CancelLogin {
         v: Version,
@@ -127,6 +129,8 @@ pub enum ToHost {
         v: Version,
         id: Id,
         params: rpc::Target,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guard: Option<rpc::login::WriteGuard>,
     },
     RetireLogins {
         v: Version,

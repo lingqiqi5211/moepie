@@ -36,13 +36,15 @@ export type Provider = {
 };
 
 export type Form = Target & { attempt?: string; index: number; inputs: Record<string, string> };
+export type WriteGuard = { config: (string | null)[]; before: number };
 export type LoginRequest =
   | { method: "prompt" | "authorize"; params: Form }
   | { method: "validate"; params: Form; field: string; value: string }
   | { method: "apiKey"; params: Form; key: string }
   | { method: "callback"; handle: string; reply: { code: string } | { callbackUrl: string } | "auto" }
-  | { method: "commitLogin" | "cancelLogin"; handle: string }
-  | { method: "signOut"; params: Target };
+  | { method: "commitLogin"; handle: string; guard?: WriteGuard }
+  | { method: "cancelLogin"; handle: string }
+  | { method: "signOut"; params: Target; guard?: WriteGuard };
 export type Question = { type: "select" | "text"; key: string; message: string; placeholder: string;
   options: { label: string; value: string; hint: string }[] };
 export type LoginReply =

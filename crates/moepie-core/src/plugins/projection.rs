@@ -268,6 +268,18 @@ impl Projection {
         self.accounts.as_ref()
     }
 
+    /// A new login may start before this provider has an account. Resolve its
+    /// raw name and owner through the same publication as existing bindings.
+    pub fn login_provider(&self, id: &str) -> Option<(&Arc<Snapshot>, &rpc::Provider)> {
+        let seats = self.channels.get(id)?;
+        let accounts = self.accounts.as_ref()?;
+        if accounts.discovery != accounts::Discovery::Enabled || accounts.unavailable.contains(id) {
+            return None;
+        }
+        self.publication
+            .serving(&self.publication.providers[seats.index].id)
+    }
+
     /// Keep provider and per-user settings pinned to the same public seat.
     /// A malformed account proxy must not fall through to a different route.
     pub fn proxies(&self, providers: &ProviderSet) -> rpc::Proxies {

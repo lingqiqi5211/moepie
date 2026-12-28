@@ -1,5 +1,5 @@
 import { Refusal, signingIn, slots, type Accounts } from "./accounts.ts";
-import { editAuth, readAuth } from "./auth.ts";
+import { editAuthWhenReady, readAuth } from "./auth.ts";
 import type { Hooks } from "./context.ts";
 import { object, text, type ObjectMap } from "./projection.ts";
 import { forHook, seatBody } from "./seat.ts";
@@ -73,10 +73,12 @@ export function prepareLogin(auth: Auth, start: ReturnType<typeof observe>, body
   return { id, duplicates, touched, seen, body: seatBody(body, own(all, id), !matched) };
 }
 
-export function saveLogin(accounts: Accounts, plan: ReturnType<typeof prepareLogin>, expires: number) {
+type Write = { check: () => void; allowed: () => boolean };
+
+export async function saveLogin(accounts: Accounts, plan: ReturnType<typeof prepareLogin>, write: Write) {
   const { id, duplicates, touched, seen, body } = plan;
-  const accepted = editAuth(now => {
-    if (Date.now() >= expires) return { result: false };
+  const accepted = await editAuthWhenReady(write.check, now => {
+    if (!write.allowed()) return { result: false };
     for (const slot of touched) {
       if ((seen.get(slot) ?? revision(undefined)) !== revision(own(now, slot))) return { result: false };
     }
@@ -88,10 +90,11 @@ export function saveLogin(accounts: Accounts, plan: ReturnType<typeof prepareLog
   return id;
 }
 
-export function signOut(accounts: Accounts, target: Target) {
+export async function signOut(accounts: Accounts, target: Target, write: Write) {
   const { provider, account, binding } = target;
   if (!account || account.split("#")[0] !== provider) throw new Refusal("invalid_request");
-  if (!editAuth(now => {
+  if (!await editAuthWhenReady(write.check, now => {
+    if (!write.allowed()) return { result: false };
     try { accounts.check(account, binding, own(now, account)); }
     catch { return { result: false }; }
     return { id: account, result: true };

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
-import type { Form, LoginRequest } from "../../plugin-host/src/wire.ts";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Form, LoginRequest, WriteGuard } from "../../plugin-host/src/wire.ts";
 import { Sandbox } from "./hosts.ts";
 
 const fixture = `
@@ -216,5 +218,93 @@ test("API, keyless, auto OAuth and conditional sign-out", async () => {
     send({ method: "signOut", params: target }); expect((await host.until("error")).code).toBe("account_changed");
     expect(box.read()).toEqual({});
   }
+  send({ method: "shutdown" }); await host.stopped();
+});
+
+function guarded(box: Sandbox, before = Date.now() + 5000): WriteGuard {
+  const config = ["plugins.json", "plugins.json.bak", "settings.json", "v2/providers.json", "v2/gateway.json"].map(name => {
+    const file = join(box.dir, name);
+    return existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : null;
+  });
+  return { before, config };
+}
+
+test("waiting writers recheck same-size same-mtime configuration, cancellation and deadlines under the lock", async () => {
+  await using box = sandbox();
+  box.save({ foreign: { preserve: [1,2] } });
+  const setting = join(box.dir, "settings.json"), lock = box.file + ".lock";
+  writeFileSync(setting, '{"proxy":"one"}');
+  const time = new Date(1730000000000);
+  utimesSync(setting, time, time);
+  const before = statSync(setting);
+  const host = await box.host(), send = sender(host);
+  const held = async () => {
+    send({ method: "ping" }); await host.until("pong");
+    expect(readFileSync(lock, "utf8")).toBe("synthetic writer");
+  };
+  const prepared = async () => {
+    send({ method: "apiKey", params: form({ email: "demo" }, 0), key: "fixture-private-new" });
+    return (await host.until("prepared")).handle;
+  };
+  const beforeWrite = guarded(box);
+  const handle = await prepared();
+  writeFileSync(lock, "synthetic writer", { flag: "wx" });
+  send({ method: "commitLogin", handle, guard: beforeWrite });
+  await held();
+  writeFileSync(setting, '{"proxy":"two"}');
+  utimesSync(setting, time, time);
+  expect(statSync(setting).size).toBe(before.size);
+  expect(statSync(setting).mtimeMs).toBe(before.mtimeMs);
+  unlinkSync(lock);
+  expect((await host.until("error")).code).toBe("account_changed");
+  expect(box.read()).toEqual({ foreign: { preserve: [1,2] } });
+  expect(existsSync(box.file + ".bak")).toBe(false);
+
+  const cancelled = await prepared();
+  writeFileSync(lock, "synthetic writer", { flag: "wx" });
+  send({ method: "commitLogin", handle: cancelled, guard: guarded(box) });
+  await held();
+  send({ method: "cancelLogin", handle: cancelled });
+  await host.until("ack");
+  unlinkSync(lock);
+  expect(["invalid_state", "account_changed"]).toContain((await host.until("error")).code);
+  expect(box.read()).toEqual({ foreign: { preserve: [1,2] } });
+
+  const expired = await prepared();
+  writeFileSync(lock, "synthetic writer", { flag: "wx" });
+  send({ method: "commitLogin", handle: expired, guard: guarded(box, Date.now() + 750) });
+  await held();
+  expect((await host.until("error")).code).toBe("invalid_state");
+  unlinkSync(lock);
+  expect(box.read()).toEqual({ foreign: { preserve: [1,2] } });
+
+  const savedHandle = await prepared();
+  send({ method: "commitLogin", handle: savedHandle, guard: guarded(box) });
+  await host.until("saved");
+  send({ method: "cancelLogin", handle: savedHandle });
+  expect((await host.until("error")).code).toBe("invalid_state");
+  send({ method: "providers" });
+  const { binding } = (await host.until("providers")).providers[0]!.accounts[0]!;
+  const params = { ...form(), account: "local", binding };
+  const { index: _, inputs: _inputs, ...target } = params;
+  const saved = box.read(), backup = box.read(".bak");
+  writeFileSync(lock, "synthetic writer", { flag: "wx" });
+  send({ method: "signOut", params: target, guard: guarded(box, Date.now() + 750) });
+  await held();
+  expect((await host.until("error")).code).toBe("invalid_state");
+  unlinkSync(lock);
+  expect(box.read()).toEqual(saved);
+  expect(box.read(".bak")).toEqual(backup);
+  writeFileSync(lock, "synthetic writer", { flag: "wx" });
+  const id = send({ method: "signOut", params: target, guard: guarded(box) });
+  await held();
+  host.send({ v: "1", id, method: "abort" });
+  await held();
+  unlinkSync(lock);
+  expect(box.read()).toEqual(saved);
+  expect(box.read(".bak")).toEqual(backup);
+  send({ method: "signOut", params: target, guard: guarded(box) });
+  await host.until("ack");
+  expect(box.read()).toEqual({ foreign: { preserve: [1,2] } });
   send({ method: "shutdown" }); await host.stopped();
 });

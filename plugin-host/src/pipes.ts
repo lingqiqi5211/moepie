@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { format } from "node:util";
+import { validGuard } from "./login-revision.ts";
 import type { FromHost, ToHost } from "./wire.ts";
 
 const stdout = process.stdout.write.bind(process.stdout);
@@ -102,7 +103,9 @@ export function valid(x: unknown): x is ToHost {
     case "setProviderOptions": return only("options") && switches(x.options);
     case "credit": return only("n") && uint(x.n) && x.n > 0 && x.n <= 524288;
     case "upload": return only("offset", "data") && uint(x.offset) && typeof x.data === "string" && x.data.length <= 87384;
-    case "commitLogin": case "cancelLogin": return only("handle") && typeof x.handle === "string";
+    case "commitLogin": return only("handle", "guard") && typeof x.handle === "string" &&
+      (x.guard === undefined || validGuard(x.guard));
+    case "cancelLogin": return only("handle") && typeof x.handle === "string";
     case "callback": {
       const r = x.reply;
       return only("handle", "reply") && typeof x.handle === "string" && (r === "auto" ||
@@ -119,7 +122,8 @@ export function valid(x: unknown): x is ToHost {
     }
     case "signOut": case "usage": case "checkin": {
       const p = x.params;
-      return only("params") && object(p) && fields(p, ["provider", "account", "binding", "proxy"])
+      const shape = x.method === "signOut" ? only("params", "guard") && (x.guard === undefined || validGuard(x.guard)) : only("params");
+      return shape && object(p) && fields(p, ["provider", "account", "binding", "proxy"])
         && [p.provider, p.account, p.binding, p.proxy].every(v => typeof v === "string");
     }
     case "fetch": {
