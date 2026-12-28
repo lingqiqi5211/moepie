@@ -85,6 +85,14 @@ impl Snapshot {
             successful_call: Arc::default(),
         }
     }
+    /// Re-listing can create a fresh snapshot of the same running Bun pipe.
+    pub fn same_generation(&self, other: &Self) -> bool {
+        match (&self.rpc, &other.rpc) {
+            (Some((a, _)), Some((b, _))) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     /// E2 reports a completed ordinary RPC against the generation that served it.
     pub fn record_call_success(&self) {
         self.successful_call.store(true, Ordering::Relaxed);

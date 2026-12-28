@@ -154,7 +154,7 @@ impl Bound {
     }
 
     fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.host, &other.host)
+        self.host.same_generation(&other.host)
             && self.spec == other.spec
             && self.config == other.config
             && self.target.provider == other.target.provider

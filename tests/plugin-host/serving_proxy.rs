@@ -186,3 +186,99 @@ async fn first_plugin_listing_uses_each_seat_route_and_discards_an_old_proxy_ans
     assert!(direct.state.paths.lock().unwrap().is_empty());
     service.close().await;
 }
+
+async fn wait_for_fixture_model(service: &Service, stage: &str) {
+    let model = format!("example-local/{stage}");
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if service
+                .list("models", &service.token)
+                .await
+                .iter()
+                .any(|r| r["id"] == model)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("missing fixture model {model}"));
+}
+
+#[tokio::test]
+async fn relisting_the_same_bun_preserves_a_login_but_host_and_proxy_changes_reject_it() {
+    let sandbox = TestSandbox::new();
+    fs::write(
+        sandbox.path("fixture.ts"),
+        r#"
+        import {readFileSync} from 'node:fs';
+        export default () => ({ auth: {provider:'example-local',methods:[{type:'api'}]},
+          provider:{id:'example-local',models(){return {[readFileSync('phase','utf8')]:{}};}} });
+    "#,
+    )
+    .unwrap();
+    fs::write(sandbox.path("phase"), "initial").unwrap();
+    let auth = sandbox.path("plugin-auth.json");
+    let mut stored =
+        json!({"example-local":{"type":"api","key":"synthetic-first","accountId":"seed"}});
+    write_atomic(&auth, stored.to_string().as_bytes(), Access::Private).unwrap();
+    install(&sandbox, 1, false);
+    let service = Service::start(&sandbox).await;
+    wait_for_fixture_model(&service, "initial").await;
+    let new = || PluginLoginTarget::New("example-local".into());
+    let revision = provider_revision(&service);
+    let mut same = service
+        .runtime
+        .plugin_login(new(), &revision, 0)
+        .await
+        .unwrap();
+
+    fs::write(sandbox.path("phase"), "relisted").unwrap();
+    stored["unrelated"] = json!({"untouched":true});
+    write_atomic(&auth, stored.to_string().as_bytes(), Access::Private).unwrap();
+    wait_for_fixture_model(&service, "relisted").await;
+    same.api_key(
+        [(String::from("email"), String::from("relisted-seat"))].into(),
+        "synthetic-second".into(),
+    )
+    .await
+    .expect("an ordinary relist must preserve a pending login in the same Bun session");
+    same.commit().await.unwrap();
+    seat(&service, "example-local", "relisted-seat").await;
+    let snapshot = fs::read(&auth).unwrap();
+
+    let mut old = service
+        .runtime
+        .plugin_login(new(), &revision, 0)
+        .await
+        .unwrap();
+    old.api_key(Default::default(), "synthetic-old-session".into())
+        .await
+        .unwrap();
+    fs::write(sandbox.path("phase"), "reloaded").unwrap();
+    install(&sandbox, 2, false);
+    wait_for_fixture_model(&service, "reloaded").await;
+    assert!(old.commit().await.is_err());
+    assert_eq!(fs::read(&auth).unwrap(), snapshot);
+
+    let mut moved = service
+        .runtime
+        .plugin_login(new(), &revision, 0)
+        .await
+        .unwrap();
+    moved
+        .api_key(Default::default(), "synthetic-old-route".into())
+        .await
+        .unwrap();
+    ProviderFile::open(&sandbox.path("v2/providers.json"))
+        .unwrap()
+        .update("example-local", &revision, |p| {
+            p.proxy = Some("direct".into());
+            Ok(())
+        })
+        .unwrap();
+    assert!(moved.commit().await.is_err());
+    assert_eq!(fs::read(&auth).unwrap(), snapshot);
+    service.close().await;
+}

@@ -95,6 +95,28 @@ async fn read(mut body: rpc::Body) -> Vec<u8> {
     .unwrap()
 }
 
+#[tokio::test]
+async fn snapshot_identity_follows_the_real_channel_and_never_matches_an_idle_host() {
+    let s = TestSandbox::new();
+    let host = host(&s);
+    let params = init(&s);
+    let first = host.get().await.unwrap();
+    let repeated = host.get().await.unwrap();
+    assert!(first.same_generation(&repeated));
+    let restarted = host.reload(params.clone()).await.unwrap();
+    assert!(!first.same_generation(&restarted));
+    let idle = host
+        .reload(Init {
+            plugins: vec![],
+            ..params
+        })
+        .await
+        .unwrap();
+    assert!(!idle.same_generation(&idle));
+    assert!(!restarted.same_generation(&idle));
+    host.shutdown().await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn updates_share_host_activity_but_keep_independent_first_deadlines() {
     let hour = Duration::from_secs(3600);
