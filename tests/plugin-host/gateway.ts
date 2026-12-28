@@ -24,6 +24,7 @@ export default function fixture({ magpie }: Input, { id, version }: { id: string
           magpie.load(id, { calls: ++calls });
           const auth = await get();
           const label = auth.accountId;
+          magpie.load(id, { [`calls-${label}`]: calls });
           const h = new Headers(request.headers);
           const key = id === "fixture" ? h.get("authorization")?.slice(7) : h.get("x-api-key");
           const body = JSON.parse(String(request.body));
@@ -43,6 +44,15 @@ export default function fixture({ magpie }: Input, { id, version }: { id: string
           }
           if (label === "left" && messages.includes("fixture-sign-in-kept")) {
             return Response.json({error:{code:"invalid_api_key",message:"fixture declined"}}, {status:401, headers:{"x-magpie-sign-in":"kept"}});
+          }
+          if (label === "left" && messages.includes("fixture-sign-in-verify")) {
+            return Response.json({error:{message:"Verify your account"}}, {status:401, headers:{"x-magpie-sign-in":"kept"}});
+          }
+          if (label === "left" && messages.includes("fixture-sign-in-expired")) {
+            return Response.json({error:{message:"fixture declined"}}, {status:502, headers:{"x-magpie-sign-in":"expired"}});
+          }
+          if (label === "left" && messages.includes("fixture-model-only")) {
+            return Response.json({error:{message:"The model does not exist or you do not have access to it."}}, {status:401});
           }
           const content = `${id}-${label}-${version}`;
           const usage = { prompt_tokens: 7, completion_tokens: 2, magpie_deferred: { prompt_tokens: 3, completion_tokens: 1 } };

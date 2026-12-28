@@ -396,7 +396,7 @@ fn reason(
     if base != Other {
         return base;
     }
-    if retired || missing(t, b) {
+    if retired || missing(t, b) || (t.plugin && plugin_model_only_401(code, reply.body)) {
         return Unserved;
     }
     if matches!(code, 400 | 413 | 422 | 500 | 502..=504)

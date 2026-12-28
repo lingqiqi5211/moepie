@@ -24,6 +24,8 @@ use tokio::time::{Instant, timeout};
 
 #[path = "codex_listing.rs"]
 mod codex_listing;
+#[path = "outage.rs"]
+mod outage;
 
 #[derive(Default)]
 struct Native(AtomicUsize);
@@ -312,11 +314,7 @@ async fn trusted_plugin_advice_switches_to_a_compatible_seat_without_forwarding_
             "model":model, "messages":[{"role":"user", "content":content}]
         }))
     };
-    for content in [
-        "fixture-shape-400",
-        "fixture-shape-422",
-        "fixture-sign-in-kept",
-    ] {
+    for content in ["fixture-shape-400", "fixture-shape-422"] {
         assert_eq!(
             answer(ask("group/plugin-advice", content)).await,
             "fixture-right-1"
@@ -337,6 +335,10 @@ async fn trusted_plugin_advice_switches_to_a_compatible_seat_without_forwarding_
     assert_eq!(
         answer(ask("fixture/left", "normal")).await,
         "fixture-left-1"
+    );
+    assert_eq!(
+        answer(ask("group/plugin-advice", "fixture-sign-in-kept")).await,
+        "fixture-right-1"
     );
     r.close().await;
 }

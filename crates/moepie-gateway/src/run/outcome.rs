@@ -62,6 +62,7 @@ impl Failure {
     }
     pub(super) fn apply_plugin_advice(&mut self, advice: Advice, status: u16) {
         let reason = match status {
+            400.. if advice.sign_in == Some(SignIn::Expired) => Reason::Auth,
             400 | 422 if advice.shape_refused => Reason::Shape,
             401 => match advice.outcome(status, &self.body) {
                 Some(SignIn::Expired) => Reason::Auth,
@@ -70,8 +71,8 @@ impl Failure {
             },
             _ => return,
         };
-        // This is a decision about one attempt. Skip same-lane repair and
-        // generic backoff, leaving the recorded status and usage intact.
+        // Skip same-lane repair. A retained sign-in can still require an
+        // account verification or a model rest in the ordinary classifier.
         self.reason = reason;
         self.retryable = true;
         self.plugin_decided = true;
@@ -271,7 +272,9 @@ impl Request {
             client,
             translated,
         } = context;
-        if f.account_refused {
+        if f.account_refused
+            || (f.plugin_decided && matches!(f.reason, Reason::Auth | Reason::Shape))
+        {
             return f;
         }
         let now = self.now();

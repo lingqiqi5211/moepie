@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn plugin_advice_distinguishes_model_and_identity_failures_without_backoff() {
+fn plugin_advice_distinguishes_model_and_identity_failures_before_classification() {
     let unauthorized = br#"{"error":{"message":"invalid_api_key"}}"#;
     let unavailable =
         br#"{"error":{"message":"The model does not exist or you do not have access to it."}}"#;
@@ -34,6 +34,8 @@ fn plugin_advice_distinguishes_model_and_identity_failures_without_backoff() {
             Reason::Auth,
         ),
         (401, unavailable.as_slice(), expired, Reason::Auth),
+        (403, b"declined".as_slice(), expired, Reason::Auth),
+        (502, b"declined".as_slice(), expired, Reason::Auth),
     ] {
         let mut failure = Failure::new(crate::failure(
             StatusCode::from_u16(status).unwrap(),
