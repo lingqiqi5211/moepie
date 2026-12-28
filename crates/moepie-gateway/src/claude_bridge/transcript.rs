@@ -152,6 +152,8 @@ impl Transcript {
                 subtype: "success".into(),
                 is_error: false,
                 api_error_status: None,
+                result: None,
+                errors: Vec::new(),
                 structured_output: None,
             })?
             else {
@@ -249,6 +251,16 @@ impl Transcript {
                     subtype: "error_during_execution".into(),
                     is_error: true,
                     api_error_status: row.api_error_status,
+                    result: None,
+                    errors: row
+                        .message
+                        .as_ref()
+                        .and_then(|message| message["content"].as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter(|block| block["type"] == "text")
+                        .filter_map(|block| block["text"].as_str().map(str::to_owned))
+                        .collect(),
                     structured_output: None,
                 }))
             }
@@ -261,6 +273,8 @@ impl Transcript {
                     subtype: "success".into(),
                     is_error: false,
                     api_error_status: None,
+                    result: None,
+                    errors: Vec::new(),
                     structured_output: None,
                 }))
             }

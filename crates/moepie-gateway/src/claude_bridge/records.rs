@@ -27,10 +27,93 @@ pub(super) enum Record {
         #[serde(default)]
         is_error: bool,
         api_error_status: Option<u16>,
+        result: Option<Value>,
+        #[serde(default)]
+        errors: Vec<String>,
         structured_output: Option<Value>,
     },
     #[serde(other)]
     Housekeeping,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Failure {
+    pub status: axum::http::StatusCode,
+    pub message: &'static str,
+}
+
+impl Failure {
+    pub(super) fn new(
+        status: Option<u16>,
+        diagnostic: impl Iterator<Item = impl AsRef<str>>,
+    ) -> Self {
+        use axum::http::StatusCode as Status;
+        let explicit = status
+            .and_then(|status| Status::from_u16(status).ok())
+            .filter(|status| status.is_client_error() || status.is_server_error());
+        // Only recognized categories leave the child. Its raw diagnostic may
+        // include a user's input, paths, account data or credentials.
+        for text in diagnostic {
+            let text = text.as_ref();
+            let lower = text.to_ascii_lowercase();
+            let found = if [
+                "not logged in · please run /login",
+                "login expired · please run /login",
+                "oauth session expired and could not be refreshed",
+                "oauth token revoked",
+                "oauth access token has been revoked",
+                "failed to authenticate. api error: 401",
+                "please run /login · api error: 401",
+                "authentication required · sign in again to continue",
+            ]
+            .iter()
+            .any(|hint| lower.contains(hint))
+            {
+                Some((
+                    Status::UNAUTHORIZED,
+                    "Claude Code is no longer signed in; sign in again in magpie",
+                ))
+            } else if [
+                "this organization has been disabled",
+                "account is on hold",
+                "organization has disabled claude subscription access",
+                "oauth authentication is currently not allowed for this organization",
+            ]
+            .iter()
+            .any(|hint| lower.contains(hint))
+            {
+                Some((
+                    Status::FORBIDDEN,
+                    "This organization has been disabled for Claude Code",
+                ))
+            } else if [
+                "usage limit",
+                "quota reached",
+                "quota exceeded",
+                "limit resets",
+                "hit your limit",
+                "reached your limit",
+            ]
+            .iter()
+            .any(|hint| lower.contains(hint))
+            {
+                Some((Status::TOO_MANY_REQUESTS, "Claude Code usage limit reached"))
+            } else if moepie_core::outage::exceeds_context(text) {
+                Some((Status::BAD_REQUEST, "Prompt is too long"))
+            } else {
+                None
+            };
+            if let Some((status, message)) = found
+                && explicit.is_none_or(|reported| reported == status)
+            {
+                return Self { status, message };
+            }
+        }
+        Self {
+            status: explicit.unwrap_or(Status::BAD_GATEWAY),
+            message: "Claude Code reported a model request failure",
+        }
+    }
 }
 
 pub(super) async fn next(

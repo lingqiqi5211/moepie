@@ -39,6 +39,7 @@ pub(super) enum Chunk {
 pub(super) enum Fault {
     Start(StartError),
     Status(http::StatusCode),
+    Model(records::Failure),
     Interrupted,
 }
 
@@ -175,6 +176,9 @@ async fn receive_reply(
             return match failure {
                 Some(Err(Fault::Start(error))) => Err(error),
                 Some(Err(Fault::Status(status))) => Ok(rejected(status)),
+                Some(Err(Fault::Model(failure))) => {
+                    Ok(rejected_with(failure.status, failure.message))
+                }
                 _ => Err(StartError::Transport),
             };
         }
@@ -232,6 +236,10 @@ fn response(
 }
 
 fn rejected(status: http::StatusCode) -> reqwest::Response {
+    rejected_with(status, "Claude Code reported a model request failure")
+}
+
+fn rejected_with(status: http::StatusCode, message: &str) -> reqwest::Response {
     let error_type = match status {
         http::StatusCode::UNAUTHORIZED => "authentication_error",
         http::StatusCode::FORBIDDEN => "permission_error",
@@ -240,7 +248,7 @@ fn rejected(status: http::StatusCode) -> reqwest::Response {
         http::StatusCode::BAD_REQUEST => "invalid_request_error",
         _ => "api_error",
     };
-    let body = serde_json::json!({"type":"error", "error":{"type":error_type,"message":"Claude Code reported a model request failure"}});
+    let body = serde_json::json!({"type":"error", "error":{"type":error_type,"message":message}});
     response(status, "application/json", body.to_string().into())
 }
 
@@ -283,13 +291,11 @@ async fn run_attempt(
     } else {
         Err(Fault::Start(StartError::Unavailable))
     };
-    let rejected = matches!(outcome, Err(Fault::Status(http::StatusCode::UNAUTHORIZED)));
+    let rejected = matches!(&outcome, Err(Fault::Model(failure)) if failure.status == http::StatusCode::UNAUTHORIZED);
     let finished = run.finish(rejected).await;
     match (outcome, rejected, finished) {
         (Ok(_), _, Err(_)) => Err(Fault::Interrupted),
-        (Err(Fault::Status(http::StatusCode::UNAUTHORIZED)), true, Err(error))
-            if error != moepie_core::accounts::Error::Unavailable =>
-        {
+        (Err(_), true, Err(error)) if error != moepie_core::accounts::Error::Unavailable => {
             Err(Fault::Interrupted)
         }
         (outcome, _, _) => outcome,
@@ -587,9 +593,9 @@ async fn print_reply(
                 limits.finish();
                 return Ok(bytes);
             }
-            Output::Failed(status) => {
+            Output::Failed(failure) => {
                 limits.finish();
-                return Err(Fault::Status(known_status(status)));
+                return Err(Fault::Model(failure));
             }
         }
     }
@@ -615,11 +621,4 @@ impl Exchange<'_> {
         }
         Ok(reply.receive(record)?)
     }
-}
-
-pub(super) fn known_status(status: Option<u16>) -> http::StatusCode {
-    status
-        .and_then(|status| http::StatusCode::from_u16(status).ok())
-        .filter(|status| status.is_client_error() || status.is_server_error())
-        .unwrap_or(http::StatusCode::BAD_GATEWAY)
 }

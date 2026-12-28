@@ -1,4 +1,4 @@
-use super::records::Record;
+use super::records::{Failure, Record};
 use moepie_protocol::{
     Protocol,
     reply::{ReplyMeta, Translation, kind},
@@ -10,7 +10,7 @@ pub(super) enum Output {
     Waiting,
     Bytes(Vec<u8>),
     Finished(Vec<u8>),
-    Failed(Option<u16>),
+    Failed(Failure),
 }
 
 pub(super) struct Reply {
@@ -51,10 +51,17 @@ impl Reply {
                 subtype,
                 is_error,
                 api_error_status,
+                result,
+                errors,
                 structured_output,
             } => {
                 if is_error || subtype != "success" {
-                    return Ok(Output::Failed(api_error_status));
+                    let diagnostics = result
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .into_iter()
+                        .chain(errors.iter().map(String::as_str));
+                    return Ok(Output::Failed(Failure::new(api_error_status, diagnostics)));
                 }
                 self.finish(structured_output)
             }

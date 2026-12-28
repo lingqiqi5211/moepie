@@ -136,7 +136,7 @@ impl Turn {
 fn terminal_result(output: Output) -> Result<Vec<u8>, Fault> {
     match output {
         Output::Finished(bytes) => Ok(bytes),
-        Output::Failed(status) => Err(Fault::Status(super::native::known_status(status))),
+        Output::Failed(failure) => Err(Fault::Model(failure)),
         _ => Err(Fault::Interrupted),
     }
 }

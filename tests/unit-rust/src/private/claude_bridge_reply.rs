@@ -9,6 +9,8 @@ fn finish() -> Record {
         subtype: "success".into(),
         is_error: false,
         api_error_status: None,
+        result: None,
+        errors: Vec::new(),
         structured_output: None,
     }
 }
@@ -100,12 +102,32 @@ fn cli_error_or_incomplete_stream_cannot_become_success() {
         subtype: "error_during_execution".into(),
         is_error: true,
         api_error_status: Some(429),
+        result: None,
+        errors: Vec::new(),
         structured_output: None,
     };
     assert!(matches!(
         reply.receive(result).unwrap(),
-        Output::Failed(Some(429))
+        Output::Failed(failure) if failure.status.as_u16() == 429
     ));
+}
+
+#[test]
+fn cli_error_result_recovers_missing_status_from_known_diagnostics() {
+    for (diagnostic, status) in [
+        ("Not logged in · Please run /login", 401),
+        ("Prompt is too long", 400),
+    ] {
+        let mut reply = Reply::new("claude-test".into(), false);
+        let result =
+            serde_json::from_value(json!({"type":"result", "subtype":"error_during_execution",
+            "is_error":true, "result":diagnostic}))
+            .unwrap();
+        assert!(
+            matches!(reply.receive(result).unwrap(), Output::Failed(failure) if failure.status.as_u16() == status),
+            "{diagnostic}"
+        );
+    }
 }
 
 #[test]
@@ -122,6 +144,8 @@ fn schema_reply_uses_the_result_instead_of_assistant_text() {
         subtype: "success".into(),
         is_error: false,
         api_error_status: None,
+        result: None,
+        errors: Vec::new(),
         structured_output: Some(json!({"answer":7})),
     };
     let Output::Finished(bytes) = reply.receive(result).unwrap() else {
