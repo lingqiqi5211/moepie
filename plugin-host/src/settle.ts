@@ -19,7 +19,8 @@ function matches(auth: Auth, next: ObjectMap, prior: ObjectMap) {
   const name = who(next), before = who(prior);
   const renamed = !!uid && uid === other && name !== before && (name === uid || before === uid);
   const equal = typeof verdict === "boolean" ? verdict : renamed || (name ?
-    name === before && !(uid && other && uid !== other) : !before && !!secret(next) && secret(next) === secret(prior));
+    name === before && !(uid && other && uid !== other) :
+    !before && next.type === prior.type && !!secret(next) && secret(next) === secret(prior));
   return { equal, definite: verdict === true, keepName: renamed || verdict === true };
 }
 
@@ -34,7 +35,7 @@ export function observe(accounts: Accounts, auth: Auth, target: Target) {
   const fresh = Object.hasOwn(all, provider) ? provider + "#" + crypto.randomUUID().slice(0, 6) : provider;
   const key = auth.single ? keys[0] ?? fresh : fresh;
   if (key === fresh && Object.hasOwn(all, key)) throw new Refusal("account_changed");
-  return { provider, account, key, seen };
+  return { provider, account, binding, key, seen };
 }
 
 export function credential(provider: string, result: unknown, inputs?: Record<string, string>, key?: string) {
@@ -50,10 +51,10 @@ export function credential(provider: string, result: unknown, inputs?: Record<st
   return { type: "api", key: r.key ?? key, ...(Object.keys(metadata).length ? { metadata } : {}) };
 }
 
-// Compare the slots selected by the hook against the start of the attempt,
-// including a re-login target even when the user chose a different identity.
+// A re-login may only replace the selected identity. Compare the target and
+// any confirmed duplicates against the start of the attempt before saving.
 export function prepareLogin(auth: Auth, start: ReturnType<typeof observe>, body: ObjectMap) {
-  const { provider, account, key, seen } = start;
+  const { provider, account, binding, key, seen } = start;
   const all = readAuth();
   const keys = slots(all, provider).sort((a, b) => a === account ? -1 : b === account ? 1 : 0);
   let id = "", keepName = "";
@@ -66,19 +67,24 @@ export function prepareLogin(auth: Auth, start: ReturnType<typeof observe>, body
       if (match.keepName) keepName = text(prior.accountId);
     } else if (match.definite) duplicates.push(k);
   }
+  if (account && id !== account) throw new Refusal("account_changed");
   const matched = !!id;
   id ||= key;
   const touched = new Set([account, id, ...duplicates].filter(Boolean));
   if (keepName) body = { ...body, accountId: keepName };
-  return { id, duplicates, touched, seen, body: seatBody(body, own(all, id), !matched) };
+  return { id, account, binding, duplicates, touched, seen, body: seatBody(body, own(all, id), !matched) };
 }
 
 type Write = { check: () => void; allowed: () => boolean };
 
 export async function saveLogin(accounts: Accounts, plan: ReturnType<typeof prepareLogin>, write: Write) {
-  const { id, duplicates, touched, seen, body } = plan;
+  const { id, account, binding, duplicates, touched, seen, body } = plan;
   const accepted = await editAuthWhenReady(write.check, now => {
     if (!write.allowed()) return { result: false };
+    if (account) {
+      try { accounts.check(account, binding, own(now, account)); }
+      catch { return { result: false }; }
+    }
     for (const slot of touched) {
       if ((seen.get(slot) ?? revision(undefined)) !== revision(own(now, slot))) return { result: false };
     }

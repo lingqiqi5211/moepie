@@ -179,6 +179,63 @@ test("different UID, shared UID, renamed ID and explicit negative identity", asy
   send({ method: "shutdown" }); await host.stopped();
 });
 
+test("Existing accepts the same anonymous key or verified identity and refuses a different anonymous key", async () => {
+  await using box = new Sandbox();
+  box.plugin("local", `export default () => ({ auth:{ provider:'local', methods:[{type:'api'}],
+      same(a,b) { if (a.metadata?.team === 'known' && b.key === 'fixture-private-same') return true; }
+    } });`);
+  const nonce = "3d49d2cd-bf1d-4af1-8bd3-63e52b54b142";
+  const before = { type: "api", key: "fixture-private-same", __moepieSeat: nonce };
+  box.save({ local: before });
+  const host = await box.host(), send = sender(host);
+  send({ method: "providers" });
+  const { binding } = (await host.until("providers")).providers[0]!.accounts[0]!;
+  const target = { ...form({}, 0), account: "local", binding };
+  send({ method: "apiKey", params: target, key: "fixture-private-unverified" });
+  await expect(host.until("prepared")).rejects.toThrow("Unexpected host error: account_changed");
+  expect(box.read()).toEqual({ local: before });
+  send({ method: "apiKey", params: target, key: before.key });
+  send({ method: "commitLogin", handle: (await host.until("prepared")).handle });
+  expect((await host.until("saved")).account).toBe("local");
+  expect(box.read().local).toEqual(before);
+  send({ method: "apiKey", params: { ...target, inputs: { team: "known" } }, key: "fixture-private-verified" });
+  send({ method: "commitLogin", handle: (await host.until("prepared")).handle });
+  expect((await host.until("saved")).account).toBe("local");
+  expect(box.read().local).toMatchObject({ key: "fixture-private-verified", __moepieSeat: nonce });
+  send({ method: "apiKey", params: form({}, 0), key: "fixture-private-unverified" });
+  send({ method: "commitLogin", handle: (await host.until("prepared")).handle });
+  expect((await host.until("saved")).account).not.toBe("local");
+  expect(box.read().local).toMatchObject({ key: "fixture-private-verified", __moepieSeat: nonce });
+  send({ method: "shutdown" }); await host.stopped();
+});
+
+test("Existing refuses a different identity even when the plugin allows only one slot", async () => {
+  await using box = new Sandbox();
+  box.plugin("local", `export default () => ({ auth:{ provider:'local', single:true, methods:[{
+    type:'oauth', prompts:[{type:'text', key:'name', message:'Name'}],
+    authorize({name}) { return {method:'auto', callback:()=>({type:'success', accountId:name,
+      refresh:'fixture-private-refresh',access:'fixture-private-access'})}; }
+    }] } });`);
+  const nonce = "3d49d2cd-bf1d-4af1-8bd3-63e52b54b142";
+  const before = { type: "oauth", accountId: "alice", refresh: "fixture-private-old", __moepieSeat: nonce };
+  box.save({ local: before });
+  const host = await box.host(), send = sender(host);
+  send({ method: "providers" });
+  const { binding } = (await host.until("providers")).providers[0]!.accounts[0]!;
+  const authorize = async (name: string) => {
+    send({ method: "authorize", params: { ...form({ name }, 0), account: "local", binding } });
+    send({ method: "callback", handle: (await host.until("challenge")).handle, reply: "auto" });
+  };
+  await authorize("bob");
+  await expect(host.until("prepared")).rejects.toThrow("Unexpected host error: account_changed");
+  expect(box.read().local).toEqual(before);
+  await authorize("alice");
+  send({ method: "commitLogin", handle: (await host.until("prepared")).handle });
+  expect((await host.until("saved")).account).toBe("local");
+  expect(box.read().local).toMatchObject({ accountId: "alice", access: "fixture-private-access", __moepieSeat: nonce });
+  send({ method: "shutdown" }); await host.stopped();
+});
+
 test("recheck the initial target and matched slots even if a hook edits the file while comparing", async () => {
   await using box = sandbox();
   box.save({ local: { type: "oauth", uid: "first", accountId: "first" } });
@@ -189,7 +246,8 @@ test("recheck the initial target and matched slots even if a hook edits the file
   expect(box.read().local.key).toBe("fixture-private-new");
   send({ method: "providers" });
   const binding = (await host.until("providers")).providers[0]!.accounts[0]!.binding;
-  const other = await login(host, send)({ ...form({ name: "different" }), binding, account: "local" });
+  send({ method: "apiKey", params: { ...form({}, 0), binding, account: "local" }, key: "fixture-private-new" });
+  const other = await host.until("prepared");
   box.save({ unrelated: true });
   send({ method: "commitLogin", handle: other.handle });
   expect((await host.until("error")).code).toBe("account_changed");
