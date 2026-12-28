@@ -125,6 +125,34 @@ async fn converts_first_gif_frame_and_writes_jpeg_at_quality_85() {
     assert_eq!(tuple[1]["image_url"], url("jpeg", &expected));
 }
 
+#[tokio::test]
+async fn resizes_full_size_png_and_baseline_jpeg_with_the_scratch_budget() {
+    let (width, height) = (2560, 1440);
+    let source = RgbImage::from_pixel(width, height, Rgb([200, 50, 30]));
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 85)
+        .encode_image(&source)
+        .unwrap();
+    assert!(jpeg.windows(2).any(|bytes| bytes == [0xff, 0xc0]));
+    drop(source);
+    let images = Arc::new(Images::default());
+    let mut fitted = Vec::new();
+    for data in [png(width, height), url("jpeg", &jpeg)] {
+        let request = json!({"input":[{"content":[part(&data)]}]});
+        let output = images.fit(Bytes::from(request.to_string())).await;
+        let processed: Value = serde_json::from_slice(&output).unwrap();
+        let (image, format) = decode(&processed["input"][0]["content"][0]["image_url"]);
+        fitted.push((format, image.dimensions()));
+    }
+    assert_eq!(
+        fitted,
+        [
+            (ImageFormat::Png, (2048, 1152)),
+            (ImageFormat::Jpeg, (2048, 1152))
+        ]
+    );
+}
+
 fn png_header(width: u32, height: u32, depth: u8) -> String {
     let mut header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
     header.extend(width.to_be_bytes());
