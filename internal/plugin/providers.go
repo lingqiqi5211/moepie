@@ -264,6 +264,9 @@ var (
 	provBusy   bool
 	provTried  bool
 	provCancel context.CancelFunc
+	// provDone is closed when the background listing under way (provBusy)
+	// ends, for WaitListed.
+	provDone chan struct{}
 	// provEpoch counts the invalidations (forgetProviders), so a refresh
 	// that began before one doesn't put what it read over the newer state.
 	provEpoch uint64
@@ -440,8 +443,27 @@ func refreshProvidersInBackground(ctx context.Context, epoch uint64) {
 			continue
 		}
 		provBusy, provCancel = false, nil
+		close(provDone)
 		provMu.Unlock()
 		return
+	}
+}
+
+// WaitListed waits, up to ctx, for the plugins' answer to the latest
+// change of them or their sign-ins: at once when what Cached keeps is
+// that answer, else for the background listing Cached begins (or the one
+// under way) to end.
+func WaitListed(ctx context.Context) {
+	Cached()
+	provMu.Lock()
+	busy, done := provBusy, provDone
+	provMu.Unlock()
+	if !busy {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
@@ -774,6 +796,7 @@ func Cached() []Provider {
 		if start {
 			ctx, provCancel = context.WithCancel(context.Background())
 			provBusy, provTried = true, true
+			provDone = make(chan struct{})
 			refreshing.Add(1)
 		}
 		epoch := provEpoch
@@ -1284,6 +1307,10 @@ type UsageWindow struct {
 	Models    []string `json:"models"`
 	NotModels []string `json:"notModels"`
 	Aside     bool     `json:"aside"`
+	// Credits: used up, the window doesn't stop the account, which goes on
+	// past it on credits it holds. Sent with Aside, which a magpie that
+	// doesn't know it goes by (provider.QuotaWindow.Credits).
+	Credits bool `json:"credits"`
 	// RunsOutAt (RFC 3339) is when the soonest credits left in the window
 	// are lost, and RunsOut how many, when the vendor's credits expire
 	// apart from the window's reset (WorkBuddy's packages)

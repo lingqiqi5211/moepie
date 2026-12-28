@@ -360,7 +360,7 @@ func (p Provider) TestModels(ctx context.Context, models []string) []Result {
 }
 
 func (p Provider) testOne(ctx context.Context, model string) Result {
-	if pat, off := ModelDisabled(p.ID, model); off {
+	if pat, off := ModelDisabled(p, model); off {
 		// the user disabled it (#1867): not even a test reaches it
 		return Result{Model: model, Error: fmt.Sprintf("model %s/%s is disabled in magpie (it matches %q in Settings › Models › Disabled models)", p.ID, model, pat)}
 	}
@@ -389,6 +389,8 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 	if p.testsTranslated() || client == "" && p.pluginTranslated(model) {
 		return p.testTranslated(ctx, model)
 	}
+	// at the Chat URL's own Responses API too, where the gateway asks it
+	p.AskResponsesAtChatBase(model)
 	var protos []Protocol
 	for _, pr := range p.Speaks() {
 		if pr == Chat || pr == Responses || pr == Anthropic || pr == Gemini {
@@ -417,6 +419,8 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 		}
 	} else if isClaude(model) && slices.Contains(protos, Anthropic) {
 		proto = Anthropic
+	} else if p.OnDeclaredResponses(model) {
+		proto = Responses
 	}
 	// a key made for that endpoint, else one made for any, that sees it
 	q, ok := p.keySeeing(proto, model)
@@ -762,7 +766,7 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 						t.status = r.Status
 					}
 					if r.Error != "" {
-						t.err = errors.New(r.Error)
+						t.err = errors.New(p.MaskError(r.Error))
 					}
 				}
 				probelog.Note(ctx, t.url, http.MethodPost, t.start, t.status, t.err)
@@ -826,7 +830,7 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 	}
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 	r.Error = APIError(b, res.Status)
-	r.otherAPI = catalog.WrongEndpoint(res.StatusCode, b)
+	r.otherAPI = catalog.WrongEndpoint(res.StatusCode, b) || p.NotAsDeclared(proto, res.StatusCode, b)
 	return r
 }
 
@@ -950,6 +954,12 @@ func APIError(b []byte, fallback string) string {
 		return apiError(b, fallback) + " — " + CommandCodeGoHint
 	}
 	return apiError(b, fallback)
+}
+
+// VendorWords is the human message the vendor put in an error body, without
+// the leading ": " APIError adds to join it to a status code.
+func VendorWords(b []byte) string {
+	return strings.TrimPrefix(apiError(b, ""), ": ")
 }
 
 // cmdGoNoAPI is Command Code's Provider API refusing a Go plan's key:
@@ -1102,6 +1112,12 @@ func apiError(b []byte, fallback string) string {
 		if m := cmp.Or(v.Message, v.Msg); m != "" {
 			return m
 		}
+	}
+	// Google's OpenAI-compatible endpoint wraps its error in a list
+	// ([{"error":{…}}]), which was shown as the raw JSON
+	var list []json.RawMessage
+	if json.Unmarshal(b, &list) == nil && len(list) == 1 && bytes.HasPrefix(bytes.TrimSpace(list[0]), []byte("{")) {
+		return apiError(list[0], fallback)
 	}
 	// a web page in place of the API's answer is said for what it is, and
 	// an HTTP error with an empty body as refused with no details (a bare

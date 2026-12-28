@@ -66,13 +66,17 @@ type Fake struct {
 	// registered
 	Assign string
 
-	refuse  bool // RefuseTokens
-	codes   map[string]codeGrant
-	secrets map[string]string // client id → secret, of those that have one
-	methods map[string]string // client id → its token_endpoint_auth_method
-	valid   map[string]bool   // access tokens
-	refresh map[string]bool
-	n       int
+	refuse bool // RefuseTokens
+	// moved is where every MCP request is redirected, with movedCode
+	// (Redirect)
+	moved     string
+	movedCode int
+	codes     map[string]codeGrant
+	secrets   map[string]string // client id → secret, of those that have one
+	methods   map[string]string // client id → its token_endpoint_auth_method
+	valid     map[string]bool   // access tokens
+	refresh   map[string]bool
+	n         int
 }
 
 type codeGrant struct{ challenge, client, redirect, resource, scope string }
@@ -245,6 +249,13 @@ func New(t *testing.T) *Fake {
 }
 
 func (f *Fake) mcp(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	to, code := f.moved, f.movedCode
+	f.mu.Unlock()
+	if to != "" {
+		http.Redirect(w, r, to, code)
+		return
+	}
 	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	f.mu.Lock()
 	ok := f.valid[tok] && !f.refuse
@@ -366,4 +377,11 @@ func (f *Fake) ForgetRefresh() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refresh = map[string]bool{}
+}
+
+// Redirect answers every MCP request with a redirect to to; "" ends it.
+func (f *Fake) Redirect(code int, to string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moved, f.movedCode = to, code
 }

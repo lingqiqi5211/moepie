@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -317,5 +319,207 @@ func TestAgyTUIQuotaThroughThePlugin(t *testing.T) {
 	}
 	if claude != 1 || other != 1 {
 		t.Fatalf("the vendor was asked for Claude %d times and the other model %d, want once each", claude, other)
+	}
+}
+
+// CNYellowMaster on X (magpie 0.1.6650, agy-tui 0.1.86): the 首选账号's
+// Gemini pool at 0%, Claude and GPT at 86%. agy's 429 for Gemini came out
+// of the agy-tui plugin as "Antigravity quota or rate limit reached:
+// RESOURCE_EXHAUSTED (code 429): …", words that named no pool, so it rested
+// the whole account. Each agy plugin's 429 of a model, in each of its
+// framings, rests that model on the account (its pool upstream), and the
+// account's other models are still asked; the AI credits refusal, the one
+// of the whole account, still rests the account.
+const agyTUIExhausted = "agy-tui: Antigravity quota or rate limit reached: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota)."
+
+func TestAgyPluginRateLimitRestsTheModel(t *testing.T) {
+	for _, c := range []struct {
+		plugin, said string
+	}{
+		{"agy-tui", agyTUIExhausted},
+		{"agy-tui", "agy-tui: Antigravity quota reached: 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h46m34s."},
+		{"agy-tui", "agy-tui: Antigravity quota reached: Usage limit reached. Resets in 2h."},
+		{"agy-cli", "agy bridge: Antigravity quota or rate limit reached (429)"},
+		{"agy-cli", "agy bridge: Antigravity quota or rate limit reached: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota)."},
+		// a relay passing an agy plugin's refusal on, behind a key
+		{"relay", agyTUIExhausted},
+		{"relay", "agy bridge: Antigravity quota or rate limit reached (429)"},
+	} {
+		t.Run(c.plugin+" "+c.said[strings.Index(c.said, ":")+2:][:40], func(t *testing.T) {
+			fresh(t)
+			acct := func(model string) candidate {
+				return candidate{p: provider.PluginForTest(c.plugin, c.plugin), model: model, rest: c.plugin}
+			}
+			gemini, claude := acct("gemini-3.5-flash"), acct("claude-sonnet-5")
+			r := (&Server{}).restAfter(gemini, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+c.said+`"}}`))
+			if r.Key != gemini.restID() || r.Model != gemini.model {
+				t.Fatalf("rest: %+v, want the model %s, not the account", r, gemini.restID())
+			}
+			if _, ok := restingOf(gemini); !ok {
+				t.Fatal("Gemini, refused, doesn't rest")
+			}
+			if r, ok := restingOf(claude); ok {
+				t.Fatalf("Claude rests with Gemini's pool: %+v", r)
+			}
+			if _, _, held := timedHeld([]candidate{claude}); held {
+				t.Fatal("Claude is answered Gemini's 429 from the rest")
+			}
+		})
+	}
+	for _, said := range []string{
+		"agy-tui: Antigravity AI credits balance is too low to continue: Your AI credits balance is too low to continue.",
+		"agy bridge: Antigravity AI credits balance is too low to continue",
+	} {
+		fresh(t)
+		c := candidate{p: provider.PluginForTest("agy-tui", "agy-tui"), model: "gemini-3.5-flash", rest: "agy-tui"}
+		if r := (&Server{}).restAfter(c, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`)); r.Key != c.restKey() {
+			t.Fatalf("%q rested %+v, want the account", said, r)
+		}
+	}
+}
+
+// agy-tui 0.1.92 (plugins#2702) words a bare RESOURCE_EXHAUSTED, one with
+// no reset, without "quota", so magpie reads it as a rate limit's short
+// rest and not a quota's 15 minutes. The words matched neither
+// antigravityPoolQuota nor agyBridgeQuota, so the short rest was the whole
+// account's: Claude and GPT rested with Gemini's pool, as CNYellowMaster's
+// had (#10633). It rests the model, on a Google sign-in and through a
+// relay; the same words without the plugin's framing, from a key, still
+// rest the key.
+const agyTUIBareRate = "agy-tui: Antigravity rate limited (RESOURCE_EXHAUSTED, no reset given)"
+
+func TestAgyPluginBareRateLimitRestsTheModel(t *testing.T) {
+	for _, c := range []struct {
+		plugin, said string
+	}{
+		{"agy-tui", agyTUIBareRate},
+		{"agy-tui", agyTUIBareRate + " (after 3 tries)"},
+		{"agy-cli", "agy bridge: Antigravity rate limited (RESOURCE_EXHAUSTED, no reset given)"},
+		// a relay passing the plugin's refusal on, behind a key
+		{"relay", agyTUIBareRate},
+		{"relay", "agy bridge: Antigravity rate limited (RESOURCE_EXHAUSTED, no reset given)"},
+	} {
+		t.Run(c.plugin+" "+c.said, func(t *testing.T) {
+			fresh(t)
+			acct := func(model string) candidate {
+				return candidate{p: provider.PluginForTest(c.plugin, c.plugin), model: model, rest: c.plugin}
+			}
+			gemini, claude := acct("gemini-3.5-flash"), acct("claude-sonnet-5")
+			body := []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"` + c.said + `"}}`)
+			if why := failure(http.StatusTooManyRequests, body); why != failRate {
+				t.Fatalf("failure = %q, want %q", why, failRate)
+			}
+			r := (&Server{}).restAfter(gemini, http.StatusTooManyRequests, http.Header{}, body)
+			if r.Why != failRate || r.Key != gemini.restID() || r.Model != gemini.model {
+				t.Fatalf("rest: %+v, want a rate limit's rest of the model %s, not the account", r, gemini.restID())
+			}
+			if d := time.Until(r.Until); d <= 0 || d > fallbackCooldown {
+				t.Fatalf("Gemini rests %v, want a rate limit's short rest", d)
+			}
+			if _, ok := restingOf(gemini); !ok {
+				t.Fatal("Gemini, rate limited, doesn't rest")
+			}
+			if r, ok := restingOf(claude); ok {
+				t.Fatalf("Claude rests with Gemini's pool: %+v", r)
+			}
+		})
+	}
+	fresh(t)
+	key := candidate{p: provider.PluginForTest("relay", "relay"), model: "gemini-3.5-flash", rest: "relay"}
+	body := []byte(`{"error":{"type":"rate_limit_error","message":"Antigravity rate limited (RESOURCE_EXHAUSTED, no reset given)"}}`)
+	if r := (&Server{}).restAfter(key, http.StatusTooManyRequests, http.Header{}, body); r.Key != key.restKey() {
+		t.Fatalf("a key's own unframed words rested %+v, want the key", r)
+	}
+}
+
+// The same through the gateway and the plugin host, with two agy-tui
+// accounts, the 首选账号 first: its Gemini model answers agy's 429 (a
+// quota's framing, or the bare 429's rate limit, #10633), the
+// request goes on to the second account at once and is answered, the next
+// Gemini request goes to the second account without asking the first
+// again, and a Claude request is still served by the 首选账号.
+func TestAgyTUIGeminiPoolOutKeepsClaudeOnTheAccount(t *testing.T) {
+	for _, said := range []string{agyTUIExhausted, agyTUIBareRate} {
+		t.Run(said[9:44], func(t *testing.T) { geminiPoolOutKeepsClaude(t, said) })
+	}
+}
+
+func geminiPoolOutKeepsClaude(t *testing.T, said string) {
+	var mu sync.Mutex
+	var asked []string
+	t.Setenv("FAKE_NO_FREE", "1")
+	pid := besideFake(t, "agy-tui", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		who := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		claude := strings.HasSuffix(r.URL.Path, "/messages")
+		mu.Lock()
+		asked = append(asked, who+map[bool]string{true: " claude", false: " gemini"}[claude])
+		mu.Unlock()
+		if claude {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, sse(`event: message_start
+data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"fake-claude","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`,
+				`event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+				`event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"claude from `+who+`"}}`,
+				`event: content_block_stop
+data: {"type":"content_block_stop","index":0}`,
+				`event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}`,
+				`event: message_stop
+data: {"type":"message_stop"}`))
+			return
+		}
+		if who == "k1" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, sse(`data: {"choices":[{"delta":{"content":"gemini from `+who+`"}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`, `data: [DONE]`))
+	}))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := plugin.APIKey(ctx, "agy-tui", 0, nil, "k2", plugin.NewAccount); err != nil {
+		t.Fatal(err)
+	}
+	plugin.WaitListed(ctx)
+	ls := provider.Logins(pid)
+	if len(ls) != 2 || !ls[0].Active || !ls[1].On {
+		t.Fatalf("accounts %+v, want the first in use and a second on beside it", ls)
+	}
+	s := New()
+	took := func() func() time.Duration { at := time.Now(); return func() time.Duration { return time.Since(at) } }
+	reset := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		was := asked
+		asked = nil
+		return was
+	}
+
+	since := took()
+	code, body := postAs(t, s, "", `{"model":"`+pid+`/fake-1","messages":[{"role":"user","content":"hi"}]}`)
+	if code != 200 || !strings.Contains(body, "gemini from k2") {
+		t.Fatalf("Gemini with the 首选账号's pool out: %d %s (asked %v)", code, body, reset())
+	}
+	// the fake answers at once: the next account is asked as soon as the
+	// 429 is in, long before any client gives up
+	if d := since(); d > 20*time.Second {
+		t.Fatalf("Gemini went on to the next account after %v", d)
+	}
+	if got := strings.Join(reset(), ","); got != "k1 gemini,k2 gemini" {
+		t.Fatalf("asked %s, want the 首选账号 then the second", got)
+	}
+	code, body = postAs(t, s, "", `{"model":"`+pid+`/fake-1","messages":[{"role":"user","content":"hi"}]}`)
+	if got := strings.Join(reset(), ","); code != 200 || got != "k2 gemini" {
+		t.Fatalf("Gemini again: %d %s, asked %s; want the second account alone", code, body, got)
+	}
+	code, body = postAs(t, s, "", `{"model":"`+pid+`/fake-claude","messages":[{"role":"user","content":"hi"}]}`)
+	if got := strings.Join(reset(), ","); code != 200 || !strings.Contains(body, "claude from k1") || got != "k1 claude" {
+		t.Fatalf("Claude after Gemini's pool ran out: %d %s, asked %s; want the 首选账号", code, body, got)
 	}
 }

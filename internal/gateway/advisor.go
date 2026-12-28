@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -25,8 +26,12 @@ import (
 // advisor when the request's model is not Claude's (a vendor's Messages
 // API knows no such tool): the turn is answered without one, as a model
 // that isn't on magpie would be. What Claude Code put in the conversation
-// for an advisor left out goes with it (withoutAdvisor).
-func advisorTools(body []byte, p provider.Provider, upstream string, wires map[string]string) []byte {
+// for an advisor left out goes with it (withoutAdvisor). allowed says
+// whether one of p's models may be run (advisorAllowed): the advisor's
+// model is the client's to name, and the vendor runs it on the user's
+// account, so a key held to some models is held here too, and one the user
+// turned off is off here too.
+func advisorTools(body []byte, p provider.Provider, upstream string, wires map[string]string, allowed func(model string) bool) []byte {
 	if !bytes.Contains(body, []byte(`"advisor_`)) {
 		return body
 	}
@@ -52,7 +57,7 @@ func advisorTools(body []byte, p provider.Provider, upstream string, wires map[s
 		}
 		json.Unmarshal(t["model"], &model)
 		name, ok := advisorModel(p, model, wires)
-		if !claude || !ok {
+		if !claude || !ok || allowed != nil && !allowed(name) {
 			var n string
 			json.Unmarshal(t["name"], &n)
 			gone[n] = true
@@ -82,6 +87,17 @@ func advisorTools(body []byte, p provider.Provider, upstream string, wires map[s
 		return body
 	}
 	return out
+}
+
+// advisorAllowed says whether an advisor may be one of p's models: the
+// calling key may use it (keyHeldAt) and the user didn't turn it off. nil
+// when any may be.
+func advisorAllowed(r *http.Request, p provider.Provider) func(model string) bool {
+	allowed, off := keyHeldAt(r, p), offAt(p)
+	if off == nil {
+		return allowed
+	}
+	return func(model string) bool { return (allowed == nil || allowed(model)) && !off(model) }
 }
 
 // advisorModel is the name p's upstream knows the advisor model by, and

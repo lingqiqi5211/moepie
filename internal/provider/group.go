@@ -1123,9 +1123,12 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 			}
 			model, effort := memberEffortIn(entries, id)
 			p, m, ok := resolveIn(entries, model)
+			if ok && (unpicked(find, p, m) || unlistedInLive(find, p, m)) {
+				m = listedSpelling(entries, p.ID, m)
+			}
 			key := WithMemberEffort(p.ID+"/"+m, effort)
-			if !ok || unpicked(find, p, m) {
-				continue // none serves it, or the user unchecked it (#3911)
+			if !ok || unpicked(find, p, m) || unlistedInLive(find, p, m) {
+				continue // none serves it, the user unchecked it (#3911), or its live list dropped it (#10239)
 			}
 			fixed, levels := MemberLevels(effort)
 			mem := Member{ID: here[0], Path: here, Via: via, Provider: p, Model: m, Effort: fixed, Levels: levels, Fast: g.IsFast(id), At: at}
@@ -1136,7 +1139,7 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 				out[i].Also = append(out[i].Also, mem)
 				continue
 			}
-			if off(p.ID, m) {
+			if off(p.ID, m) || find(p.ID, m) < 0 && offAsListed(p, m) {
 				continue // the user turned it off (#1867): a group never reaches it
 			}
 			seen[key] = len(out)
@@ -1154,10 +1157,70 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 // name a model its list lacks; a group's member is the user's pick of a
 // model they now said not to serve, and the Routing page strikes it.
 // A provider with no picks still routes a model its list lacks (#2642),
-// and a decision model, never in the catalog, is still a decision
-// group's.
+// a decision model, never in the catalog, is still a decision group's,
+// and a model the vendor serves that no list can name (servesUnlisted:
+// Codex's codex-auto-review) had no box to uncheck.
 func unpicked(find entryOf, p Provider, m string) bool {
-	return len(p.Models) > 0 && find(p.ID, m) < 0 && !p.DecidesModel(m)
+	return len(p.Models) > 0 && find(p.ID, m) < 0 && !p.DecidesModel(m) && !p.servesUnlisted(m)
+}
+
+// unlistedInLive reports whether p has a live model list fetched from its
+// own endpoint (catalog.Live) that does not contain m (#10239). resolveIn
+// accepts any "provider/model" of an enabled provider so a direct request
+// can still ask for an unlisted model (#2642), but in a routing group or
+// fallback a provider whose fetched live list lacks m is already shown as
+// "not served now, skipped" and should not receive routed attempts.
+// A model the vendor serves but never lists (servesUnlisted) is not gone
+// from it: devjia on Discord routed Codex's auto-review through a group
+// of codex/codex-auto-review alone, which the ChatGPT backend lists as
+// hidden and so the fetched list leaves out, and the review fell back to
+// the conversation's model.
+func unlistedInLive(find entryOf, p Provider, m string) bool {
+	if find(p.ID, m) >= 0 || p.DecidesModel(m) || p.servesUnlisted(m) {
+		return false
+	}
+	if p.Account != nil && p.Account.magpieList {
+		return false
+	}
+	live, _, ok := p.live()
+	if !ok || len(live) == 0 {
+		return false
+	}
+	if len(p.liveByID(m)) > 0 {
+		return false
+	}
+	own := p.OwnModelID(m)
+	if slices.ContainsFunc(live, func(x catalog.Model) bool { return strings.EqualFold(x.ID, own) }) {
+		return false
+	}
+	// Drawing and video models are stripped from catalog.Live (chat-only),
+	// so check LiveAll before treating a media-group member as delisted.
+	if all, ok := catalog.LiveAll(p.ID); ok && slices.ContainsFunc(all, func(x catalog.Model) bool {
+		return strings.EqualFold(x.ID, own) || strings.EqualFold(x.ID, m)
+	}) {
+		return false
+	}
+	// nor is one magpie knows p makes itself, which no list of p's names
+	// (a ChatGPT account's gpt-image-2)
+	return MakesMedia == nil || !MakesMedia(p, m)
+}
+
+// MakesMedia is set by the gateway: whether p draws, films or embeds with
+// model by magpie's own lists, whatever p's fetched list says. The vendor's
+// list of chat models never names such a model, so its absence there
+// doesn't mean the vendor dropped it (unlistedInLive).
+var MakesMedia func(p Provider, model string) bool
+
+// listedSpelling is provider pid's model m as its list spells it, where
+// the two differ only in case (DeepSeek-V4-Pro for deepseek-v4-pro), else
+// m.
+func listedSpelling(entries []Entry, pid, m string) string {
+	for i := range entries {
+		if e := &entries[i]; e.Provider.ID == pid && e.Model != m && strings.EqualFold(e.Model, m) {
+			return e.Model
+		}
+	}
+	return m
 }
 
 // ResolveRoute is Resolve for a model a route names, a routing group's
@@ -1177,7 +1240,10 @@ func ResolveRoute(id string) (Provider, string, bool) {
 		}
 		return -1
 	}
-	if !ok || unpicked(find, p, m) {
+	if ok && (unpicked(find, p, m) || unlistedInLive(find, p, m)) {
+		m = listedSpelling(entries, p.ID, m)
+	}
+	if !ok || unpicked(find, p, m) || unlistedInLive(find, p, m) {
 		return Provider{}, "", false
 	}
 	return p, m, true

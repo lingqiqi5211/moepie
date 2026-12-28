@@ -10,12 +10,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash/fnv"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/codexsummary"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -120,12 +123,205 @@ type turnRule struct {
 	// cold is how long the vendor that answered last keeps the
 	// conversation cached unread (coldAfter); 0 is cacheCold
 	cold time.Duration
+	reqs int
 }
 
 var turnRules = struct {
 	sync.Mutex
 	m map[string]turnRule // group|conversation → what its turn's rule was
-}{m: map[string]turnRule{}}
+	// compacted is each conversation (ruleConv) magpie saw compact, until
+	// its next request: the key its turn was decided under then
+	compacted map[string]compaction
+	// when m and compacted are trimmed (trimMap)
+	bound, compactedBound mapBound
+}{m: map[string]turnRule{}, compacted: map[string]compaction{}}
+
+// compaction is a conversation's compaction as ruleFor saw it: the rule
+// key of the conversation it summarized, and when.
+type compaction struct {
+	from string
+	at   time.Time
+}
+
+// ruleConv is the conversation a rule key is of, without its first
+// words (firstWords): what an agent's compaction changes, when the
+// summary it puts in place of the conversation opens it (Claude Code's).
+// A group in the group keeps its own (nestedRules' ">id").
+func ruleConv(key string) string {
+	i := strings.LastIndexByte(key, '|')
+	if i < 0 {
+		return key
+	}
+	if j := strings.IndexByte(key[i:], '>'); j >= 0 {
+		return key[:i] + key[i+j:]
+	}
+	return key[:i]
+}
+
+// compactedLeads open the user message an agent puts in place of the
+// conversation it compacted, read from each one's release: Claude Code's
+// (2.1.316) and Grok Build's (1.0.112), Grok Build's other, and Codex's
+// (and magpie's, for a compaction it made for Codex: codexsummary).
+var compactedLeads = []string{
+	"This session is being continued from a previous conversation that ran out of context.",
+	"Your conversation was summarized due to context constraints.",
+	codexsummary.Prefix,
+}
+
+// compactedAt is whether req holds a compaction's summary
+// (compactedLeads), and whether the user said nothing after the last
+// one: no words or images of theirs, the summary the last thing in place
+// of them (a tool's results may follow). The user's words are read only
+// after a summary found.
+func compactedAt(req *Request) (found, alone bool) {
+	text, alone := summaryAt(req)
+	return text != "", alone
+}
+
+// summaryAt is the text of the last compaction's summary req holds, ""
+// for none, and whether the user said nothing after it (compactedAt).
+func summaryAt(req *Request) (text string, alone bool) {
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		m := req.Messages[i]
+		if m.Role != "user" {
+			continue
+		}
+		for j := len(m.Parts) - 1; j >= 0; j-- {
+			if p := m.Parts[j]; p.Kind == Text && slices.ContainsFunc(compactedLeads, func(lead string) bool { return strings.HasPrefix(strings.TrimSpace(p.Text), lead) }) {
+				return p.Text, !saidAfter(req, i, j)
+			}
+		}
+	}
+	return "", false
+}
+
+// summedOf is which compaction req goes on from: a digest of the opening
+// of its last summary, never 0 or notSummed, and 0 for none.
+func summedOf(req *Request) uint64 {
+	text, _ := summaryAt(req)
+	if text == "" {
+		return 0
+	}
+	h := fnv.New64a()
+	text = strings.TrimSpace(text)
+	io.WriteString(h, text[:min(len(text), summedMost)])
+	return max(h.Sum64(), notSummed+1)
+}
+
+const (
+	// notSummed is summedOf of a conversation answered with no summary in
+	// it, where 0 is one not known (a stick kept before this was).
+	notSummed = 1
+	// summedMost is how much of a summary summedOf reads: an agent may put
+	// more after it in the same text later on.
+	summedMost = 8 << 10
+)
+
+// saidAfter is whether the user said anything, or sent an image or a
+// file, after part j of message i.
+func saidAfter(req *Request, i, j int) bool {
+	for ; i < len(req.Messages); i, j = i+1, -1 {
+		m := req.Messages[i]
+		if m.Role != "user" {
+			continue
+		}
+		for _, p := range m.Parts[j+1:] {
+			if p.Kind == Image || p.Kind == File || p.Kind == Text && userSays(p.Text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// latestRule is the key of conv's turn (ruleConv) asked last that went
+// on past its first request, under turnRules' lock: "" for none. A turn
+// compacted in its middle had its tool rounds; a request beside the
+// conversation in its session (a title, a side question) is a turn of
+// one request, and is passed over.
+func latestRule(conv string) string {
+	key, at := "", time.Time{}
+	for k, tr := range turnRules.m {
+		if tr.reqs > 1 && tr.at.After(at) && ruleConv(k) == conv {
+			key, at = k, tr.at
+		}
+	}
+	return key
+}
+
+// carryCompacted is the decision of the turn an agent compacted its
+// conversation in, for the requests after the compaction that carry that
+// turn on, under turnRules' lock. Compacted, the conversation is a
+// summary and what the agent kept of it: Claude Code's summary opens it
+// (another first message, another rule key), Codex's and Grok Build's
+// follow the user's messages kept (as many turns as those are), so the
+// turn's tool rounds after it found no decision, or another turn's, and
+// went to the group's first member until the user spoke again
+// (Winnie7572 on X: 539 requests after 12 compactions). A request
+// carries the turn on when it hands tool results back, or when the
+// summary is all that came since the user spoke; one with the user's own
+// words after the summary is a turn of its own, decided as one. The
+// decision is the one the compaction was made under, when this group saw
+// it (compacted), else, for a summary magpie knows (compactedAt) with
+// nothing the user said after it, the one the same key already has, or
+// the conversation's latest (latestRule). Only for an agent that names its session
+// (sessioned), as no other conversation shares it, and never for a
+// subagent, which shares its agent's.
+func carryCompacted(key string, req *Request, tr turnRule, had bool, turn int, within bool, now time.Time) (turnRule, bool) {
+	if !req.sessioned || req.subagent {
+		return turnRule{}, false
+	}
+	conv := ruleConv(key)
+	if compacting(req) {
+		if had {
+			keepCompaction(conv, compaction{from: key, at: now}, now)
+		}
+		return turnRule{}, false
+	}
+	c, marked := turnRules.compacted[conv]
+	lost := !had || tr.turn != turn
+	if !marked && !lost {
+		return turnRule{}, false
+	}
+	summary, alone := compactedAt(req)
+	if marked && (within || summary) {
+		// the conversation after it, whose first request says whether
+		// the turn goes on; one beside it (Claude Code's title, a side
+		// question in the same session) leaves the mark
+		delete(turnRules.compacted, conv)
+	}
+	if !lost {
+		return turnRule{}, false // nothing lost
+	}
+	if !within && !alone {
+		return turnRule{}, false
+	}
+	from := ""
+	switch {
+	case marked && now.Sub(c.at) <= stickKeep:
+		from = c.from
+	case summary && alone && had:
+		from = key // the summary the last of the user's: the turn compacted in goes on
+	case summary && alone:
+		// a compaction this group didn't see (Codex's for a magpie model
+		// is made before the rules are read), whose summary joined the
+		// user's first message, or opens the conversation: the
+		// conversation's latest turn
+		from = latestRule(conv)
+	default:
+		return turnRule{}, false
+	}
+	if from == "" {
+		return turnRule{}, false
+	}
+	was, ok := ruleOf(from)
+	if !ok || now.Sub(was.at) > stickKeep {
+		return turnRule{}, false
+	}
+	was.turn = turn
+	keepRule(key, was, now)
+	return was, true
+}
 
 // ruleKey is the conversation a group's rules keep a turn's decision for:
 // the agent's session and the conversation's first words (firstWords).
@@ -191,10 +387,15 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 	}
 	turnRules.Lock()
 	tr, had := ruleOf(key) // the file's, after a restart
-	turnRules.Unlock()
 	if had && now.Sub(tr.at) > stickKeep {
 		had = false
 	}
+	if was, ok := carryCompacted(key, req, tr, had, turn, within, now); ok {
+		// the turn a compaction came in the middle of goes on as it
+		// was decided
+		tr, had, within = was, true, true
+	}
+	turnRules.Unlock()
 	if had && tr.input > q.Tokens {
 		q.Tokens = tr.input // what the vendor counted last, a floor: the conversation only grew since
 	}
@@ -271,13 +472,16 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		}
 		if grown, ok := outgrown(g, ctx, hit, q); ok {
 			hit = grown
-			turnRules.m[key] = turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour}
+			keepRule(key, turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, reqs: tr.reqs + 1}, now)
 			return hit
 		}
 		if had {
 			if cur, ok := turnRules.m[key]; ok {
 				cur.at, cur.size = now, size
-				turnRules.m[key] = cur
+				if cur.reqs > 0 {
+					cur.reqs++
+				}
+				keepRule(key, cur, now)
 			}
 		}
 		return hit
@@ -348,14 +552,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 	if cur, ok := turnRules.m[key]; ok {
 		input, answered, hour = cur.input, cur.answered, cur.hour // answered while the classifier was asked
 	}
-	turnRules.m[key] = turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: input, intent: q.Intent, effort: hit.Pick, wanted: hit.Wanted, answered: answered, size: size, hour: hour}
-	if len(turnRules.m) > 4096 {
-		for k, tr := range turnRules.m {
-			if now.Sub(tr.at) > stickKeep {
-				delete(turnRules.m, k)
-			}
-		}
-	}
+	keepRule(key, turnRule{turn: turn, use: hit.Use, n: hit.N, at: now, input: input, intent: q.Intent, effort: hit.Pick, wanted: hit.Wanted, answered: answered, size: size, hour: hour, reqs: 1}, now)
 	return hit
 }
 
@@ -436,7 +633,7 @@ func ruleAnswered(key string, u Usage, cold time.Duration) {
 	if tr, ok := ruleOf(key); ok {
 		now := ruleClock()
 		tr.input, tr.answered, tr.hour, tr.cold = n, now, tr.hour.after(u, now), cold
-		turnRules.m[key] = tr
+		keepRule(key, tr, now)
 	}
 }
 
@@ -483,19 +680,21 @@ func keepsEffort(tr turnRule, pick string, tokens int, now time.Time) bool {
 // members as the group's do, keeping what they decided for the turn by
 // their own key (at, the group's, and the group's way down), asking ask
 // of the message as the group's own rules do. It gives what each decided
-// and their keys.
-func (s *Server) nestedRules(at string, req *Request, agent string, ask classifier, ms []provider.Member, cands []candidate, pl planned, aff *Affinity) ([]NestedRule, []string, []candidate, planned) {
+// and their keys. A group's Stays goes before its rules, as the group's
+// own does (stays). req is nil where no group has any rules.
+func (s *Server) nestedRules(stays *nestedStays, at string, req *Request, agent string, ask classifier, ms []provider.Member, cands []candidate, pl planned, aff *Affinity) ([]NestedRule, []string, []candidate, planned) {
 	var out []NestedRule
 	var keys []string
 	for depth := 0; ; depth++ { // as deep as the one going first is
-		i := slices.IndexFunc(ms, func(m provider.Member) bool { return ofMember(cands[0], m) })
+		i := slices.IndexFunc(ms, func(m provider.Member) bool { return len(cands) > 0 && ofMember(cands[0], m) })
 		if i < 0 || len(ms[i].Via) <= depth {
 			break
 		}
 		lead := ms[i]
 		sub := lead.Via[depth]
 		at += ">" + sub.ID
-		if !sub.Ruled() {
+		cands, pl = stays.keep(sub, reached(ms, lead.Path[:depth+1]), cands, pl, aff)
+		if req == nil || !sub.Ruled() {
 			continue
 		}
 		var subMs []provider.Member
@@ -510,7 +709,7 @@ func (s *Server) nestedRules(at string, req *Request, agent string, ask classifi
 		if h == nil || h.Use == "" {
 			continue
 		}
-		cands, pl = ruleOver(h, subMs, cands, pl, aff)
+		cands, pl = ruleOver(h, subMs, cands, pl, aff, lead.Via[:depth+1])
 		if led := ruleLed(h, subMs, cands); strings.HasPrefix(led, provider.GroupPrefix) {
 			// further down, the way the group it chose has its models
 			ms = homed(ms, append(slices.Clone(lead.Path[:depth+1]), led))
@@ -706,8 +905,8 @@ func ruleFirst(ms []provider.Member, cs []candidate, pl planned, own int, home m
 // going outside it. One kept outside it, which took over when it failed,
 // isn't held there: the turn goes back to the rule's member once one of it
 // is ready again, its rest over.
-func ruleOver(hit *RuleHit, ms []provider.Member, cs []candidate, pl planned, aff *Affinity) (out []candidate, _ planned) {
-	defer func() { homeCands(out, ruleMembers(hit, ms)) }()
+func ruleOver(hit *RuleHit, ms []provider.Member, cs []candidate, pl planned, aff *Affinity, above []provider.Group) (out []candidate, plan planned) {
+	defer func() { homeCands(out, ruleMembers(hit, ms), plan.order, above) }()
 	if hit.UseEffort != "" {
 		hit.members = ruleMembers(hit, ms)
 	}
@@ -805,12 +1004,25 @@ func ruleEffort(c candidate, hit *RuleHit, nested []NestedRule, ms []provider.Me
 }
 
 // homeCands sends the keys or accounts of the rule's members as the
-// member the rule names has them: fast, and its first token's wait, where
-// a group ahead of it has the same model too (#2361).
-func homeCands(cs []candidate, ms []provider.Member) {
+// member the rule names has them: fast, its first token's wait and how long
+// it is waited out, where a group ahead of it has the same model too
+// (#2361), with the trace following that place. above are the groups the
+// rule's own group is reached through, itself last, none for the group
+// asked for: a nested group's rule has its members from that group down
+// (Member.Below), so what they set of the two waits is above's when no
+// group further in sets its own (Pluviophile on Discord).
+// A trace row is written only where order has one for the candidate: a
+// plan shorter than cs (none made) leaves the candidates homed, untraced.
+func homeCands(cs []candidate, ms []provider.Member, order []Weighed, above []provider.Group) {
 	for i := range cs {
 		if j := slices.IndexFunc(ms, func(m provider.Member) bool { return ofMember(cs[i], m) }); j >= 0 {
-			cs[i].fast, cs[i].firstToken = ms[j].Fast, innerFirstToken(ms[j])
+			m := ms[j]
+			m.Via = slices.Concat(above, m.Via)
+			cs[i].fast = m.Fast
+			cs[i].firstToken, cs[i].patience = innerFirstToken(m), innerPatience(m)
+			if i < len(order) {
+				order[i].Via = m.Groups()
+			}
 		}
 	}
 }

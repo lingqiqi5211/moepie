@@ -17,7 +17,9 @@ func (p Provider) CarriesCompaction() bool {
 	if p.Account != nil {
 		return !p.IsPlugin() && (p.Account.Agent == "codex" || p.Account.Agent == "copilot") && p.Base(Responses) != ""
 	}
-	return p.Base(Responses) != ""
+	// a Responses API asked at the Chat URL for a model alone is no URL the
+	// user gave
+	return p.Base(Responses) != "" && !p.declaredResponses
 }
 
 // CompactsOn says whether a Codex compaction for model at p goes to it as

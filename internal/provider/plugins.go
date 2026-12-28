@@ -394,12 +394,17 @@ func pluginTalks(m plugin.Model) bool {
 
 // pluginPrice is m's price as its plugin gives it (m.Cost), if it gives
 // one: OpenCode's price of a model it has none for is 0, so only an input
-// or output price above it is one. A cache price of 0 is none given.
+// or output price above it is one, and one no vendor could charge
+// (catalog.PriceMost) is none. A cache price of 0 is none given.
 func pluginPrice(m plugin.Model) (catalog.Price, bool) {
 	if m.Cost == nil || (m.Cost.Input <= 0 && m.Cost.Output <= 0) {
 		return catalog.Price{}, false
 	}
-	return catalog.Price{Input: m.Cost.Input, Output: m.Cost.Output, CacheRead: m.Cost.Cache.Read, CacheWrite: m.Cost.Cache.Write}, true
+	pr := catalog.Price{Input: m.Cost.Input, Output: m.Cost.Output, CacheRead: m.Cost.Cache.Read, CacheWrite: m.Cost.Cache.Write}
+	if !pr.Within(catalog.PriceMost) {
+		return catalog.Price{}, false
+	}
+	return pr, true
 }
 
 // pluginAccountCatalog is what the account at key serves: its own list
@@ -771,8 +776,20 @@ const ShapeRefusedHeader = "X-Magpie-Shape-Refused"
 // agy account lacks while another lists it, "agy bridge: model X is
 // unavailable to this agy account" (#9129): that account's model, not the
 // account or the request, so the next account is asked and only the model
-// rests there.
-var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|agy bridge: model [a-z0-9._:/-]+ is unavailable to this agy account|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
+// rests there. And Vercel AI Gateway's 403 for a key scoped to Token
+// Pass asked a model the pass doesn't feature, "This API key is scoped to
+// Vercel Token Pass and can only be used with Token Pass models."
+// (vercel.com/docs/ai-gateway/token-pass, Errors): the model, not the
+// key, which serves the pass's models as before (justacati on X).
+// "unsupported", "unknown" and "invalid" after "model" are whole words:
+// an OpenAI error's type and code ("invalid_request_error",
+// "unsupported_value") follow a message that ends in "this model." and
+// are not the model refused (a relay's "Model not exist." was read as
+// unserved only by that type, and is named now, as is "This model has
+// no zero-data-retention upstream"). Read so, ChatGPT's "Audio input is not
+// supported by this model." left three accounts a day as lacking
+// gpt-6.3-astra, and Codex was told every account was at its cap.
+var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed|exists?)|unsupported\b|does ?n[o']t exist|may not exist or you may not have access|unknown\b|invalid\b)|agy bridge: model [a-z0-9._:/-]+ is unavailable to this agy account|can only be used with token pass models|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|model has no [a-z -]{1,40} upstream|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
 
 // signInWords are words of a refusal about the sign-in itself, which a
 // model named beside them doesn't make the model's: "model gpt-x: invalid

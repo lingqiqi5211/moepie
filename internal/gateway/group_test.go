@@ -20,15 +20,25 @@ type keyed struct {
 }
 
 func (k *keyed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	io.ReadAll(r.Body)
+	body, _ := io.ReadAll(r.Body)
 	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	k.tried = append(k.tried, key)
-	w.Header().Set("Content-Type", "application/json")
 	if c := k.fail[key]; c != 0 {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(c)
 		io.WriteString(w, `{"error":{"message":"slow down"}}`)
 		return
 	}
+	if streamOf(body) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, sse(
+			`data: {"id":"x","choices":[{"index":0,"delta":{"role":"assistant","content":"from `+key+`"}}]}`,
+			`data: {"id":"x","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":2500}}}`,
+			`data: [DONE]`,
+		))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
 	io.WriteString(w, `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"from `+key+`"},"finish_reason":"stop"}],`+
 		`"usage":{"prompt_tokens":3000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":2500}}}`)
 }
@@ -43,17 +53,22 @@ func fresh(t *testing.T) {
 	t.Setenv("USERPROFILE", home) // Windows finds the home there
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	restingUntil.Lock()
-	restingUntil.m, restingUntil.note = map[string]time.Time{}, map[string]Rest{}
-	restingUntil.Unlock()
+	// a rest recorded here is let go when the test ends too: the next test
+	// in the process may not come through fresh (#6717)
+	noRests()
+	t.Cleanup(noRests)
 	sticks.Lock()
 	sticks.m = map[string]stick{}
 	sticks.Unlock()
 	refusedSeals.Lock()
 	refusedSeals.m = map[string]sealsRefused{}
 	refusedSeals.Unlock()
+	poolRefused.Lock()
+	poolRefused.m = map[string]time.Time{}
+	poolRefused.Unlock()
 	turnRules.Lock()
 	turnRules.m = map[string]turnRule{}
+	turnRules.compacted = map[string]compaction{}
 	turnRules.Unlock()
 	classified.Lock()
 	classified.m, classified.failed = map[string]classifiedAs{}, map[string]classifyFailure{}
@@ -79,6 +94,7 @@ func forgetRouting() {
 	routed.Lock()
 	routed.used, routed.failures, routed.slow, routed.overloads, routed.answered = map[string]tokenUse{}, map[string]int{}, map[string]slowRun{}, map[string]slowRun{}, map[string]time.Time{}
 	routed.Unlock()
+	forgetSpeeds()
 	routes.Forget()
 }
 

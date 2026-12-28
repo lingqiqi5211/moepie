@@ -110,3 +110,9 @@ func TestAddSecondOfPreset(t *testing.T) {
 		t.Fatalf("edit: %+v, %d providers", a, len(All()))
 	}
 }
+func TestMaskErrorShortKey(t *testing.T) {
+	p := Provider{Key: "k"}
+	if got := p.MaskError("unknown key: k"); got != "unknown key: "+Mask("k") {
+		t.Fatalf("masked the wrong word: %q", got)
+	}
+}

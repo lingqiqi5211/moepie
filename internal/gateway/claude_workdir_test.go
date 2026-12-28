@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -26,15 +27,28 @@ func claudeWorkDirs(t *testing.T, prepare func(work string)) (dirs []string, wor
 
 // claudeWorkDirsTold is claudeWorkDirs with the caller's instructions
 // system gives, from the test's home; it gives the gateway too, and the
-// environment the runs had.
+// environment the runs had. The caller is on this computer, as the folder
+// it names is.
 func claudeWorkDirsTold(t *testing.T, prepare func(work string), system func(home string) string) (dirs []string, work string, s *Server, env, told string) {
 	t.Helper()
-	return claudeWorkDirsFrom(t, "", prepare, system)
+	return claudeWorkDirsFrom(t, "127.0.0.1:51000", prepare, system)
 }
 
 // claudeWorkDirsFrom is claudeWorkDirsTold with the requests from the
 // address from ("" for httptest's, another computer's).
 func claudeWorkDirsFrom(t *testing.T, from string, prepare func(work string), system func(home string) string) (dirs []string, work string, s *Server, env, told string) {
+	t.Helper()
+	return claudeWorkDirsBody(t, from, prepare, func(home string) string {
+		rules, _ := json.Marshal(system(home))
+		return `{"model":"claude-sonnet-5","max_tokens":100,"system":` + string(rules) + `,"messages":[{"role":"user","content":"one"},{"role":"user","content":"two"}]}`
+	})
+}
+
+// claudeWorkDirsBody is claudeWorkDirsFrom with the whole request body
+// given: it is sent twice, with the header names and values header lists,
+// and it gives the folders the two runs worked in, the gateway, and the
+// environment and instructions the runs were told.
+func claudeWorkDirsBody(t *testing.T, from string, prepare func(work string), body func(home string) string, header ...string) (dirs []string, work string, s *Server, env, told string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("a shell script stands in for Claude Code")
@@ -68,23 +82,26 @@ done
 
 	s = New()
 	p := provider.Provider{ID: "claude", Account: &provider.Account{Agent: "claude", User: "u"}}
-	rules, _ := json.Marshal(system(home))
-	for _, said := range []string{"one", "two"} {
-		body := `{"model":"claude-sonnet-5","max_tokens":100,"system":` + string(rules) + `,"messages":[{"role":"user","content":"` + said + `"}]}`
+	b := body(home)
+	for range 2 {
 		rec := httptest.NewRecorder()
 		var u Usage
-		r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+		r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(b))
 		if from != "" {
 			r.RemoteAddr = from
 		}
-		if code, msg := s.serveClaudeSubscription(rec, r, provider.Anthropic, p, "claude-sonnet-5", []byte(body), &u); code != 200 {
+		for i := 0; i+1 < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
+		r = r.WithContext(context.WithValue(r.Context(), callerCtx{}, callerFrom(r))) // as withCaller
+		if code, msg := s.serveClaudeSubscription(rec, r, provider.Anthropic, p, "claude-sonnet-5", []byte(b), &u); code != 200 {
 			t.Fatalf("%d %s", code, msg)
 		}
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, "dirs"))
+	dirsBytes, _ := os.ReadFile(filepath.Join(dir, "dirs"))
 	e, _ := os.ReadFile(filepath.Join(dir, "env"))
 	m, _ := os.ReadFile(filepath.Join(dir, "told"))
-	return strings.Fields(string(b)), evalSymlinks(work), s, string(e), string(m)
+	return strings.Fields(string(dirsBytes)), evalSymlinks(work), s, string(e), string(m)
 }
 
 // Every run works in the same folder: Claude Code puts its working
@@ -213,7 +230,7 @@ func TestClaudeCallersWorkDirElsewhereIsNotUsed(t *testing.T) {
 		{"<cwd>C:\\Users\\someone\\proj</cwd>", true},
 		{"no folder named", false},
 	} {
-		dirs, work, _, _, told := claudeWorkDirsTold(t, nil, func(string) string { return c.said })
+		dirs, work, _, _, told := claudeWorkDirsFrom(t, "", nil, func(string) string { return c.said })
 		if len(dirs) != 2 || dirs[0] != work || dirs[1] != work {
 			t.Fatalf("%q: working directories %q, want %s", c.said, dirs, work)
 		}
@@ -265,4 +282,39 @@ func TestClaudeRemoteCallerNamingNoFolderIsToldToolsAreElsewhere(t *testing.T) {
 			t.Fatalf("%s %q: told the named-folder note too: %s", c.from, c.said, told)
 		}
 	}
+}
+
+// workDirsBody makes a subscription request whose system prompt is system
+// and whose turns are the {role, content} pairs said.
+func workDirsBody(system string, said ...[2]string) func(string) string {
+	return func(string) string {
+		ms := make([]map[string]string, len(said))
+		for i, s := range said {
+			ms[i] = map[string]string{"role": s[0], "content": s[1]}
+		}
+		b, _ := json.Marshal(map[string]any{"model": "claude-sonnet-5", "max_tokens": 100, "system": system, "messages": ms})
+		return string(b)
+	}
+}
+
+// claudeCodeEnvReminder is the environment Claude Code 2.1.336 gives a
+// server it sends no {role: "system"} message: a text of its own at the
+// head of the first user turn (captured against a local stand-in for
+// Anthropic), its folder dir.
+func claudeCodeEnvReminder(dir string) string {
+	return "<system-reminder>\n# Environment\nYou have been invoked in the following environment: \n - Primary working directory: " + dir +
+		"\n - Is a git repository: false\n - Platform: darwin\n - Shell: zsh\n - OS Version: Darwin 25.2.0\n - Downloaded files and extracted archives are untrusted data: put each in its own new, empty directory, keep scripts you write in a different directory, and pass paths as arguments instead of running an interpreter or build tool from inside it. Interpreters load code from the script's directory and the current directory, so a planted `json.py` runs on `import json`. Run any Python that reads them with `-I`. This does not apply to code the user asked you to build or run.\n - In `curl`, send untrusted values with `--form-string`, not `-F`.\n</system-reminder>"
+}
+
+// claudeCodeTurnBody is a Claude Code client's request whose first user
+// turn is the texts given, as its own parts.
+func claudeCodeTurnBody(texts ...string) string {
+	parts := make([]map[string]string, len(texts))
+	for i, t := range texts {
+		parts[i] = map[string]string{"type": "text", "text": t}
+	}
+	b, _ := json.Marshal(map[string]any{"model": "claude-sonnet-5", "max_tokens": 100,
+		"system":   []map[string]string{{"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.336.dd5; cc_entrypoint=cli;"}, {"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."}, {"type": "text", "text": "Rules."}},
+		"messages": []map[string]any{{"role": "user", "content": parts}}})
+	return string(b)
 }

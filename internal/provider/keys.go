@@ -8,6 +8,7 @@ package provider
 // else that talks to the vendor reads it as before.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -105,6 +106,71 @@ func (p Provider) severalOn() bool {
 		}
 	}
 	return false
+}
+
+// KeyShown is how a provider's key is named in messages: its name when set,
+// else its mask.
+func KeyShown(name, key string) string {
+	if name != "" {
+		return name
+	}
+	return Mask(key)
+}
+
+// KeyShownOf is KeyShown for the key kid of provider pid, else kept or kid.
+func KeyShownOf(pid, kid, kept string) string {
+	if p := lookIn(sharedAll(), pid); p != nil && kid != "" {
+		if p.Key != "" && keyID(p.Key) == kid {
+			return KeyShown(p.KeyName, p.Key)
+		}
+		for _, k := range p.Keys {
+			if k.Key != "" && keyID(k.Key) == kid {
+				return KeyShown(k.Name, k.Key)
+			}
+		}
+	}
+	return cmp.Or(kept, kid)
+}
+
+// RestParts splits a rest or checkpoint id into provider id, account user,
+// key fingerprint, and model.
+func RestParts(id string) (pid, user, kid, model string) {
+	i := strings.IndexAny(id, "@#/")
+	if i < 0 {
+		return id, "", "", ""
+	}
+	pid, mark, rest := id[:i], id[i], id[i+1:]
+	if mark == '/' {
+		return pid, "", "", rest
+	}
+	who, model, _ := strings.Cut(rest, "/")
+	if mark == '#' {
+		return pid, "", who, model
+	}
+	return pid, who, "", model
+}
+
+// RestShown is a rest or checkpoint id (RestParts) as a message shows
+// it: the provider's name, and the account or key by how it is shown
+// now ("Claude Code (work)", "DeepSeek (team key) · deepseek-v4").
+func RestShown(id string) string {
+	pid, user, kid, model := RestParts(id)
+	name := pid
+	if p := lookIn(sharedAll(), pid); p != nil && p.Name != "" {
+		name = p.Name
+	} else if n, _ := KnownFace(pid); n != "" {
+		name = n
+	}
+	switch {
+	case user != "":
+		name += " (" + AccountShownOf(pid, user) + ")"
+	case kid != "":
+		name += " (" + KeyShownOf(pid, kid, "") + ")"
+	}
+	if model != "" {
+		name += " · " + model
+	}
+	return name
 }
 
 func keyID(key string) string {

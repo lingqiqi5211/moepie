@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,8 +34,11 @@ func LivePath(provider string) string {
 
 type liveFile struct {
 	Fetched time.Time `json:"fetched"`
-	Base    string    `json:"base"`
-	Models  []Model   `json:"models"`
+	// Typed is set on a list saved since lists keep the OpenAI APIs a
+	// relay names for a model (Model.Types): LiveTyped.
+	Typed  bool    `json:"typed,omitempty"`
+	Base   string  `json:"base"`
+	Models []Model `json:"models"`
 	// Sides, for a provider whose protocols are served at bases of their
 	// own, is what each of those bases listed, before the lists were
 	// merged into Models. A base that can't be asked keeps its own part
@@ -195,6 +197,13 @@ func LiveVideomakers(provider string) []Model {
 	return out
 }
 
+// LiveTyped is whether the provider's fetched list was saved since lists
+// keep the OpenAI APIs a relay names for a model (Model.Types).
+func LiveTyped(provider string) bool {
+	f, err := readLive(provider)
+	return err == nil && f.Typed
+}
+
 // Chat is ms without the models that draw or make videos.
 func Chat(ms []Model) []Model {
 	out := make([]Model, 0, len(ms))
@@ -287,7 +296,7 @@ func saveLive(provider, base, asked string, models []Model, sides map[string][]M
 		return err
 	}
 	now := time.Now()
-	b, _ := json.MarshalIndent(liveFile{Fetched: now, Base: base, Models: models, Sides: sides,
+	b, _ := json.MarshalIndent(liveFile{Fetched: now, Typed: true, Base: base, Models: models, Sides: sides,
 		Since: liveSince(provider, models, now), Asked: asked}, "", "  ")
 	if err := os.WriteFile(p, b, 0o644); err != nil {
 		return err
@@ -780,13 +789,15 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		}
 		m.Tiers = tiersOf(r.Tiers)
 		var pr *Price
-		if len(r.Price) > 0 && json.Unmarshal(r.Price, &pr) == nil && pr != nil && pr.sane() {
+		if len(r.Price) > 0 && json.Unmarshal(r.Price, &pr) == nil && pr != nil && pr.Within(PriceMost) &&
+			!slices.ContainsFunc(pr.Tiers, func(t Tier) bool { return t.Above <= 0 }) {
 			m.Price = pr
 		}
 		if codex != nil {
 			codexFacts(&m, r, codex)
 		}
 		kimiFacts(&m, r)
+		m.Types = openAITypes(r.Types)
 		for _, s := range []*string{&m.Name, &m.Plain} {
 			*s = termsafe.Line(*s)
 		}
@@ -846,6 +857,10 @@ type liveModel struct {
 	// Code's Claude models on /messages alone, its open ones on
 	// /chat/completions and /responses
 	Endpoints []string `json:"supported_endpoints"`
+	// the kinds of API a New API relay's channels serve the model on
+	// ("openai", "openai-response", "anthropic"); any, as a vendor's odd
+	// value mustn't lose the whole list (openAITypes, #2822)
+	Types any `json:"supported_endpoint_types"`
 	// the context window, where the list tells it (OpenRouter, Command
 	// Code); any, as a vendor's odd value mustn't lose the whole list
 	ContextLength any `json:"context_length"`
@@ -1008,6 +1023,33 @@ func EndpointAPIs(endpoints []string) []string {
 	return out
 }
 
+// openAITypes are which of OpenAI's two APIs a relay's
+// supported_endpoint_types names, "chat" and "responses"; nil unless it
+// names Responses, as Chat is where such a model is asked anyway. "openai"
+// is Chat Completions in New API, whose Responses is "openai-response";
+// other relays write "chat", "openai-chat" and "responses" (#2822).
+func openAITypes(v any) []string {
+	list, _ := v.([]any)
+	var out []string
+	for _, e := range list {
+		t, _ := e.(string)
+		var api string
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "openai", "chat", "openai-chat":
+			api = "chat"
+		case "openai-response", "openai-responses", "responses":
+			api = "responses"
+		}
+		if api != "" && !slices.Contains(out, api) {
+			out = append(out, api)
+		}
+	}
+	if !slices.Contains(out, "responses") {
+		return nil
+	}
+	return out
+}
+
 // targetAPIs are the APIs a model is served on by its type_target, as
 // PipeLLM's list says it: its own /v1/chat/completions and /v1/responses
 // take the openai family alone, /v1/messages the anthropic one (asked
@@ -1084,12 +1126,19 @@ func Decorate(live []Model, known []Model) []Model {
 	return out
 }
 
-// sane reports whether a price another magpie sent is one a vendor could
-// charge: no part below zero or out of range, and tiers of a size.
-func (p Price) sane() bool {
+// PriceMost is the most a vendor could charge for a million tokens, in
+// USD. A price told by another computer (another magpie, a relay, a
+// plugin's vendor) with a part above it is no price: 1e307 is a number,
+// but a call's cost at it isn't one, and a page with such a cost in it
+// can't be written as JSON at all.
+const PriceMost = 1e6
+
+// Within reports whether each part of a price, its tiers' too, is a number
+// from 0 to most.
+func (p Price) Within(most float64) bool {
 	ok := func(vs ...float64) bool {
 		for _, v := range vs {
-			if math.IsNaN(v) || v < 0 || v > 1e6 {
+			if !(v >= 0 && v <= most) { // NaN is neither
 				return false
 			}
 		}
@@ -1099,7 +1148,7 @@ func (p Price) sane() bool {
 		return false
 	}
 	for _, t := range p.Tiers {
-		if t.Above <= 0 || !ok(t.Input, t.Output, t.CacheRead, t.CacheWrite, t.CacheWrite1h) {
+		if !ok(t.Input, t.Output, t.CacheRead, t.CacheWrite, t.CacheWrite1h) {
 			return false
 		}
 	}

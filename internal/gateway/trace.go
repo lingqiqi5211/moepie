@@ -79,8 +79,10 @@ type Route struct {
 	SealedTask    bool         `json:"sealedTask,omitempty"`    // only ChatGPT accounts can read this subagent's task
 	LeadAccount   string       `json:"leadAccount,omitempty"`   // the parent account put first for a sealed task
 	// Compaction: the key or account that sealed the native compaction
-	// the request carries, the only one it went to (#1099): Routing says
-	// so, not that it is the only one on for the model (#2639)
+	// the request carries (#1099); it goes to that one alone, or with a
+	// ChatGPT account's, to the subscription's other ChatGPT accounts too
+	// (#7384). Alone, Routing says so, not that it is the only one on for
+	// the model (#2639)
 	Compaction string `json:"compaction,omitempty"`
 	// Subagent is a Codex or Claude Desktop subagent's request put on
 	// the model set for its subagents, or kept on the one asked for and why
@@ -114,9 +116,13 @@ type Route struct {
 	Done   bool    `json:"done"`
 	Status int     `json:"status,omitempty"`
 	Error  string  `json:"error,omitempty"`
-	Millis int64   `json:"ms,omitempty"`
-	Tokens int     `json:"tokens,omitempty"`
-	Output int     `json:"out,omitempty"` // of Tokens, the reply's
+	// Fail: why the failure the agent was told failed (toldFail), set
+	// when it was an earlier try's than the last (Try.Earlier, or every
+	// account after it passed over by a middleware).
+	Fail   string `json:"fail,omitempty"`
+	Millis int64  `json:"ms,omitempty"`
+	Tokens int    `json:"tokens,omitempty"`
+	Output int    `json:"out,omitempty"` // of Tokens, the reply's
 	// Reasoning: of Output, the reply's reasoning, which its speed leaves
 	// out (usage.DecodeOf)
 	Reasoning int `json:"reasoning,omitempty"`
@@ -372,6 +378,9 @@ type Weighed struct {
 	// to spend them only after everything else: tried after every
 	// candidate not on its credits (restLast)
 	CreditsLast bool `json:"creditsLast,omitempty"`
+	// SignedOut: an account its own code marks signed out
+	// (provider.SignedOut), tried after every other candidate (restLast)
+	SignedOut bool `json:"signedOut,omitempty"`
 	// Busy: the load its plugin reported for the model, a percent over
 	// the user's settings.BusyLoad, so it was tried after every ready
 	// candidate that isn't (restLast)
@@ -419,7 +428,8 @@ type Try struct {
 	Start      time.Time `json:"start"`
 	Done       bool      `json:"done"`
 	Status     int       `json:"status,omitempty"`
-	Millis     int64     `json:"ms,omitempty"`
+	errType    string
+	Millis     int64 `json:"ms,omitempty"`
 	// TTFT: ms from Start to its reply's first content, FirstText to its
 	// first text, when it streamed any (#196)
 	TTFT      int64 `json:"ttft,omitempty"`

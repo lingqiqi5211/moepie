@@ -120,6 +120,8 @@ func TestCodexCompactTooLargeAsksSmaller(t *testing.T) {
 		}{
 			{"byte cap", "text/plain; charset=utf-8", deepseekBodyCap, 413},
 			{"overflow", "application/json", deepseekOverflow, 400},
+			{"input length 400", "application/json", `{"error":{"message":"Invalid request. Check the input length and parameters.","type":"invalid_request_error"}}`, 400},
+			{"large ECONNRESET", "application/json", `{"error":{"message":"ECONNRESET: The socket connection was closed unexpectedly."}}`, 502},
 		} {
 			t.Run(string(proto)+" "+c.name, func(t *testing.T) {
 				up := &capped{proto: proto, most: cappedMost, status: c.status, ctype: c.ctype, body: c.body}
@@ -172,8 +174,8 @@ func TestCodexCompactTooLargeCompactsLocally(t *testing.T) {
 }
 
 // A refusal of the summary request that says nothing of its size goes
-// back to Codex as before, not asked again as text: only a request too large is asked
-// again smaller.
+// back to Codex as before, not asked again as text: only a request too large
+// (or a large request whose socket was reset) is asked again smaller.
 func TestCodexCompactOtherRefusalStays(t *testing.T) {
 	up := &capped{proto: provider.Chat, most: 0, status: 400, ctype: "application/json",
 		body: `{"error":{"message":"Invalid tool schema","type":"invalid_request_error"}}`}
@@ -186,6 +188,70 @@ func TestCodexCompactOtherRefusalStays(t *testing.T) {
 		if strings.Contains(string(b), "This is the conversation so far") {
 			t.Fatalf("asked again as text: %.200s", b)
 		}
+	}
+}
+
+// A large compaction whose socket is reset falls back to local compaction when
+// the smaller plain-text retry resets too; a small request's ECONNRESET or an
+// offline ECONNREFUSED stays 502 so transient/offline failures never degrade
+// unnecessarily.
+func TestCodexCompactConnResetGuards(t *testing.T) {
+	t.Run("large ECONNRESET compacts locally when plain retry also resets", func(t *testing.T) {
+		up := &capped{proto: provider.Responses, most: 0, status: 502, ctype: "application/json",
+			body: `{"error":{"message":"ECONNRESET: The socket connection was closed unexpectedly."}}`}
+		cappedOn(t, up)
+		code, body := codexPost(t, bigCompaction())
+		if code != 200 {
+			t.Fatalf("large ECONNRESET failed: %d %s", code, body)
+		}
+		got := compactedText(t, body)
+		for _, want := range []string{"fix the login bug", "now add a test", "ECONNRESET"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("local summary lacks %q:\n%s", want, got)
+			}
+		}
+	})
+	t.Run("small ECONNRESET stays 502", func(t *testing.T) {
+		up := &capped{proto: provider.Responses, most: 0, status: 502, ctype: "application/json",
+			body: `{"error":{"message":"ECONNRESET: The socket connection was closed unexpectedly."}}`}
+		cappedOn(t, up)
+		small := `{"model":"fake/m1","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"short"}]},{"type":"compaction_trigger"}]}`
+		code, body := codexPost(t, small)
+		if code != 502 || !strings.Contains(body, "ECONNRESET") {
+			t.Fatalf("small ECONNRESET: %d %s", code, body)
+		}
+	})
+	t.Run("large ECONNREFUSED stays 502", func(t *testing.T) {
+		up := &capped{proto: provider.Responses, most: 0, status: 502, ctype: "application/json",
+			body: `{"error":{"message":"dial tcp 127.0.0.1:1: connect: connection refused (ECONNREFUSED)"}}`}
+		cappedOn(t, up)
+		code, body := codexPost(t, bigCompaction())
+		if code != 502 || !strings.Contains(body, "ECONNREFUSED") {
+			t.Fatalf("large ECONNREFUSED: %d %s", code, body)
+		}
+	})
+}
+
+func TestCodexCompactSessionTurnLimitCompactsLocally(t *testing.T) {
+	for _, proto := range []provider.Protocol{provider.Chat, provider.Responses} {
+		t.Run(string(proto), func(t *testing.T) {
+			up := &capped{proto: proto, status: http.StatusBadRequest, ctype: "application/json",
+				body: `{"error":{"code":"session_turn_limit_exceeded","message":"This conversation has reached 105 model turns. Run /compact to continue with a summarized context, or /new to start a new session.","type":"invalid_request_error"}}`}
+			cappedOn(t, up)
+			code, body := codexPost(t, bigCompaction())
+			if code != http.StatusOK {
+				t.Fatalf("session turn limit prevented compaction: %d %s", code, body)
+			}
+			got := compactedText(t, body)
+			for _, want := range []string{"fix the login bug", "now add a test", "I fixed main.go", "105 model turns"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("local summary lacks %q: %s", want, got)
+				}
+			}
+			if calls := len(up.calls()); calls != 1 {
+				t.Errorf("asked the capped upstream %d times, want 1", calls)
+			}
+		})
 	}
 }
 

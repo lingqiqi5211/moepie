@@ -27,6 +27,9 @@ import (
 const (
 	AgentHeader = "X-Magpie-Agent"
 	ViaHeader   = "X-Magpie-Via"
+	// ViaIDHeader is the stable usage.Computer id of the magpie that
+	// passed the request on.
+	ViaIDHeader = "X-Magpie-Via-ID"
 	// ClaudeCacheTTLHeader is how long the prompt cache of a Claude Code
 	// request is to be kept, as the user of the computer Claude Code runs
 	// on picked it: "5m", "1h", or "default" for no pick. Claude Code
@@ -43,9 +46,9 @@ const (
 // header nativeSessionOf takes, by its name), passed on to a remote magpie
 // with the request (#672).
 type caller struct {
-	agent, via string
-	session    string
-	native     [2]string // header, value
+	agent, via, viaID string
+	session           string
+	native            [2]string // header, value
 	// compact is DSH's compaction mark as it came, passed on with the
 	// session so the other magpie records the call as one (#2505)
 	compact string
@@ -58,6 +61,32 @@ type caller struct {
 	// (claudeTTLOf)
 	cacheTTL   string
 	claudeHere bool
+	// elsewhere: the agent is on another computer (agentElsewhere), and
+	// so is the folder it names
+	elsewhere bool
+}
+
+// agentElsewhere: the agent r is from works on another computer, c what
+// its headers say of it. r's connection was made there, or came through a
+// proxy or tunnel (ownComputer), or a magpie on another computer passed it
+// on, over a forwarded port too. A second magpie on this computer that
+// shares its settings is this computer's.
+func agentElsewhere(r *http.Request, c caller) bool {
+	if !ownComputer(r) {
+		return true
+	}
+	if c.via == "" {
+		return false
+	}
+	id, _ := usage.Computer()
+	return c.viaID != id
+}
+
+// askerElsewhere reports whether the agent whose request ctx carries is on
+// another computer (agentElsewhere).
+func askerElsewhere(ctx context.Context) bool {
+	c, _ := ctx.Value(callerCtx{}).(caller)
+	return c.elsewhere
 }
 
 type callerCtx struct{}
@@ -73,6 +102,7 @@ func withCaller(next http.Handler) http.Handler {
 		}
 		r.Header.Del(AgentHeader)
 		r.Header.Del(ViaHeader)
+		r.Header.Del(ViaIDHeader)
 		r.Header.Del(SearchingHeader)
 		r.Header.Del(ClaudeCacheTTLHeader)
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -104,6 +134,9 @@ func callerFrom(r *http.Request) caller {
 		if a := label(r.Header.Get(AgentHeader)); a != "" {
 			c.agent = usage.AgentOf(a)
 			c.via = label(r.Header.Get(ViaHeader))
+			if id := strings.ToLower(strings.TrimSpace(r.Header.Get(ViaIDHeader))); usage.ValidComputer(id) {
+				c.viaID = id
+			}
 			if c.via == "" {
 				c.via, _, _ = net.SplitHostPort(r.RemoteAddr)
 			}
@@ -113,6 +146,7 @@ func callerFrom(r *http.Request) caller {
 		// Desktop's keeps a settings.json of its own
 		c.claudeHere = (c.agent == "claude" || fromClaudeCode(r.Header)) && c.agent != "claude-desktop" && local(r)
 	}
+	c.elsewhere = agentElsewhere(r, c)
 	return c
 }
 
@@ -149,7 +183,9 @@ func callerOf(r *http.Request) caller {
 	if c, ok := r.Context().Value(callerCtx{}).(caller); ok {
 		return c
 	}
-	return caller{agent: agentOf(r)}
+	c := caller{agent: agentOf(r)}
+	c.elsewhere = agentElsewhere(r, c)
+	return c
 }
 
 // label is a header's name for an agent or a computer, if it is a fit one
@@ -202,11 +238,18 @@ func passOnCaller(ctx context.Context, req *http.Request) {
 		return
 	}
 	req.Header.Set(AgentHeader, c.agent)
+	viaID := c.viaID
+	if viaID == "" && c.via == "" {
+		viaID, _ = usage.Computer()
+	}
 	if c.via == "" {
 		c.via = hostName()
 	}
 	if c.via != "" {
 		req.Header.Set(ViaHeader, c.via)
+	}
+	if viaID != "" {
+		req.Header.Set(ViaIDHeader, viaID)
 	}
 }
 

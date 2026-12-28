@@ -124,6 +124,27 @@ func TestZCodeTrialRefusalRestsTheTrialAlone(t *testing.T) {
 				t.Fatalf("trial request: %d %s", code, body)
 			}
 			tries := s.trace.routes[len(s.trace.routes)-1].Tries
+			if tc.status == 401 {
+				if len(tries) != 2 || tries[0].Status != 401 || tries[0].Fail != "auth" || tries[0].Rest != nil {
+					t.Fatalf("signed-out request tries: %+v", tries)
+				}
+				if _, ok := restOf(c.restKey()); ok {
+					t.Fatal("the signed-out account rests")
+				}
+				if now, err := provider.Find(tc.vendor); err != nil || !provider.SignedOut()(*now) {
+					t.Fatal("the account the key was refused for isn't signed out")
+				}
+				// the account's own GLM-5.3 goes to the other provider first
+				if code, body := postAs(t, s, "", `{"model":"group/s","messages":[{"role":"user","content":"hi"}]}`); code != 200 {
+					t.Fatalf("GLM-5.3 request: %d %s", code, body)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if b.n != 2 || len(asked) != 1 {
+					t.Fatalf("signed out, the account was asked first again: asked %v, the other provider %d times", asked, b.n)
+				}
+				return
+			}
 			if len(tries) != 2 || tries[0].Status != tc.status || tries[0].Rest == nil {
 				t.Fatalf("trial request tries: %+v", tries)
 			}

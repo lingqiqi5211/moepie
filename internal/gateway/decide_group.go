@@ -75,7 +75,7 @@ func (s *Server) decideTries(g provider.Group, ms []provider.Member) ([]candidat
 // would fail the same at any. It returns why it failed, and its rest when
 // it rests.
 func (s *Server) decideFailed(c candidate, status int, header http.Header, body []byte) (string, *Rest) {
-	if shapeRefused(status, body) || promptRefused(status, body) || protectionRefused(status, body) || zdrRefused(status, body) || !retryable(status, body) {
+	if shapeRefused(status, body) || promptRefused(status, body) || protectionRefused(status, body) || zdrRefused(status, body) || retentionRefused(status, body) || !retryableOn(c.p, status, body) {
 		return failureOf(c, status, body), nil
 	}
 	rest := s.restAfter(c, status, header, body)
@@ -155,8 +155,15 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 	tr := s.trace.beginFor(r, Route{Time: start, Agent: who.agent, Session: sessionOf(r.Header), Model: asked, Provider: cs[0].p.ID,
 		Group: group, Order: pl.order, Left: pl.left})
 	var skipped []string
+	asker := &backAsker{}
+	defer asker.let()
 	for i, c := range cs {
 		last := i == len(cs)-1
+		if asker.take(c) != nil && !last {
+			// another request is asking whether it is back (back_ask.go)
+			skipped = append(skipped, c.label()+": "+backAskedSaid)
+			continue
+		}
 		at := time.Now()
 		s.trace.update(tr, func(t *Route) {
 			t.Provider = c.p.ID
@@ -208,11 +215,15 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		errMsg, fail := "", ""
 		var rest *Rest
 		if status >= 300 {
-			errMsg = provider.APIError(b, fmt.Sprintf("%d %s", status, http.StatusText(status)))
+			errMsg = c.p.MaskError(provider.APIError(b, fmt.Sprintf("%d %s", status, http.StatusText(status))))
 		}
 		if status >= 400 {
 			fail, rest = s.decideFailed(c, status, header, b)
-			if !last && retryable(status, b) {
+			// a safety filter's refusal is the content's at that vendor
+			// (policyRefusal, #11111), as a chat's group reads it: the
+			// next one is asked, and nobody rests (decideFailed)
+			_, refused := policyRefusal(b)
+			if !last && (retryableOn(c.p, status, b) || refused) {
 				tried(status, errMsg, fail, rest, used)
 				skipped = append(skipped, fmt.Sprintf("%s: %s", c.label(), errMsg))
 				continue
@@ -223,6 +234,9 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		tried(status, errMsg, fail, rest, used)
 		if status < 400 {
 			servedCandidate(c, used.Input+used.Output)
+		}
+		if status < 400 {
+			asker.answered()
 		}
 		var keyID, keyName string
 		if c.p.Account == nil && c.p.Key != "" {
@@ -306,11 +320,17 @@ func (s *Server) askDecideTries(wait time.Duration, cs []candidate, intents []st
 	full := classifyTimeout()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
-	for _, c := range cs {
+	asker := &backAsker{}
+	defer asker.let()
+	for i, c := range cs {
 		if ctx.Err() != nil {
 			break // the wait is spent: the rest are not asked, nor rested
 		}
+		if asker.take(c) != nil && i < len(cs)-1 {
+			continue // another request is asking whether it is back (back_ask.go)
+		}
 		if v, err = s.askJev(ctx, wait, c.p, c.model, intents, prev, effort, text); err == nil {
+			asker.answered()
 			servedCandidate(c, 0)
 			return v, nil
 		}

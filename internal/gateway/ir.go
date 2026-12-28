@@ -206,6 +206,11 @@ type Request struct {
 	envInTurns bool
 	// envDir: that working directory, as the caller names it.
 	envDir string
+	// envGitUnsaid, envSystemUnsaid: the agent is on another computer
+	// (elsewhere), and the instructions that name that working directory
+	// don't say whether it is in a git repository, or don't say the system
+	// (envUnsaidNote).
+	envGitUnsaid, envSystemUnsaid bool
 	// envUnknown: the caller is on another computer (remoteCaller) and its
 	// instructions name no working directory, so the run's own prompt
 	// describes a machine no tool runs on, and nothing says which does
@@ -213,6 +218,9 @@ type Request struct {
 	envUnknown bool
 	// remoteCaller: the request came from another computer (not local).
 	remoteCaller bool
+	// elsewhere: the agent is on another computer (agentElsewhere), and so
+	// is the folder it names (clientWorkDir).
+	elsewhere bool
 	// instructionsKept is set on a request whose read kept the client's
 	// instruction roles in its messages (readResponsesFor, #2532): a
 	// Responses client's own system and developer items, which a relay
@@ -243,18 +251,28 @@ type Request struct {
 	// when the client named none: Zen's free tier and Go's free models
 	// (zenPrompt).
 	openCodeOut int
-	Model       string
-	System      string
-	Messages    []Message
-	Tools       []Tool
-	ToolChoice  string // "" | auto | none | required | name:<tool>
-	MaxTokens   int
-	Temp        *float64
-	TopP        *float64
-	Stop        []string
-	Stream      bool
-	Effort      string // low | medium | high | xhigh | max, when the client asked
-	Thinking    bool   // the client asked for visible reasoning
+	// subagent: the request is from a subagent the agent started, as
+	// Claude Code (x-claude-code-agent-id) and Codex (collab_spawn) tell
+	// it.
+	subagent bool
+	// sessioned: the agent named its session in a header (sessionNamed),
+	// so its rule keys are its own conversation's and not any that opens
+	// with the same words; a compaction's turn is carried over only then
+	// (carryCompacted).
+	sessioned bool
+
+	Model      string
+	System     string
+	Messages   []Message
+	Tools      []Tool
+	ToolChoice string // "" | auto | none | required | name:<tool>
+	MaxTokens  int
+	Temp       *float64
+	TopP       *float64
+	Stop       []string
+	Stream     bool
+	Effort     string // low | medium | high | xhigh | max, when the client asked
+	Thinking   bool   // the client asked for visible reasoning
 	// ThinkOff is the client turning reasoning off: effort "none" (which
 	// Effort reads as low, for vendors with no way to turn it off) or an
 	// Anthropic request with thinking disabled.
@@ -782,6 +800,20 @@ func saidAnything(parts []Part) bool {
 		if p.Kind != Thinking {
 			return true
 		}
+	}
+	return false
+}
+
+// saidSomething is saidAnything with text that says nothing (blankText)
+// left out: a reply of a lone space that then failed in its stream
+// (aixjjxjfjffj on X) is the failure, told as one and asked again, as a
+// streamed one is (eventBlank), not a finished answer of a space.
+func saidSomething(parts []Part) bool {
+	for _, p := range parts {
+		if p.Kind == Thinking || p.Kind == Text && strings.TrimSpace(p.Text) == "" {
+			continue
+		}
+		return true
 	}
 	return false
 }

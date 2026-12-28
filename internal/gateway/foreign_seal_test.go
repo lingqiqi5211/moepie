@@ -172,6 +172,10 @@ func TestForeignReasoningWords(t *testing.T) {
 		`{"error":{"message":"The encrypted content for item rs_1 could not be verified.","code":"invalid_encrypted_content"}}`,
 		"Grok (SuperGrok): Could not decrypt the provided encrypted_content.",
 		`{"error":{"message":"invalid encrypted summary","type":"invalid_request_error","param":null,"code":"validation_error"}}`,
+		`{"error":{"message":"invalid encrypted reasoning","type":"invalid_request_error","param":null,"code":"validation_error"}}`,
+		`{"error":{"message":"encrypted reasoning was created for a different account or provider","type":"invalid_request_error","param":null,"code":"validation_error"}}`,
+		"Could not decode the compaction blob. Ensure it is unmodified from the compact response.",
+		"Mistral: input: Value error, Reasoning items with encrypted_content are not supported; replay reasoning as plaintext content.",
 	} {
 		if !foreignReasoning.MatchString(m) {
 			t.Errorf("not matched: %s", m)
@@ -381,6 +385,44 @@ func TestForeignSealAzureSummary(t *testing.T) {
 		t.Fatalf("next turn: %d %s", code, body)
 	}
 	if got := az.sent(); len(got) != 1 || len(got[0]) != 0 {
+		t.Fatalf("next turn sent %q, want one request without the seal", got)
+	}
+}
+
+// A relay in front of Mistral hands back Mistral's refusal of reasoning with
+// encrypted_content (jtbbtnt54249 on X): it's asked again without the seal,
+// and the conversation's later turns leave it out up front.
+func TestForeignSealMistralRelay(t *testing.T) {
+	fresh(t)
+	refusedSeals.Lock()
+	refusedSeals.m = map[string]sealsRefused{}
+	refusedSeals.Unlock()
+	m := &sealer{name: "mistral", errJSON: `{"error":{"message":"input: Value error, Reasoning items with encrypted_content are not supported; replay reasoning as plaintext content.","type":"invalid_request_error"}}`}
+	up := httptest.NewServer(m)
+	t.Cleanup(up.Close)
+	if err := provider.Save(provider.Provider{ID: "relay", Name: "Relay", Key: "k", Models: []string{"mistral-medium-latest"}, Responses: up.URL + "/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	sealed := `{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"sealed-by-openai"}`
+	turn := func() (int, string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"relay/mistral-medium-latest","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]},`+sealed+`]}`))
+		req.Header.Set("session_id", "thread-mistral")
+		s.Handler().ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := turn(); code != 200 || !strings.Contains(body, "from mistral") {
+		t.Fatalf("first: %d %s", code, body)
+	}
+	if got := m.sent(); len(got) != 2 || len(got[0]) != 1 || len(got[1]) != 0 {
+		t.Fatalf("first turn sent %q, want the seal once, then none", got)
+	}
+	if code, body := turn(); code != 200 || !strings.Contains(body, "from mistral") {
+		t.Fatalf("next turn: %d %s", code, body)
+	}
+	if got := m.sent(); len(got) != 1 || len(got[0]) != 0 {
 		t.Fatalf("next turn sent %q, want one request without the seal", got)
 	}
 }

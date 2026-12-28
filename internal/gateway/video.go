@@ -92,6 +92,16 @@ func Videomakers(p provider.Provider) []catalog.Model {
 	return out
 }
 
+// A routing group keeps the models magpie knows a provider draws, films or
+// embeds with, though the vendor's fetched list never names them.
+func init() {
+	provider.MakesMedia = func(p provider.Provider, model string) bool {
+		is := func(m catalog.Model) bool { return strings.EqualFold(m.ID, model) }
+		return drawsFamily(p, model) || drawsGrok(p) && strings.HasPrefix(model, grokVideoFamily) ||
+			slices.ContainsFunc(Drawers(p), is) || slices.ContainsFunc(Videomakers(p), is) || slices.ContainsFunc(p.PlanEmbeddings(), is)
+	}
+}
+
 // customVideomakers are the video models of a provider set up with a base
 // URL — not a subscription's account, not another magpie, not a preset plan
 // whose own video API magpie speaks — that its fetched model list marks
@@ -295,6 +305,7 @@ func readFilming(r *http.Request) (filming, error) {
 		if err != nil {
 			return f, err
 		}
+		body = onceNamed(body)
 		var in struct {
 			Model           string          `json:"model"`
 			Prompt          string          `json:"prompt"`
@@ -779,6 +790,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 			tries = t
 		}
 	}
+	f.Extra = heldExtra(r, tries, f.Extra)
 	call.To = provider.Chat
 	var unmask func()
 	prompt := f.Prompt
@@ -822,8 +834,10 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 		p, call.Provider = v.p, v.p.ID
 		// a group's next member is asked as a chat's would be: while this
 		// one can't make videos, its vendor fails, is out of quota or
-		// doesn't serve the model; a refusal of the request is the request's
-		if err == nil || ctx.Err() != nil || i+1 == len(tries) || !v.unfit && !retryable(code, []byte(err.Error())) {
+		// doesn't serve the model, or its moderation turned the prompt or
+		// images away (mediaRefused, #11111); any other refusal of the
+		// request is the request's
+		if err == nil || ctx.Err() != nil || i+1 == len(tries) || !v.unfit && !retryableOn(v.p, code, []byte(err.Error())) && !mediaRefused(code, err) {
 			break
 		}
 		skipped = append(skipped, m.Provider.ID+"/"+m.Model+": "+err.Error())

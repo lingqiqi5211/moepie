@@ -1676,7 +1676,9 @@ var listingsBuilt atomic.Int64
 // aren't offered it, as no request for it could be answered (#2094). Only
 // a provider of keys, whose URLs the user typed: a sign-in's APIs are
 // magpie's own. A model whose list says no API, and a provider with no URL
-// at all, are never left out here.
+// at all, are never left out here, nor is an OpenAI model listed on
+// Responses alone where it is asked at the chat URL's base
+// (AskResponsesAtChatBase).
 func (p Provider) NoAPIFor(model string) bool { return p.NoAPI()(model) }
 
 // NoAPI is NoAPIFor for each model of a list: the APIs the provider has a
@@ -1690,9 +1692,11 @@ func (p Provider) NoAPI() func(model string) bool {
 	if len(speaks) == 0 {
 		return func(string) bool { return false }
 	}
+	atChat := p.responsesAtChat() != ""
 	return func(model string) bool {
 		apis := p.apisAmong(speaks, model)
-		return len(apis) > 0 && !slices.ContainsFunc(speaks, func(s Protocol) bool { return slices.Contains(apis, s) })
+		return len(apis) > 0 && !slices.ContainsFunc(speaks, func(s Protocol) bool { return slices.Contains(apis, s) }) &&
+			!(atChat && slices.Contains(apis, Responses) && openAIModel(p.OwnModelID(model)))
 	}
 }
 
@@ -2451,8 +2455,17 @@ func priceOf(s settings.Settings, p Provider, known bool, model string, at time.
 			pr = pr.Times(w)
 		}
 	}
+	if ok && !pr.Within(countMost) {
+		return catalog.Price{}, false
+	}
 	return pr, ok
 }
+
+// countMost is the most a call is counted at a million tokens, in USD,
+// the rates included and wherever the price came from: past it the sums
+// of a page stop being numbers, and a page with one that isn't can't be
+// written at all. Far above any price a user would type, in any currency.
+const countMost = 1e18
 
 // PriceAt is what a call to model at p costs when made at at, as Usage
 // counts one made then: EffectivePriceAt for p as the caller holds it (a

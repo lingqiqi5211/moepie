@@ -542,8 +542,10 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 			drew, out, code, capBack, err = s.drawOnAccounts(ctx, r, m.Provider, m.Model, d)
 			// a group's next member is asked as a chat's would be: while
 			// this one's vendor fails, is out of quota or doesn't serve the
-			// model; a refusal of the request itself is the request's
-			if err == nil || ctx.Err() != nil || i+1 == len(tries) || !retryable(code, []byte(err.Error())) {
+			// model, or its moderation turned the prompt or images away,
+			// which another vendor may take (mediaRefused, #11111); any
+			// other refusal of the request itself is the request's
+			if err == nil || ctx.Err() != nil || i+1 == len(tries) || !retryableOn(drew, code, []byte(err.Error())) && !mediaRefused(code, err) {
 				break
 			}
 			skipped = append(skipped, m.Provider.ID+"/"+m.Model+": "+err.Error())
@@ -584,9 +586,10 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		// that can't be fetched is answered by its URL all the same, never
 		// dropped: it is drawn, and paid for.
 		data := make([]map[string]any, 0, len(out.Images))
+		var fetched AnswerImages
 		for _, im := range out.Images {
 			if im.URL != "" && inline(d.Want) {
-				if b, mt, err := FetchImage(p.Via(r.Context()), vendorClient(p), im.URL); err == nil {
+				if b, mt, err := fetched.Fetch(p.Via(r.Context()), vendorClient(p), im.URL); err == nil {
 					im = picture{Mime: mt, Data: b}
 				} else if s.debug {
 					log.Printf("images: %s's image at %s is answered by its URL: %v", p.ID, im.URL, err)
@@ -718,6 +721,7 @@ func readDrawing(r *http.Request) (drawing, error) {
 		if err != nil {
 			return d, err
 		}
+		body = onceNamed(body)
 		var in struct {
 			Model          string          `json:"model"`
 			Prompt         string          `json:"prompt"`
@@ -939,13 +943,24 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 	var out drawn
 	var code int
 	var err error
+	asker := &backAsker{}
+	defer asker.let()
 	for i, c := range cs {
+		if asker.take(c) != nil && i+1 < len(cs) {
+			// another request is asking whether it is back (back_ask.go)
+			continue
+		}
 		p = c.p
 		out, code, err = s.draw(ctx, p, model, d)
-		if err != nil && ctx.Err() == nil {
+		if err == nil {
+			asker.answered()
+		} else if ctx.Err() == nil && !mediaRefused(code, err) {
+			// a moderation refusal is the content's, not the account's:
+			// nothing rests for it, whatever its words read as
 			restDrawer(c, code, err.Error())
 		}
-		if err == nil || ctx.Err() != nil || i+1 == len(cs) || !accountRefusedDrawing(code) && !keyLacksModel(code, err) {
+		// another account at the same vendor meets the same moderation
+		if err == nil || ctx.Err() != nil || i+1 == len(cs) || mediaRefused(code, err) || !accountRefusedDrawing(code) && !keyRefused(code, []byte(err.Error())) && !keyLacksModel(code, err) && !arkAccountOut(c.p, code, []byte(err.Error())) {
 			break
 		}
 	}
@@ -1006,6 +1021,33 @@ func saidStatus(msg string) int {
 // asked; a bare 404, a wrong address, is the request's and asks none.
 func keyLacksModel(code int, err error) bool {
 	return code == http.StatusNotFound && err != nil && modelRefused(code, []byte(err.Error()))
+}
+
+// mediaRefusal is a drawing's or a video's HTTP error whose body is the
+// vendor's safety filter refusing the request (policyRefusal), kept for
+// mediaRefused: the error's text keeps the vendor's message alone, not
+// the code (moderation_blocked, content_policy_violation, Ark's
+// InputTextSensitiveContentDetected) that says it is one.
+type mediaRefusal struct{ error }
+
+func (e mediaRefusal) Unwrap() error { return e.error }
+
+// mediaRefused says a drawing or a video failed for the vendor's content
+// moderation turning the request's prompt or images away: its error
+// object's code or message as policyRefusal reads it (mediaRefusal), or
+// its message's moderation words (moderationSaid) where a path kept the
+// words alone. It is the content at that vendor, not the account: a
+// group's next member is asked, as a chat's refusal goes on (failRefused),
+// and nobody rests (#11111, tianxia3111: a relay's 400 "image content
+// moderation rejected (policy violation 1/15)" ended the group at its
+// first member). A 400 for a malformed request says neither, and still
+// ends it.
+func mediaRefused(code int, err error) bool {
+	if err == nil || code < 400 {
+		return false
+	}
+	var r mediaRefusal
+	return errors.As(err, &r) || moderationSaid(err.Error())
 }
 
 // accountRefusedDrawing says a failure to draw was the account's — its
@@ -1148,7 +1190,11 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 		if drawsCodex(p) && res.StatusCode == http.StatusForbidden {
 			hint = fmt.Sprintf(" — ChatGPT turned %s's images away: its plan or workspace may not draw, or not with this model (Codex CLI draws with %s)", p.Name, codexDrawer)
 		}
-		return b, res.StatusCode, fmt.Errorf("%s: %d %s%s%s", provider.HostOf(url), res.StatusCode, http.StatusText(res.StatusCode), errorSaid(b), hint)
+		err := fmt.Errorf("%s: %d %s%s%s", provider.HostOf(url), res.StatusCode, http.StatusText(res.StatusCode), errorSaid(b), hint)
+		if _, refused := policyRefusal(b); refused {
+			err = mediaRefusal{err}
+		}
+		return b, res.StatusCode, err
 	}
 	return b, res.StatusCode, nil
 }
@@ -1561,6 +1607,33 @@ func FetchImage(ctx context.Context, c *http.Client, url string) ([]byte, string
 		mt = sniffed
 	}
 	return b, mt, nil
+}
+
+// maxAnswerImages is how many images one answer of a vendor has fetched
+// from the URLs in it, and maxAnswerBytes the most they are together: the
+// vendor writes the list, and all of them are held at once to be answered
+// inline. The images APIs draw 10 a call at most, Seedream's sequences 15.
+const maxAnswerImages = 16
+
+var maxAnswerBytes = 256 << 20
+
+// AnswerImages fetches the images one answer names by URL, within
+// maxAnswerImages and maxAnswerBytes. One past them is an error, and is
+// answered as any that can't be fetched is: by its URL, never dropped.
+type AnswerImages struct{ asked, bytes int }
+
+// Fetch is FetchImage for the answer's next image.
+func (a *AnswerImages) Fetch(ctx context.Context, c *http.Client, url string) ([]byte, string, error) {
+	if a.asked >= maxAnswerImages {
+		return nil, "", fmt.Errorf("only %d images of one answer are downloaded", maxAnswerImages)
+	}
+	if a.bytes >= maxAnswerBytes {
+		return nil, "", fmt.Errorf("the answer's images before it are %s already", mb(a.bytes))
+	}
+	a.asked++
+	b, mt, err := FetchImage(ctx, c, url)
+	a.bytes += len(b)
+	return b, mt, err
 }
 
 // mb is n bytes as people read it.

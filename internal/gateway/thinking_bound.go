@@ -2,11 +2,13 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"github.com/yetone/magpie/internal/lazyre"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/tidwall/gjson"
 
@@ -48,13 +50,15 @@ var boundAt = lazyre.New(`messages\.(\d+)\.content\.(\d+)`)
 // more refusal.
 const thinkingRefusedMost = 1 << 14
 
-// thinkingOwner is who a refusal is remembered for: the provider, and the
-// account signed in to it.
-func thinkingOwner(p provider.Provider) string {
+// thinkingOwner is who a refusal is remembered for: the provider, the
+// account signed in to it, and the upstream model. Including the model
+// keeps a shared multi-model relay's Gemini refusal from stripping
+// DeepSeek's or Claude's own thinking when routing switches back (#10564).
+func thinkingOwner(p provider.Provider, model string) string {
 	if p.Account != nil {
-		return p.ID + "\x00" + p.Account.User
+		return p.ID + "\x00" + p.Account.User + "\x00" + model
 	}
-	return p.ID
+	return p.ID + "\x00" + model
 }
 
 // thinkingKey names a thinking or redacted_thinking block by its
@@ -101,7 +105,7 @@ func (s *Server) withoutRefusedThinking(p provider.Provider, body []byte) []byte
 	if !bytes.Contains(body, []byte(`thinking"`)) {
 		return body
 	}
-	owner := thinkingOwner(p)
+	owner := thinkingOwner(p, modelOf(body))
 	s.mu.Lock()
 	none := len(s.refusedThinking) == 0
 	s.mu.Unlock()
@@ -170,21 +174,59 @@ func withoutThinkingBlocks(body []byte, drop func(m, i int, b gjson.Result) bool
 	return b
 }
 
+// thinkingSentKey holds, in a forward's context, the Messages body its
+// last try sent, as forwardOnce left out the thinking blocks refused
+// before (noteThinkingSent).
+type thinkingSentKey struct{}
+
+// withThinkingSent is ctx for a forward whose tries note what they sent.
+func withThinkingSent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, thinkingSentKey{}, new(atomic.Pointer[[]byte]))
+}
+
+// noteThinkingSent notes body as what ctx's try sent, its thinking as it
+// went.
+func noteThinkingSent(ctx context.Context, body []byte) {
+	if at, ok := ctx.Value(thinkingSentKey{}).(*atomic.Pointer[[]byte]); ok {
+		at.Store(&body)
+	}
+}
+
+// thinkingSent is what ctx's last try sent; nil when none was noted.
+func thinkingSent(ctx context.Context) []byte {
+	if at, ok := ctx.Value(thinkingSentKey{}).(*atomic.Pointer[[]byte]); ok {
+		if b := at.Load(); b != nil {
+			return *b
+		}
+	}
+	return nil
+}
+
 // refuseBoundThinking reads a 400 from an Anthropic upstream: when it is
 // Claude refusing a thinking block's signature, the block it names and
-// every thinking block after it in body (as forwardOnce sends it, without
-// those refused before) are remembered as refused by p. fresh is whether
-// any was new, so asking again can go otherwise.
-func (s *Server) refuseBoundThinking(p provider.Provider, errBody, body []byte) (fresh bool) {
-	if !boundRefusal.Match(errBody) {
+// every thinking block after it, in the body as ctx's try sent it, are
+// remembered as refused by p. A refusal names the block by its place in
+// what was sent, which for a request sent while another of the
+// conversation was being refused still holds the blocks that one left
+// out; read against body as a try would send it now, the place named
+// another block or none (the #8664 race, on Claude's thinking). Without
+// a noted try, body is read as forwardOnce sends it. again is whether
+// any such block was sent, recorded before or not: the next try leaves
+// them out, so asking again goes otherwise.
+func (s *Server) refuseBoundThinking(ctx context.Context, p provider.Provider, errBody, body []byte) (again bool) {
+	words := wordsOf(errBody)
+	if !boundRefusal.Match(words) && !signatureRefused.Match(words) {
 		return false
 	}
-	sent := s.withoutRefusedThinking(p, body)
+	sent := thinkingSent(ctx)
+	if sent == nil {
+		sent = s.withoutRefusedThinking(p, body)
+	}
 	msgs := gjson.GetBytes(sent, "messages").Array()
 	// from the block named, or from the start when it names none, or one
 	// that isn't a thinking block in what was sent
 	fromM, fromB := 0, 0
-	if at := boundAt.FindSubmatch(errBody); at != nil {
+	if at := boundAt.FindSubmatch(words); at != nil {
 		m, _ := strconv.Atoi(string(at[1]))
 		b, _ := strconv.Atoi(string(at[2]))
 		if m < len(msgs) {
@@ -193,21 +235,21 @@ func (s *Server) refuseBoundThinking(p provider.Provider, errBody, body []byte) 
 			}
 		}
 	}
-	owner := thinkingOwner(p)
+	owner := thinkingOwner(p, modelOf(sent))
 	var keys []string
 	for mi := fromM; mi < len(msgs); mi++ {
 		for bi, b := range msgs[mi].Get("content").Array() {
 			if mi == fromM && bi < fromB || !isThinkingBlock(b) {
 				continue
 			}
+			again = true
 			if k := thinkingKey(b); !s.thinkingRefused(owner, k) {
 				keys = append(keys, k)
 			}
 		}
 	}
-	if len(keys) == 0 {
-		return false
+	if len(keys) > 0 {
+		s.refuseThinking(owner, keys)
 	}
-	s.refuseThinking(owner, keys)
-	return true
+	return again
 }

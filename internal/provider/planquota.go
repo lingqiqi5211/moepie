@@ -18,7 +18,6 @@ import (
 	"math"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -498,10 +497,9 @@ func readKimiCode(b []byte) (string, []QuotaWindow, error) {
 	num := func(v any) (float64, bool) {
 		switch x := v.(type) {
 		case float64:
-			return x, true
+			return x, isAmount(x)
 		case string:
-			f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
-			return f, err == nil
+			return parseAmount(x)
 		}
 		return 0, false
 	}

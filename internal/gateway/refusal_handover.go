@@ -35,6 +35,12 @@ type refusalHandover struct {
 	open   map[int]bool // Anthropic: begun, not yet stopped
 	items  int          // Responses: output items added
 	seq    int          // Responses: the last sequence_number sent, -1 for none
+
+	// canned reads the answer's first text for a filter's canned line
+	// said as all of it (cannedRefusals, #10389); cannedHeld is what of
+	// it is held meanwhile, sent once it is read as none
+	canned     cannedRead
+	cannedHeld []byte
 }
 
 // errHandedOver is what a try's writes get once its refusal was handed to
@@ -89,10 +95,43 @@ func (h *holdWriter) passOver(b []byte) {
 			break
 		}
 		ev := p[:end]
-		switch kind, status, msg := streamEvent(ev); kind {
+		kind, status, msg := streamEvent(ev)
+		if kind == eventContent || len(o.cannedHeld) > 0 && kind != eventRefusal && kind != eventRefusalError && kind != eventError {
+			// the answer's text begins: a canned line said as all of it
+			// is handed over as the filter's refusal is (#10389), and
+			// what isn't one goes as it came
+			switch o.canned.read(ev, kind == eventEmptyEnd) {
+			case cannedSoFar:
+				o.cannedHeld = append(o.cannedHeld, ev...)
+				o.pending = p[end:]
+				continue
+			case cannedWhole:
+				o.pending, o.cannedHeld = nil, nil
+				h.handOver(refusedStatus, cannedNote(o.canned.said()), true)
+				return
+			}
+			if len(o.cannedHeld) > 0 {
+				o.spoke = true // its text said: the rest goes as it comes
+				break
+			}
+		}
+		switch kind {
 		case eventRefusal, eventRefusalError:
 			o.pending = nil
-			h.handOver(status, msg)
+			h.handOver(status, msg, true)
+			return
+		case eventEmptyEnd:
+			// the reply's end with only reasoning before it, where an
+			// empty reply goes to the group's next member (emptyFails,
+			// #7446): longcat-2.5's reasoning that a call was next, then
+			// "stop" with none. Its usage and terminator go to nobody,
+			// and the next member's answer follows the reasoning.
+			if !h.emptyFails {
+				o.spoke = true
+				break
+			}
+			o.pending = nil
+			h.handOver(http.StatusBadGateway, emptyEnded, false)
 			return
 		case eventThinking, eventLead, eventBuffering:
 			o.track(ev)
@@ -101,6 +140,10 @@ func (h *holdWriter) passOver(b []byte) {
 		default:
 			o.spoke = true
 		}
+	}
+	if o.spoke && len(o.cannedHeld) > 0 {
+		h.out(o.cannedHeld)
+		o.cannedHeld = nil
 	}
 	if o.spoke && len(o.pending) > 0 {
 		rest := o.pending
@@ -125,7 +168,7 @@ func (h *holdWriter) out(b []byte) {
 // try fails as a refusal with nothing said does, for the next candidate's
 // stream to follow in the same response. Its account doesn't rest: the
 // request was refused, not the account (#248).
-func (h *holdWriter) handOver(status int, msg string) {
+func (h *holdWriter) handOver(status int, msg string, refused bool) {
 	o := h.over
 	if o.proto == provider.Anthropic && len(o.open) > 0 {
 		open := make([]int, 0, len(o.open))
@@ -140,7 +183,7 @@ func (h *holdWriter) handOver(status int, msg string) {
 	}
 	h.flush()
 	h.handedOver, h.passing = true, false
-	h.refused, h.failure, h.failMsg = true, status, msg
+	h.refused, h.failure, h.failMsg = refused, status, msg
 	// the refusal's own end (message_stop, [DONE]) wasn't sent: the
 	// reply isn't whole, and the next one's stream follows without its
 	// 200 and headers again

@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -446,6 +447,10 @@ type Provider struct {
 	// Usage page prices its calls (#1410): past one, routing takes the
 	// provider for used up until that period renews (see budget.go).
 	Budgets []SpendCap `json:"budgets,omitempty"`
+	// declaredResponses says Responses is the Chat URL, asked there for a
+	// model the relay's list names on it; set by AskResponsesAtChatBase
+	// alone, for the one request
+	declaredResponses bool
 
 	// BalanceURL, when set, is where the vendor tells what is left on a
 	// key, asked with the key the way a chat request carries it; BalancePath
@@ -2127,6 +2132,20 @@ func HostOf(u string) string {
 	}
 	return strings.ToLower(u)
 }
+
+// MaskError hides the key a vendor repeated in its explanation of a failure.
+func (p Provider) MaskError(msg string) string {
+	if p.Key == "" || !strings.Contains(msg, p.Key) {
+		return msg
+	}
+	// A short key like "k" can also be part of a word like "unknown".
+	if len(p.Key) <= 8 && shortKeyWord.MatchString(p.Key) {
+		return regexp.MustCompile(`\b`+p.Key+`\b`).ReplaceAllString(msg, Mask(p.Key))
+	}
+	return strings.ReplaceAll(msg, p.Key, Mask(p.Key))
+}
+
+var shortKeyWord = lazyre.New(`^\w+$`)
 
 // Mask hides all but the ends of a secret.
 func Mask(s string) string {
