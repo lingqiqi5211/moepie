@@ -279,7 +279,9 @@ impl Guest {
                 status?;
             }
             Err(_) => {
-                self.child.kill().await?;
+                timeout(WAIT, self.child.kill())
+                    .await
+                    .map_err(|_| io::ErrorKind::TimedOut)??;
             }
         }
         Ok(())
