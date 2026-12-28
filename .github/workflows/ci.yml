@@ -136,11 +136,18 @@ jobs:
               done <<< "$cases"
               exit "$status"
               ;;
-            plugin_host-*)
+            plugin_host-*|proc-*)
               # A paused test clock cannot wake a missed child exit either.
               exec python3 -I -B /work/workspace/tests/support/idroid.py "$@"
               ;;
-            moepie_server-*|migrate_recovery-*|signin-*)
+            signin-*|signin_security-*|codex_signin-*)
+              # A command deadline kills the helper, but waiting for its exit
+              # is still asynchronous. Keep its descriptors private and give
+              # Tokio the same wakeups as the plugin processes.
+              export RUST_TEST_THREADS=1
+              exec python3 -I -B /work/workspace/tests/support/idroid.py "$@"
+              ;;
+            moepie_server-*|migrate_recovery-*)
               export RUST_TEST_THREADS=1
               ;;
           esac

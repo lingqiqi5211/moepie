@@ -1,4 +1,4 @@
-"""Wake Tokio's child reaper in plugin tests in the iDroid guest only."""
+"""Wake Tokio's child reaper for process tests in the iDroid guest only."""
 
 import signal
 import subprocess
