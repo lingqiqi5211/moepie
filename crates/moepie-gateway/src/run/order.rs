@@ -53,7 +53,7 @@ fn told(r: &Request, rest: &outage::Rest) -> outage::Rest {
 impl Order {
     pub fn new(r: &Request) -> Self {
         for c in &r.plan.order {
-            wire::configure(&r.g, c);
+            wire::configure(r, c);
         }
         let now = r.now();
         // Probe selection uses the full rest expiry. A lane left out of the

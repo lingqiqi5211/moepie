@@ -1,4 +1,5 @@
 //! Verified, file-backed Bun releases. Only a complete executable is published.
+mod api;
 mod cache;
 use super::environment::Environment;
 use crate::fs_store::{self, Access, AppendFile};
@@ -36,7 +37,11 @@ pub struct Sources {
     pub npm_mirror: String,
     pub dist: String,
     pub repositories: BTreeMap<String, String>,
+    pub market: String,
+    pub market_mirror: String,
+    pub npm_downloads: String,
     pub github_api: String,
+    pub github_raw: String,
     pub checksums: BTreeMap<String, String>,
 }
 pub static SOURCES: LazyLock<Sources> = LazyLock::new(|| {
@@ -84,14 +89,22 @@ pub struct Runtime {
     pub client: Client,
     pub sources: Sources,
     pub mirror: bool,
+    github: api::Tokens,
 }
 
 impl Runtime {
     pub fn new(env: Environment, client: Client) -> Self {
+        Self::with_sources(env, client, SOURCES.clone())
+    }
+
+    /// The caller supplies the outbound client with redirects disabled. A
+    /// source changed later must never receive the initial API's credentials.
+    pub fn with_sources(env: Environment, client: Client, sources: Sources) -> Self {
         Self {
             env,
             client,
-            sources: SOURCES.clone(),
+            github: api::Tokens::for_source(&sources.github_api),
+            sources,
             mirror: false,
         }
     }
@@ -260,7 +273,10 @@ impl Runtime {
             .map_err(|e| io::Error::other(e.without_url()))
     }
     pub(super) async fn bytes(&self, url: &str, max: usize) -> io::Result<Vec<u8>> {
-        let mut res = self.response(url).await?;
+        let res = self.response(url).await?;
+        Self::bounded(res, max).await
+    }
+    pub(super) async fn bounded(mut res: reqwest::Response, max: usize) -> io::Result<Vec<u8>> {
         let mut bytes = vec![];
         while let Some(chunk) = res
             .chunk()
@@ -330,6 +346,31 @@ impl Runtime {
         Ok(())
     }
 
+    /// Scheduled checks need a managed executable already on disk. Unlike
+    /// `ready`, this neither downloads nor migrates an older cache filename.
+    pub fn upgrade_eligible(&self) -> bool {
+        if self.env.get("MAGPIE_BUN").is_some() {
+            return false;
+        }
+        let root = self.root();
+        let state = read_state(&root);
+        let available = |v: &str| {
+            let dir = root.join(v);
+            match fs::symlink_metadata(dir.join(EXE)) {
+                Ok(file) => file.is_file() && file.len() > 0,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    fs::symlink_metadata(dir.join(EXE.trim_start_matches("magpie-")))
+                        .is_ok_and(|file| file.is_file() && file.len() > 0)
+                }
+                Err(_) => false,
+            }
+        };
+        state["current"]
+            .as_str()
+            .is_some_and(|v| usable(&state, v) && available(v))
+            || available(VERSION)
+    }
+
     /// A running host stays on its current executable until its owner reloads it.
     pub async fn check_upgrade(&self, now: jiff::Timestamp) -> io::Result<Option<String>> {
         if self.env.get("MAGPIE_BUN").is_some() {
@@ -339,7 +380,7 @@ impl Runtime {
             "{}/repos/oven-sh/bun/releases/latest",
             self.sources.github_api
         );
-        let bytes = self.bytes(&url, 4 << 20).await?;
+        let bytes = self.github_bytes(&url, 4 << 20).await?;
         #[derive(Deserialize)]
         struct Release {
             tag_name: String,

@@ -13,6 +13,8 @@ use std::{
 };
 use tokio::time::{Instant, timeout};
 
+#[path = "outbound_plugins.rs"]
+mod plugins;
 #[path = "system_proxy.rs"]
 mod system_proxy;
 

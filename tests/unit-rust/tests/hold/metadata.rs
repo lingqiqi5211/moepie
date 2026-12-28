@@ -15,6 +15,34 @@ async fn success(p: Protocol, value: Value) {
 }
 
 #[tokio::test]
+async fn plugin_counters_survive_projection_without_rewriting_the_body() {
+    for n in [40, 1 << 20] {
+        for (flag, hit, unknown) in [
+            (json!(true), 0, true),
+            (json!(true), 17, false),
+            (json!("true"), 0, false),
+            (json!(1), 0, false),
+            (json!(false), 0, false),
+        ] {
+            let value = json!({"choices":[{"message":{"content":"x".repeat(n)},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":1717,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":hit},
+                "magpie_cache_unknown":flag,"magpie_deferred":{"prompt_tokens":2619,"completion_tokens":106,"cached_tokens":2533}}});
+            let raw = value.to_string();
+            let (wire, o) = collect(ready(attempt(raw.clone(), rules(Chat)).await)).await;
+            assert_eq!(wire, raw);
+            assert_eq!(o.ended, Ended::Complete);
+            assert_eq!(o.usage.cache_not_counted(), unknown);
+            assert_eq!((o.usage.input, o.usage.output), (Some(1717), Some(2)));
+            let d = o.usage.deferred.unwrap();
+            assert_eq!(
+                (d.input, d.output, d.cache_read, d.cache_write),
+                (2619, 106, 2533, 0)
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn tool_result_content_can_be_an_object() {
     success(Messages, json!({"type":"message","content":[
         {"type":"web_search_tool_result","content":{"type":"web_search_tool_result_error","error_code":"unavailable"}},

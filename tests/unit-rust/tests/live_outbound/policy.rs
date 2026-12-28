@@ -5,6 +5,42 @@ use tokio::time::advance;
 #[path = "../../src/private/stalled.rs"]
 mod stalled;
 
+#[test]
+fn plugin_global_policy_uses_only_the_highest_source() {
+    let env = Proxies {
+        https: "https://env.invalid:443".into(),
+        no_proxy: "local.invalid, *.test.invalid".into(),
+        system: "http://system.invalid:81".into(),
+        bypass: vec!["<local>".into()],
+        ..Default::default()
+    };
+    let source = Clients::with_proxies("", env);
+    let policy = source.plugin_proxy_policy();
+    assert_eq!(policy.http, "");
+    assert_eq!(policy.https, "https://env.invalid:443");
+    assert_eq!(policy.bypass, ["local.invalid", "*.test.invalid"]);
+    assert!(!policy.system);
+
+    let source = Clients::with_proxies("direct", source.proxies);
+    let policy = source.plugin_proxy_policy();
+    assert_eq!((&*policy.http, &*policy.https), ("direct", "direct"));
+    assert!(policy.bypass.is_empty());
+
+    let source = Clients::with_proxies(
+        "",
+        Proxies {
+            system: "http://system.invalid:81".into(),
+            bypass: vec!["<local>".into()],
+            ..Default::default()
+        },
+    );
+    let policy = source.plugin_proxy_policy();
+    assert_eq!(policy.http, "http://system.invalid:81");
+    assert_eq!(policy.https, policy.http);
+    assert_eq!(policy.bypass, ["<local>"]);
+    assert!(policy.system);
+}
+
 #[tokio::test(start_paused = true)]
 async fn connection_timeouts_follow_the_selected_route() {
     use stalled::Stage;

@@ -186,10 +186,25 @@ impl Request {
             }
             Err(err) => Failure::transport(err, protocol),
             Ok(r) if r.status().is_redirection() => Failure::redirect(protocol),
-            Ok(r) => match hold::hold(r, rules, alive).await {
-                Held::Ready(pass) => return Ok(pass),
-                Held::Failed(f) => self.failure(*f, provider, protocol),
-            },
+            Ok(mut r) => {
+                let status = r.status().as_u16();
+                let feedback = r.extensions_mut().remove::<crate::plugins::Feedback>();
+                let advice = r
+                    .extensions()
+                    .get::<moepie_core::plugins::rpc::Advice>()
+                    .copied();
+                match hold::hold(r, rules, alive).await {
+                    Held::Ready(pass) => return Ok(pass),
+                    Held::Failed(f) => {
+                        let mut failure = self.failure(*f, provider, protocol);
+                        crate::plugins::finish_sign_in(feedback, status, &failure.body);
+                        if let Some(advice) = advice {
+                            failure.apply_plugin_advice(advice, status);
+                        }
+                        failure
+                    }
+                }
+            }
         }))
     }
     fn start_order(&self, ask: &Ask<'_>, alive: &mut hold::KeepAlive) -> Order {
@@ -244,6 +259,15 @@ impl Request {
                 .await?;
         }
         Ok(())
+    }
+
+    fn stop_full(mut self, protocol: Protocol) -> Response {
+        let (status, message) = crate::body::Error::Full.detail();
+        self.provider = None;
+        self.stop(
+            crate::failure(status, message, protocol),
+            trace::Failure::Http,
+        )
     }
 
     async fn attempts(
@@ -320,6 +344,7 @@ impl Request {
                     local.get_or_insert(reply);
                     continue;
                 }
+                ResultOf::Full => return self.stop_full(ask.protocol),
                 ResultOf::Looped => {
                     return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
                 }

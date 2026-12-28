@@ -45,6 +45,86 @@ fn split_stream(client: Protocol, input: &[u8], stream: bool) -> Vec<u8> {
 }
 
 #[test]
+fn chat_encoder_keeps_messages_cache_marker_private() {
+    let frames = [
+        frame(json!({"type":"message_start","message":{"usage":{"input_tokens":5,"magpie_cache_unknown":true}}})),
+        frame(json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}})),
+        frame(json!({"type":"message_stop"})),
+    ].concat();
+    for stream in [true, false] {
+        let mut t = Translation::new(
+            Chat,
+            Protocol::Messages,
+            ReplyMeta::new("p/m", "id", 1),
+            stream,
+        );
+        let mut out = Vec::new();
+        let mut unknown = false;
+        t.read_filtered(Some(&frames), &mut out, |events| {
+            for e in &events {
+                if let moepie_protocol::ir::Event::Usage(u) = e {
+                    unknown = u.cache_not_counted();
+                }
+            }
+            events
+        })
+        .unwrap();
+        assert!(t.complete() && unknown);
+        assert!(!std::str::from_utf8(&out).unwrap().contains("magpie_"));
+        let reply = if stream {
+            data(&out).pop().unwrap()
+        } else {
+            value(&out)
+        };
+        assert_eq!(reply["usage"]["prompt_tokens"], 5);
+        assert_eq!(reply["usage"]["completion_tokens"], 1);
+    }
+}
+
+#[test]
+fn translated_usage_only_shows_the_current_step() {
+    use moepie_protocol::ir::{Event, Usage};
+    for own in [0, 1371] {
+        let output = if own == 0 { 0 } else { 48 };
+        let hit = if own == 0 { 0 } else { 1328 };
+        let input = [frame(json!({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":own,"completion_tokens":output,"prompt_tokens_details":{"cached_tokens":hit},
+            "magpie_cache_unknown":true,"magpie_deferred":{"prompt_tokens":2619,"completion_tokens":106,"cached_tokens":2533}}})), END.to_vec()].concat();
+        for stream in [true, false] {
+            let mut t = codec(Protocol::Messages, stream);
+            let mut observed = Usage::default();
+            let mut out = Vec::new();
+            t.read_filtered(Some(&input), &mut out, |events| {
+                for event in &events {
+                    if let Event::Usage(u) = event {
+                        observed.update(*u);
+                    }
+                }
+                events
+            })
+            .unwrap();
+            assert!(t.complete());
+            assert_eq!(observed.input, Some(own));
+            assert_eq!(observed.cache_not_counted(), hit == 0);
+            let d = observed.deferred.unwrap();
+            assert_eq!((d.input, d.output, d.cache_read), (2619, 106, 2533));
+            assert!(!std::str::from_utf8(&out).unwrap().contains("magpie_"));
+            let reply = if stream {
+                data(&out)
+                    .into_iter()
+                    .find(|v| v["type"] == "message_delta")
+                    .unwrap()
+            } else {
+                value(&out)
+            };
+            assert_eq!(reply["usage"]["input_tokens"], own - hit);
+            assert_eq!(reply["usage"]["cache_read_input_tokens"], hit);
+            assert_eq!(reply["usage"]["output_tokens"], output);
+        }
+    }
+}
+
+#[test]
 fn every_chat_split_produces_one_ordered_responses_stream() {
     let wire = concat!(
         ": ping\r\n\r\n",

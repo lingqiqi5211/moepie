@@ -18,19 +18,45 @@ fn lane(c: &Candidate) -> trace::Lane {
 fn uncached(input: u64, read: u64, write: u64) -> u64 {
     input.saturating_sub(read).saturating_sub(write)
 }
-fn tokens(row: &mut Record, u: Usage) {
-    let count = |v: Option<u64>| v.unwrap_or_default().min(i64::MAX as u64) as i64;
-    row.input = uncached(
-        u.input.unwrap_or_default(),
-        u.cache_read.unwrap_or_default(),
-        u.cache_write.unwrap_or_default(),
-    )
-    .min(i64::MAX as u64) as i64;
-    row.output = count(u.output);
-    row.cache_read = count(u.cache_read);
-    row.cache_write = count(u.cache_write);
-    row.cache_write_1h = count(u.cache_write_1h);
-    row.reasoning = count(u.reasoning);
+fn tokens(trace: &mut trace::Request, row: &mut Record, u: Usage) {
+    let count = |n: u64| n.min(i64::MAX as u64) as i64;
+    let own = ir::Deferred {
+        input: u.input.unwrap_or_default(),
+        output: u.output.unwrap_or_default(),
+        cache_read: u.cache_read.unwrap_or_default(),
+        cache_write: u.cache_write.unwrap_or_default(),
+    };
+    let previous = u.deferred.unwrap_or_default();
+    let input = |v: ir::Deferred| uncached(v.input, v.cache_read, v.cache_write);
+    let mut tiers = Vec::new();
+    let mut append = |v: ir::Deferred, reasoning: i64, cache_unknown: bool| {
+        tiers.push(trace::RouteUsage {
+            provider: row.provider.clone(),
+            model: row.model.clone(),
+            input: count(input(v)),
+            output: count(v.output),
+            cache_read: count(v.cache_read),
+            cache_write: count(v.cache_write),
+            reasoning,
+            cache_unknown,
+        });
+    };
+    if previous != ir::Deferred::default() {
+        append(previous, 0, false);
+    }
+    row.reasoning = count(u.reasoning.unwrap_or_default());
+    if input(own) != 0 || own.output != 0 {
+        append(own, row.reasoning, u.cache_not_counted());
+    }
+    trace.priced(tiers, row.handed_on);
+    // Each prompt has its own cache counters. Bill the sum once. The current
+    // prompt alone is still used by affinity, translation and context checks.
+    row.input = count(input(own).saturating_add(input(previous)));
+    row.output = count(own.output.saturating_add(previous.output));
+    row.cache_read = count(own.cache_read.saturating_add(previous.cache_read));
+    row.cache_write = count(own.cache_write.saturating_add(previous.cache_write));
+    row.cache_write_1h = count(u.cache_write_1h.unwrap_or_default());
+    row.cache_unknown = u.cache_unknown && row.cache_read == 0 && row.cache_write == 0;
 }
 impl Request {
     pub(super) fn new(g: Gateway, frame: Arc<Frame>, ask: &Ask<'_>) -> Self {
@@ -191,7 +217,11 @@ impl Request {
             ..Default::default()
         });
         if !retry {
-            tokens(&mut self.row, f.usage.unwrap_or_default());
+            tokens(
+                self.trace.as_mut().unwrap(),
+                &mut self.row,
+                f.usage.unwrap_or_default(),
+            );
             return;
         }
         if let (Some(usage), Some(ticket)) = (f.usage, self.provider.take()) {
@@ -219,7 +249,7 @@ impl Request {
             row.status = status.into();
             row.attempts = row.attempts.pop().into_iter().collect();
             row.tries = 1;
-            tokens(&mut row, usage);
+            tokens(self.trace.as_mut().unwrap(), &mut row, usage);
             if let Ok(call) = row.finish(elapsed) {
                 // Only this copy carries the paid usage. The key still owns
                 // the final outcome even if no later attempt ever begins.
@@ -276,7 +306,7 @@ impl Request {
         self.row.first_reasoning_ms = since(timing.reasoning_start);
         self.row.reasoning_hidden = timing.hidden_reasoning;
         self.row.flow_ms = timing.flow.map_or(0, |d| d.as_millis() as i64);
-        tokens(&mut self.row, usage);
+        tokens(self.trace.as_mut().unwrap(), &mut self.row, usage);
     }
     pub(super) fn completion(mut self, vendor: Vendor) -> crate::deliver::Observed {
         Box::new(
@@ -337,10 +367,14 @@ impl Request {
         if let Some(key) = self.plan.routing_key.take() {
             self.g.services().affinity.opened(key);
         }
-        let Some(trace) = self.trace.take() else {
+        let Some(mut trace) = self.trace.take() else {
             return;
         };
         self.end_detail(status);
+        if let Some(paid) = self.paid.take() {
+            self.provider = Some(paid.ticket);
+            tokens(&mut trace, &mut self.row, paid.usage);
+        }
         trace.finish(ResultInfo {
             ttft: self.row.ttft_ms as u64,
             queued: self.row.queued_ms as u64,
@@ -349,10 +383,6 @@ impl Request {
             served: self.row.served.clone(),
             ..Default::default()
         });
-        if let Some(paid) = self.paid.take() {
-            self.provider = Some(paid.ticket);
-            tokens(&mut self.row, paid.usage);
-        }
         if let Some(ticket) = self.key.take() {
             // Cancelled, drained or refused between a paid handoff and the
             // next send. The previous attempt belongs only to its paid row.

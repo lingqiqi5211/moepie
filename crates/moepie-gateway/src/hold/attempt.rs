@@ -346,16 +346,17 @@ impl Attempt {
             named: f.as_ref().and_then(|e| e.named),
             kind,
             refusal: f.and_then(|e| e.refusal),
-            usage: [
-                usage.input,
-                usage.output,
-                usage.cache_read,
-                usage.cache_write,
-                usage.reasoning,
-                usage.cache_write_1h,
-            ]
-            .iter()
-            .any(Option::is_some)
+            usage: (usage.deferred.is_some()
+                || [
+                    usage.input,
+                    usage.output,
+                    usage.cache_read,
+                    usage.cache_write,
+                    usage.reasoning,
+                    usage.cache_write_1h,
+                ]
+                .iter()
+                .any(Option::is_some))
             .then_some(usage),
             timing: self
                 .clock

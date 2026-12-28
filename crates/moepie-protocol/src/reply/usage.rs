@@ -1,5 +1,24 @@
-use crate::{Protocol, ir::Usage};
+use crate::{
+    Protocol,
+    ir::{Deferred, Usage},
+};
 use serde_json::{Value, json};
+
+fn deferred(v: &Value) -> Option<Deferred> {
+    let input = v["prompt_tokens"].as_u64().unwrap_or_default();
+    let output = v["completion_tokens"].as_u64().unwrap_or_default();
+    if input == 0 && output == 0 {
+        return None;
+    }
+    let cache_read = v["cached_tokens"].as_u64().unwrap_or_default();
+    let cache_write = v["cache_write_tokens"].as_u64().unwrap_or_default();
+    Some(Deferred {
+        input: input.max(cache_read.saturating_add(cache_write)),
+        output,
+        cache_read,
+        cache_write,
+    })
+}
 
 pub(crate) fn read(v: &Value, wire: Protocol) -> Usage {
     let (input, output, detail, thought) = match wire {
@@ -37,8 +56,11 @@ pub(crate) fn read(v: &Value, wire: Protocol) -> Usage {
         cache_write: v[detail]["cache_write_tokens"].as_u64(),
         cache_write_1h: v["cache_creation"]["ephemeral_1h_input_tokens"].as_u64(),
         reasoning: v[thought]["reasoning_tokens"].as_u64(),
+        ..Usage::default()
     };
     if wire == Protocol::Chat {
+        usage.deferred = deferred(&v["magpie_deferred"]);
+        usage.cache_unknown = v["magpie_cache_unknown"].as_bool() == Some(true);
         for key in ["prompt_cache_hit_tokens", "cached_tokens"] {
             if usage.cache_read.unwrap_or(0) == 0 {
                 usage.cache_read = v[key].as_u64().or(usage.cache_read);
@@ -91,7 +113,8 @@ pub(super) fn read_messages(v: &Value) -> Usage {
         cache_read: v["cache_read_input_tokens"].as_u64(),
         cache_write: write,
         cache_write_1h: hour,
-        reasoning: None,
+        cache_unknown: v["magpie_cache_unknown"].as_bool() == Some(true),
+        ..Usage::default()
     }
 }
 

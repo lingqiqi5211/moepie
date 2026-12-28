@@ -237,6 +237,8 @@ pub struct Readings {
     pub accounts: Pools,
     /// Subscription providers that could not be read. Never block API key routes.
     pub unavailable_accounts: Arc<std::collections::HashSet<String>>,
+    /// Defaults declared by the owning plugin in this frame.
+    pub plugin_max_accounts: HashMap<String, usize>,
     /// Stable outage key to the latest usage and lane observations.
     pub allowances: HashMap<String, Allowance>,
     pub credits_last: std::collections::HashSet<String>,

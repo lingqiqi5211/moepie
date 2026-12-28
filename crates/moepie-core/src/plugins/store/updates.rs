@@ -103,7 +103,11 @@ impl Store {
             if !branch.is_empty() {
                 url.query_pairs_mut().append_pair("sha", branch);
             }
-            let body = self.runtime.bytes(url.as_str(), 1 << 20).await.ok()?;
+            let body = self
+                .runtime
+                .github_bytes(url.as_str(), 1 << 20)
+                .await
+                .ok()?;
             let data: Value = serde_json::from_slice(&body).ok()?;
             return data[0]["sha"]
                 .as_str()
@@ -204,33 +208,38 @@ impl Store {
                 }
             })
     }
-    async fn pending(&self, e: &Entry) -> Option<Waiting> {
+    // A failed lookup cannot prove a previously held update went away.
+    async fn pending(&self, e: &Entry) -> Result<Option<Waiting>, ()> {
         let spec = &e.spec;
         if e.off || local(spec) {
-            return None;
+            return Ok(None);
         }
         let (have, latest) = if git(spec) {
-            let have = self.git_commit(spec)?;
-            let latest = self.head(spec).await?;
+            let Some(have) = self.git_commit(spec) else {
+                return Ok(None);
+            };
+            let latest = self.head(spec).await.ok_or(())?;
             if same_commit(&have, &latest) {
-                return None;
+                return Ok(None);
             }
             (have, latest)
         } else {
-            let have = self.installed(spec)?;
-            let latest = self.latest(package(spec)).await?;
+            let Some(have) = self.installed(spec) else {
+                return Ok(None);
+            };
+            let latest = self.latest(package(spec)).await.ok_or(())?;
             if !npm_version::newer(&latest, &have) {
-                return None;
+                return Ok(None);
             }
             (have, latest)
         };
-        Some(Waiting {
+        Ok(Some(Waiting {
             spec: spec.clone(),
             package: self.name(spec),
             version: have,
             latest,
             git: git(spec),
-        })
+        }))
     }
     pub async fn update(&self, item: &Waiting) -> io::Result<()> {
         self.apply_update(item).await.map(|_| ())
@@ -283,8 +292,44 @@ impl Store {
         }
         Err(io::Error::other("Git revision did not advance"))
     }
-    /// Called hourly. E2 supplies whether the current generation has active calls.
     pub async fn check_updates(&self, now: Timestamp, busy: bool) -> io::Result<Updates> {
+        self.check_with(now, busy, None, &mut || {}).await
+    }
+    /// Check activity after the remote lookup, just before replacing a package.
+    pub async fn scheduled_updates(
+        &self,
+        now: Timestamp,
+        host: &Host,
+        wait: &mut UpdateWait,
+    ) -> io::Result<Updates> {
+        self.check_with(now, false, Some((host, wait)), &mut || {})
+            .await
+    }
+
+    /// Repair first, then look for upgrades even if a repair failed. Notify
+    /// after each confirmed install so a later error or cancellation cannot
+    /// hide an earlier change from the serving directory.
+    pub async fn maintain_packages(
+        &self,
+        now: Timestamp,
+        host: &Host,
+        wait: &mut UpdateWait,
+        mut installed: impl FnMut(),
+    ) -> io::Result<()> {
+        let repair = self.repair_with(&mut installed).await;
+        let update = self
+            .check_with(now, false, Some((host, wait)), &mut installed)
+            .await;
+        repair.and(update).map(|_| ())
+    }
+
+    async fn check_with(
+        &self,
+        now: Timestamp,
+        busy: bool,
+        mut schedule: Option<(&Host, &mut UpdateWait)>,
+        installed: &mut impl FnMut(),
+    ) -> io::Result<Updates> {
         let state = StateFile::<Updates>::new(
             self.runtime.env.root.join("plugin-updates.json"),
             Arc::new(SystemClock),
@@ -292,11 +337,27 @@ impl Store {
         let mut waiting = vec![];
         let mut made = vec![];
         let mut first = None;
-        for e in self.read()?.plugins {
-            let Some(item) = self.pending(&e).await else {
+        let entries = self.read()?.plugins;
+        if let Some((_, wait)) = &mut schedule {
+            wait.retain(&entries);
+        }
+        for e in entries {
+            let Ok(candidate) = self.pending(&e).await else {
+                continue;
+            };
+            let Some(item) = candidate else {
+                if let Some((_, wait)) = &mut schedule {
+                    wait.forget(&e.spec);
+                }
                 continue;
             };
             if !e.automatic() || busy {
+                waiting.push(item);
+                continue;
+            }
+            if let Some((host, wait)) = &mut schedule
+                && wait.defer(&e.spec, host.quiet_in())
+            {
                 waiting.push(item);
                 continue;
             }
@@ -308,6 +369,7 @@ impl Store {
                     continue;
                 }
             };
+            installed();
             made.push(Updated {
                 package: item.package,
                 from: item.version,
@@ -333,12 +395,21 @@ impl Store {
         Ok((*current.value).clone())
     }
     pub async fn repair_missing(&self) -> io::Result<usize> {
+        self.repair_with(&mut || {}).await
+    }
+
+    async fn repair_with(&self, installed: &mut impl FnMut()) -> io::Result<usize> {
         let mut count = 0;
         let mut failure = None;
         for e in self.read()?.plugins {
             if !local(&e.spec) && self.installed(&e.spec).is_none() {
                 match self.reinstall(&e.spec, None).await {
-                    Ok(()) => count += 1,
+                    Ok(()) => {
+                        count += 1;
+                        if self.installed(&e.spec).is_some() {
+                            installed();
+                        }
+                    }
                     Err(error) => {
                         failure.get_or_insert(error);
                     }

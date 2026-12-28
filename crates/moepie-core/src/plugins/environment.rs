@@ -70,7 +70,13 @@ impl Environment {
         .find(|p| p.is_file())
     }
     pub fn launch(&self, exe: PathBuf, log: Logger) -> io::Result<Launch> {
-        let env = self.clone();
+        let mut env = self.clone();
+        env.vars.retain(|(key, _)| {
+            !["GITHUB_TOKEN", "GH_TOKEN"]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(OsStr::new(name)))
+        });
+        let public_only = crate::accounts::discovery_disabled(&env.root).unwrap_or(true);
         let directory = env.cache.join("plugin-host/v1");
         fs::create_dir_all(&env.root)?;
         macro_rules! embed {
@@ -79,16 +85,40 @@ impl Environment {
         embed!(
             "main.ts",
             "loader.ts",
+            "pi-loader.ts",
+            "pi-login.ts",
+            "pi-ui.ts",
+            "pi-provider.ts",
+            "pi-input.ts",
+            "pi-answer.ts",
             "lifetime.ts",
             "context.ts",
             "auth.ts",
+            "accounts.ts",
+            "seat.ts",
+            "refresh.ts",
+            "renew-lock.ts",
             "pipes.ts",
+            "calls.ts",
+            "login.ts",
+            "login-revision.ts",
+            "settle.ts",
+            "transport.ts",
+            "route.ts",
+            "provider.ts",
+            "public.ts",
+            "projection.ts",
+            "models.ts",
             "wire.ts"
         );
         let pin = super::bun::pin(&env.cache, &exe)?;
         let command = Arc::new(move || {
             let _keep_version = &pin;
             env.command(&exe, &env.root)
+                .env(
+                    "MOEPIE_PLUGIN_PUBLIC_ONLY",
+                    if public_only { "1" } else { "0" },
+                )
                 .arg("--no-install")
                 .arg(directory.join("main.ts"))
         });

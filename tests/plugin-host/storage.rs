@@ -110,6 +110,9 @@ async fn old_bun_cache_is_renamed_without_network() {
     fs::create_dir_all(&dir).unwrap();
     let old = dir.join(if cfg!(windows) { "bun.exe" } else { "bun" });
     fs::write(&old, b"fixture").unwrap();
+    assert!(rt.upgrade_eligible());
+    assert!(old.is_file());
+    assert!(!dir.join(bun::EXE).exists());
     let exe = rt.ensure().await.unwrap();
     assert_eq!(exe, dir.join(bun::EXE));
     assert_eq!(fs::read(exe).unwrap(), b"fixture");

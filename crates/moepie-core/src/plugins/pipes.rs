@@ -98,13 +98,12 @@ pub(super) struct Session {
     // Retain the executable's cache lock until the child has exited.
     _launch: Launch,
     frames: mpsc::Receiver<Result<FromHost, Failure>>,
-    writer: mpsc::Sender<Vec<u8>>,
+    pub rpc: Arc<rpc::Channel>,
     stderr: JoinHandle<()>,
     tasks: [JoinHandle<()>; 2],
     pub renewing: u32,
     pub heavy: bool,
     pub loads: Arc<RwLock<Loads>>,
-    pub next: u32,
     pub cancelled_through: u32,
     pub log: Logger,
 }
@@ -139,11 +138,13 @@ impl Session {
             log.clone(),
         ));
         let (tx, frames) = mpsc::channel(8);
-        let (writer, mut writes) = mpsc::channel::<Vec<u8>>(8);
+        let rpc = Arc::new(rpc::Channel::default());
+        let writes = rpc.clone();
         let errors = tx.clone();
         let write = tokio::spawn(async move {
-            while let Some(bytes) = writes.recv().await {
-                if stdin.write_all(&bytes).await.is_err() {
+            loop {
+                let packet = writes.write().await;
+                if stdin.write_all(&packet.bytes).await.is_err() {
                     let _ = errors.send(Err(Failure::Exit)).await;
                     break;
                 }
@@ -166,34 +167,26 @@ impl Session {
             child,
             _launch: launch.clone(),
             frames,
-            writer,
+            rpc,
             stderr,
             tasks: [read, write],
             renewing: 0,
             heavy: false,
             loads: Arc::default(),
-            next: 1,
             cancelled_through: 0,
             log,
         })
     }
 
     pub fn id(&mut self) -> Result<Id, Failure> {
-        let id = Id::new(self.next).ok_or(Failure::Protocol)?;
-        self.next = self.next.checked_add(1).ok_or(Failure::Protocol)?;
-        Ok(id)
+        self.rpc.id()
     }
 
     pub async fn send(&self, msg: ToHost, end: Instant) -> Result<(), Failure> {
-        let mut bytes = serde_json::to_vec(&msg).map_err(|_| Failure::Protocol)?;
-        if bytes.len() > MAX_LINE_BYTES {
-            return Err(Failure::Protocol);
+        if Instant::now() >= end {
+            return Err(Failure::Timeout);
         }
-        bytes.push(b'\n');
-        timeout_at(end, self.writer.send(bytes))
-            .await
-            .map_err(|_| Failure::Timeout)?
-            .map_err(|_| Failure::Exit)
+        self.rpc.control(msg)
     }
 
     pub async fn recv(&mut self) -> Result<FromHost, Failure> {
@@ -202,8 +195,58 @@ impl Session {
         receive_frame(&mut self.frames, self.child.wait()).await
     }
 
+    fn changed(&self, change: rpc::Change) -> Result<(), Failure> {
+        if change.account.split('#').next() != Some(change.provider.as_str())
+            || change.binding.is_empty()
+        {
+            return Err(Failure::Protocol);
+        }
+        if let Some(sender) = self.rpc.changes.get() {
+            let _ = sender.send(change);
+        }
+        Ok(())
+    }
+
     pub fn event(&mut self, msg: FromHost) -> Result<(), Failure> {
         match msg {
+            FromHost::Auth {
+                provider,
+                account,
+                binding,
+                ..
+            } => {
+                self.rpc
+                    .notices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .bind(&provider, &account, &binding);
+                return self.changed(rpc::Change {
+                    provider,
+                    account,
+                    binding,
+                    said: None,
+                });
+            }
+            FromHost::SignIn {
+                provider,
+                account,
+                binding,
+                said,
+                proof,
+                ..
+            } => {
+                if let Some(proof) = proof {
+                    self.rpc.sign_in_event(
+                        rpc::SignInNotice {
+                            provider,
+                            account,
+                            said,
+                            proof,
+                        },
+                        &binding,
+                    )?;
+                }
+            }
             FromHost::Renewing { count, .. } => self.renewing = count,
             FromHost::Heavy { .. } => self.heavy = true,
             FromHost::Load {
@@ -217,8 +260,21 @@ impl Session {
                 loads,
                 Instant::now(),
             ),
-            FromHost::OptionsSet { id, .. } | FromHost::Error { id, .. }
-                if id.get() <= self.cancelled_through => {}
+            FromHost::Prompt { id, .. }
+            | FromHost::Validated { id, .. }
+            | FromHost::Challenge { id, .. }
+            | FromHost::Prepared { id, .. }
+            | FromHost::Saved { id, .. }
+            | FromHost::Ack { id, .. }
+            | FromHost::Providers { id, .. }
+            | FromHost::Usage { id, .. }
+            | FromHost::Checkin { id, .. }
+            | FromHost::Head { id, .. }
+            | FromHost::Received { id, .. }
+            | FromHost::Chunk { id, .. }
+            | FromHost::End { id, .. }
+            | FromHost::Error { id, .. } => return self.rpc.route(id, msg),
+            FromHost::OptionsSet { id, .. } if id.get() <= self.cancelled_through => {}
             _ => return Err(Failure::Protocol),
         }
         Ok(())
@@ -237,6 +293,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.rpc.finish(Failure::Exit);
         for task in &self.tasks {
             task.abort();
         }

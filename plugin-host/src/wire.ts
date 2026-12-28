@@ -2,13 +2,17 @@
 type Json = null | boolean | number | string | Json[] | Config;
 export type Config = { [key: string]: Json };
 export type ProviderOptions = Record<string, Record<string, boolean>>;
+export type SignIn = "expired" | "kept" | "renewed";
+export type AuthVersion = { modified: string; size: number; created?: string; inode?: string };
+export type SignInProof = { binding: string; seat: string; order: number; version: AuthVersion };
 
 // Positive uint32, local to this pipe pair. Abort and expire target existing IDs.
 type Call = { v: "1"; id: number };
 
 export type Plugin = { spec: string; target: string; options?: Config | null };
 export type Phase = "import" | "config";
-export type Outcome = { spec: string; provides: string[]; ok: boolean; reason: string | null };
+export type PiIncompatibility = "pi-zcode@0.1.4" | "@rahularya01/pi-cursor@1.4.39";
+export type Outcome = { spec: string; provides: string[]; ok: boolean; reason: string | null; piIncompatibility?: PiIncompatibility };
 export type Init = {
   plugins: Plugin[];
   directory: string;
@@ -19,7 +23,55 @@ export type Init = {
   heavyMb: number;
 };
 
+export type ProxyPolicy = { http: string; https: string; bypass: string[]; system?: boolean };
+export type Slots = Record<string, Record<string, string>>;
+export type ListingRoutes = { proxies?: Slots; bindings?: Slots; global?: ProxyPolicy; inventory?: boolean };
+export type Target = { provider: string; account: string; binding: string; proxy: string; global?: ProxyPolicy };
+export type Fetch = {
+  provider: string; account: string; binding?: string; model: string; path: string; method: string;
+  sdk?: { npm: string; apiId: string; url: string; base: string };
+  headers: Record<string, string>; session: string; proxy: string; global?: ProxyPolicy;
+};
+export type Provider = {
+  id: string; spec: string; name: string; npm: string; usage: boolean; checkin: boolean;
+  api: string; single: boolean; icon: string; maxConcurrency: number; maxAccounts: number;
+  decide: boolean; searches: boolean; fellBack: boolean;
+  accounts: { key: string; type: string; binding: string; seat: string; public?: boolean; accountId: string; models: string[] | null; fellBack: boolean }[];
+  methods: ReturnType<typeof import("./projection.ts").methods>;
+  options: ReturnType<typeof import("./projection.ts").switches>;
+  models: ReturnType<typeof import("./models.ts").project>;
+};
+
+export type Form = Target & { attempt?: string; index: number; inputs: Record<string, string> };
+export type WriteGuard = { config: (string | null)[]; before: number };
+export type LoginRequest =
+  | { method: "prompt" | "authorize"; params: Form }
+  | { method: "validate"; params: Form; field: string; value: string }
+  | { method: "apiKey"; params: Form; key: string }
+  | { method: "callback"; handle: string; reply: { code: string } | { callbackUrl: string } | "auto" }
+  | { method: "commitLogin"; handle: string; guard?: WriteGuard }
+  | { method: "cancelLogin"; handle: string }
+  | { method: "signOut"; params: Target; guard?: WriteGuard };
+export type Question = { type: "select" | "text"; key: string; message: string; placeholder: string;
+  options: { label: string; value: string; hint: string }[] };
+export type LoginReply =
+  | { type: "prompt"; question: Question | null }
+  | { type: "validated"; valid: boolean }
+  | { type: "challenge"; handle: string; method: "auto" | "code"; url: string; opened: boolean;
+      paste: boolean; expires: number; instructions: string }
+  | { type: "prepared"; handle: string; account: string }
+  | { type: "saved"; account: string }
+  | { type: "ack" };
+
 export type ToHost = Call & (
+  | LoginRequest
+  | { method: "retireLogins" }
+  | ({ method: "providers" } & ListingRoutes)
+  | { method: "usage"; params: Target }
+  | { method: "checkin"; params: Target }
+  | { method: "fetch"; params: Fetch; window: number; body?: string; bodyBytes?: number }
+  | { method: "upload"; offset: number; data: string }
+  | { method: "credit"; n: number }
   | { method: "init"; params: Init }
   | { method: "expire"; index: number; phase: Phase }
   | { method: "ping" }
@@ -33,10 +85,19 @@ export type ErrorCode =
   | "load_failed"
   | "config_failed"
   | "cancelled"
+  | "unsupported" | "account_changed" | "invalid_request" | "proxy" | "refused" | "interrupted"
   | "internal";
 
 export type FromHost =
   | (Call & (
+      | LoginReply
+      | { type: "usage"; reading: ReturnType<typeof import("./projection.ts").reading> }
+      | { type: "checkin"; reward: ReturnType<typeof import("./projection.ts").reward> }
+      | { type: "providers"; providers: Provider[] }
+      | { type: "received"; nextOffset: number }
+      | { type: "head"; status: number; headers: Record<string, string>; signIn?: SignIn; shapeRefused?: boolean; proof?: SignInProof }
+      | { type: "chunk"; data: string }
+      | { type: "end" }
       | { type: "initialized"; plugins: Outcome[] }
       | { type: "progress"; index: number; phase: Phase; done: boolean }
       | { type: "pong" }
@@ -44,5 +105,7 @@ export type FromHost =
       | { type: "stopped" }
       | { type: "error"; code: ErrorCode; reason: string | null }
     ))
+  | { v: "1"; type: "auth"; provider: string; account: string; binding: string }
+  | { v: "1"; type: "signIn"; provider: string; account: string; binding: string; said: SignIn; proof?: SignInProof }
   | { v: "1"; type: "renewing" | "heavy"; count: number }
   | { v: "1"; type: "load"; provider: string; account?: string | null; loads: Record<string, number> };

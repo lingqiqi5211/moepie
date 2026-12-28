@@ -69,6 +69,7 @@ pub(super) enum ResultOf<'a> {
         Protocol,
     ),
     Failed(Box<Failure>),
+    Full,
     Looped,
     Skip(Response),
 }
@@ -179,8 +180,11 @@ impl Request {
         lane: Lane<'_>,
         model: &Model,
         (prepared, betas): (&mut Prepared<'_>, &[String]),
-        (order, alive): (&mut Order, &mut hold::KeepAlive),
-    ) -> Result<checkpoint::Accepted, Box<Failure>> {
+        order: &mut Order,
+    ) -> (
+        Result<reqwest::Response, crate::send::SendError>,
+        hold::HoldRules,
+    ) {
         let Lane { c, ask } = lane;
         let dest = prepared.delivery.dest;
         self.row.effort = self.sent_effort(c, ask, prepared);
@@ -206,8 +210,7 @@ impl Request {
             .comments
             .wait(ask.protocol, self.started, true, send)
             .await;
-        self.accept(up, rules, alive, (&model.provider, ask.protocol))
-            .await
+        (up, rules)
     }
     pub(super) async fn exchange<'a>(
         &mut self,
@@ -224,8 +227,14 @@ impl Request {
             let dest = prepared.delivery.dest;
             let target = prepared.backend.url();
             let vendor = lane.vendor(&prepared);
+            let (up, rules) = self
+                .send_attempt(lane, model, (&mut prepared, edits.betas()), order)
+                .await;
+            if matches!(up, Err(crate::send::SendError::Full)) {
+                return ResultOf::Full;
+            }
             let mut f = match self
-                .send_attempt(lane, model, (&mut prepared, edits.betas()), (order, alive))
+                .accept(up, rules, alive, (&model.provider, ask.protocol))
                 .await
             {
                 Ok(checkpoint::Accepted::Checked(reply)) => {
@@ -260,7 +269,7 @@ impl Request {
                 f.reason = Reason::Auth;
                 return ResultOf::Failed(Box::new(f));
             }
-            if !edits.correct(self, &lane, &mut prepared, (order, &mut f)) {
+            if f.plugin_decided || !edits.correct(self, &lane, &mut prepared, (order, &mut f)) {
                 visited.push(dest);
                 if f.alternate
                     && let Ok(next) = self

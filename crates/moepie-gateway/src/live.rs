@@ -82,6 +82,7 @@ pub struct Frame {
     pub generation: Arc<Generation>,
     pub directory: Directory,
     pub network: Option<Arc<dyn Network>>,
+    pub plugins: Option<Arc<moepie_core::plugins::projection::Projection>>,
     pub subscriptions: Option<Arc<Subscriptions>>,
     pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
 }
@@ -92,28 +93,73 @@ impl Frame {
         source: Option<&dyn Accounts>,
         now: Timestamp,
     ) -> Option<Readings> {
-        if let Some(source) = source {
-            return tokio::time::timeout(
+        let mut readings = if let Some(source) = source {
+            tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 source.frame_readings(self, now),
             )
             .await
-            .ok()
-            .flatten();
+            .ok()??
+        } else {
+            self.subscription_readings(now)?
+        };
+        readings.plugin_max_accounts.clear();
+        if let Some(directory) = &self.plugins {
+            let mut plugin = self.plugin_readings();
+            for id in directory.providers() {
+                if let Some(max) = directory.max_accounts(id) {
+                    readings.plugin_max_accounts.insert(id.to_owned(), max);
+                }
+                let unavailable = Arc::make_mut(&mut readings.unavailable_accounts);
+                if plugin.unavailable_accounts.contains(id) {
+                    unavailable.insert(id.to_owned());
+                } else {
+                    unavailable.remove(id);
+                }
+                // A plugin owns its complete pool, including an empty one. An
+                // unrelated account source can never add a seat to that pool.
+                readings.accounts.insert(
+                    id.to_owned(),
+                    plugin.accounts.remove(id).unwrap_or_default(),
+                );
+            }
+            readings.caps.extend(plugin.caps);
         }
-        self.subscription_readings(now)
+        Some(readings)
     }
+
+    /// Read the pinned subscriptions before the host supplements them with quotas.
     pub fn subscription_readings(&self, now: Timestamp) -> Option<Readings> {
         match &self.subscriptions {
             Some(s) => s.read(&self.generation, now),
             None => Some(Readings::default()),
         }
     }
+
+    /// Project only the seats published in this frame, without querying a host.
+    pub(crate) fn plugin_readings(&self) -> Readings {
+        let Some(directory) = &self.plugins else {
+            return Readings::default();
+        };
+        let snapshot = directory.accounts();
+        let mut readings = snapshot
+            .map(|s| Subscriptions::project(s, &self.generation))
+            .unwrap_or_default();
+        readings.unavailable_accounts = Arc::new(
+            directory
+                .providers()
+                .filter(|id| snapshot.is_none_or(|s| s.unavailable.contains(*id)))
+                .map(str::to_owned)
+                .collect(),
+        );
+        readings
+    }
     pub fn new(generation: Arc<Generation>, network: Option<Arc<dyn Network>>) -> Self {
         Self {
             directory: Directory::new(&generation),
             generation,
             network,
+            plugins: None,
             subscriptions: None,
             signatures: None,
         }

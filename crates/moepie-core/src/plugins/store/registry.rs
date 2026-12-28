@@ -10,8 +10,26 @@ pub struct Listing {
 }
 
 pub fn resolve(raw: &str, list: Option<&[Listing]>) -> io::Result<String> {
+    resolve_known(raw, list.unwrap_or_default(), &[], list.is_some())
+}
+
+fn short(bare: &str) -> &str {
+    let name = ["middleware-", "opencode-", "tools-", "page-", "agent-"]
+        .into_iter()
+        .find_map(|prefix| bare.strip_prefix(prefix).filter(|s| !s.is_empty()))
+        .unwrap_or(bare);
+    name.strip_suffix("-auth").unwrap_or(name)
+}
+
+pub(super) fn resolve_known(
+    raw: &str,
+    list: &[Listing],
+    replacements: &[Listing],
+    complete: bool,
+) -> io::Result<String> {
     let spec = clean_spec(raw)?;
     if let Some(name) = spec.strip_prefix("npm:") {
+        let name = name.trim();
         if !valid_name(package(name)) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -22,36 +40,53 @@ pub fn resolve(raw: &str, list: Option<&[Listing]>) -> io::Result<String> {
     }
     let name = package(&spec);
     let mut choices = BTreeSet::new();
-    for item in list.unwrap_or_default() {
+    for item in replacements {
+        if valid_name(&item.package)
+            && item
+                .aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(name.trim()))
+        {
+            choices.insert(&item.package);
+        }
+    }
+    for item in list {
         let bare = item.package.rsplit('/').next().unwrap_or_default();
-        let short = ["middleware-", "opencode-", "pi-", "magpie-"]
-            .iter()
-            .find_map(|p| bare.strip_prefix(p))
-            .unwrap_or(bare);
         if item
             .aliases
             .iter()
             .map(String::as_str)
-            .chain([bare, short])
+            .chain([bare, short(bare)])
             .any(|s| {
                 [s, s.replace(' ', "").as_str(), s.replace(' ', "-").as_str()]
                     .iter()
-                    .any(|a| a.eq_ignore_ascii_case(name))
+                    .any(|a| a.eq_ignore_ascii_case(name.trim()))
             })
         {
             choices.insert(&item.package);
         }
     }
     match choices.len() {
-        0 if list.is_some() && valid_name(name) => Ok(spec),
+        0 if complete && valid_name(name) => Ok(spec),
         1 => Ok(format!(
             "{}{}",
             choices.first().expect("one"),
             &spec[name.len()..]
         )),
-        _ => Err(io::Error::other(
-            "use a full community package name or npm:name",
+        0 if !complete => Err(io::Error::other(
+            "community list unavailable, use a full package name or npm:name",
         )),
+        0 => Err(io::Error::other(
+            "unknown plugin or invalid npm package name",
+        )),
+        _ => Err(io::Error::other(format!(
+            "ambiguous community name: {}",
+            choices
+                .into_iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
     }
 }
 

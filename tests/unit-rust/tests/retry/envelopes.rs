@@ -321,6 +321,7 @@ fn usage_snapshots() {
         cache_write: Some(1),
         cache_write_1h: Some(5),
         reasoning: None,
+        ..Usage::default()
     };
     let mut p = plan(
         Rules::new("localhost", "", "kimi"),
@@ -342,6 +343,7 @@ fn usage_snapshots() {
         cache_write: Some(2),
         cache_write_1h: Some(7),
         reasoning: Some(1),
+        ..Usage::default()
     };
     let Some(Event::Usage(total)) = e.filter(Event::Usage(first)).next() else {
         panic!()
@@ -366,6 +368,72 @@ fn usage_snapshots() {
     );
     assert_eq!(e.usage().output, Some(9));
     assert_eq!(e.text("llo!"), "!");
+}
+
+#[test]
+fn resumed_deferred_snapshots_rebase_once_and_keep_cache_evidence() {
+    use moepie_protocol::ir::{Deferred, Usage};
+    let prior = Usage {
+        input: Some(5),
+        cache_unknown: true,
+        deferred: Some(Deferred {
+            input: 7,
+            output: 3,
+            cache_read: 4,
+            cache_write: 1,
+        }),
+        ..Usage::default()
+    };
+    let mut echo = plan(
+        Rules::new("localhost", "", "kimi"),
+        Chat,
+        br#"{"messages":[]}"#,
+        Cut {
+            text: "hello",
+            usage: prior,
+            ..Cut::default()
+        },
+    )
+    .unwrap()
+    .echo;
+    let mut observe = |snapshot| {
+        let Some(Event::Usage(total)) = echo.filter(Event::Usage(snapshot)).next() else {
+            panic!()
+        };
+        total
+    };
+    assert!(observe(Usage::default()).cache_not_counted());
+    for n in [8, 9, 9] {
+        let u = observe(Usage {
+            input: Some(4),
+            cache_read: Some(2),
+            deferred: Some(Deferred {
+                input: n,
+                output: 1,
+                cache_read: 2,
+                cache_write: 3,
+            }),
+            ..Usage::default()
+        });
+        assert_eq!(u.input, Some(9));
+        assert!(!u.cache_not_counted());
+        assert_eq!(
+            u.deferred,
+            Some(Deferred {
+                input: 7 + n,
+                output: 4,
+                cache_read: 6,
+                cache_write: 4
+            })
+        );
+    }
+    let last = observe(Usage {
+        output: Some(9),
+        ..Usage::default()
+    });
+    assert_eq!(last.deferred.unwrap().input, 16);
+    assert_eq!(last.output, Some(9));
+    assert!(!last.cache_not_counted());
 }
 
 #[test]

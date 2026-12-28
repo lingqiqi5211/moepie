@@ -50,6 +50,8 @@ pub struct Request {
     attempting: Option<i64>,
     rested: bool,
     rerouted: u64,
+    // Replaced if a continuation reports a more recent snapshot.
+    final_usage: Vec<RouteUsage>,
     closed: bool,
 }
 
@@ -149,6 +151,7 @@ impl Trace {
             attempting: None,
             rested: false,
             rerouted: 0,
+            final_usage: Vec::new(),
             closed: false,
         }
     }
@@ -205,6 +208,11 @@ fn footprint(rec: &Record) -> usize {
         .map(String::capacity)
         .sum::<usize>()
         + result_bytes(&r.result)
+        + r.usage.capacity() * size_of::<RouteUsage>()
+        + r.usage
+            .iter()
+            .map(|u| u.provider.capacity() + u.model.capacity())
+            .sum::<usize>()
         + (r.order.capacity() + r.left.capacity()) * size_of::<Lane>()
         + rec.lanes
         + r.tries.capacity() * size_of::<Attempt>()
@@ -373,6 +381,13 @@ impl Request {
             },
         );
     }
+    pub(crate) fn priced(&mut self, tiers: Vec<RouteUsage>, handed_on: bool) {
+        if handed_on {
+            self.update(|_| {}, |r| r.route.usage.extend(tiers));
+        } else {
+            self.final_usage = tiers;
+        }
+    }
     pub fn end_attempt(&mut self, result: ResultInfo) {
         let Some(start) = self.attempting.take() else {
             return;
@@ -425,6 +440,11 @@ impl Request {
                     end_try(r, elapsed(start, now), result.clone());
                 } else if let Some(last) = r.tries.last_mut() {
                     merge_delivery(&mut last.result, &mut result);
+                }
+                if r.usage.is_empty() {
+                    r.usage = std::mem::take(&mut self.final_usage);
+                } else {
+                    r.usage.append(&mut self.final_usage);
                 }
                 r.done = true;
                 r.ms = elapsed(self.start, now);

@@ -135,6 +135,8 @@ impl Echo {
             cache_write: add(p.cache_write, snapshot.cache_write),
             cache_write_1h: add(p.cache_write_1h, snapshot.cache_write_1h),
             reasoning: add(p.reasoning, snapshot.reasoning),
+            deferred: snapshot.deferred.map(|d| d.after(p.deferred)),
+            cache_unknown: snapshot.cache_unknown,
         });
         self.total
     }

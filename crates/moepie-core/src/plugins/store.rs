@@ -139,11 +139,14 @@ mod dist;
 mod git_cache;
 mod git_user;
 mod install;
+pub mod market;
 mod npm_version;
 mod registry;
 mod updates;
+mod wait;
 pub use registry::{Listing, Registry, resolve};
 pub use updates::{Updated, Updates, Waiting};
+pub use wait::UpdateWait;
 
 pub struct Store {
     pub registry: Option<String>,

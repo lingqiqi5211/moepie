@@ -58,6 +58,17 @@ impl IntoResponse for Error {
     }
 }
 
+impl Room {
+    /// Charge an additional upload buffer before allocating it. Never queue a
+    /// second reservation behind the payload that the same caller still owns.
+    pub fn reserve_upload(
+        self: &Arc<Self>,
+        bytes: usize,
+    ) -> Result<impl Send + Sync + use<>, Error> {
+        self.reserve(bytes)
+    }
+}
+
 struct Buffer {
     data: Vec<u8>,
     _allocation: Option<Allocation>,
@@ -248,6 +259,10 @@ pub struct Reader {
     require_browser_json: bool,
 }
 impl Reader {
+    pub(crate) fn reserve_upload(&self, bytes: usize) -> Option<moepie_core::plugins::rpc::Charge> {
+        Some(Arc::new(self.room.reserve_upload(bytes).ok()?))
+    }
+
     pub fn new(room: Arc<Room>, limit: usize) -> Self {
         Self {
             room,

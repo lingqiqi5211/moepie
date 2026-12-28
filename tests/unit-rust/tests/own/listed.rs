@@ -28,6 +28,34 @@ async fn small5_subscription_alias_list_and_lookup() {
 }
 
 #[tokio::test]
+async fn empty_subscription_inventory_keeps_model_only_access_without_a_seat_grant() {
+    let mut provider = moepie_core::providers::ProviderSettings::new("signed");
+    provider.account_only = true;
+    provider.models.extend(["solo".into(), "other".into()]);
+    let src = groups::inputs(vec![provider], Preferences::default());
+    let snap =
+        Snapshot::build_with_accounts(src.clone(), Default::default(), &["signed".into()].into());
+    let inv = inventory(&src, &snap, &[]);
+    let req = request("/v1/models");
+    let mut key = id();
+    key.models = vec!["signed/solo".into()];
+    let listed = body(models::list(call(&req, Some(&key)), &inv), 200).await;
+    assert_eq!(listed["data"][0]["id"], "signed/solo");
+    assert_eq!(listed["data"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        models::one(call(&req, Some(&key)), &inv, "signed/other").status(),
+        404
+    );
+    key.accounts = vec!["signed/specific-seat".into()];
+    let listed = body(models::list(call(&req, Some(&key)), &inv), 200).await;
+    assert_eq!(listed["data"], json!([]));
+    assert_eq!(
+        models::one(call(&req, Some(&key)), &inv, "signed/solo").status(),
+        404
+    );
+}
+
+#[tokio::test]
 async fn small5_media_and_deciders_use_independent_labels() {
     use moepie_core::catalog::Kind;
     let prefs =

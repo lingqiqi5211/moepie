@@ -20,7 +20,8 @@ pub(super) fn proxy(c: &Candidate) -> Option<&str> {
         _ => c.provider.proxy.as_deref(),
     }
 }
-pub(super) fn configure(g: &Gateway, c: &Candidate) -> bool {
+pub(super) fn configure(request: &Request, c: &Candidate) -> bool {
+    let g = &request.g;
     let p = &c.provider;
     let account = match &c.credential {
         Credential::Key(k) => k.max_concurrency.map(|v| v as i32),
@@ -29,7 +30,8 @@ pub(super) fn configure(g: &Gateway, c: &Candidate) -> bool {
     let Ok(limits) = Limits::checked(
         moepie_core::routes::admission::Concurrency {
             provider: plan::setting(p, "maxConcurrency"),
-            plugin: 0,
+            plugin: crate::plugins::route(&request.frame, c)
+                .map_or(0, |r| r.max_concurrency as i32),
             account,
         },
         plan::setting(p, "queueLimit"),
@@ -60,7 +62,19 @@ impl Request {
             Provider::selected(p, key, self.frame.signatures.clone())?
         };
         provider.hide_identity = self.g.identity.as_ref().is_some_and(|who| who.restricted());
-        let upstream = self.upstream_name(c).to_owned();
+        let upstream = if self
+            .frame
+            .plugins
+            .as_ref()
+            .is_some_and(|p| p.owns(&c.provider.id))
+        {
+            crate::plugins::route(&self.frame, c)?
+                .model
+                .native_id()
+                .to_owned()
+        } else {
+            self.upstream_name(c).to_owned()
+        };
         Some(Model {
             id: format!("{}/{}", p.id, c.row.member.model),
             provider: Arc::new(provider),
@@ -224,14 +238,52 @@ impl Request {
     pub(super) async fn count(mut self, ask: Ask<'_>) -> Response {
         use crate::messages::{self, Count};
         let mut order = Order::new(&self);
+        // An account fallback may use another tokenizer. Keep mixed plans
+        // on the requested provider/model, even if it can only estimate.
+        let pinned = self.frame.plugins.as_ref().and_then(|directory| {
+            let first = self.plan.order.first()?;
+            self.plan
+                .order
+                .iter()
+                .any(|c| directory.owns(&c.provider.id))
+                .then(|| {
+                    self.frame
+                        .generation
+                        .groups
+                        .resolve(&self.budget_model)
+                        .unwrap_or_else(|| {
+                            (first.provider.id.clone(), first.row.member.model.clone())
+                        })
+                })
+        });
         let mut last = None;
         while let Some(c) = order.next(&mut self) {
+            if pinned
+                .as_ref()
+                .is_some_and(|(p, m)| *p != c.provider.id || *m != c.row.member.model)
+            {
+                continue;
+            }
             let Some(model) = self.model(&c) else {
                 continue;
             };
             if model.provider.anthropic.is_none() {
                 continue;
             }
+            let plugin = if self
+                .frame
+                .plugins
+                .as_ref()
+                .is_some_and(|p| p.owns(&c.provider.id))
+            {
+                let Some(call) = crate::plugins::Call::count(&self.frame, &c, &self.session.id)
+                else {
+                    continue;
+                };
+                Some(call)
+            } else {
+                None
+            };
             if self.g.full_trail(&c) {
                 return self.counted(peer::looped(ask.protocol));
             }
@@ -247,7 +299,7 @@ impl Request {
                 ..ask
             };
             let result = messages::count_on(
-                &self.g,
+                (&self.g, plugin),
                 &local,
                 &model,
                 &self.dispatch(&c, None),
@@ -340,7 +392,7 @@ impl Request {
             }
             r
         };
-        if !configure(&self.g, c) {
+        if !configure(self, c) {
             return Err(denied(None));
         }
         let lease = if let Some(b) = &self.g.services().billing

@@ -5,7 +5,7 @@ use super::{
     pipes::Session,
     *,
 };
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 use tokio::{
     sync::watch,
     time::{Instant, timeout_at},
@@ -220,12 +220,17 @@ impl Progress {
                         return Err(Failure::Protocol);
                     }
                     for (i, (out, expected)) in plugins.iter_mut().zip(&init.plugins).enumerate() {
-                        if out.spec != expected.spec || out.ok == out.reason.is_some() {
+                        if out.spec != expected.spec
+                            || out.ok == out.reason.is_some()
+                            || (out.pi_incompatibility.is_some()
+                                && (out.ok || !out.provides.is_empty()))
+                        {
                             return Err(Failure::Protocol);
                         }
                         if let Some(phase) = self.expired.get(&i) {
                             out.ok = false;
                             out.reason = Some(format!("{phase:?} timed out"));
+                            out.pi_incompatibility = None;
                         }
                         if let Some(reason) = &mut out.reason {
                             out.provides.clear();
@@ -293,7 +298,27 @@ async fn start_on(
                             provides: vec![],
                             ok: false,
                             reason: Some(reason.clone()),
+                            pi_incompatibility: None,
                         },
+                    );
+                }
+                // Only typed refusals from the pre-import check reach the
+                // serving diagnostics. Plugin messages use the separate logger.
+                let incompatible: BTreeSet<_> = reports
+                    .iter()
+                    .filter_map(|p| p.pi_incompatibility)
+                    .collect();
+                for release in incompatible {
+                    let reason = match release {
+                        PiIncompatibility::ZcodeSharedFile => {
+                            "pi-zcode@0.1.4 requires a shared Pi auth.json"
+                        }
+                        PiIncompatibility::CursorSharedFile => {
+                            "@rahularya01/pi-cursor@1.4.39 uses shared Pi auth.json and system credentials"
+                        }
+                    };
+                    eprintln!(
+                        "gateway: {reason}. This host cannot isolate its accounts. Saved sign-ins were kept."
                     );
                 }
                 return Ok(Some(Running {
