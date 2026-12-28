@@ -358,7 +358,7 @@ impl Host {
         let current = active
             .accounts
             .as_ref()
-            .and_then(|db| db.snapshot(&active.generation.providers, now).ok());
+            .and_then(|db| db.snapshot(&active.generation.local_inputs, now).ok());
         let Some(current) = current.filter(|current| {
             initial.same_inputs(&active)
                 && snapshot.discovery == current.discovery

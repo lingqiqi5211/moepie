@@ -364,7 +364,7 @@ impl Authorized {
             return Err(Error::Conflict);
         }
         let db = frame.accounts.as_ref().ok_or(Error::Storage)?;
-        let snapshot = db.snapshot(&g.providers, now)?;
+        let snapshot = db.snapshot(&g.local_inputs, now)?;
         if !matches!(
             snapshot.discovery,
             Discovery::Enabled | Discovery::Recovered
@@ -413,7 +413,7 @@ impl Authorized {
                 .is_none_or(|scope| {
                     scope.observed != observed || scope.access_only != login.access_only
                 })
-            || !Arc::ptr_eq(&frame.generation, &rt.pin().generation)
+            || !Arc::ptr_eq(&g.local_inputs, &rt.pin().generation.local_inputs)
         {
             return Err(Error::Conflict);
         }

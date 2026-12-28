@@ -23,7 +23,29 @@ async fn a_plugin_relist_preserves_pinned_seats_and_refreshes_their_caps() {
     let pinned = pin(&rig);
     for id in ["fixture-first", "fixture-second"] {
         rig.runtime.publish_fixture_plugin(id);
+        let current = rig.runtime.pin();
         assert!(pinned.generation.providers.get(id).is_none());
+        assert!(current.generation.local_inputs.get(id).is_none());
+        assert!(Arc::ptr_eq(
+            &pinned.generation.local_inputs,
+            &current.generation.local_inputs,
+        ));
+        let now = SystemClock.now();
+        let old = pinned
+            .subscriptions
+            .as_ref()
+            .unwrap()
+            .snapshot(&pinned.generation, now)
+            .unwrap();
+        let fresh = pin(&rig);
+        assert!(fresh.generation.providers.get(id).is_some());
+        let live = fresh
+            .subscriptions
+            .as_ref()
+            .unwrap()
+            .snapshot(&fresh.generation, now)
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &live));
     }
     let readings = rig
         .accounts
@@ -52,6 +74,112 @@ async fn a_plugin_relist_preserves_pinned_seats_and_refreshes_their_caps() {
         [("ws-one".into(), "Bearer stale-one".into())]
     );
     assert!(vendor.calls.posts.lock().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_saved_seat_edit_during_discovery_cannot_inherit_the_old_routing_identity() {
+    use moepie_core::secrets::Security;
+    use std::{os::unix::fs::symlink, path::Path};
+
+    let home = TestSandbox::create();
+    Inputs::initialize(home.home(), GatewaySettings::default()).unwrap();
+    ProviderFile::open(&home.path("v2/providers.json"))
+        .unwrap()
+        .insert(codex::provider())
+        .unwrap();
+    let helper = home.path("security");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/unit-rust/tests/codex_signin/security-fixture.sh");
+    symlink(script, &helper).unwrap();
+    let security =
+        Security::fixture(&helper, Duration::from_secs(5), Duration::from_secs(3)).unwrap();
+    fs::create_dir(home.path(".codex")).unwrap();
+    fs::write(
+        home.path(".codex/config.toml"),
+        "cli_auth_credentials_store='keyring'",
+    )
+    .unwrap();
+    let auth = |seat: &str| {
+        json!({"auth_mode":"chatgpt","tokens":{
+            "id_token":TEAM,"account_id":seat,"access_token":seat,"refresh_token":"synthetic"
+        }})
+    };
+    fs::write(home.path("item"), auth("ws-one").to_string()).unwrap();
+    let mut rows = json!([
+        {"id":"one","agent":"codex","user":MAIL,"auth":auth("ws-one"),"on":true},
+        {"id":"two","agent":"codex","user":SECOND_USER,"auth":auth("ws-two"),"on":true}
+    ]);
+    fs::write(home.path("logins.json"), rows.to_string()).unwrap();
+    let local = Codex::isolated(home.home(), home.path(".codex"), Some(security));
+    let rt = Runtime::with_codex(home.home(), Arc::new(SystemClock), local.clone()).unwrap();
+    let pinned = rt.pin();
+    let enabled = || {
+        let frame = rt.pin();
+        let snapshot = frame
+            .accounts
+            .as_ref()
+            .unwrap()
+            .snapshot(&frame.generation.local_inputs, SystemClock.now())
+            .unwrap();
+        snapshot.accounts["codex"]
+            .iter()
+            .find(|s| s.login.key.id == "two")
+            .unwrap()
+            .login
+            .enabled()
+    };
+    assert!(enabled());
+    // The isolated keychain helper atomically changes only the saved seat,
+    // after the initial disk check but before the library is assembled.
+    rows[1]["on"] = false.into();
+    fs::write(home.path("replace-bookmark-on-recheck"), rows.to_string()).unwrap();
+    fs::write(home.path("wrote-item"), []).unwrap();
+    fs::write(home.path("observed-item"), []).unwrap();
+    local.retry_keychain();
+    rt.publish_fixture_plugin("fixture-edit");
+    assert!(!home.path("replace-bookmark-on-recheck").exists());
+    let changed = rt.pin();
+    assert!(!enabled(), "the publication missed the edit");
+    assert!(
+        !Arc::ptr_eq(
+            &pinned.generation.local_inputs,
+            &changed.generation.local_inputs
+        ),
+        "the edited library was published with the old routing identity"
+    );
+    rt.publish_fixture_plugin("fixture-stable");
+    assert!(Arc::ptr_eq(
+        &changed.generation.local_inputs,
+        &rt.pin().generation.local_inputs
+    ));
+}
+
+#[tokio::test]
+async fn a_plugin_relist_during_a_cold_model_fetch_keeps_the_authorized_turn() {
+    let vendor = Vendor::start(Expiry::None, 76).await;
+    let rig = Rig::start(&vendor, true).await;
+    let key = rig.key(Some("one"));
+    let (entered, resume) = RequestPause::arm(&vendor.calls.pause_models);
+    let (reply, ()) = tokio::join!(rig.turn(&key, Some("one"), false), async {
+        timeout(Duration::from_secs(10), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        rig.runtime.publish_fixture_plugin("fixture-models");
+        resume.send(()).unwrap();
+    });
+    let status = reply.status();
+    let body = reply.text().await.unwrap();
+    let rows = rig.ledger().await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("ok"));
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].status, rows[0].tries), (200, 1));
+    assert_eq!(vendor.calls.models.lock().unwrap().len(), 1);
+    assert_eq!(vendor.calls.posts.lock().unwrap().len(), 1);
+    assert_eq!(vendor.calls.usage.lock().unwrap().len(), 1);
+    assert!(vendor.calls.oauth.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

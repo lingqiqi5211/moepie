@@ -113,12 +113,16 @@ The serving worker waits for the first successful bind. It passes `MAGPIE_ADDR` 
 
 ### Plugin directory refresh and local seats
 
-The gateway keeps a local routing identity across plugin-only publications.
-`codex_relisting.rs` pins a request, publishes two different plugin directories,
-then reads both ChatGPT seats in their original order and verifies the live
-five-hour and seven-day quota windows. If an account file, home credential or
-proxy changes at the same time, the old request loses access to the pool before
-it can send a quota or OAuth request.
+The gateway reuses the local account library and its provider snapshot across
+plugin-only publications. `codex_relisting.rs` checks that a pinned request and a
+new request see the same local snapshot across two directory changes. It checks
+both ChatGPT seats in order and their five-hour and seven-day quota windows.
+A model lookup in progress during a directory change finishes in one attempt.
+
+An account file, home credential or proxy change invalidates the old request
+before a quota or OAuth call. On Unix a test keychain helper edits a saved seat
+during discovery. The gateway checks for edits again before publishing, so a
+new login cannot inherit the previous routing identity.
 
 ### Private login implementation and legacy differences
 

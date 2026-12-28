@@ -9,7 +9,10 @@ use moepie_core::{
     catalog::{self, tariff::PriceBook},
     clock::{Clock, TimeZone, Timestamp},
     gateway_settings::{GatewaySettings, Inputs, Problem, Version},
-    providers::vertex::{CredentialPaths, VertexClient},
+    providers::{
+        ProviderSet,
+        vertex::{CredentialPaths, VertexClient},
+    },
     routes::groups,
 };
 use moepie_gateway::live::{Generation, Live, Subscriptions};
@@ -87,6 +90,18 @@ impl Frame {
             None => "account access restored or discovery disabled",
         };
         eprintln!("gateway: subscription {message}");
+    }
+
+    fn accounts_changed(&self, now: Timestamp) -> bool {
+        self.account_deadline.is_some_and(|at| now >= at)
+            || self
+                .account_changes
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().unwrap_or(true))
+            || self
+                .accounts
+                .as_ref()
+                .is_some_and(|a| a.disk_changed().unwrap_or(true))
     }
 
     pub(crate) fn same_inputs(&self, other: &Self) -> bool {
@@ -182,7 +197,7 @@ impl Runtime {
                 root,
                 clock: &clock,
                 local: view,
-                local_inputs: Arc::default(),
+                reuse_local: false,
                 plugins: &plugins,
             };
             let frame = assemble(inputs, now, &zone, sources, None)?;
@@ -233,15 +248,7 @@ impl Runtime {
             // A directory notification can coincide with a credential edit.
             // Check both before deciding to preserve the local subscription scope.
             let relisted = old.plugins.changed();
-            let accounts_changed = old.account_deadline.is_some_and(|at| now >= at)
-                || old
-                    .account_changes
-                    .as_ref()
-                    .is_some_and(|rx| rx.has_changed().unwrap_or(true))
-                || old
-                    .accounts
-                    .as_ref()
-                    .is_some_and(|a| a.disk_changed().unwrap_or(true));
+            let accounts_changed = old.accounts_changed(now);
             if !forced && !relisted && !accounts_changed && old.version.unchanged(now)? {
                 return Ok(false);
             }
@@ -264,11 +271,7 @@ impl Runtime {
                     root: &self.root,
                     clock: &self.clock,
                     local: view,
-                    local_inputs: if local_changed {
-                        Arc::default()
-                    } else {
-                        old.generation.local_inputs.clone()
-                    },
+                    reuse_local: !local_changed,
                     plugins: &self.plugins,
                 };
                 assemble(data, now, &self.zone, sources, Some(&old))?
@@ -293,7 +296,13 @@ impl Runtime {
                     metadata_problem: data.sources.problem.is_some(),
                 }
             };
-            if frame.plugins.changed() || !frame.version.unchanged(self.clock.now())? {
+            // Discovery can block on a keychain. An account edit in that gap
+            // must be assembled with its own local routing inputs.
+            let checked = self.clock.now();
+            if frame.plugins.changed()
+                || !frame.version.unchanged(checked)?
+                || (relisted && !local_changed && old.accounts_changed(checked))
+            {
                 continue;
             }
             let next = Arc::new(frame);
@@ -361,6 +370,7 @@ fn discover(
 
 fn group_accounts(
     inputs: &mut groups::Inputs,
+    local_inputs: &Arc<ProviderSet>,
     accounts: Option<&Library>,
 ) -> (
     std::collections::HashSet<String>,
@@ -371,7 +381,7 @@ fn group_accounts(
     let mut signed_in = std::collections::HashSet::new();
     let mut deadline = None;
     let problem = accounts.and_then(|library| {
-        let Ok(snapshot) = library.snapshot(&providers, inputs.now) else {
+        let Ok(snapshot) = library.snapshot(local_inputs, inputs.now) else {
             return Some(Discovery::Unavailable);
         };
         deadline = snapshot.next_change;
@@ -401,14 +411,14 @@ struct Sources<'a> {
     root: &'a Path,
     clock: &'a Arc<dyn Clock>,
     local: LocalViews,
-    local_inputs: Arc<()>,
+    reuse_local: bool,
     plugins: &'a crate::plugins::Directory,
 }
 
 impl Sources<'_> {
     fn accounts(
         &self,
-        providers: &moepie_core::providers::ProviderSet,
+        providers: &ProviderSet,
         now: Timestamp,
         old: Option<&Frame>,
     ) -> Option<Arc<Library>> {
@@ -455,7 +465,19 @@ fn assemble(
             .providers
             .push(codex::provider());
     }
-    let accounts = sources.accounts(&data.providers, now, old);
+    // Reuse the library and its projection key together. A plugin catalog
+    // refresh must neither read a new login file under an old key nor evict
+    // the checked snapshot while a model request is in flight.
+    let (local_inputs, accounts) = match old.filter(|_| sources.reuse_local) {
+        Some(frame) => (
+            frame.generation.local_inputs.clone(),
+            frame.accounts.clone(),
+        ),
+        None => (
+            data.providers.clone(),
+            sources.accounts(&data.providers, now, old),
+        ),
+    };
     let connections = Connections::select(&data.settings.proxy, sources.clock, old);
     let plugins = sources.plugins.project(
         &mut data,
@@ -491,7 +513,7 @@ fn assemble(
         defaults: settings.group_defaults(),
     };
     let (mut signed_in, mut account_deadline, account_problem) =
-        group_accounts(&mut inputs, accounts.as_deref());
+        group_accounts(&mut inputs, &local_inputs, accounts.as_deref());
     plugins.groups(&mut signed_in, &mut account_deadline);
     let groups = Arc::new(groups::Snapshot::build_with_accounts(
         inputs,
@@ -501,7 +523,7 @@ fn assemble(
     let serial = old.map_or(1, |f| f.generation.serial + 1);
     let generation = Arc::new(Generation {
         serial,
-        local_inputs: sources.local_inputs,
+        local_inputs,
         settings,
         providers,
         catalog,

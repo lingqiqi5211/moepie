@@ -17,8 +17,9 @@ pub use moepie_core::gateway_settings::GatewaySettings;
 pub struct Generation {
     pub settings: Arc<GatewaySettings>,
     pub serial: u64,
-    /// Shared only across plugin publications with unchanged local routing inputs.
-    pub local_inputs: Arc<()>,
+    /// Pre-plugin providers also key the local account snapshot. Only a
+    /// plugin-only publication can share this Arc with a previous generation.
+    pub local_inputs: Arc<moepie_core::providers::ProviderSet>,
     pub providers: Arc<moepie_core::providers::ProviderSet>,
     pub catalog: Arc<catalog::Snapshot>,
     pub groups: Arc<groups::Snapshot>,
@@ -201,7 +202,7 @@ impl Frame {
         let mut frame = Self::new(
             Arc::new(Generation {
                 serial: 1,
-                local_inputs: Arc::default(),
+                local_inputs: providers.clone(),
                 providers,
                 catalog,
                 groups,
@@ -235,7 +236,7 @@ impl Subscriptions {
         generation: &Generation,
         now: Timestamp,
     ) -> Result<Arc<Snapshot>, moepie_core::accounts::Error> {
-        self.store.snapshot(&generation.providers, now)
+        self.store.snapshot(&generation.local_inputs, now)
     }
 
     pub fn read(&self, generation: &Generation, now: Timestamp) -> Option<Readings> {

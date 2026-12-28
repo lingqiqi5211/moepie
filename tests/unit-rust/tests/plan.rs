@@ -124,7 +124,7 @@ impl Fixture {
         let generation = Generation {
             settings: Arc::default(),
             serial: 1,
-            local_inputs: Arc::default(),
+            local_inputs: providers.clone(),
             providers,
             catalog,
             groups,
