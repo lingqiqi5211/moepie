@@ -924,6 +924,18 @@ magpie.plugin("library", (ctx) => {
     return [d, body];
   }
 
+  // RTK's and context-mode's tabs read their own state after the library's:
+  // under the tab's intro, the outline of its card and agents till then. A
+  // first read that failed says why there, with Check again.
+  function toolSkeleton(which) {
+    const box = skeleton(which);
+    box.firstChild.remove(); // the intro is on the page already
+    return box;
+  }
+  function toolFailed(why) {
+    page.querySelector(".lib-body > .lib-skel")?.replaceWith(empty(why, "", button(t("Check again"), "action", render)));
+  }
+
   // ---------- RTK ----------
 
   // RTK (rtk-ai.app) cuts down what the shell commands an agent runs print,
@@ -940,6 +952,7 @@ magpie.plugin("library", (ctx) => {
       rtk = await api("library/rtk");
     } catch (e) {
       status(e.message, "err");
+      if (tab === "rtk") toolFailed(e.message);
     }
     rtkLoading = false;
     if (tab === "rtk" && rtk) render();
@@ -947,7 +960,7 @@ magpie.plugin("library", (ctx) => {
   function renderRTK(body) {
     body.append(intro(t("RTK rewrites the shell commands an agent runs — git status, cargo test, ls… — to print only what the model needs, so they cost fewer tokens. Switch it on for an agent and magpie runs RTK's own installer for it.")));
     if (!rtk) {
-      body.append(el("div", "row skeleton"));
+      body.append(toolSkeleton("rtk"));
       loadRTK();
       return;
     }
@@ -1139,6 +1152,7 @@ magpie.plugin("library", (ctx) => {
       cmode = await api("library/ctxmode");
     } catch (e) {
       status(e.message, "err");
+      if (tab === "ctxmode") toolFailed(e.message);
     }
     ctxLoading = false;
     if (tab === "ctxmode" && cmode) render();
@@ -1146,7 +1160,7 @@ magpie.plugin("library", (ctx) => {
   function renderCtx(body) {
     body.append(intro(t("context-mode runs an agent's commands and file reads in a sandbox and gives the model only the part it asks for, so tool output stays out of its context. Switch it on for an agent and magpie installs it with that agent's own plugin command.")));
     if (!cmode) {
-      body.append(el("div", "row skeleton"));
+      body.append(toolSkeleton("ctxmode"));
       loadCtx();
       return;
     }
