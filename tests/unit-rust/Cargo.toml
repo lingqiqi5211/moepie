@@ -11,6 +11,12 @@ publish.workspace = true
 [lib]
 doctest = false
 
+# The test executable also serves as the native Claude and helper stand-ins.
+[[test]]
+name = "claude_process"
+path = "tests/claude_process.rs"
+harness = false
+
 # Cargo cannot override inherited lints. Mirror workspace rules except function size.
 [lints.rust]
 unsafe_code = "forbid"

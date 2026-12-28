@@ -1,9 +1,9 @@
 #[cfg(unix)]
-use moepie_core::accounts::claude::directory_service;
+use moepie_core::accounts::claude::{Claude, Location, Security, directory_service};
 use moepie_core::{
     accounts::{
         AccountKey, Error, Library, Source,
-        claude::{Claude, Link, Location, Purpose, Security, View, account_dir},
+        claude::{Link, Purpose, View, account_dir},
     },
     clock::SystemClock,
 };
@@ -18,48 +18,13 @@ pub fn key(id: &str) -> AccountKey {
         id: id.into(),
     }
 }
-fn auth(label: &str, expiry: u64) -> Value {
-    json!({"claudeAiOauth":{"accessToken":format!("test-{label}"),"refreshToken":format!("synthetic-{label}"),"expiresAt":expiry,"subscriptionType":"pro"}})
-}
-pub fn row(id: &str) -> Value {
-    let team = id != "a";
-    let user = if team {
-        format!("me@example.invalid · {id}")
-    } else {
-        "me@example.invalid".into()
-    };
-    let mut auth = auth(id, 100);
-    let plan = if team { "team" } else { "pro" };
-    auth["claudeAiOauth"]["subscriptionType"] = plan.into();
-    json!({"id":id,"user":user,"agent":"claude","on":true,"plan":plan,"auth":auth,"profile":{"accountUuid":"same","organizationUuid":id,"emailAddress":"me@example.invalid","organizationName":id}})
-}
-pub fn put(path: impl AsRef<Path>, data: &Value) {
-    fs::write(path, serde_json::to_vec(data).unwrap()).unwrap();
-}
+#[path = "account_fixture.rs"]
+mod fixture;
+use fixture::auth;
+pub use fixture::{host, put, row, setup};
+
 pub fn get(path: impl AsRef<Path>) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
-}
-pub fn host(root: &Path, security: Option<Security>) -> Claude {
-    let library = Arc::new(
-        Library::new(root, Arc::new(SystemClock), vec![Arc::new(View::default())]).unwrap(),
-    );
-    Claude::new(
-        library,
-        Location::home(root, Some(&root.join("home")), security).unwrap(),
-        Arc::new(SystemClock),
-    )
-    .unwrap()
-}
-pub fn setup() -> (tempfile::TempDir, Claude) {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    fs::create_dir(root.join("home")).unwrap();
-    put(
-        root.join("logins.json"),
-        &json!([row("a"), row("b"), row("c")]),
-    );
-    let claude = host(root, None);
-    (temp, claude)
 }
 fn home(root: &Path, id: &str) {
     let data = row(id);

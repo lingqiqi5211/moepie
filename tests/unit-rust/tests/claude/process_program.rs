@@ -1,0 +1,254 @@
+use super::tools::{self, MODEL};
+use moepie_core::accounts::claude::{Cli, account_dir};
+use serde_json::{Value, json};
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    io::{self, BufRead, IsTerminal, Read, Write},
+    net::{Ipv4Addr, TcpStream},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+const CLAUDE: &str = "d2-synthetic-claude.exe";
+const HELPER: &str = "d2-synthetic-opener.exe";
+const WITNESS: &str = "d2-process-witness";
+pub(super) const FIRST: &str = "d2 synthetic first prompt";
+pub(super) const NEXT: &str = "d2 synthetic follow-up";
+pub(super) const BLOCK: &str = "d2 synthetic blocked prompt";
+pub(super) const FIRST_REPLY: &str = "d2 synthetic first reply";
+pub(super) const NEXT_REPLY: &str = "d2 synthetic follow-up reply";
+pub(super) const CUT: &str = "33333333-3333-4333-8333-333333333333";
+
+pub(super) fn install(root: &Path) -> Cli {
+    let exe = env::current_exe().unwrap();
+    for name in [CLAUDE, HELPER] {
+        fs::copy(&exe, root.join(name)).unwrap();
+    }
+    Cli {
+        root: root.into(),
+        executable: root.join(CLAUDE),
+        opener: root.join(HELPER),
+        security: None,
+        loopback: false,
+    }
+}
+
+pub(super) fn witness_port(root: &Path, port: u16) {
+    fs::write(root.join(WITNESS), port.to_string()).unwrap();
+}
+
+pub(super) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
+    let exe = env::current_exe().unwrap();
+    let name = exe.file_name()?.to_str()?;
+    if !matches!(name, CLAUDE | HELPER) {
+        return None;
+    }
+    let root = exe.parent().unwrap();
+    validate_sandbox(root);
+    if name == CLAUDE {
+        let cli = CliArgs::parse(args);
+        assert_eq!(!io::stdin().is_terminal(), cli.print);
+        assert_eq!(!io::stdout().is_terminal(), cli.print);
+        if let Some(mcp) = cli.mcp {
+            tools::tool_cli(cli.session, mcp, cli.allowed.unwrap());
+        } else {
+            conversation(root, &cli);
+        }
+        return Some(ExitCode::SUCCESS);
+    }
+    if args.first().is_some_and(|a| a == "--terminal-child") {
+        let (target, rest) = args[1..].split_first().unwrap();
+        assert_eq!(
+            Path::new(target).canonicalize().unwrap(),
+            root.join(CLAUDE).canonicalize().unwrap()
+        );
+        assert!(!CliArgs::parse(rest).print);
+        return Some(match moepie_core::proc::terminal_child(args).unwrap() {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                eprintln!("synthetic terminal helper: {error}");
+                ExitCode::FAILURE
+            }
+        });
+    }
+    assert_eq!(args, ["--claude-tool-child"]);
+    Some(match moepie_server::claude_tool_child(args).unwrap() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("synthetic tool helper: {error}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+fn validate_sandbox(root: &Path) {
+    let current = env::current_dir().unwrap().canonicalize().unwrap();
+    assert_eq!(
+        current.parent().unwrap(),
+        root.join("v2").canonicalize().unwrap()
+    );
+    assert!(
+        current
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("claude-reply-")
+    );
+    let config = PathBuf::from(env::var_os("CLAUDE_CONFIG_DIR").unwrap());
+    assert_eq!(
+        config.canonicalize().unwrap(),
+        account_dir(root, "me@example.invalid")
+            .canonicalize()
+            .unwrap()
+    );
+    let auth: Value =
+        serde_json::from_slice(&fs::read(config.join(".credentials.json")).unwrap()).unwrap();
+    assert_eq!(auth["claudeAiOauth"]["accessToken"], "test-a");
+    assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
+    assert!(env::var_os("ANTHROPIC_BASE_URL").is_none());
+}
+
+struct CliArgs<'a> {
+    print: bool,
+    session: Option<&'a str>,
+    resume: Option<&'a str>,
+    mcp: Option<&'a str>,
+    allowed: Option<&'a str>,
+}
+
+impl<'a> CliArgs<'a> {
+    fn parse(args: &'a [OsString]) -> Self {
+        let value = |flag: &str| {
+            args.iter()
+                .position(|a| a == flag)
+                .map(|index| args[index + 1].to_str().unwrap())
+        };
+        let has = |flag: &str| args.iter().any(|a| a == flag);
+        let print = has("-p");
+        assert_eq!(value("--tools"), Some(""));
+        assert_eq!(value("--model"), Some(MODEL));
+        assert_eq!(has("--input-format"), print);
+        assert_eq!(has("--output-format"), print);
+        if print {
+            assert_eq!(value("--input-format"), Some("stream-json"));
+            assert_eq!(value("--output-format"), Some("stream-json"));
+        }
+        let mcp = value("--mcp-config").filter(|config| *config != "{}");
+        let session = value("--session-id");
+        assert_eq!(session.is_some(), !print || mcp.is_none());
+        let resume = value("--resume");
+        assert_eq!(has("--fork-session"), resume.is_some());
+        assert_eq!(value("--resume-session-at"), resume.map(|_| CUT));
+        assert!(resume.is_none() || resume != session);
+        Self {
+            print,
+            session,
+            resume,
+            mcp,
+            allowed: value("--allowedTools"),
+        }
+    }
+}
+
+fn conversation(root: &Path, cli: &CliArgs<'_>) {
+    let port = fs::read_to_string(root.join(WITNESS))
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    assert!(!matches!(port, 0 | 3425 | 3430));
+    let mut witness = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let mut stdin = io::stdin().lock();
+    let prompt = if cli.print {
+        let mut line = String::new();
+        assert_ne!(stdin.read_line(&mut line).unwrap(), 0);
+        let message: Value = serde_json::from_str(&line).unwrap();
+        message["message"]["content"].clone()
+    } else {
+        tools::show_prompt();
+        Value::String(tools::paste(&mut stdin))
+    };
+    let text = prompt.to_string();
+    if text.contains(BLOCK) {
+        assert!(cli.print);
+        write_event(
+            json!({"type":"message_start", "message": message(Value::Array(vec![]), None, 0)}),
+        );
+        write_event(
+            json!({"type":"content_block_start", "index":0, "content_block":{"type":"text", "text":""}}),
+        );
+        write_event(
+            json!({"type":"content_block_delta", "index":0, "delta":{"type":"text_delta", "text":"synthetic before cancellation"}}),
+        );
+        // Leave stdout open until the gateway kills the cancelled child.
+        let _ = witness.read(&mut [0]);
+    } else {
+        let reply = if cli.resume.is_some() {
+            assert!(text.contains(NEXT), "{text}");
+            assert!(
+                !text.contains(FIRST) && !text.contains(FIRST_REPLY),
+                "{text}"
+            );
+            NEXT_REPLY
+        } else {
+            assert!(text.contains(FIRST) && !text.contains(NEXT), "{text}");
+            FIRST_REPLY
+        };
+        write_transcript(cli, prompt, reply);
+        if cli.print {
+            write_event(
+                json!({"type":"message_start", "message": message(Value::Array(vec![]), None, 0)}),
+            );
+            write_event(
+                json!({"type":"content_block_start", "index":0,"content_block":{"type":"text","text":""}}),
+            );
+            write_event(
+                json!({"type":"content_block_delta", "index":0,"delta":{"type":"text_delta","text":reply}}),
+            );
+            write_event(json!({"type":"content_block_stop", "index":0}));
+            write_event(
+                json!({"type":"message_delta", "delta":{"stop_reason":"end_turn"}, "usage":{"output_tokens":3}}),
+            );
+            write_event(json!({"type":"message_stop"}));
+            println!(
+                "{}",
+                json!({"type":"result","subtype":"success","session_id":cli.session})
+            );
+            io::stdout().flush().unwrap();
+        } else {
+            // The gateway reaps the interactive child after the completion marker.
+            let _ = witness.read(&mut [0]);
+        }
+    }
+}
+
+fn write_event(event: Value) {
+    println!("{}", json!({"type":"stream_event", "event":event}));
+    io::stdout().flush().unwrap();
+}
+
+fn message(content: Value, reason: Option<&str>, output: u32) -> Value {
+    json!({"id":"msg_d2_process", "type":"message", "model":MODEL, "role":"assistant", "content":content,
+        "stop_reason":reason, "usage":{"input_tokens":7,"output_tokens":output}})
+}
+
+fn write_transcript(cli: &CliArgs<'_>, prompt: Value, reply: &str) {
+    let session = cli.session.unwrap();
+    let (cwd, path) = tools::transcript_path(session);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut transcript = fs::File::create_new(&path).unwrap();
+    if let Some(prior) = cli.resume {
+        let prior_path = path.with_file_name(format!("{prior}.jsonl"));
+        io::copy(&mut fs::File::open(prior_path).unwrap(), &mut transcript).unwrap();
+    }
+    for entry in [
+        json!({"type":"user", "cwd":cwd, "sessionId":session, "message":{"role":"user", "content":prompt}}),
+        json!({"type":"assistant", "cwd":cwd, "sessionId":session,"uuid":CUT,
+            "message":message(json!([{"type":"text", "text":reply}]), Some("end_turn"), 3)}),
+        json!({"type":"system", "subtype":"turn_duration", "sessionId":session}),
+    ] {
+        writeln!(transcript, "{entry}").unwrap();
+    }
+}
