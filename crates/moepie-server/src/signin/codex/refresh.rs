@@ -141,6 +141,7 @@ impl ChatGpt {
                 Err(Error::Refused) => {
                     let (_, fresh) = pin(&rt)?;
                     old.refused(&local, &fresh, now)?;
+                    rt.reload().map_err(|_| Error::Storage)?;
                     Err(Error::Refused)
                 }
                 Err(error) => Err(error),

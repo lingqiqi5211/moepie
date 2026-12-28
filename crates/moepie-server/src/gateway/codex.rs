@@ -211,6 +211,7 @@ impl Host {
                 return Err(Error::Conflict);
             }
             current.refused(local, db, now)?;
+            rt.reload().map_err(|_| Error::Storage)?;
             Ok(())
         })
         .await

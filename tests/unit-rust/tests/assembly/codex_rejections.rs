@@ -135,6 +135,56 @@ async fn revoked_turn_with_temporary_oauth_failure_recovers_on_the_next_refresh(
     );
 }
 
+fn assert_home_rejection_is_published(rig: &Rig) {
+    assert!(rig.home.path("codex-signin-gone.json").is_file());
+    let frame = rig.runtime.pin();
+    let snapshot = frame
+        .accounts
+        .as_ref()
+        .unwrap()
+        .snapshot(&frame.generation.providers, SystemClock.now())
+        .unwrap();
+    let rows = &snapshot.accounts["codex"];
+    assert!(
+        rows.iter()
+            .any(|row| row.login.key.id == "two" && row.login.enabled())
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.login.key.id == "one" && row.login.enabled())
+    );
+}
+
+#[tokio::test]
+async fn refused_oauth_is_published_for_the_home_seat_before_the_next_turn() {
+    let vendor = Vendor::start(Expiry::Turn, 76).await;
+    *vendor.calls.oauth_error.lock().unwrap() =
+        Some((StatusCode::UNAUTHORIZED, "refresh_token_revoked"));
+    let rig = Rig::start(&vendor, false).await;
+    let response = rig.turn(&rig.key(Some("one")), Some("one"), false).await;
+    assert_eq!(response.status(), 401);
+    let _ = response.bytes().await.unwrap();
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert_home_rejection_is_published(&rig);
+
+    let response = rig.turn(&rig.key(None), None, false).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    {
+        let posts = vendor.calls.posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].0["chatgpt-account-id"], "ws-one");
+        assert_eq!(posts[1].0["chatgpt-account-id"], "ws-two");
+    }
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (rows[0].provider_account.as_str(), rows[0].tries),
+        (SECOND_USER, 1)
+    );
+}
+
 #[tokio::test]
 async fn oauth_server_error_does_not_lapse_the_home_credential() {
     let vendor = Vendor::start(Expiry::Turn, 76).await;
@@ -153,6 +203,43 @@ async fn oauth_server_error_does_not_lapse_the_home_credential() {
     let rows = rig.ledger().await;
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].status, rows[0].tries), (401, 1));
+}
+
+#[tokio::test]
+async fn delayed_oauth_refusal_does_not_lapse_a_replacement_home_credential() {
+    let vendor = Vendor::start(Expiry::Turn, 76).await;
+    *vendor.calls.oauth_error.lock().unwrap() =
+        Some((StatusCode::UNAUTHORIZED, "refresh_token_revoked"));
+    let rig = Rig::start(&vendor, false).await;
+    let key = rig.key(Some("one"));
+    let (entered, resume) = vendor.pause_oauth();
+    let (response, ()) = tokio::join!(rig.turn(&key, Some("one"), false), async {
+        timeout(Duration::from_secs(3), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        rig.replace_home_credential("ws-one");
+        resume.send(()).unwrap();
+    });
+    assert_eq!(response.status(), 401);
+    let _ = response.bytes().await.unwrap();
+    assert!(!rig.home.path("codex-signin-gone.json").exists());
+    let response = rig.turn(&key, Some("one"), false).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    {
+        let posts = vendor.calls.posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].0["authorization"], "Bearer stale-one");
+        assert_eq!(posts[1].0["authorization"], "Bearer replacement-one");
+    }
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.provider_account == MAIL && row.tries == 1)
+    );
 }
 
 #[tokio::test]
@@ -177,9 +264,21 @@ async fn revoked_usage_rechecks_once_and_excludes_the_rejected_credential() {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0["chatgpt-account-id"], "ws-two");
     }
+    assert_home_rejection_is_published(&rig);
+    let response = rig.turn(&key, None, false).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    {
+        let calls = vendor.calls.posts.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].0["chatgpt-account-id"], "ws-two");
+    }
     let rows = rig.ledger().await;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].provider_account, "a@example.invalid · ws-two");
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.provider_account == SECOND_USER && row.tries == 1)
+    );
 }
 
 #[tokio::test]
