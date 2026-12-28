@@ -16,7 +16,7 @@ use moepie_core::{
     logins::{Error, proxy::Route, rotation_lock},
 };
 use moepie_gateway::{
-    codex::host::{Checkout, Login, Refresh, Signed},
+    codex::host::{Catalog, Checkout, GENERIC_PROMPT, Login, Refresh, Signed},
     live::{Accounts, Frame, Generation, Subscriptions},
     plan::{Candidate, Credential, Readings},
 };
@@ -96,7 +96,11 @@ impl Host {
                 account: actual.auth.account_id,
                 version: VERSION.to_owned(),
                 platform: platform(),
-                prompt,
+                prompt: if prompt.is_empty() {
+                    GENERIC_PROMPT.to_owned()
+                } else {
+                    prompt
+                },
             },
             codex: Some(Box::new(actual.checkout)),
         })
@@ -243,6 +247,13 @@ impl Accounts for Host {
     fn codex_limits(&self, checkout: &Checkout, sent: tokio::time::Instant, limits: Vec<Limit>) {
         self.quotas
             .note(checkout, sent, limits, quota::Sample::Reply);
+    }
+
+    fn catalog(&self, _: &str, _: &axum::http::HeaderMap, _: &str) -> Catalog {
+        Catalog {
+            prompt: GENERIC_PROMPT.into(),
+            ..Default::default()
+        }
     }
 }
 

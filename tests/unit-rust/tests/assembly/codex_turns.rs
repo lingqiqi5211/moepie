@@ -1,4 +1,7 @@
 //! The production host, listener and ledger, with only the vendor addresses replaced.
+#[path = "codex_rejections.rs"]
+mod rejections;
+
 use super::{peers::home::TestSandbox, *};
 use axum::{
     Json,
@@ -57,6 +60,8 @@ struct Calls {
     models: Mutex<Vec<(String, String)>>,
     empty_models: Mutex<bool>,
     hold_turn: AtomicBool,
+    reject_second: Mutex<Option<&'static str>>,
+    api: Mutex<Vec<(axum::http::HeaderMap, Bytes)>>,
 }
 
 struct OpenStream(Option<Bytes>);
@@ -87,15 +92,26 @@ impl Vendor {
         };
         assert!(!matches!(addr.port(), 1455 | 3425 | 3430));
         let calls = Arc::new(Calls::default());
-        let (turns, quotas, oauth, models) =
-            (calls.clone(), calls.clone(), calls.clone(), calls.clone());
+        let (turns, quotas, oauth, models, api) = (
+            calls.clone(),
+            calls.clone(),
+            calls.clone(),
+            calls.clone(),
+            calls.clone(),
+        );
         let routes = Router::new()
             .route(RESPONSES, post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
-                let expired = expire_turn && headers["authorization"] == "Bearer stale-one";
+                let rejected = if expire_turn && headers["authorization"] == "Bearer stale-one" {
+                    Some("token_expired")
+                } else if headers["chatgpt-account-id"] == "ws-two" {
+                    *turns.reject_second.lock().unwrap()
+                } else {
+                    None
+                };
                 let capped = expire_usage && headers["chatgpt-account-id"] == "ws-one";
                 turns.posts.lock().unwrap().push((headers, body));
-                if expired {
-                    (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"token_expired"}}))).into_response()
+                if let Some(code) = rejected {
+                    (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":code}}))).into_response()
                 } else if turns.hold_turn.load(Ordering::Relaxed) {
                     let initial = ANSWER.split("data: {\"type\":\"response.completed\"").next().unwrap();
                     ([ ("content-type", "text/event-stream") ], axum::body::Body::new(OpenStream(Some(Bytes::from_static(initial.as_bytes()))))).into_response()
@@ -132,6 +148,12 @@ impl Vendor {
                         "model_messages":{"instructions_template":format!("fixture for {seat}")}
                     }]}))
                 }
+            }))
+            .route("/v1/chat/completions", post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
+                api.api.lock().unwrap().push((headers, body));
+                Json(json!({"id":"chatcmpl-fixture","model":MODEL,
+                    "choices":[{"index":0,"message":{"role":"assistant","content":"api fixture"},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}))
             }))
             .route("/oauth/token", post(move |Json(body): Json<Value>| async move {
                 oauth.oauth.lock().unwrap().push(body);
@@ -502,7 +524,7 @@ async fn model_instructions_follow_the_checked_seat_and_empty_replaces_stale() {
         Some("fixture for ws-one"),
         Some("fixture for ws-two"),
         Some("fixture for ws-one"),
-        None,
+        Some(moepie_gateway::codex::host::GENERIC_PROMPT),
     ]) {
         let body = reader
             .read(&mut headers, axum::body::Body::from(wire))

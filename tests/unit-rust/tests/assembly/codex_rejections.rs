@@ -1,0 +1,120 @@
+use super::*;
+
+#[tokio::test]
+async fn explicit_expiry_lapses_only_the_access_token_without_oauth() {
+    let vendor = Vendor::start(false, false, 76).await;
+    *vendor.calls.reject_second.lock().unwrap() = Some("token_expired");
+    let rig = Rig::start(&vendor, false).await;
+    let path = rig.home.path("logins.json");
+    let mut records: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    records[1]["accessOnly"] = true.into();
+    records[1]["auth"]["tokens"]
+        .as_object_mut()
+        .unwrap()
+        .remove("refresh_token");
+    fs::write(&path, records.to_string()).unwrap();
+    rig.runtime.reload().unwrap();
+    let key = rig.key(Some("two"));
+    assert_eq!(rig.turn(&key, Some("two"), false).await.status(), 401);
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(saved[0]["lapsed"].is_null());
+    assert!(
+        saved[1]["lapsed"]
+            .as_str()
+            .is_some_and(|note| !note.is_empty())
+    );
+    assert_eq!(vendor.calls.posts.lock().unwrap().len(), 1);
+    assert!(vendor.calls.oauth.lock().unwrap().is_empty());
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].status, rows[0].tries), (401, 1));
+    assert_eq!(rows[0].provider_account, "a@example.invalid · ws-two");
+}
+
+#[tokio::test]
+async fn unrelated_unauthorized_does_not_renew_or_mark_sign_in_rejected() {
+    let vendor = Vendor::start(false, false, 76).await;
+    *vendor.calls.reject_second.lock().unwrap() = Some("request_denied");
+    let rig = Rig::start(&vendor, false).await;
+    let path = rig.home.path("logins.json");
+    let before = fs::read(&path).unwrap();
+    let key = rig.key(Some("two"));
+    assert_eq!(rig.turn(&key, Some("two"), false).await.status(), 401);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(vendor.calls.posts.lock().unwrap().len(), 1);
+    assert!(vendor.calls.oauth.lock().unwrap().is_empty());
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].status, rows[0].tries), (401, 1));
+}
+
+#[tokio::test]
+async fn ordinary_openai_key_never_uses_subscription_signing_or_account() {
+    use moepie_core::providers::ProviderSettings;
+
+    let vendor = Vendor::start(false, false, 76).await;
+    let rig = Rig::start(&vendor, false).await;
+    let mut provider = ProviderSettings::new("api-only");
+    provider.endpoints.chat = Some(format!("http://{}/v1", vendor.addr));
+    provider.models.push(MODEL.into());
+    provider.add_keys(&["sk-fixture-provider"], None).unwrap();
+    let provider_key = provider.keys[0].id.clone();
+    ProviderFile::open(&rig.home.path("v2/providers.json"))
+        .unwrap()
+        .insert(provider)
+        .unwrap();
+    rig.runtime.reload().unwrap();
+    let key = rig
+        .control
+        .keys()
+        .issue(
+            None,
+            Issue {
+                name: "api-caller".into(),
+                ttl: MIN_TTL,
+                models: vec![format!("api-only/{MODEL}")],
+                ..Default::default()
+            },
+            SystemClock.now(),
+        )
+        .unwrap();
+    let at = rig.control.address().unwrap();
+    let reply = rig.client.post(format!("http://{at}/v1/chat/completions"))
+        .header("x-magpie-page-port", "1")
+        .bearer_auth(key.secret())
+        .json(&json!({"model":format!("api-only/{MODEL}"),"messages":[{"role":"user","content":"fixture"}]}))
+        .send().await.unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(
+        reply.json::<Value>().await.unwrap()["choices"][0]["message"]["content"],
+        "api fixture"
+    );
+    {
+        let calls = vendor.calls.api.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let (headers, body) = &calls[0];
+        assert_eq!(headers["authorization"], "Bearer sk-fixture-provider");
+        for name in [
+            "chatgpt-account-id",
+            "x-magpie-account",
+            "content-encoding",
+            "originator",
+        ] {
+            assert!(!headers.contains_key(name));
+        }
+        let sent: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(sent["model"], MODEL);
+    }
+    assert!(vendor.calls.posts.lock().unwrap().is_empty());
+    assert!(vendor.calls.models.lock().unwrap().is_empty());
+    assert!(vendor.calls.usage.lock().unwrap().is_empty());
+    assert!(vendor.calls.oauth.lock().unwrap().is_empty());
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.caller_key_id, key.key.id);
+    assert_eq!(row.provider, "api-only");
+    assert_eq!(row.provider_key_id, provider_key);
+    assert!(row.provider_account.is_empty());
+    assert_eq!((row.input, row.output, row.tries), (4, 2, 1));
+}

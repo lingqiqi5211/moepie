@@ -71,6 +71,10 @@ pub enum Login {
     },
 }
 
+/// The generic Codex prompt carried by magpie 0.1.17 (Apache-2.0).
+/// See the adjacent license and provenance note.
+pub const GENERIC_PROMPT: &str = include_str!("codex_prompt.md");
+
 /// Host settings and cached native entries for one signed-in client and query.
 #[derive(Default)]
 pub struct Catalog {
