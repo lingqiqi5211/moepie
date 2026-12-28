@@ -354,17 +354,21 @@ func SubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 		}()
 	}
 	pending := c.pending
+	data := c.data // replaced whole, never changed in place
 	c.Unlock()
 	if !have && pending != nil {
+		// a refresh the user asked for can outlast the page's wait (12s,
+		// against subscriptionTimeout): the cards last read stand till it
+		// lands, SubscriptionUsageReading having the page ask again. None
+		// at all read as every account's card gone.
 		select {
 		case <-pending:
 		case <-ctx.Done():
-			return nil
 		}
+		c.Lock()
+		data = c.data
+		c.Unlock()
 	}
-	c.Lock()
-	data := c.data // replaced whole, never changed in place
-	c.Unlock()
 	// not under the cache's lock: this may read the accounts, waiting for
 	// loginsMu, and an account switch holds that one while it empties this
 	// cache. Each then waited for the other, and every request with them.
