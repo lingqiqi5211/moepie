@@ -217,10 +217,13 @@ fn reply((code, text): Step) -> Response {
 }
 
 fn apply_reply_headers(r: &mut Response, (code, text): Step) {
+    // A normal upstream cannot opt into the plugin's private fallback signal.
+    match text {
+        "shape marker" => r.headers_mut().insert("x-magpie-shape-told", 1.into()),
+        "plugin marker" => r.headers_mut().insert("x-magpie-shape-refused", 1.into()),
+        _ => None,
+    };
     // The 0.1.17 fallback fixture sends a bare rate limit without a reset.
-    if text == "shape marker" {
-        r.headers_mut().insert("x-magpie-shape-told", 1.into());
-    }
     if code == 503 && matches!(text, "back later" | "hidden provider a/m refused a1") {
         r.headers_mut().insert("retry-after", 230.into());
     }

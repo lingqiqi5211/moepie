@@ -321,6 +321,12 @@ async fn trusted_plugin_advice_switches_to_a_compatible_seat_without_forwarding_
             "fixture-right-1"
         );
     }
+    let plain = ask("group/plugin-advice", "fixture-declined-unmarked")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), 400);
+    assert!(plain.text().await.unwrap().contains("fixture declined"));
     let last = ask("fixture/left", "fixture-shape-400")
         .send()
         .await
@@ -341,7 +347,20 @@ async fn trusted_plugin_advice_switches_to_a_compatible_seat_without_forwarding_
         answer(ask("group/plugin-advice", "fixture-sign-in-kept")).await,
         "fixture-right-1"
     );
-    r.close().await;
+    let rows = r.close().await;
+    assert_eq!(rows.len(), 6);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.status == 400 && r.tries == 1)
+            .count(),
+        2
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.status == 200 && r.tries == 2)
+            .count(),
+        3
+    );
 }
 
 #[tokio::test]
