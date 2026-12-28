@@ -99,14 +99,42 @@ impl Service {
             .unwrap();
         self.metadata.abort();
     }
-    async fn wait_for(&self, model: Option<&str>) {
+    async fn wait_for(&self, stage: &str, model: Option<&str>) {
+        let mut last = None;
         timeout(Duration::from_secs(15), async {
             loop {
+                // Account-only models are published in the routing directory,
+                // not in the qualified index for API-key providers.
                 let frame = self.runtime.pin();
-                let catalog = &frame.generation.catalog;
+                let g = &frame.generation;
+                let list = g.catalog.listing("example-local");
+                let visible =
+                    |id: &str| list.is_some_and(|l| l.exposed.iter().any(|e| e.original == id));
+                let routed = |id: &str| {
+                    g.groups.catalog_of("").any(|r| {
+                        r.group.is_none()
+                            && r.entry.provider == "example-local"
+                            && r.entry.original == id
+                    })
+                };
+                let names = ["saved-1", "saved-2", "free-2", "forbidden"];
+                let exposed = names.map(visible);
+                let routes = names.map(routed);
+                let state = (g.serial, exposed, routes);
+                if last != Some(state) {
+                    eprintln!(
+                        "plugin stage={stage} generation={} exposed={exposed:?} routed={routes:?}",
+                        g.serial
+                    );
+                    last = Some(state);
+                }
                 let found = match model {
-                    Some(name) => catalog.lookup(&format!("example-local/{name}")).is_some(),
-                    None => catalog.lookup("example-local/forbidden").is_none(),
+                    Some(name) => visible(name) && routed(name),
+                    None => {
+                        list.is_none_or(|l| l.available.is_empty())
+                            && !exposed.contains(&true)
+                            && !routes.contains(&true)
+                    }
                 };
                 if found {
                     break;
@@ -115,7 +143,26 @@ impl Service {
             }
         })
         .await
-        .expect("server did not publish the expected plugin models");
+        .unwrap_or_else(|_| panic!("plugin publication timed out at {stage}"));
+        let reply = client()
+            .get(format!("{}/models", self.base))
+            .header("x-api-key", &self.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200, "plugin stage={stage}");
+        let body = reply.text().await.unwrap();
+        assert!(!body.contains("synthetic-"));
+        let data: Value = serde_json::from_str(&body).unwrap();
+        let rows = data["data"].as_array().unwrap();
+        for name in ["saved-1", "saved-2", "free-2"] {
+            let id = format!("example-local/{name}");
+            assert_eq!(
+                rows.iter().any(|row| row["id"] == id),
+                model == Some(name),
+                "plugin stage={stage} model={name}"
+            );
+        }
     }
     fn post(&self, name: &str, stream: bool) -> reqwest::RequestBuilder {
         client().post(format!("{}/chat/completions",self.base)).header("x-api-key",&self.token)
@@ -124,13 +171,13 @@ impl Service {
     async fn ask(&self, name: &str) -> reqwest::Response {
         self.post(name, false).send().await.unwrap()
     }
-    async fn verify(&self, name: &str) {
-        self.wait_for(Some(name)).await;
+    async fn verify(&self, stage: &str, name: &str) {
+        self.wait_for(stage, Some(name)).await;
         let reply = self.ask(name).await;
         let status = reply.status();
         let body = reply.text().await.unwrap();
         assert!(!body.contains("synthetic-"));
-        assert_eq!(status, 200, "{body}");
+        assert_eq!(status, 200, "plugin stage={stage}");
         let data: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(data["choices"][0]["message"]["content"], name);
         assert!(!self.ask("forbidden").await.status().is_success());
@@ -149,14 +196,14 @@ async fn server_starts_idle_reloads_and_switches_between_private_and_keyless() {
     sleep(Duration::from_millis(1100)).await;
     assert!(!s.path("my-cache").exists());
     install(&s, 1, false);
-    service.verify("saved-1").await;
+    service.verify("initial", "saved-1").await;
     assert!(s.path("my-cache/plugin-host/v1/main.ts").is_file());
     let mut old = service.post("saved-1", true).send().await.unwrap();
     assert_eq!(old.status(), 200);
     let first = old.chunk().await.unwrap().unwrap();
     assert!(String::from_utf8_lossy(&first).contains("saved-1"));
     install(&s, 2, false);
-    service.verify("saved-2").await;
+    service.verify("reload", "saved-2").await;
     let cancelled = s.path("cancelled.txt");
     assert!(!cancelled.exists());
     drop(old);
@@ -169,15 +216,15 @@ async fn server_starts_idle_reloads_and_switches_between_private_and_keyless() {
     .expect("retiring plugin did not cancel the stream");
     assert!(!service.ask("saved-1").await.status().is_success());
     policy(&s, json!(true));
-    service.verify("free-2").await;
+    service.verify("keyless", "free-2").await;
     assert!(!service.ask("saved-2").await.status().is_success());
     policy(&s, json!("broken"));
-    service.wait_for(None).await;
+    service.wait_for("invalid-policy", None).await;
     assert!(!service.ask("free-2").await.status().is_success());
     policy(&s, json!(false));
-    service.verify("saved-2").await;
+    service.verify("restored", "saved-2").await;
     install(&s, 2, true);
-    service.wait_for(None).await;
+    service.wait_for("removed", None).await;
     assert!(!service.ask("saved-2").await.status().is_success());
     service.close().await;
     let db = SqliteLedger::open(&s.path("v2")).unwrap();

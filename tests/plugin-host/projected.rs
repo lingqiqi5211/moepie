@@ -239,6 +239,7 @@ fn only_public_keyless_methods_can_supply_a_seat_when_discovery_is_disabled() {
     let providers = set(vec![p.clone()]);
     let projection = project(&s, &publication, providers.clone());
     assert_eq!(projection.proxies(&providers)["local"]["local"], "direct");
+    drop(projection);
     let allowed = pool(&publication, &p);
     assert_eq!(allowed.len(), 1);
     assert!(allowed[0].login.active && allowed[0].enabled());
@@ -274,7 +275,7 @@ fn only_public_keyless_methods_can_supply_a_seat_when_discovery_is_disabled() {
 async fn home_is_exact_and_saved_order_and_limits_survive_real_publication() {
     let s = TestSandbox::new();
     let host = host(&s);
-    let mut init = init(&s);
+    let init = init(&s);
     fs::write(&init.plugins[0].target, include_bytes!("local-provider.ts")).unwrap();
     fs::write(
         s.path("data/plugin-auth.json"),
