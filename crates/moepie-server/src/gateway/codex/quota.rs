@@ -1,10 +1,14 @@
 //! Read-only subscription usage and the live routing samples it supplements.
+#[cfg(test)]
+#[path = "../../../../../tests/unit-rust/tests/assembly/codex_quota_cache.rs"]
+mod tests;
+
 use super::{Authorized, Checkout, Host, Ready, Reason, VERSION, expired_reply, platform};
 use moepie_core::{
     accounts::{AccountKey, Snapshot, Store, codex::ID},
     allowance::{Allowance, Limit},
     clock::Timestamp,
-    logins::Error,
+    logins::{Error, Observed},
 };
 use moepie_gateway::{codex::limits, live::Frame, plan::Readings};
 use reqwest::{Method, Request, header};
@@ -35,11 +39,23 @@ struct State {
 }
 struct Entry {
     snapshot: Weak<Snapshot>,
-    credential: Option<(Instant, moepie_core::logins::Observed)>,
+    credential: Option<Credential>,
     windows: HashMap<(Duration, String), (Instant, Limit)>,
     plan: Option<(Instant, String)>,
     used: Instant,
     tried: Option<Instant>,
+    pending: Option<(Weak<Snapshot>, Instant)>,
+}
+struct Credential {
+    since: Instant,
+    checked_at: Instant,
+    observed: Observed,
+    access_only: bool,
+}
+impl Credential {
+    fn matches(&self, checkout: &Checkout) -> bool {
+        self.observed == checkout.observed && self.access_only == checkout.access_only
+    }
 }
 impl State {
     fn entry(&mut self, key: &AccountKey, snapshot: &Weak<Snapshot>, now: Instant) -> &mut Entry {
@@ -57,9 +73,6 @@ impl State {
             .entries
             .entry(key.clone())
             .or_insert_with(|| Entry::new(snapshot, now));
-        if !entry.snapshot.ptr_eq(snapshot) {
-            *entry = Entry::new(snapshot, now);
-        }
         entry.used = now;
         entry
     }
@@ -73,7 +86,15 @@ impl Entry {
             plan: None,
             used: now,
             tried: None,
+            pending: None,
         }
+    }
+
+    fn accepts(&self, checkout: &Checkout) -> bool {
+        self.snapshot.ptr_eq(&checkout.snapshot)
+            && self.credential.as_ref().is_some_and(|credential| {
+                checkout.checked_at >= credential.since && credential.matches(checkout)
+            })
     }
 }
 impl Cache {
@@ -85,24 +106,33 @@ impl Cache {
 
     pub(super) fn confirm(&self, checkout: &Checkout) {
         let mut state = self.lock();
-        if state
-            .entries
-            .get(&checkout.key)
-            .and_then(|row| row.credential.as_ref())
-            .is_some_and(|(at, _)| *at > checkout.checked_at)
-        {
-            return;
-        }
         let row = state.entry(&checkout.key, &checkout.snapshot, Instant::now());
-        if row
-            .credential
-            .as_ref()
-            .is_some_and(|(_, before)| before != &checkout.observed)
-        {
+        if let Some(before) = &mut row.credential {
+            if before.checked_at > checkout.checked_at {
+                return;
+            }
+            if row.snapshot.ptr_eq(&checkout.snapshot) && before.matches(checkout) {
+                before.checked_at = checkout.checked_at;
+                return;
+            }
             row.windows.clear();
             row.plan = None;
+            row.tried = None;
         }
-        row.credential = Some((checkout.checked_at, checkout.observed.clone()));
+        if !row.snapshot.ptr_eq(&checkout.snapshot) {
+            row.tried = row
+                .pending
+                .take()
+                .filter(|(scope, _)| scope.ptr_eq(&checkout.snapshot))
+                .map(|(_, at)| at);
+            row.snapshot = checkout.snapshot.clone();
+        }
+        row.credential = Some(Credential {
+            since: checkout.checked_at,
+            checked_at: checkout.checked_at,
+            observed: checkout.observed.clone(),
+            access_only: checkout.access_only,
+        });
     }
 
     fn claim(self: &Arc<Self>, key: &AccountKey, snapshot: &Weak<Snapshot>) -> Option<Flight> {
@@ -112,13 +142,22 @@ impl Cache {
             return None;
         }
         let row = state.entry(key, snapshot, now);
-        if row
-            .tried
-            .is_some_and(|last| now.saturating_duration_since(last) < REFRESH)
-        {
-            return None;
+        let fresh = |last| now.saturating_duration_since(last) < REFRESH;
+        if row.snapshot.ptr_eq(snapshot) {
+            if row.tried.is_some_and(fresh) {
+                return None;
+            }
+            row.tried = Some(now);
+        } else {
+            if row
+                .pending
+                .as_ref()
+                .is_some_and(|(scope, last)| scope.ptr_eq(snapshot) && fresh(*last))
+            {
+                return None;
+            }
+            row.pending = Some((snapshot.clone(), now));
         }
-        row.tried = Some(now);
         state.flights += 1;
         Some(Flight(self.clone()))
     }
@@ -129,27 +168,19 @@ impl Cache {
         sent: Instant,
         values: Vec<Limit>,
         sample: Sample,
-        now: Timestamp,
     ) {
         let mut state = self.lock();
-        let Some(entry) = state.entries.get_mut(&checkout.key).filter(|entry| {
-            entry.snapshot.ptr_eq(&checkout.snapshot)
-                && entry
-                    .credential
-                    .as_ref()
-                    .is_some_and(|(_, token)| token == &checkout.observed)
-        }) else {
+        let Some(entry) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|e| e.accepts(checkout))
+        else {
             return;
         };
-        if let Sample::Usage(plan) = sample {
-            // A recovered GET may have used a newer account snapshot than the
-            // one that reserved the refresh. Carry its interval with the data.
-            entry.tried = Some(entry.tried.map_or(sent, |last| last.max(sent)));
-            if let Some(plan) = plan
-                && entry.plan.as_ref().is_none_or(|(at, _)| sent >= *at)
-            {
-                entry.plan = Some((sent, plan));
-            }
+        if let Sample::Usage(Some(plan)) = sample
+            && entry.plan.as_ref().is_none_or(|(at, _)| sent >= *at)
+        {
+            entry.plan = Some((sent, plan));
         }
         entry.used = Instant::now();
         for mut limit in values.into_iter().take(WINDOWS) {
@@ -163,10 +194,20 @@ impl Cache {
             } else if entry.windows.len() >= WINDOWS {
                 continue;
             }
-            if limit.resets.is_none_or(|at| at > now) {
-                entry.windows.insert(key, (sent, limit));
-            }
+            entry.windows.insert(key, (sent, limit));
         }
+    }
+
+    fn attempted(&self, checkout: &Checkout, sent: Instant) {
+        let mut state = self.lock();
+        let Some(entry) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|e| e.accepts(checkout))
+        else {
+            return;
+        };
+        entry.tried = Some(entry.tried.map_or(sent, |last| last.max(sent)));
     }
 
     fn project(&self, readings: &mut Readings, snapshot: &Arc<Snapshot>, now: Timestamp) {
@@ -288,6 +329,7 @@ impl Host {
     async fn read_usage(&self, ask: &Authorized) -> Result<(), Error> {
         let mut ready = self.ready(ask).await?;
         let mut sent = Instant::now();
+        self.quotas.attempted(&ready.checkout, sent);
         let mut observed = usage(&ready).await?;
         if rejected(&observed) {
             if ready.checkout.access_only {
@@ -298,6 +340,7 @@ impl Host {
                 .renew(ask, &ready.checkout, Reason::Unauthorized)
                 .await?;
             sent = Instant::now();
+            self.quotas.attempted(&ready.checkout, sent);
             observed = usage(&ready).await?;
             if rejected(&observed) {
                 self.mark_renewed(&ready.checkout).await?;
@@ -314,7 +357,6 @@ impl Host {
             sent,
             sample.limits,
             Sample::Usage(sample.plan),
-            now,
         );
         Ok(())
     }
