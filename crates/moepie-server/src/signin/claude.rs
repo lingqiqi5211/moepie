@@ -66,7 +66,15 @@ impl Login {
     }
 
     pub(crate) fn gateway_host(&self) -> moepie_gateway::claude_bridge::NativeHost {
-        moepie_gateway::claude_bridge::NativeHost::new(self.accounts.clone(), self.cli.clone())
+        #[cfg(target_os = "linux")]
+        let memory = moepie_core::plugins::environment::memory_limit(std::path::Path::new("/"));
+        #[cfg(not(target_os = "linux"))]
+        let memory = None;
+        moepie_gateway::claude_bridge::NativeHost::new(
+            self.accounts.clone(),
+            self.cli.clone(),
+            memory,
+        )
     }
 }
 

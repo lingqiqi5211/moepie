@@ -128,6 +128,27 @@ impl Reply {
         Ok(Output::Waiting)
     }
 
+    pub(super) fn take_tool_message(&mut self) -> Option<Value> {
+        if matches!(self.stream, Stream::Pending)
+            && self
+                .message
+                .as_ref()
+                .is_some_and(|m| m["stop_reason"] == "tool_use")
+        {
+            return self.message.take();
+        }
+        None
+    }
+
+    pub(super) fn next_round(&mut self) {
+        self.message = None;
+        self.stream = Stream::Pending;
+    }
+
+    pub(super) fn tool_message(&self, message: Value) -> io::Result<Vec<u8>> {
+        self.whole(&message)
+    }
+
     fn finish(&mut self, structured: Option<Value>) -> io::Result<Output> {
         match self.stream {
             Stream::Complete => {
@@ -147,6 +168,10 @@ impl Reply {
         {
             return Err(invalid());
         }
+        self.whole(&message).map(Output::Finished)
+    }
+
+    fn whole(&self, message: &Value) -> io::Result<Vec<u8>> {
         let id = message["id"].as_str().ok_or_else(invalid)?;
         let mut encoder = Translation::new(
             Protocol::Messages,
@@ -160,7 +185,7 @@ impl Reply {
         if body.is_empty() || !encoder.complete() {
             return Err(invalid());
         }
-        Ok(Output::Finished(body))
+        Ok(body)
     }
 }
 

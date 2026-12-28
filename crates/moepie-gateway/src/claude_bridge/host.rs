@@ -28,7 +28,7 @@ pub trait ChildProxy: Send + Sync {
 }
 
 /// Model-request mode from the pinned gateway settings.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Mode {
     Interactive,
     Print,
@@ -52,6 +52,10 @@ pub struct Invocation {
     pub user: String,
     pub model: String,
     pub session: SessionKey,
+    #[doc(hidden)]
+    pub generation: u64,
+    #[doc(hidden)]
+    pub runs_most: i64,
     pub proxy: Arc<dyn Proxy>,
     pub request: ir::Request,
     pub stream: bool,
@@ -61,6 +65,7 @@ pub struct Invocation {
 #[derive(Debug)]
 pub enum StartError {
     Unavailable,
+    Full,
     /// A fixed diagnostic for the selected interactive mode.
     InteractiveUnavailable(&'static str),
     Proxy,
@@ -83,6 +88,8 @@ pub(crate) struct Attempt {
     pub user: String,
     pub model: String,
     pub session: SessionKey,
+    pub generation: u64,
+    pub runs_most: i64,
     pub proxy: Arc<dyn Proxy>,
     pub stream: bool,
 }
@@ -118,6 +125,8 @@ impl Attempt {
                 user: self.user.clone(),
                 model: self.model.clone(),
                 session: self.session,
+                generation: self.generation,
+                runs_most: self.runs_most,
                 proxy: self.proxy.clone(),
                 request,
                 stream: self.stream,
@@ -128,6 +137,7 @@ impl Attempt {
         .map_err(|_| SendError::Timeout)?
         .map_err(|error| match error {
             StartError::Unavailable => SendError::Blocked,
+            StartError::Full => SendError::ClaudeFull,
             StartError::InteractiveUnavailable(why) => SendError::ClaudeInteractiveUnavailable(why),
             StartError::Proxy => SendError::Proxy,
             StartError::Transport => SendError::Transport,

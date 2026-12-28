@@ -1,11 +1,10 @@
 use super::{
     StartError,
-    native::Fault,
+    native::{Exchange, Fault},
     reply::{Output, Reply},
     screen::{Prompt, Screen},
     transcript::Transcript,
 };
-use moepie_core::proc::Child;
 use moepie_protocol::ir::{Content, Request, Role};
 use std::{io, path::Path, time::Duration};
 use tokio::{
@@ -44,27 +43,28 @@ impl Turn {
 
     pub(super) async fn reply(
         &mut self,
-        child: &mut Child,
-        model: &str,
-        due: Instant,
+        mut stdin: ChildStdin,
+        mut stdout: ChildStdout,
+        exchange: &mut Exchange<'_>,
     ) -> Result<Vec<u8>, Fault> {
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| unavailable("Claude Code has no terminal output"))?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| unavailable("Claude Code has no terminal input"))?;
-        let ready_by = due.min(Instant::now() + PROMPT_WAIT);
-        timeout_at(ready_by, ready(&mut stdin, &mut stdout, &self.work_name))
-            .await
-            .map_err(|_| {
-                unavailable("Claude Code did not show its interactive prompt before the deadline")
-            })??;
+        let ready_by = exchange.call.deadline.min(Instant::now() + PROMPT_WAIT);
+        timeout_at(ready_by, async {
+            ready(&mut stdin, &mut stdout, &self.work_name).await?;
+            if let Some(tools) = &mut exchange.tools {
+                tools
+                    .ready()
+                    .await
+                    .map_err(|_| unavailable("Claude Code did not list the tools for this run"))?;
+            }
+            Ok::<_, Fault>(())
+        })
+        .await
+        .map_err(|_| {
+            unavailable("Claude Code did not show its interactive prompt before the deadline")
+        })??;
         let paste = format!("\x1b[200~{}\x1b[201~\r", self.text);
         stdin.write_all(paste.as_bytes()).await?;
-        let mut reply = Reply::new(model.to_owned(), false);
+        let mut reply = Reply::new(exchange.call.model.clone(), false);
         let mut bytes = [0; 8192];
         let mut ticks = interval(POLL_TRANSCRIPT);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -74,7 +74,7 @@ impl Turn {
                     if read? == 0 {
                         // Read any last structured rows already flushed by the
                         // CLI before reporting that the terminal closed.
-                        while let Some(result) = self.flush(&mut reply).await? {
+                        while let Some(result) = self.flush(&mut reply, exchange).await? {
                             match result {
                                 Output::Waiting => continue,
                                 other => return terminal_result(other),
@@ -84,7 +84,7 @@ impl Turn {
                     }
                 }
                 _ = ticks.tick() => {
-                    if let Some(result) = self.flush(&mut reply).await? && !matches!(result, Output::Waiting) {
+                    if let Some(result) = self.flush(&mut reply, exchange).await? && !matches!(result, Output::Waiting) {
                         return terminal_result(result);
                     }
                 }
@@ -92,13 +92,17 @@ impl Turn {
         }
     }
 
-    async fn flush(&mut self, reply: &mut Reply) -> Result<Option<Output>, Fault> {
+    async fn flush(
+        &mut self,
+        reply: &mut Reply,
+        exchange: &mut Exchange<'_>,
+    ) -> Result<Option<Output>, Fault> {
         let records = self.transcript.records(&self.text).await?;
         if records.is_empty() {
             return Ok(None);
         }
         for record in records {
-            let output = reply.receive(record)?;
+            let output = exchange.record(reply, record).await?;
             if !matches!(output, Output::Waiting) {
                 return Ok(Some(output));
             }

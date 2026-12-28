@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 /// A completed assistant reply is a candidate boundary for process reuse.
 /// The bridge still has to match the prefix and the authorized run scope.
+#[cfg(test)]
 pub(super) fn next_turn(turns: &[Turn]) -> Option<(&[Turn], &[Turn])> {
     if turns.last()?.role != Role::User {
         return None;

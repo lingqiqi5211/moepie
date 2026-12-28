@@ -65,6 +65,8 @@ impl Request {
             user: user.clone(),
             model: model.into(),
             session: self.session.key(&self.row.caller_key_id, &c.row.key),
+            generation: self.frame.generation.serial,
+            runs_most: self.frame.generation.settings.claude_runs_most,
             proxy: proxy.clone(),
             stream,
         })

@@ -3,11 +3,14 @@ use std::{
     collections::HashMap,
     future::Future,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::{
     sync::{broadcast, watch},
-    time::{Instant, sleep_until},
+    time::{Instant, sleep_until, timeout_at},
 };
+
+const ROOM_WAIT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stop {
@@ -25,7 +28,8 @@ pub(super) enum Admission {
 
 pub(super) struct Runs {
     shared: Arc<Mutex<Table>>,
-    limit: usize,
+    changes: watch::Sender<()>,
+    default_limit: Option<usize>,
 }
 
 #[derive(Default)]
@@ -47,17 +51,36 @@ struct Entry {
 pub(super) struct Cancel {
     stop: watch::Receiver<Option<Stop>>,
     home: watch::Sender<Option<bool>>,
+    ticket: TicketSource,
 }
 
-/// Keep this with the client body, or transfer it to a scoped parked run.
-pub(super) struct Ticket {
+struct TicketSource {
     stop: watch::Sender<Option<Stop>>,
     done: watch::Receiver<()>,
 }
 
-struct Registration {
+/// Keep this with the client body, or transfer it to a scoped parked run.
+pub(super) struct Ticket {
+    source: TicketSource,
+    armed: bool,
+}
+
+impl TicketSource {
+    fn ticket(&self) -> Ticket {
+        Ticket {
+            source: Self {
+                stop: self.stop.clone(),
+                done: self.done.clone(),
+            },
+            armed: true,
+        }
+    }
+}
+
+pub(super) struct Registration {
     shared: Arc<Mutex<Table>>,
     id: u64,
+    changes: watch::Sender<()>,
     _done: watch::Sender<()>,
 }
 
@@ -72,24 +95,49 @@ fn stop(tx: &watch::Sender<Option<Stop>>, why: Stop) {
 }
 
 impl Runs {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(super) fn new(default_limit: Option<usize>) -> Self {
         Self {
             shared: Default::default(),
-            limit,
+            changes: watch::channel(()).0,
+            default_limit,
         }
     }
 
-    pub(super) fn start<F: Future<Output = ()> + Send + 'static>(
+    pub(super) async fn admit(
         &self,
-        account: AccountKey,
-        expires: Instant,
-        work: impl FnOnce(Cancel) -> F + Send + 'static,
-    ) -> Result<Ticket, Admission> {
+        account: &AccountKey,
+        override_limit: i64,
+        deadline: Instant,
+    ) -> Result<(Registration, Cancel), Admission> {
+        let deadline = deadline.min(Instant::now() + ROOM_WAIT);
+        let mut changes = self.changes.subscribe();
+        loop {
+            if Instant::now() >= deadline {
+                return Err(Admission::Full);
+            }
+            match self.register(account, override_limit) {
+                Err(Admission::Full) => timeout_at(deadline, changes.changed())
+                    .await
+                    .map_err(|_| Admission::Full)?
+                    .map_err(|_| Admission::Closed)?,
+                result => return result,
+            }
+        }
+    }
+
+    fn register(
+        &self,
+        account: &AccountKey,
+        override_limit: i64,
+    ) -> Result<(Registration, Cancel), Admission> {
         let mut table = self.shared.lock().unwrap();
         if table.closed {
             return Err(Admission::Closed);
         }
-        if table.entries.len() >= self.limit {
+        let limit = (override_limit > 0)
+            .then(|| usize::try_from(override_limit).unwrap_or(usize::MAX))
+            .or(self.default_limit);
+        if limit.is_some_and(|limit| table.entries.len() >= limit) {
             return Err(Admission::Full);
         }
         let (stop_tx, stop_rx) = watch::channel(None);
@@ -100,46 +148,40 @@ impl Runs {
         table.entries.insert(
             id,
             Entry {
-                account,
+                account: account.clone(),
                 home: home_rx,
                 stop: stop_tx.clone(),
                 done: done_rx.clone(),
             },
         );
         drop(table);
-        let signal = stop_tx.clone();
-        let registered = Registration {
-            shared: self.shared.clone(),
-            id,
-            _done: done_tx,
-        };
-        tokio::spawn(async move {
-            {
-                let work = work(Cancel {
-                    stop: stop_rx,
-                    home: home_tx,
-                });
-                tokio::pin!(work);
-                let expiry = async {
-                    if expires > Instant::now() {
-                        sleep_until(expires).await;
-                    }
-                };
-                tokio::select! {
-                    biased;
-                    () = expiry => {
-                        stop(&signal, Stop::Expired);
-                        work.await;
-                    }
-                    () = &mut work => {},
-                }
-            }
-            drop(registered);
-        });
-        Ok(Ticket {
-            stop: stop_tx,
-            done: done_rx,
-        })
+        Ok((
+            Registration {
+                shared: self.shared.clone(),
+                id,
+                changes: self.changes.clone(),
+                _done: done_tx,
+            },
+            Cancel {
+                stop: stop_rx,
+                home: home_tx,
+                ticket: TicketSource {
+                    stop: stop_tx,
+                    done: done_rx,
+                },
+            },
+        ))
+    }
+
+    #[cfg(test)]
+    pub(super) fn start<F: Future<Output = ()> + Send + 'static>(
+        &self,
+        account: AccountKey,
+        expires: Instant,
+        work: impl FnOnce(Cancel) -> F + Send + 'static,
+    ) -> Result<Ticket, Admission> {
+        let (registration, cancel) = self.register(&account, 0)?;
+        Ok(registration.spawn(cancel, expires, work))
     }
 
     /// D1 holds both gates while it drains the destination and the home.
@@ -179,9 +221,43 @@ impl Runs {
                 })
                 .collect::<Vec<_>>()
         };
+        self.changes.send_replace(());
         for mut done in entries {
             let _ = done.changed().await;
         }
+    }
+}
+
+impl Registration {
+    pub(super) fn spawn<F: Future<Output = ()> + Send + 'static>(
+        self,
+        cancel: Cancel,
+        expires: Instant,
+        work: impl FnOnce(Cancel) -> F + Send + 'static,
+    ) -> Ticket {
+        let initial = cancel.ticket();
+        let signal = cancel.ticket.stop.clone();
+        tokio::spawn(async move {
+            {
+                let work = work(cancel);
+                tokio::pin!(work);
+                let expiry = async {
+                    if expires > Instant::now() {
+                        sleep_until(expires).await;
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    () = expiry => {
+                        stop(&signal, Stop::Expired);
+                        work.await;
+                    }
+                    () = &mut work => {},
+                }
+            }
+            drop(self);
+        });
+        initial
     }
 }
 
@@ -193,6 +269,10 @@ impl Cancel {
 
     pub(super) fn reason(&self) -> Option<Stop> {
         *self.stop.borrow()
+    }
+
+    pub(super) fn ticket(&self) -> Ticket {
+        self.ticket.ticket()
     }
 
     /// Hold the cancellation state while publishing one synchronous sample.
@@ -214,19 +294,28 @@ impl Cancel {
 
 impl Ticket {
     pub(super) async fn finished(&mut self) {
-        let _ = self.done.changed().await;
+        let _ = self.source.done.changed().await;
+    }
+
+    /// The client received a complete tool-call reply. Its continuation now
+    /// has its own ticket, and the worker keeps the borrowed account alive.
+    pub(super) fn park(mut self) {
+        self.armed = false;
     }
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        stop(&self.stop, Stop::Disconnected);
+        if self.armed {
+            stop(&self.source.stop, Stop::Disconnected);
+        }
     }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
         self.shared.lock().unwrap().entries.remove(&self.id);
+        self.changes.send_replace(());
     }
 }
 

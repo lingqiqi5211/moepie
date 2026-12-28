@@ -4,7 +4,8 @@ use super::{
     limits::{Limits, Sample},
     records::{self, Record},
     reply::{Output, Reply},
-    runs::{Cancel, Runs},
+    runs::{Admission, Cancel, Runs, Ticket},
+    tool_round::{self, Parked, Tools},
 };
 use axum::{body::Bytes, http};
 use futures_util::{future::BoxFuture, stream};
@@ -12,17 +13,23 @@ use moepie_core::{
     accounts::claude::{Claude, Cli, Purpose, Run},
     proc::Child,
 };
-use std::{io, sync::Arc};
+use std::{io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncWriteExt, BufReader},
+    process::{ChildStdin, ChildStdout},
     sync::mpsc,
     task::JoinHandle,
 };
 
-const MAX_RUNS: usize = 8;
 const BUFFERED_FRAMES: usize = 8;
 
-type Pipe = mpsc::Sender<Result<Bytes, Fault>>;
+pub(super) type Pipe = mpsc::Sender<Result<Chunk, Fault>>;
+type Reader = mpsc::Receiver<Result<Chunk, Fault>>;
+
+pub(super) enum Chunk {
+    Bytes(Bytes),
+    Parked(Bytes),
+}
 
 pub(super) enum Fault {
     Start(StartError),
@@ -43,11 +50,12 @@ pub struct NativeHost {
     launcher: Arc<Launcher>,
     runs: Arc<Runs>,
     handovers: JoinHandle<()>,
+    parked: Arc<Parked>,
 }
 
 impl NativeHost {
-    pub fn new(accounts: Claude, cli: Cli) -> Self {
-        let runs = Arc::new(Runs::new(MAX_RUNS));
+    pub fn new(accounts: Claude, cli: Cli, memory_bytes: Option<u64>) -> Self {
+        let runs = Arc::new(Runs::new(default_limit(memory_bytes)));
         let changes = accounts.handovers();
         let handovers = tokio::spawn({
             let runs = runs.clone();
@@ -58,6 +66,7 @@ impl NativeHost {
             launcher: Arc::new(Launcher::new(cli)),
             runs,
             handovers,
+            parked: Arc::default(),
         }
     }
 }
@@ -75,63 +84,16 @@ impl Host for NativeHost {
 
     fn start(&self, call: Invocation) -> BoxFuture<'_, Result<reqwest::Response, StartError>> {
         Box::pin(async move {
-            let (send, mut receive) = mpsc::channel(BUFFERED_FRAMES);
-            let accounts = self.accounts.clone();
-            let launcher = self.launcher.clone();
-            let mut ticket = self
-                .runs
-                .start(call.account.clone(), call.deadline, |cancel| async move {
-                    let result = run_attempt(&launcher, &accounts, call, &cancel, &send).await;
-                    if let Some(item) = match result {
-                        Ok(bytes) => Some(Ok(Bytes::from(bytes))),
-                        Err(error) if cancel.reason().is_none() => Some(Err(error)),
-                        Err(_) => None,
-                    } {
-                        tokio::select! {
-                            biased;
-                            _ = cancel.wait() => {},
-                            _ = send.send(item) => {},
-                        }
-                    }
-                })
-                .map_err(|_| StartError::Unavailable)?;
-            match receive.recv().await {
-                Some(Ok(bytes)) => {
-                    let body = stream::unfold(
-                        (Some(bytes), receive, ticket),
-                        |(first, mut receive, mut ticket)| async move {
-                            let item = match first {
-                                Some(bytes) => Ok(bytes),
-                                None => match receive.recv().await {
-                                    Some(Ok(bytes)) => Ok(bytes),
-                                    Some(Err(_)) => Err(io::Error::new(
-                                        io::ErrorKind::ConnectionAborted,
-                                        "Claude Code reply interrupted",
-                                    )),
-                                    None => {
-                                        ticket.finished().await;
-                                        return None;
-                                    }
-                                },
-                            };
-                            Some((item, (None, receive, ticket)))
-                        },
-                    );
-                    Ok(response(
-                        http::StatusCode::OK,
-                        "text/event-stream",
-                        reqwest::Body::wrap_stream(body),
-                    ))
-                }
-                failure => {
-                    ticket.finished().await;
-                    match failure {
-                        Some(Err(Fault::Start(error))) => Err(error),
-                        Some(Err(Fault::Status(status))) => Ok(rejected(status)),
-                        _ => Err(StartError::Transport),
-                    }
-                }
-            }
+            let (send, receive) = mpsc::channel(BUFFERED_FRAMES);
+            let ticket = if tool_round::continuation(&call.request) {
+                let Some(ticket) = self.parked.continue_run(&call, send) else {
+                    return Ok(rejected(http::StatusCode::BAD_REQUEST));
+                };
+                ticket
+            } else {
+                self.start_process(call, send).await?
+            };
+            receive_reply(receive, ticket).await
         })
     }
 
@@ -141,6 +103,97 @@ impl Host for NativeHost {
             self.handovers.abort();
         })
     }
+}
+
+pub(super) fn default_limit(memory_bytes: Option<u64>) -> Option<usize> {
+    memory_bytes.filter(|bytes| *bytes > 0).map(|bytes| {
+        let runs = ((bytes >> 20).saturating_sub(256) / 128).max(1);
+        usize::try_from(runs).unwrap_or(usize::MAX)
+    })
+}
+
+impl NativeHost {
+    async fn start_process(&self, call: Invocation, mut send: Pipe) -> Result<Ticket, StartError> {
+        let (registration, cancel) = self
+            .runs
+            .admit(&call.account, call.runs_most, call.deadline)
+            .await
+            .map_err(|error| match error {
+                Admission::Full => StartError::Full,
+                Admission::Closed => StartError::Unavailable,
+            })?;
+        let accounts = self.accounts.clone();
+        let launcher = self.launcher.clone();
+        let parked = self.parked.clone();
+        let expires = if launch::has_tools(&call.request) {
+            tokio::time::Instant::now() + Duration::from_secs(30 * 60)
+        } else {
+            call.deadline
+        };
+        Ok(registration.spawn(cancel, expires, |cancel| async move {
+            let result =
+                run_attempt(&launcher, &accounts, call, &cancel, (&mut send, &parked)).await;
+            if let Some(item) = match result {
+                Ok(bytes) => Some(Ok(Chunk::Bytes(Bytes::from(bytes)))),
+                Err(error) if cancel.reason().is_none() => Some(Err(error)),
+                Err(_) => None,
+            } {
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait() => {},
+                    _ = send.send(item) => {},
+                }
+            }
+        }))
+    }
+}
+
+async fn receive_reply(
+    mut receive: Reader,
+    mut ticket: Ticket,
+) -> Result<reqwest::Response, StartError> {
+    let first = match receive.recv().await {
+        Some(Ok(chunk)) => chunk,
+        failure => {
+            ticket.finished().await;
+            return match failure {
+                Some(Err(Fault::Start(error))) => Err(error),
+                Some(Err(Fault::Status(status))) => Ok(rejected(status)),
+                _ => Err(StartError::Transport),
+            };
+        }
+    };
+    let body = stream::unfold(Some((Some(first), receive, ticket)), |state| async move {
+        let (first, mut receive, mut ticket) = state?;
+        let frame = if let Some(first) = first {
+            Some(Ok(first))
+        } else {
+            receive.recv().await
+        };
+        match frame {
+            Some(Ok(Chunk::Parked(bytes))) => {
+                ticket.park();
+                Some((Ok(bytes), None))
+            }
+            Some(Ok(Chunk::Bytes(bytes))) => Some((Ok(bytes), Some((None, receive, ticket)))),
+            Some(Err(_)) => Some((
+                Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "Claude Code reply interrupted",
+                )),
+                None,
+            )),
+            None => {
+                ticket.finished().await;
+                None
+            }
+        }
+    });
+    Ok(response(
+        http::StatusCode::OK,
+        "text/event-stream",
+        reqwest::Body::wrap_stream(body),
+    ))
 }
 
 fn response(
@@ -174,12 +227,12 @@ async fn run_attempt(
     accounts: &Claude,
     call: Invocation,
     cancel: &Cancel,
-    send: &Pipe,
+    exchange: (&mut Pipe, &Arc<Parked>),
 ) -> Result<Vec<u8>, Fault> {
-    if launch::has_tools(&call.request) {
+    if call.request.web_search {
         return Err(match call.mode {
             Mode::Interactive => Fault::Start(StartError::InteractiveUnavailable(
-                "the interactive tool bridge is unavailable",
+                "built-in web search is unavailable for this interactive request",
             )),
             Mode::Print => Fault::Status(http::StatusCode::BAD_REQUEST),
         });
@@ -199,7 +252,19 @@ async fn run_attempt(
     };
     cancel.located(run.active());
     let outcome = if run.user() == call.user {
-        run_verified(launcher, &call, &run, (input, send), cancel).await
+        run_verified(
+            launcher,
+            input,
+            Exchange {
+                call: &call,
+                run: &run,
+                cancel,
+                send: exchange.0,
+                tools: None,
+            },
+            exchange.1,
+        )
+        .await
     } else {
         Err(Fault::Start(StartError::Unavailable))
     };
@@ -221,15 +286,38 @@ enum Input {
     Print(Vec<u8>),
 }
 
+pub(super) struct Exchange<'a> {
+    pub call: &'a Invocation,
+    pub run: &'a Run,
+    pub cancel: &'a Cancel,
+    pub send: &'a mut Pipe,
+    pub tools: Option<&'a mut Tools>,
+}
+
 async fn run_verified(
     launcher: &Launcher,
-    call: &Invocation,
-    run: &Run,
-    (input, send): (Input, &Pipe),
-    cancel: &Cancel,
+    input: Input,
+    exchange: Exchange<'_>,
+    parked: &Arc<Parked>,
 ) -> Result<Vec<u8>, Fault> {
+    let Exchange {
+        call,
+        run,
+        cancel,
+        send,
+        ..
+    } = exchange;
     let work = launcher.workspace()?;
     let mut command = launcher.command(&work, call).map_err(Fault::Start)?;
+    let mut tools = if launch::has_tools(&call.request) {
+        Some(Tools::open(&call.request, parked.clone()).await?)
+    } else {
+        None
+    };
+    command = match &tools {
+        Some(tools) => tools.configure(command, launcher.helper()),
+        None => command.args(["--mcp-config", "{}"]),
+    };
     let source = match input {
         Input::Interactive(text) => {
             let turn = interactive::Turn::new(run.directory(), work.path(), text)?;
@@ -240,14 +328,36 @@ async fn run_verified(
     };
     let proxy = tokio::select! {
         biased;
-        _ = cancel.wait() => return Err(Fault::Interrupted),
-        resolved = call.proxy.resolve(run) => resolved.map_err(|_| Fault::Start(StartError::Proxy))?,
+        _ = cancel.wait() => Err(Fault::Interrupted),
+        resolved = call.proxy.resolve(run) => resolved.map_err(|_| Fault::Start(StartError::Proxy)),
+    };
+    let proxy = match proxy {
+        Ok(proxy) => proxy,
+        Err(error) => {
+            if let Some(tools) = tools {
+                tools.close().await;
+            }
+            return Err(error);
+        }
     };
     let result = if cancel.reason().is_some() {
         Err(Fault::Interrupted)
     } else {
         match proxy.apply(run.apply(command)).spawn() {
-            Ok(mut child) => drive(&mut child, call, run, (source, send), cancel).await,
+            Ok(mut child) => {
+                drive(
+                    &mut child,
+                    source,
+                    Exchange {
+                        call,
+                        run,
+                        cancel,
+                        send,
+                        tools: tools.as_mut(),
+                    },
+                )
+                .await
+            }
             Err(_) if call.mode == Mode::Interactive => {
                 Err(Fault::Start(StartError::InteractiveUnavailable(
                     "could not start Claude Code in a pseudo-terminal",
@@ -256,6 +366,9 @@ async fn run_verified(
             Err(error) => Err(error.into()),
         }
     };
+    if let Some(tools) = tools {
+        tools.close().await;
+    }
     proxy.close().await;
     result
 }
@@ -267,56 +380,78 @@ enum Source {
 
 async fn drive(
     child: &mut Child,
-    call: &Invocation,
-    run: &Run,
-    (mut source, send): (Source, &Pipe),
-    cancel: &Cancel,
+    mut source: Source,
+    mut exchange: Exchange<'_>,
 ) -> Result<Vec<u8>, Fault> {
-    // Keep ownership of Child and its transcript in the worker while either
-    // side can block. Reap the tree before cleaning up its files or proxy.
+    // The worker owns the child and transcript even when a client cancels.
+    let cancel = exchange.cancel;
     let result = tokio::select! {
         biased;
         _ = cancel.wait() => Err(Fault::Interrupted),
-        result = async {
-            match &mut source {
-                Source::Interactive(turn) => turn.reply(child, &call.model, call.deadline).await,
-                Source::Print(input) => print(child, call, run, std::mem::take(input), (send, cancel)).await,
-            }
-        } => result,
+        result = child_reply(child, &mut source, &mut exchange) => result,
     };
     child.kill().await?;
     result
 }
 
-async fn print(
+async fn child_reply(
     child: &mut Child,
-    call: &Invocation,
-    run: &Run,
-    input: Vec<u8>,
-    (send, cancel): (&Pipe, &Cancel),
+    source: &mut Source,
+    exchange: &mut Exchange<'_>,
 ) -> Result<Vec<u8>, Fault> {
-    let mut stdin = child.stdin.take().ok_or(Fault::Interrupted)?;
-    let mut reader = BufReader::new(child.stdout.take().ok_or(Fault::Interrupted)?);
-    let write = async move { stdin.write_all(&input).await.map_err(Fault::from) };
-    let read = print_reply(&mut reader, call, run, send, cancel);
-    let ((), result) = tokio::try_join!(write, read)?;
-    let mut discard = tokio::io::sink();
-    let (_, status) = tokio::try_join!(tokio::io::copy(&mut reader, &mut discard), child.wait())?;
-    if status.success() {
-        Ok(result)
-    } else {
-        Err(Fault::Interrupted)
+    let stdin = child.stdin.take().ok_or(Fault::Interrupted)?;
+    let stdout = child.stdout.take().ok_or(Fault::Interrupted)?;
+    match source {
+        Source::Interactive(turn) => {
+            let reply = turn.reply(stdin, stdout, exchange);
+            tokio::pin!(reply);
+            tokio::select! {
+                biased;
+                result = &mut reply => result,
+                status = child.wait() => {
+                    // Reap the whole tree on early exit, including a tool
+                    // helper that was waiting for a result. Then drain the
+                    // already written transcript through the same reader.
+                    status?;
+                    reply.await
+                }
+            }
+        }
+        Source::Print(input) => {
+            let reply = print(stdin, stdout, std::mem::take(input), exchange);
+            let (bytes, status) = tokio::try_join!(reply, async { Ok(child.wait().await?) })?;
+            status.success().then_some(bytes).ok_or(Fault::Interrupted)
+        }
     }
+}
+
+async fn print(
+    mut stdin: ChildStdin,
+    stdout: ChildStdout,
+    input: Vec<u8>,
+    exchange: &mut Exchange<'_>,
+) -> Result<Vec<u8>, Fault> {
+    let mut reader = BufReader::new(stdout);
+    let keep_stdin = exchange.tools.is_some();
+    let write = async move {
+        stdin.write_all(&input).await?;
+        Ok::<_, Fault>(keep_stdin.then_some(stdin))
+    };
+    let read = print_reply(&mut reader, exchange);
+    let (stdin, result) = tokio::try_join!(write, read)?;
+    drop(stdin);
+    tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
+    Ok(result)
 }
 
 async fn print_reply(
     reader: &mut BufReader<tokio::process::ChildStdout>,
-    call: &Invocation,
-    run: &Run,
-    send: &Pipe,
-    cancel: &Cancel,
+    exchange: &mut Exchange<'_>,
 ) -> Result<Vec<u8>, Fault> {
-    let mut reply = Reply::new(call.model.clone(), call.request.format.is_some());
+    let mut reply = Reply::new(
+        exchange.call.model.clone(),
+        exchange.call.request.format.is_some(),
+    );
     let mut buffer = Vec::new();
     let mut limits = Limits::default();
     let mut sequence = 0;
@@ -333,15 +468,16 @@ async fn print_reply(
                 .observe(
                     Sample { turn: 0, sequence },
                     &rate_limit_info.limits(),
-                    cancel,
-                    run,
+                    exchange.cancel,
+                    exchange.run,
                 )
                 .map_err(|_| Fault::Interrupted)?;
         }
-        match reply.receive(record)? {
+        match exchange.record(&mut reply, record).await? {
             Output::Waiting => {}
-            Output::Bytes(bytes) => send
-                .send(Ok(Bytes::from(bytes)))
+            Output::Bytes(bytes) => exchange
+                .send
+                .send(Ok(Chunk::Bytes(Bytes::from(bytes))))
                 .await
                 .map_err(|_| Fault::Interrupted)?,
             Output::Finished(bytes) => {
@@ -353,6 +489,28 @@ async fn print_reply(
                 return Err(Fault::Status(known_status(status)));
             }
         }
+    }
+}
+
+impl Exchange<'_> {
+    pub(super) async fn record(
+        &mut self,
+        reply: &mut Reply,
+        record: Record,
+    ) -> Result<Output, Fault> {
+        if let Some(tools) = &mut self.tools {
+            if matches!(record, Record::StreamEvent { .. }) {
+                return Ok(Output::Waiting);
+            }
+            let output = reply.receive(record)?;
+            if let Some(message) = reply.take_tool_message() {
+                tools
+                    .call(self.call, self.cancel, self.send, reply, message)
+                    .await?;
+            }
+            return Ok(output);
+        }
+        Ok(reply.receive(record)?)
     }
 }
 

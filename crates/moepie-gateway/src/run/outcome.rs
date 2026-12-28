@@ -73,6 +73,16 @@ impl Failure {
             SendError::Transport | SendError::Connect | SendError::Proxy => {
                 crate::failure(StatusCode::BAD_GATEWAY, "cannot reach provider", client)
             }
+            SendError::ClaudeFull => crate::rejection(
+                StatusCode::SERVICE_UNAVAILABLE,
+                crate::ErrorDetail {
+                    code: Some("claude_process_limit".into()),
+                    kind: crate::error_kind(StatusCode::SERVICE_UNAVAILABLE).into(),
+                    message: "Claude Code processes are running, as many as may run at once".into(),
+                    param: None,
+                },
+                client,
+            ),
             SendError::ClaudeInteractiveUnavailable(why) => {
                 let status = StatusCode::SERVICE_UNAVAILABLE;
                 crate::rejection(

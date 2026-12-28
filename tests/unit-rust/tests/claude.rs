@@ -7,6 +7,9 @@ mod bridge;
 #[cfg(unix)]
 #[path = "claude/bridge_native.rs"]
 mod bridge_native;
+#[cfg(unix)]
+#[path = "claude/bridge_tools.rs"]
+mod bridge_tools;
 #[path = "claude/concurrent.rs"]
 mod concurrent;
 #[path = "claude/legacy.rs"]

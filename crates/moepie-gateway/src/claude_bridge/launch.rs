@@ -41,14 +41,18 @@ impl Launcher {
         }
     }
 
+    pub(super) fn helper(&self) -> &Path {
+        &self.cli.opener
+    }
+
     pub(super) fn workspace(&self) -> io::Result<Workspace> {
         let root = self.cli.root.join("v2");
         let nonce = logins::nonce().map_err(|_| io::ErrorKind::Other)?;
         let work = root.join(format!("claude-reply-{nonce}"));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&work)?;
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(&work)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&work)?;
         Ok(Workspace(work))
     }
 
@@ -113,7 +117,6 @@ impl Launcher {
                 "stream-json",
                 "--input-format",
                 "stream-json",
-                "--include-partial-messages",
                 "--verbose",
                 "--no-session-persistence",
             ]),
@@ -122,7 +125,7 @@ impl Launcher {
             .env_clear()
             .current_dir(work.path())
             .args([
-                "--model", &call.model, "--tools", "", "--strict-mcp-config", "--mcp-config", "{}",
+                "--model", &call.model, "--tools", "", "--strict-mcp-config",
                 "--setting-sources", "", "--settings", r#"{"disableDeepLinkRegistration":"disable","workflowKeywordTriggerEnabled":false}"#,
             ])
             .stdin(Stdio::piped())
@@ -133,6 +136,8 @@ impl Launcher {
         }
         if mode == Mode::Interactive {
             command = command.env("TERM", "xterm-256color");
+        } else if !has_tools(&call.request) {
+            command = command.arg("--include-partial-messages");
         }
         for (key, value) in [
             ("ENABLE_CLAUDEAI_MCP_SERVERS", "0"),
@@ -225,5 +230,5 @@ fn add_content(blocks: &mut Vec<Value>, value: &Value) -> io::Result<()> {
 }
 
 pub(super) fn has_tools(request: &ir::Request) -> bool {
-    !request.tools.is_empty() || request.web_search
+    !request.tools.is_empty() && !matches!(request.choice, Some(ir::Choice::None))
 }

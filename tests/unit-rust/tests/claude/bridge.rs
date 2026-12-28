@@ -34,6 +34,7 @@ struct Fake {
     claude: Claude,
     stopped: AtomicBool,
     interactive: AtomicBool,
+    full_once: AtomicBool,
     attempts: Mutex<Vec<Mode>>,
     launched: Mutex<Vec<Mode>>,
 }
@@ -46,6 +47,10 @@ impl Host for Fake {
     fn start(&self, call: Invocation) -> Work<'_, Result<reqwest::Response, StartError>> {
         Box::pin(async move {
             self.attempts.lock().unwrap().push(call.mode);
+            if self.full_once.swap(false, Ordering::AcqRel) {
+                assert_eq!(call.runs_most, 1);
+                return Err(StartError::Full);
+            }
             if call.mode == Mode::Interactive && !self.interactive.load(Ordering::Acquire) {
                 return Err(StartError::InteractiveUnavailable(
                     "could not open the synthetic terminal",
@@ -149,7 +154,17 @@ async fn bridge_without_an_interactive_terminal_reports_why_without_printing() {
     model_requests(GatewaySettings::default(), false, Mode::Interactive).await;
 }
 
+#[tokio::test]
+async fn bridge_full_process_room_is_503_and_leaves_the_seat_available() {
+    let settings = GatewaySettings {
+        claude_runs_most: 1,
+        ..Default::default()
+    };
+    model_requests(settings, true, Mode::Interactive).await;
+}
+
 async fn model_requests(settings: GatewaySettings, interactive: bool, expected: Mode) {
+    let full = settings.claude_runs_most == 1;
     let (temp, _) = setup();
     let root = temp.path();
     Inputs::initialize(root, settings).unwrap();
@@ -176,6 +191,7 @@ async fn model_requests(settings: GatewaySettings, interactive: bool, expected: 
         claude: rt.claude_accounts().unwrap().clone(),
         stopped: AtomicBool::new(false),
         interactive: AtomicBool::new(interactive),
+        full_once: AtomicBool::new(full),
         attempts: Mutex::new(Vec::new()),
         launched: Mutex::new(Vec::new()),
     });
@@ -228,6 +244,12 @@ async fn model_requests(settings: GatewaySettings, interactive: bool, expected: 
         // The same seat must be usable immediately when a terminal can open.
         fake.interactive.store(true, Ordering::Release);
     }
+    if full {
+        let (status, text) = model_request(&requester, &url, expected, false).await;
+        assert_eq!(status, reqwest::StatusCode::SERVICE_UNAVAILABLE, "{text}");
+        assert!(text.contains("claude_process_limit"), "{text}");
+        assert!(fake.launched.lock().unwrap().is_empty());
+    }
     for stream in [false, true] {
         let (status, text) = model_request(&requester, &url, expected, stream).await;
         assert!(status.is_success(), "{status}: {text}");
@@ -242,7 +264,8 @@ async fn model_requests(settings: GatewaySettings, interactive: bool, expected: 
     assert!(fake.stopped.load(Ordering::Acquire));
     let attempts = fake.attempts.lock().unwrap();
     let launched = fake.launched.lock().unwrap();
-    assert_eq!(*attempts, vec![expected; 2 + usize::from(refused)]);
+    let failures = usize::from(refused || full);
+    assert_eq!(*attempts, vec![expected; 2 + failures]);
     assert_eq!(*launched, [expected; 2]);
     let ledger = SqliteLedger::open(&root.join("v2")).unwrap();
     let rows = ledger
@@ -278,7 +301,7 @@ async fn model_requests(settings: GatewaySettings, interactive: bool, expected: 
         }
     }
     assert_eq!(successful, 2);
-    assert_eq!(unavailable, usize::from(refused));
+    assert_eq!(unavailable, failures);
     ledger.close().unwrap();
 }
 

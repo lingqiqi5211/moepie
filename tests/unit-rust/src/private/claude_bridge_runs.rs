@@ -19,7 +19,7 @@ async fn within<T>(future: impl Future<Output = T>) -> T {
 
 #[tokio::test]
 async fn disconnect_keeps_the_slot_until_the_worker_finishes_cleanup() {
-    let runs = Runs::new(1);
+    let runs = Runs::new(Some(1));
     let (stopped, stopping) = oneshot::channel();
     let (release, released) = oneshot::channel();
     let ticket = runs
@@ -81,7 +81,7 @@ fn worker(
 
 #[tokio::test]
 async fn handover_stops_destination_home_and_unknown_but_not_other_isolated_runs() {
-    let runs = Runs::new(4);
+    let runs = Runs::new(Some(4));
     let (mut home, home_ready, home_why) = worker(&runs, "old", Some(true));
     let (mut next, next_ready, next_why) = worker(&runs, "next", Some(false));
     let (mut pending, pending_ready, pending_why) = worker(&runs, "unknown", None);
@@ -116,7 +116,7 @@ async fn handover_stops_destination_home_and_unknown_but_not_other_isolated_runs
 
 #[tokio::test]
 async fn a_lagged_handover_stops_an_isolated_run_even_when_the_next_destination_differs() {
-    let runs = Runs::new(1);
+    let runs = Runs::new(Some(1));
     let (mut ticket, ready, why) = worker(&runs, "missed", Some(false));
     within(ready).await.unwrap();
     let (changes, rx) = broadcast::channel(1);
@@ -130,7 +130,7 @@ async fn a_lagged_handover_stops_an_isolated_run_even_when_the_next_destination_
 
 #[tokio::test]
 async fn expiry_signals_cleanup_instead_of_aborting_it() {
-    let runs = Runs::new(1);
+    let runs = Runs::new(Some(1));
     let (finished, proof) = oneshot::channel();
     let mut ticket = runs
         .start(key("a"), Instant::now(), |cancel| async move {
@@ -153,7 +153,7 @@ async fn a_disconnected_ticket_is_done_after_the_process_tree_is_reaped() {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
-    let runs = Runs::new(1);
+    let runs = Runs::new(Some(1));
     let (ready_tx, ready) = oneshot::channel();
     let (reaped_tx, reaped) = oneshot::channel();
     let (allow_finish, allowed) = oneshot::channel();
@@ -198,9 +198,61 @@ async fn a_disconnected_ticket_is_done_after_the_process_tree_is_reaped() {
     within(finished).await.unwrap();
 }
 
+#[test]
+fn default_limit_keeps_headroom_and_has_a_minimum_of_one() {
+    let limit = super::super::native::default_limit;
+    assert_eq!(limit(None), None);
+    assert_eq!(limit(Some(0)), None);
+    assert_eq!(limit(Some(128 << 20)), Some(1));
+    assert_eq!(limit(Some(512 << 20)), Some(2));
+    assert_eq!(limit(Some(1024 << 20)), Some(6));
+}
+
+#[tokio::test]
+async fn a_waiter_starts_only_after_room_is_released_and_cancellation_leaves_no_slot() {
+    let runs = Runs::new(Some(1));
+    let until = Instant::now() + LIMIT;
+    let (held, _) = runs.admit(&key("held"), 0, until).await.unwrap();
+    let cancelled = key("cancelled");
+    let mut waiting = Box::pin(runs.admit(&cancelled, 0, until));
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    drop(waiting);
+    let next = key("next");
+    let mut waiting = Box::pin(runs.admit(&next, -1, until));
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    drop(held);
+    let (held, _) = within(waiting).await.unwrap();
+    assert_eq!(runs.shared.lock().unwrap().entries.len(), 1);
+    let fuller = key("override");
+    let (higher, _) = runs.admit(&fuller, 2, until).await.unwrap();
+    assert_eq!(runs.shared.lock().unwrap().entries.len(), 2);
+    drop((held, higher));
+    within(runs.shutdown()).await;
+}
+
+#[tokio::test]
+async fn a_full_wait_expires_or_is_woken_by_shutdown_without_running() {
+    let runs = Runs::new(None);
+    let until = Instant::now() + LIMIT;
+    let (held, _) = runs.admit(&key("held"), 1, until).await.unwrap();
+    let next = key("next");
+    let deadline = Instant::now() + Duration::from_millis(10);
+    assert!(matches!(
+        runs.admit(&next, 1, deadline).await,
+        Err(Admission::Full)
+    ));
+    let mut waiting = Box::pin(runs.admit(&next, 1, until));
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    let mut shutdown = Box::pin(runs.shutdown());
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert!(matches!(within(waiting).await, Err(Admission::Closed)));
+    drop(held);
+    within(shutdown).await;
+}
+
 #[tokio::test]
 async fn shutdown_signals_existing_worker_before_waiting_for_its_exit() {
-    let runs = Runs::new(1);
+    let runs = Runs::new(Some(1));
     let (mut ticket, ready, why) = worker(&runs, "pending", None);
     within(ready).await.unwrap();
     within(runs.shutdown()).await;

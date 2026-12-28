@@ -47,7 +47,7 @@ fn fixture() -> (Temp, Claude, AccountKey) {
 #[tokio::test]
 async fn duplicate_and_late_windows_do_not_replace_the_owned_reading() {
     let (_temp, claude, account) = fixture();
-    let runs = Runs::new(1);
+    let runs = Runs::new(Some(1));
     let (ready_tx, ready) = oneshot::channel();
     let (finished_tx, finished) = oneshot::channel();
     let key = account.clone();

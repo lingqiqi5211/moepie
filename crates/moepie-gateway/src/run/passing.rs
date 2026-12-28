@@ -213,8 +213,14 @@ impl Request {
                 .comments
                 .wait(ask.protocol, self.started, true, send)
                 .await;
-            if let Err(error @ crate::send::SendError::ClaudeInteractiveUnavailable(_)) = up {
-                return ResultOf::Terminal(Box::new(Failure::transport(error, ask.protocol)));
+            match up {
+                Err(error @ crate::send::SendError::ClaudeInteractiveUnavailable(_)) => {
+                    return ResultOf::Terminal(Box::new(Failure::transport(error, ask.protocol)));
+                }
+                Err(error @ crate::send::SendError::ClaudeFull) => {
+                    return ResultOf::Failed(Box::new(Failure::transport(error, ask.protocol)));
+                }
+                _ => (),
             }
             let mut f = match self
                 .accept(up, rules, alive, (&model.provider, ask.protocol))
