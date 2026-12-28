@@ -1,6 +1,8 @@
 use super::*;
 use moepie_server::{
-    management::login::{AccountLogin, CallbackBlocked, LoginState},
+    management::login::{
+        AccountLogin, CallbackBlocked, LoginInput, LoginMethod, LoginProxy, LoginState,
+    },
     signin::{Method, Scope, SignIns},
 };
 use std::collections::HashMap;
@@ -138,6 +140,170 @@ async fn browser_pkce_checks_state_exact_redirect_and_exchanges_once() {
         );
     }
 }
+#[tokio::test]
+async fn managed_codex_login_can_add_a_new_seat_without_reassigning_the_target() {
+    use super::super::workspaces::team;
+    use moepie_core::logins::proxy::Route;
+
+    for case in [
+        "new",
+        "same",
+        "saved",
+        "hidden",
+        "local",
+        "local-primary",
+        "opaque-target",
+        "rows-changed",
+    ] {
+        let h = home();
+        let mut provider = moepie_core::accounts::codex::provider();
+        let first_user = "a@example.invalid · Team";
+        provider.accounts.insert(
+            "accountProxySources".into(),
+            to_raw_value(&json!({(first_user.to_lowercase()):"global"})).unwrap(),
+        );
+        providers(&h).insert(provider).unwrap();
+        let primary_seat = if case == "local-primary" {
+            "ws-two"
+        } else {
+            "ws-one"
+        };
+        put(&h, ".codex", team(primary_seat, "primary"));
+        let primary = fs::read(h.path(".codex/auth.json")).unwrap();
+        let target_auth = if case == "opaque-target" {
+            json!({"tokens":{"account_id":"ws-one"}})
+        } else {
+            team("ws-one", "previous")
+        };
+        let first = json!({"agent":"codex","id":"first","user":first_user,"auth":target_auth,"custom":"preserve"});
+        let mut rows = vec![first.clone()];
+        if matches!(case, "saved" | "hidden") {
+            rows.push(json!({"agent":"codex","id":"second","user":"B","auth":team("ws-two", "sibling"),"hidden":if case == "hidden" { "kept" } else { "" }}));
+        }
+        if case == "local" {
+            put(&h, ".codex-other", team("ws-two", "local"));
+        }
+        let other = fs::read(h.path(".codex-other/auth.json")).ok();
+        let path = h.path("logins.json");
+        let before = serde_json::to_vec_pretty(&rows).unwrap();
+        fs::write(&path, &before).unwrap();
+        let providers_path = h.path("v2/providers.json");
+        let provider_bytes = fs::read(&providers_path).unwrap();
+        let version = providers(&h).snapshot().get("codex").unwrap().revision();
+        let reply = team(if case == "same" { "ws-one" } else { "ws-two" }, "approved");
+        let vendor = Vendor::serve(vec![(200, reply["tokens"].clone())]).await;
+        let (adapter, rt) = host(h.home(), vendor.addr, vendor.addr.port());
+        let sign = adapter
+            .sign_ins(rt)
+            .with_listener(|_| Err(std::io::ErrorKind::AddrInUse.into()));
+        let scope = Scope {
+            session: "management".into(),
+            target: key("first"),
+        };
+        let input = || LoginInput {
+            method: LoginMethod::Browser,
+            proxy: Some(LoginProxy::Direct {}),
+        };
+        assert!(matches!(
+            sign.start(scope.clone(), "stale".into(), input()).await,
+            Err(Error::Revision)
+        ));
+        let missing = Scope {
+            target: key("missing"),
+            ..scope.clone()
+        };
+        assert!(matches!(
+            sign.start(missing, version.clone(), input()).await,
+            Err(Error::Conflict)
+        ));
+        let attempt = sign.start(scope.clone(), version, input()).await.unwrap();
+        let before = if case == "rows-changed" {
+            rows[0]["custom"] = json!("changed while authorizing");
+            let edited = serde_json::to_vec_pretty(&rows).unwrap();
+            fs::write(&path, &edited).unwrap();
+            edited
+        } else {
+            before
+        };
+        let query = params(attempt.sign_in_url.as_deref().unwrap());
+        let redirect = format!(
+            "{}?state={}&code=approved",
+            query["redirect_uri"], query["state"]
+        );
+        let outsider = Scope {
+            session: "other-session".into(),
+            target: scope.target.clone(),
+        };
+        assert!(
+            sign.submit(&outsider, &attempt.login_id, &redirect)
+                .is_err()
+        );
+        sign.submit(&scope, &attempt.login_id, &redirect).unwrap();
+        timeout(LIMIT, sign.wait_done(&scope, &attempt.login_id))
+            .await
+            .unwrap()
+            .unwrap();
+        let result = sign.status(&scope, &attempt.login_id).unwrap();
+        sign.shutdown().await;
+        assert_eq!(vendor.calls.lock().unwrap().len(), 1);
+        assert_eq!(fs::read(h.path(".codex-other/auth.json")).ok(), other);
+        match case {
+            "new" => {
+                assert!(matches!(result.state, LoginState::Connected), "{case}");
+                assert!(!result.account_id.is_empty());
+                assert_ne!(result.account_id, "first");
+                let raw_rows = |bytes: &[u8]| {
+                    serde_json::from_slice::<Vec<Box<serde_json::value::RawValue>>>(bytes).unwrap()
+                };
+                let original = raw_rows(&before);
+                assert!(
+                    raw_rows(&fs::read(&path).unwrap())
+                        .iter()
+                        .any(|row| row.get() == original[0].get())
+                );
+                let db = library(&h);
+                let saved = db
+                    .saved("codex")
+                    .unwrap()
+                    .get(&key(&result.account_id))
+                    .unwrap();
+                assert_eq!(saved.login.user, format!("{first_user} · ws-two"));
+                let provider = providers(&h).snapshot();
+                let provider = provider.get("codex").unwrap();
+                assert_eq!(
+                    Route::choose(provider, Some(&saved.login.user), None)
+                        .unwrap()
+                        .choice(),
+                    Some("direct")
+                );
+                let sources: Value =
+                    serde_json::from_str(provider.accounts["accountProxySources"].get()).unwrap();
+                assert_eq!(sources[first_user.to_lowercase()], "global");
+                assert_eq!(fs::read(h.path(".codex/auth.json")).unwrap(), primary);
+            }
+            "same" => {
+                assert!(matches!(result.state, LoginState::Connected));
+                assert_eq!(result.account_id, "first");
+                assert_eq!(
+                    read(&h, ".codex/auth.json")["tokens"]["access_token"],
+                    "approved"
+                );
+                assert_eq!(read(&h, "logins.json")[0]["custom"], "preserve");
+            }
+            _ => {
+                assert!(matches!(result.state, LoginState::Failed), "{case}");
+                assert_eq!(
+                    result.failure.as_deref(),
+                    Some(Error::Conflict.to_string().as_str())
+                );
+                assert_eq!(fs::read(path).unwrap(), before);
+                assert_eq!(fs::read(providers_path).unwrap(), provider_bytes);
+                assert_eq!(fs::read(h.path(".codex/auth.json")).unwrap(), primary);
+            }
+        }
+    }
+}
+
 fn approved() -> Value {
     json!({"authorization_code":"private-grant","code_verifier":"private-verifier"})
 }

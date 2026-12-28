@@ -12,7 +12,7 @@ const TEAM: &str = "x.eyJlbWFpbCI6ImFAZXhhbXBsZS5pbnZhbGlkIiwiaHR0cHM6Ly9hcGkub3
 const PLUS: &str = "x.eyJlbWFpbCI6ImFAZXhhbXBsZS5pbnZhbGlkIiwiaHR0cHM6Ly9hcGkub3BlbmFpLmNvbS9hdXRoIjp7ImNoYXRncHRfcGxhbl90eXBlIjoicGx1cyJ9fQ.x";
 const BASE: &str = "a@example.invalid · Team";
 const NOW: Timestamp = Timestamp::UNIX_EPOCH;
-fn team(ws: &str, token: &str) -> Value {
+pub(super) fn team(ws: &str, token: &str) -> Value {
     let mut value = auth(ws, token);
     value["tokens"]["id_token"] = json!(TEAM);
     value

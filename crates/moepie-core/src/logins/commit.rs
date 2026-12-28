@@ -322,7 +322,17 @@ impl Ticket {
             }
         }
         if !self.target.id.is_empty() && index.is_none() && agent == crate::accounts::codex::ID {
-            return Err(Error::Conflict);
+            let target = rows
+                .iter()
+                .find(|row| row.login.key == self.target)
+                .ok_or(Error::Conflict)?;
+            if !self
+                .local_seats
+                .as_ref()
+                .is_some_and(|local| local.can_add_from(target, &new.seat))
+            {
+                return Err(Error::Conflict);
+            }
         }
         let fields = &mut new.fields;
         for (key, value) in [("agent", agent), ("user", new.user.as_str())] {

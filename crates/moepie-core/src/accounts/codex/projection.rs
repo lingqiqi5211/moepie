@@ -88,6 +88,14 @@ fn named<'a>(seat: String, user: &'a str, hidden: bool) -> Workspace<'a> {
     Workspace { seat, user, hidden }
 }
 impl View {
+    pub(crate) fn can_add_from(&self, target: &SavedLogin, seat: &str) -> bool {
+        !target.hidden
+            && Record::read(target)
+                .and_then(|record| record.auth())
+                .is_ok()
+            && !self.seats.iter().any(|local| local.seat == seat)
+    }
+
     // Reserve unsaved seats in primary-first directory order, the same order
     // used by discovery. The next explicit login can arrive in any order.
     fn names(&self, saved: &[SavedLogin]) -> Result<Vec<(&Seat, String)>, Error> {
