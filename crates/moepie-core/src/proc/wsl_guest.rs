@@ -361,12 +361,14 @@ fn supervise(
 }
 
 fn closed(input: &impl AsFd) -> io::Result<bool> {
-    let mut fd = [PollFd::new(input.as_fd(), PollFlags::empty())];
+    // A socket can reach EOF on the host's write side while the reverse
+    // direction stays open. Request only that event. Linux also reports
+    // HUP, ERR and NVAL unconditionally. nix 0.32 cannot decode RDHUP in
+    // revents(), so use the count for this single descriptor.
+    let events = PollFlags::from_bits_retain(libc::POLLRDHUP);
+    let mut fd = [PollFd::new(input.as_fd(), events)];
     match poll(&mut fd, 0_u8) {
-        Ok(_) => Ok(fd[0]
-            .revents()
-            .unwrap_or_else(PollFlags::empty)
-            .intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL)),
+        Ok(count) => Ok(count != 0),
         Err(nix::errno::Errno::EINTR) => Ok(false),
         Err(error) => Err(error.into()),
     }
@@ -393,17 +395,7 @@ impl Relays {
         let closed = Arc::new(AtomicBool::new(false));
         let owner = closed.clone();
         thread::Builder::new().spawn(move || {
-            let mut stdin = io::stdin().lock();
-            let mut input = pipes.input;
-            let host_gone = match mode {
-                Input::Terminal => io::copy(&mut stdin, &mut input).is_ok(),
-                Input::Print { tools } => print_input(&mut stdin, &mut input, tools).is_err(),
-            };
-            if host_gone {
-                owner.store(true, Ordering::Release);
-            }
-            // Closing the child's pipe here does not close the ownership pipe.
-            drop(input);
+            relay_input(&mut io::stdin().lock(), pipes.input, mode, &owner);
         })?;
         let (done, outgoing) = mpsc::sync_channel(1);
         let owner = closed.clone();
@@ -423,6 +415,26 @@ impl Relays {
             .map_err(|_| io::ErrorKind::TimedOut)??;
         Ok(())
     }
+}
+
+fn relay_input(source: &mut impl BufRead, mut target: impl Write, mode: Input, owner: &AtomicBool) {
+    match mode {
+        Input::Terminal => {
+            if io::copy(source, &mut target).is_err() {
+                return;
+            }
+        }
+        Input::Print { tools } => {
+            let sent = print_input(source, &mut target, tools);
+            // Claude needs EOF to finish. The host keeps its own pipe open
+            // until exit or cancellation. No further input is valid here.
+            drop(target);
+            if sent.is_ok() {
+                let _ = source.read_exact(&mut [0]);
+            }
+        }
+    }
+    owner.store(true, Ordering::Release);
 }
 
 fn print_input(source: &mut impl BufRead, target: &mut impl Write, tools: bool) -> io::Result<()> {

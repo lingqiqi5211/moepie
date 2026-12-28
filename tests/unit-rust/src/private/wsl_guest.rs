@@ -1,5 +1,57 @@
 use super::*;
-use std::io::BufReader;
+use std::{io::BufReader, net::Shutdown, os::unix::net::UnixStream};
+
+#[test]
+fn cancellation_observes_pipe_eof_and_socket_half_close_even_with_queued_input() {
+    let (read, write) = nix::unistd::pipe().unwrap();
+    assert!(!closed(&read).unwrap());
+    drop(write);
+    assert!(closed(&read).unwrap());
+
+    let (mut host, mut guest) = UnixStream::pair().unwrap();
+    host.write_all(b"{}\n").unwrap();
+    assert!(!closed(&guest).unwrap(), "data alone must not cancel a run");
+    host.shutdown(Shutdown::Write).unwrap();
+    assert!(closed(&guest).unwrap());
+    let mut line = Vec::new();
+    guest.read_to_end(&mut line).unwrap();
+    assert_eq!(line, b"{}\n");
+    assert!(closed(&guest).unwrap());
+    guest.write_all(b"receipt").unwrap();
+    let mut receipt = [0; 7];
+    host.read_exact(&mut receipt).unwrap();
+    assert_eq!(&receipt, b"receipt");
+}
+
+#[test]
+fn print_closes_child_input_then_watches_the_host_until_cancellation() {
+    for tools in [false, true] {
+        let (mut host, guest) = UnixStream::pair().unwrap();
+        let (target, mut child) = UnixStream::pair().unwrap();
+        let bound = Some(Duration::from_secs(3));
+        guest.set_read_timeout(bound).unwrap();
+        child.set_read_timeout(bound).unwrap();
+        host.write_all(b"{}\n").unwrap();
+        if tools {
+            host.write_all(&[wire::PRINT_FINISHED]).unwrap();
+        }
+        let cancelled = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let owner = &cancelled;
+            let relay = scope.spawn(move || {
+                let mut source = BufReader::new(guest);
+                relay_input(&mut source, target, Input::Print { tools }, owner);
+            });
+            let mut line = Vec::new();
+            child.read_to_end(&mut line).unwrap();
+            assert_eq!(line, b"{}\n");
+            assert!(!cancelled.load(Ordering::Acquire));
+            host.shutdown(Shutdown::Write).unwrap();
+            relay.join().unwrap();
+            assert!(cancelled.load(Ordering::Acquire));
+        });
+    }
+}
 
 #[test]
 fn print_input_stops_at_one_line_across_pipe_reads() {
