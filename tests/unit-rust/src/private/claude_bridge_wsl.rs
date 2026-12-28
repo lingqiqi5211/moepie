@@ -219,9 +219,7 @@ async fn windows_wsl_print_and_interactive_resume() {
     verify_resume(Fixture::start()).await;
 }
 
-#[tokio::test]
-#[ignore = "requires the private Ubuntu-26.04 fixture and its identical Windows-side Linux binary"]
-async fn windows_wsl_companion_resumes_across_distinct_private_snapshots() {
+fn companion_fixture() -> (Fixture, std::sync::mpsc::Receiver<String>) {
     let mut fixture = Fixture::start();
     fs::write(fixture.root.join("moepie.exe"), b"synthetic Windows opener").unwrap();
     let base = fixture.root.parent().unwrap();
@@ -234,12 +232,43 @@ async fn windows_wsl_companion_resumes_across_distinct_private_snapshots() {
     }
     let (report, snapshots) = std::sync::mpsc::channel();
     fixture.snapshots = Some(report);
-    verify_resume(fixture).await;
+    (fixture, snapshots)
+}
+
+async fn check_snapshots(snapshots: std::sync::mpsc::Receiver<String>, count: usize) {
     let requests = snapshots
         .try_iter()
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(requests.len(), 4, "two distinct helpers for each mode");
+    assert_eq!(requests.len(), count, "one distinct helper per launch");
     Guest::assert_snapshots_removed(requests).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the private Ubuntu-26.04 fixture and its identical Windows-side Linux binary"]
+async fn windows_wsl_companion_resumes_across_distinct_private_snapshots() {
+    let (fixture, snapshots) = companion_fixture();
+    verify_resume(fixture).await;
+    check_snapshots(snapshots, 4).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the private Ubuntu-26.04 fixture and its identical Windows-side Linux binary"]
+async fn windows_wsl_companion_tool_children_use_the_same_private_snapshot() {
+    let (fixture, snapshots) = companion_fixture();
+    let interactive = tool_roundtrip(&fixture, Mode::Interactive).await;
+    let print = tool_roundtrip(&fixture, Mode::Print).await;
+    assert_eq!(interactive, print);
+    if print {
+        assert_eq!(
+            fs::read(fixture.directory().join("fixture-print-cleaned")).unwrap(),
+            b"complete"
+        );
+        println!("both MCP children used the per-run companion and returned a tool result");
+    } else {
+        println!("loopback unreachable, both MCP launches refused before sending the tool key");
+    }
+    fixture.finish().await;
+    check_snapshots(snapshots, 2).await;
 }
 
 async fn verify_resume(fixture: Fixture) {

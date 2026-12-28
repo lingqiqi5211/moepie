@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Synthetic standalone CLI for the opt-in Windows to Ubuntu bridge test."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -75,23 +76,41 @@ def rpc(child, request_id, method, params):
     return answer["result"]
 
 
-def tool_response(tools, output, session, cwd):
+@contextmanager
+def tool_client(root):
+    tools = json.loads(option("--mcp-config")).get("mcpServers", {})
+    if not tools:
+        yield None
+        return
     spec, = tools.values()
-    assert spec["command"] == "/var/tmp/moepie-d2-guest/fixture/moepie"
+    expected = Path("/var/tmp/moepie-d2-guest/fixture/moepie")
+    if (root / "moepie.exe").is_file():
+        nonce = Path(os.environ["HOME"]).name.removeprefix("guest-home-")
+        assert re.fullmatch(r"[A-Za-z0-9_-]{43}", nonce)
+        folder = Path(f"/tmp/moepie-claude-{nonce}")
+        assert (folder / "claimed").read_text(encoding="ascii") == nonce
+        expected = folder / "moepie"
+    assert spec["command"] == str(expected)
     assert spec["args"] == ["--claude-tool-child"]
     with subprocess.Popen([spec["command"], *spec["args"]], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as child:
+        # The interactive bridge waits for the tools/list acknowledgement before pasting.
         tool, = rpc(child, 1, "tools/list", {})["tools"]
         alias = tool["name"]
-        name = f"mcp__tools__{alias}"
-        assert option("--allowedTools") == name
-        args = {"item": "synthetic"}
-        use = {"type": "tool_use", "id": "toolu_wsl_fixture", "name": name, "input": args}
-        write(output, assistant("msg_wsl_tool", [use], "tool_use", session, cwd))
-        answer = rpc(child, 2, "tools/call", {"name": alias, "arguments": args,
-                     "_meta": {"claudecode/toolUseId": "toolu_wsl_fixture"}})
-        assert not answer["isError"]
-        child.stdin.close()
+        assert option("--allowedTools") == f"mcp__tools__{alias}"
+        yield child, alias
+
+
+def tool_response(client, output, session, cwd):
+    child, alias = client
+    args = {"item": "synthetic"}
+    use = {"type": "tool_use", "id": "toolu_wsl_fixture", "name": f"mcp__tools__{alias}", "input": args}
+    write(output, assistant("msg_wsl_tool", [use], "tool_use", session, cwd))
+    answer = rpc(child, 2, "tools/call", {"name": alias, "arguments": args,
+                 "_meta": {"claudecode/toolUseId": "toolu_wsl_fixture"}})
+    assert not answer["isError"]
+    child.stdin.close()
+    assert child.wait(timeout=5) == 0
     return answer["content"][0]["text"]
 
 
@@ -135,12 +154,11 @@ def check_proxy():
         assert proxy.makefile("rb").readline() == b"fixture proxy passed\n"
 
 
-def run(config, cwd):
+def run(config, cwd, client):
     assert option("--model") == MODEL and option("--tools") == ""
     print_mode = "-p" in sys.argv
     session = option("--session-id")
-    tools = json.loads(option("--mcp-config")).get("mcpServers", {})
-    content, text = user_input(print_mode, tools)
+    content, text = user_input(print_mode, client)
     if "fixture early" in text:
         lifetime(config, "early", exit_early=True)
     if "fixture cancel" in text:
@@ -158,8 +176,8 @@ def run(config, cwd):
         write(saved, {"type": "user", "cwd": str(cwd), "sessionId": session,
                       "message": {"role": "user", "content": content}})
     output = sys.stdout if print_mode else saved
-    if tools:
-        reply = tool_response(tools, output, session, cwd)
+    if client:
+        reply = tool_response(client, output, session, cwd)
     done = assistant("msg_wsl_final", [{"type": "text", "text": reply}], "end_turn", session, cwd)
     write(output, done)
     if saved:
@@ -170,7 +188,7 @@ def run(config, cwd):
     if print_mode:
         write(output, {"type": "result", "subtype": "success"})
         if "fixture slow exit" in text:
-            if tools:
+            if client:
                 assert sys.stdin.buffer.read() == b""
             time.sleep(1.25)
             (config / "fixture-print-cleaned").write_text("complete", encoding="ascii")
@@ -191,7 +209,8 @@ def main():
     oauth = json.loads((config / ".credentials.json").read_text())["claudeAiOauth"]
     assert oauth["accessToken"] == "test-a"
     assert "ANTHROPIC_API_KEY" not in os.environ and "WSLENV" not in os.environ
-    run(config, cwd)
+    with tool_client(cwd.parent.parent) as client:
+        run(config, cwd, client)
 
 
 if __name__ == "__main__":
