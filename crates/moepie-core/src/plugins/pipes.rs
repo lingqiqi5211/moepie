@@ -123,9 +123,13 @@ pub async fn receive_frame(
 }
 
 impl Session {
-    pub fn spawn(launch: &Launch) -> Result<Self, Failure> {
+    pub fn spawn(launch: &Launch, gateway: Option<&str>) -> Result<Self, Failure> {
         let log = launch.log.clone();
-        let mut child = (launch.command)()
+        let mut command = (launch.command)();
+        if let Some(at) = gateway {
+            command = command.env("MAGPIE_ADDR", at);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

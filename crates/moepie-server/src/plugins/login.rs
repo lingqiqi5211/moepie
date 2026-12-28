@@ -123,7 +123,10 @@ impl Bound {
                     .publication
                     .as_ref()
                     .ok_or(Error::Unavailable)?;
-                if !publication.origin.current().map_err(|_| Error::Storage)?
+                if !publication
+                    .origin
+                    .current(&runtime.plugins)
+                    .map_err(|_| Error::Storage)?
                     || frame.plugins.changed()
                     || ConfigRevision::read(&runtime.root).map_err(|_| Error::Storage)? != config
                 {

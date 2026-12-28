@@ -63,6 +63,10 @@ pub struct Init {
     pub provider_options: ProviderOptions,
     pub serial: bool,
     pub heavy_mb: u32,
+    /// Process environment only. A listener move requires a new host, even
+    /// for a plugin that captured the address at module import time.
+    #[serde(skip)]
+    pub gateway: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

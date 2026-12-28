@@ -281,7 +281,7 @@ async fn start_on(
         }
         attempt.serial = pass == 1;
         attempt.plugins = indices.iter().map(|&i| init.plugins[i].clone()).collect();
-        let mut session = Session::spawn(launch)?;
+        let mut session = Session::spawn(launch, init.gateway.as_deref())?;
         let mut progress = Progress::default();
         let result = tokio::select! {
             biased;

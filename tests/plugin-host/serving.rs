@@ -19,6 +19,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[path = "serving_address.rs"]
+mod address;
 #[path = "serving_lapse.rs"]
 mod lapse;
 #[path = "serving_limits.rs"]
@@ -87,6 +89,14 @@ impl Service {
         Self::serve(s, token, runtime).await
     }
     async fn serve(s: &TestSandbox, token: String, runtime: Runtime) -> Self {
+        Self::serve_at(s, token, runtime, "127.0.0.1:0").await.0
+    }
+    async fn serve_at(
+        s: &TestSandbox,
+        token: String,
+        runtime: Runtime,
+        addr: &str,
+    ) -> (Self, moepie_server::assembly::Control) {
         let runtime = Arc::new(runtime);
         let mut vars = s.environment();
         let bun = std::env::var_os("MOEPIE_TEST_BUN").unwrap_or_else(|| "bun".into());
@@ -96,7 +106,7 @@ impl Service {
         let server = GatewayServer::open(
             runtime.clone(),
             Environment {
-                addr: "127.0.0.1:0".into(),
+                addr: addr.into(),
                 metadata: Some(api),
                 wsl: Some(Arc::new(|| Ok(Default::default()))),
                 ..Default::default()
@@ -104,20 +114,22 @@ impl Service {
         )
         .await
         .unwrap();
-        let addr = server.control().address().unwrap();
+        let control = server.control();
+        let addr = control.address().unwrap();
         assert!(addr.ip().is_loopback() && !matches!(addr.port(), 3425 | 3430));
         let (stop, done) = oneshot::channel();
         let job = tokio::spawn(server.run(async {
             let _ = done.await;
         }));
-        Self {
+        let service = Self {
             base: format!("http://{addr}/v1"),
             token,
             stop,
             job,
             metadata,
             runtime,
-        }
+        };
+        (service, control)
     }
     async fn close(self) {
         self.stop.send(()).unwrap();

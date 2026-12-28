@@ -47,6 +47,7 @@ fn init(s: &TestSandbox) -> Init {
         provider_options: Default::default(),
         serial: false,
         heavy_mb: 0,
+        gateway: None,
     }
 }
 fn host(s: &TestSandbox) -> Host {

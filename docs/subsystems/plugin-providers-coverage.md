@@ -105,6 +105,12 @@ As in the gateway's other outbound requests, the SOCKS peer resolves domain name
 
 `tests/plugin-host/children.test.ts` checks actual Bun and Node-compatible child launches during concurrent listings. A child inherits the active seat's proxy or the two global scheme settings and bypass list. A plugin's own child proxy wins. Explicit direct routing adds no proxy. The host copies the environment per spawn, including `NODE_USE_ENV_PROXY` for clients that support it. Child programs decide how to interpret the variables. The host process and package manager keep their own environments.
 
+### Gateway address for plugins
+
+The serving worker waits for the first successful bind. It passes `MAGPIE_ADDR` to the Bun process before it imports any plugin. The value includes the actual port, even when the gateway requested port zero. An explicit host is retained. A wildcard listener uses `127.0.0.1` for local calls. An address change starts a new host so that modules which read the variable during import also see the new port. A failed move leaves the previous address in use. The address is not part of the RPC payload.
+
+`tests/plugin-host/serving_address.rs` checks what the imported plugin and its child see, calls `/api/hello` at the reported address, and verifies a rejected move followed by a successful one.
+
 ### Private login implementation and legacy differences
 
 `rpc::login::Form` uses an empty `account` and `binding` together for a new row. An existing target requires both fields from the same provider listing. `Snapshot::prompt` and `validate` use the original method index. Validation returns a boolean and drops raw hook messages. `authorize` stages a 15-minute challenge in Bun. Only the private CLI path can use `Callback::Code`. `Callback::CallbackUrl` parses the pasted URL locally and requires the original redirect origin and path, one matching state, one code and no error, credentials or fragment. Login pages without a verifiable state and simple redirect do not offer paste. `callback` consumes the handle even on failure. It and `api_key` return `Prepared` with the selected internal slot and a new single-use handle. The server must still check the session, provider revision and connected workspace before `commit_login`. `cancel_login`, shutdown and `retireLogins` discard pending attempts. `sign_out` uses the exact binding. A retiring generation rejects new login operations while its existing streams may drain.

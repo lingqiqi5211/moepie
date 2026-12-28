@@ -25,6 +25,7 @@ pub use login::{Login, LoginError, LoginPage, LoginTarget};
 pub(crate) struct Directory {
     current: watch::Sender<Option<Arc<Publication>>>,
     environment: OnceLock<Environment>,
+    address: watch::Sender<Option<String>>,
 }
 
 struct Publication {
@@ -90,6 +91,8 @@ impl Serving {
         client: reqwest::Client,
     ) -> Option<Self> {
         let env = runtime.plugins.environment.get()?.clone();
+        // A reused runtime must not start a host on its previous listener.
+        runtime.plugins.address.send_replace(None);
         let (stop, signal) = watch::channel(false);
         let task = tokio::spawn(worker::listen(runtime.clone(), env, client, wake, signal));
         Some(Self {
@@ -112,6 +115,27 @@ impl Serving {
 }
 
 impl Directory {
+    async fn listening(&self) -> watch::Receiver<Option<String>> {
+        let mut address = self.address.subscribe();
+        // This directory owns the sender for the entire wait.
+        let _ = address.wait_for(Option::is_some).await;
+        address
+    }
+
+    fn serves(&self, expected: Option<&str>) -> bool {
+        expected.is_some() && self.address.borrow().as_deref() == expected
+    }
+
+    pub(crate) fn bound(&self, address: String) {
+        self.address.send_if_modified(|current| {
+            if current.as_ref() == Some(&address) {
+                return false;
+            }
+            *current = Some(address);
+            true
+        });
+    }
+
     pub(crate) fn project(
         &self,
         data: &mut Inputs,

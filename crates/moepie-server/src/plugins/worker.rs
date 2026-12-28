@@ -19,6 +19,9 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/tests/assembly/plugin_address.rs"]
+mod address_tests;
 #[path = "bun_updates.rs"]
 mod bun_updates;
 #[path = "lapses.rs"]
@@ -99,12 +102,14 @@ impl Files {
         })
     }
 
-    async fn inspect(store: &Arc<Store>) -> Option<Self> {
+    async fn inspect(store: &Arc<Store>, runtime: &Runtime) -> Option<Self> {
         let store = store.clone();
-        tokio::task::spawn_blocking(move || Self::read(&store))
+        let mut files = tokio::task::spawn_blocking(move || Self::read(&store))
             .await
             .ok()?
-            .ok()
+            .ok()?;
+        files.init.gateway = runtime.plugins.address.borrow().clone();
+        Some(files)
     }
 }
 
@@ -115,8 +120,9 @@ pub(super) struct Origin {
     disabled: bool,
 }
 impl Origin {
-    pub(super) fn current(&self) -> io::Result<bool> {
-        let now = Files::read(&self.store)?;
+    pub(super) fn current(&self, directory: &Directory) -> io::Result<bool> {
+        let mut now = Files::read(&self.store)?;
+        now.init.gateway = directory.address.borrow().clone();
         Ok(!self.disabled && !now.disabled && self.init == now.init && self.targets == now.targets)
     }
 }
@@ -245,7 +251,7 @@ impl Worker {
     }
 
     async fn poll(&mut self) {
-        let Some(files) = Files::inspect(&self.store).await else {
+        let Some(files) = Files::inspect(&self.store, &self.runtime).await else {
             return;
         };
         let options = files.init.provider_options != self.files.init.provider_options;
@@ -300,7 +306,12 @@ impl Worker {
         }
     }
 
-    async fn run(&mut self, mut installed: mpsc::Receiver<()>, mut upgraded: mpsc::Receiver<()>) {
+    async fn run(
+        &mut self,
+        mut installed: mpsc::Receiver<()>,
+        mut upgraded: mpsc::Receiver<()>,
+        mut address: watch::Receiver<Option<String>>,
+    ) {
         if !self.files.init.plugins.is_empty() {
             self.publish();
             self.start().await;
@@ -310,7 +321,9 @@ impl Worker {
         loop {
             let runtime = &self.runtime;
             let routing = self.routing.as_ref();
+            let gateway = self.files.init.gateway.as_deref();
             tokio::select! {
+                _ = address.changed() => self.poll().await,
                 _ = beat.tick() => self.poll().await,
                 Some(()) = installed.recv() => {
                     self.reload_requested = true;
@@ -325,7 +338,10 @@ impl Worker {
                         self.poll().await;
                     }
                 }
-                result = self.listing.finish_when(|| routing.is_some_and(|route| route.matches(&runtime.pin()))), if self.pending => {
+                result = self.listing.finish_when(|| {
+                    runtime.plugins.serves(gateway)
+                        && routing.is_some_and(|route| route.matches(&runtime.pin()))
+                }), if self.pending => {
                     self.pending = false;
                     match result {
                         Ok(_) | Err(listed::Error::Publish(_)) => self.answered().await,
@@ -352,11 +368,17 @@ pub(super) async fn listen(
     wake: Arc<Notify>,
     mut stop: watch::Receiver<bool>,
 ) -> io::Result<()> {
+    // Binding can fail or choose a different port. No plugin may run until
+    // the server has published an address, including during initial listing.
+    let address = tokio::select! { biased;
+        _ = stop.changed() => return Ok(()),
+        address = runtime.plugins.listening() => address,
+    };
     let store = Arc::new(Store::new(bun::Runtime::new(env, client)));
     let files = loop {
         tokio::select! { biased;
             _ = stop.changed() => return Ok(()),
-            read = Files::inspect(&store) => if let Some(files) = read { break files },
+            read = Files::inspect(&store, &runtime) => if let Some(files) = read { break files },
         }
         tokio::select! {
             _ = stop.changed() => return Ok(()),
@@ -395,7 +417,7 @@ pub(super) async fn listen(
     tokio::select! {
         biased;
         _ = stop.changed() => (),
-        _ = worker.run(reload, new_bun) => (),
+        _ = worker.run(reload, new_bun, address) => (),
         _ = packages => (),
         _ = bun => (),
     }

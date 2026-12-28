@@ -235,6 +235,7 @@ impl Store {
             provider_options,
             serial: false,
             heavy_mb: heavy_bound(limit),
+            gateway: None,
         })
     }
     pub async fn host(&self, init: Init, log: Logger) -> io::Result<Host> {
