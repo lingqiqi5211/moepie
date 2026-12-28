@@ -106,9 +106,7 @@ impl Directory {
         let projection = publication.as_ref().map(|publication| {
             Projection::build(
                 publication.rows.clone(),
-                root,
-                clock.clone(),
-                now,
+                (root, clock.clone(), now),
                 &mut data.providers,
                 &mut data.listings,
             )

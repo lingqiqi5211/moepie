@@ -198,9 +198,7 @@ impl Projection {
     /// Run on the assembly worker, before building the catalog and groups.
     pub fn build(
         publication: Arc<Published>,
-        root: &Path,
-        clock: Arc<dyn Clock>,
-        now: Timestamp,
+        (root, clock, now): (&Path, Arc<dyn Clock>, Timestamp),
         providers: &mut Arc<ProviderSet>,
         listings: &mut HashMap<String, catalog::Live>,
     ) -> Arc<Self> {

@@ -22,9 +22,7 @@ fn project(
 ) -> Arc<Projection> {
     Projection::build(
         published.clone(),
-        s.home(),
-        Arc::new(SystemClock),
-        Timestamp::now(),
+        (s.home(), Arc::new(SystemClock), Timestamp::now()),
         &mut providers,
         &mut HashMap::new(),
     )
@@ -303,9 +301,7 @@ async fn home_is_exact_and_saved_order_and_limits_survive_real_publication() {
     let mut live = HashMap::new();
     let directory = Projection::build(
         published,
-        s.home(),
-        Arc::new(SystemClock),
-        Timestamp::now(),
+        (s.home(), Arc::new(SystemClock), Timestamp::now()),
         &mut providers,
         &mut live,
     );

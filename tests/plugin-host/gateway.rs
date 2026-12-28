@@ -134,9 +134,7 @@ async fn frame(
     let now = SystemClock.now();
     let plugins = Projection::build(
         published,
-        s.home(),
-        Arc::new(SystemClock),
-        now,
+        (s.home(), Arc::new(SystemClock), now),
         &mut g.providers,
         &mut live,
     );
