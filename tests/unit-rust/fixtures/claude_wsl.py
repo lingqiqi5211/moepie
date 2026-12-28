@@ -169,6 +169,13 @@ def run(config, cwd):
         saved.close()
     if print_mode:
         write(output, {"type": "result", "subtype": "success"})
+        if "fixture slow exit" in text:
+            if tools:
+                assert sys.stdin.buffer.read() == b""
+            time.sleep(1.25)
+            (config / "fixture-print-cleaned").write_text("complete", encoding="ascii")
+        if "fixture nonzero exit" in text:
+            sys.exit(24)
     else:
         sys.stdin.buffer.read(1)
 

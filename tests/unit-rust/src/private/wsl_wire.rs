@@ -59,13 +59,17 @@ fn legacy_wsl_setting_denies_discovery_on_invalid_values() {
 
 #[test]
 fn wsl_lists_accept_utf16_and_utf8_and_prefer_a_running_default() {
-    let text = "Other\r\nUbuntu-26.04\r\n开发版\r\n";
+    let text = "docker-desktop\r\nOther\r\nDocker-Desktop-Data\r\nUbuntu-26.04\r\n开发版\r\n";
     let utf16 = [255, 254]
         .into_iter()
         .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
         .collect::<Vec<_>>();
     let mut names = distros(&utf16).unwrap();
     assert_eq!(names, distros(text.as_bytes()).unwrap());
+    let default = names[0].clone();
+    names.retain(|name| usable_distro(name));
+    prefer_default(&mut names, Some(&default));
+    assert_eq!(names, ["Other", "Ubuntu-26.04", "开发版"]);
     prefer_default(&mut names, Some("Ubuntu-26.04"));
     assert_eq!(names, ["Ubuntu-26.04", "Other", "开发版"]);
     prefer_default(&mut names, Some("stopped"));
@@ -73,6 +77,28 @@ fn wsl_lists_accept_utf16_and_utf8_and_prefer_a_running_default() {
     assert!(distros(b"Other\nother\n").is_none());
     assert!(distros(b"--list\n").is_none());
     assert!(distros(&[255, 254, 65]).is_none());
+}
+
+#[test]
+fn a_companion_header_must_be_an_executable_for_the_requested_machine() {
+    let mut header = [0; 20];
+    header[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    header[16] = 3;
+    header[18] = COMPANION_AMD64;
+    assert!(companion_elf(&header, COMPANION_AMD64));
+    assert!(!companion_elf(&header, COMPANION_ARM64));
+    header[16] = 1;
+    assert!(!companion_elf(&header, COMPANION_AMD64));
+}
+
+#[test]
+fn only_clean_bootstrap_unavailability_can_advance_discovery() {
+    use BootstrapMiss::{NoClaude, NoHelper};
+    assert_eq!(BootstrapMiss::from_exit(Some(42)), Some(NoClaude));
+    assert_eq!(BootstrapMiss::from_exit(Some(43)), Some(NoHelper));
+    for status in [None, Some(0), Some(1), Some(44), Some(127)] {
+        assert_eq!(BootstrapMiss::from_exit(status), None);
+    }
 }
 
 #[test]

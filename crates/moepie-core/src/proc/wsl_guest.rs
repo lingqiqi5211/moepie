@@ -24,31 +24,38 @@ use std::{
 };
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
+#[path = "wsl_snapshot.rs"]
+mod snapshot;
+use snapshot::Snapshot;
+
 const RELAY_TICK: Duration = Duration::from_millis(15);
 const RELAY_DRAIN: Duration = Duration::from_secs(2);
 const PIPE_END: Duration = Duration::from_millis(200);
 const RUN_LIMIT: Duration = Duration::from_secs(31 * 60);
-const STOP_GRACE: Duration = Duration::from_millis(800);
-const STOP_TRY: Duration = Duration::from_secs(5);
+const STOP_GRACE: Duration = Duration::from_secs(5);
+const STOP_LIMIT: Duration = Duration::from_secs(7);
 
 /// Handle the fixed action before reading settings or opening any services.
 #[doc(hidden)]
 pub fn entry(args: &[OsString]) -> Option<io::Result<u8>> {
     let (action, rest) = args.split_first()?;
     (action == wire::ACTION).then(|| {
-        let [nonce, program] = rest else {
-            return Err(invalid());
+        let (nonce, program, private) = match rest {
+            [nonce, program] => (nonce, program, false),
+            [nonce, program, mode] if mode == "--private-snapshot" => (nonce, program, true),
+            _ => return Err(invalid()),
         };
         let nonce = nonce
             .to_str()
             .filter(|value| wire::valid_nonce(value))
             .ok_or_else(invalid)?;
+        let snapshot = private.then(|| Snapshot::claim(nonce)).transpose()?;
         let program = path(Path::new(program))?;
-        run(nonce, program)
+        run(nonce, program, snapshot)
     })
 }
 
-fn run(nonce: &str, program: PathBuf) -> io::Result<u8> {
+fn run(nonce: &str, program: PathBuf, mut snapshot: Option<Snapshot>) -> io::Result<u8> {
     let uid = getuid().as_raw();
     if uid == 0 || !program.is_file() {
         return Err(invalid());
@@ -78,7 +85,7 @@ fn run(nonce: &str, program: PathBuf) -> io::Result<u8> {
     fence(&config, nonce)?;
     probe(locate.probe);
     wire::write(&mut control, &mapped)?;
-    let code = execute(nonce, program, &work, &config, signals)?;
+    let code = execute(nonce, program, (&work, &config), signals, snapshot.as_mut())?;
     wire::write(
         &mut control,
         &wire::Stopped {
@@ -102,31 +109,43 @@ fn generation() -> io::Result<wire::Generation> {
 fn execute(
     nonce: &str,
     program: PathBuf,
-    work: &Path,
-    config: &Path,
+    directories: (&Path, &Path),
     signals: Signals,
+    mut snapshot: Option<&mut Snapshot>,
 ) -> io::Result<u8> {
+    let (work, config) = directories;
     let mut reaper = Supervisor::enter()?;
     let prepared = wire::read::<wire::Launch>(&mut io::stdin()).and_then(|launch| {
         if !fence(config, nonce)?.armed {
             return Err(invalid());
         }
-        let single_line = !launch.interactive
-            && !launch
-                .environment
-                .iter()
-                .any(|(name, _)| name == super::CLAUDE_TOOL_CHANNEL_ENV);
+        let input = if launch.interactive {
+            Input::Terminal
+        } else {
+            Input::Print {
+                tools: launch
+                    .environment
+                    .iter()
+                    .any(|(name, _)| name == super::CLAUDE_TOOL_CHANNEL_ENV),
+            }
+        };
         let command = isolated_command(nonce, program, work, config, launch)?;
         if closed(&io::stdin())? {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        Ok((reaper.start(command)?, single_line))
+        if let Some(snapshot) = snapshot.as_mut() {
+            snapshot.starting();
+        }
+        Ok((reaper.start(command)?, input))
     });
-    let relay = prepared.and_then(|(pipes, single_line)| Relays::start(pipes, single_line));
+    let relay = prepared.and_then(|(pipes, input)| Relays::start(pipes, input));
     let status = match &relay {
         Ok(relays) => supervise(&mut reaper, relays, signals),
         Err(_) => reap_tree(&mut reaper),
     }?;
+    if let Some(snapshot) = snapshot {
+        snapshot.reaped();
+    }
     if fence(config, nonce)?.armed {
         write_atomic(
             &config.join(wire::LOCK_DIR).join(wire::stopped_file(nonce)),
@@ -353,19 +372,15 @@ fn closed(input: &impl AsFd) -> io::Result<bool> {
     }
 }
 
-fn reap_tree(reaper: &mut Supervisor) -> io::Result<Option<WaitStatus>> {
-    match reaper.stop(STOP_GRACE, STOP_TRY) {
-        Ok(status) => Ok(status),
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => loop {
-            // A task in uninterruptible I/O can outlive SIGKILL. Keep the
-            // supervisor and ownership intact until the kernel can reap it.
-            if let Ok(status) = reaper.stop(Duration::ZERO, STOP_TRY) {
-                return Ok(status);
-            }
-            thread::sleep(RELAY_TICK);
-        },
-        Err(error) => Err(error),
-    }
+pub(super) fn reap_tree(reaper: &mut Supervisor) -> io::Result<Option<WaitStatus>> {
+    // Uninterruptible kernel I/O may outlast SIGKILL. Propagate the failure
+    // without writing a receipt, leaving the account fence in place.
+    reaper.stop(STOP_GRACE, STOP_LIMIT)
+}
+
+enum Input {
+    Terminal,
+    Print { tools: bool },
 }
 
 struct Relays {
@@ -374,21 +389,21 @@ struct Relays {
 }
 
 impl Relays {
-    fn start(pipes: super::wsl_supervisor::Pipes, single_line: bool) -> io::Result<Self> {
+    fn start(pipes: super::wsl_supervisor::Pipes, mode: Input) -> io::Result<Self> {
         let closed = Arc::new(AtomicBool::new(false));
         let owner = closed.clone();
         thread::Builder::new().spawn(move || {
             let mut stdin = io::stdin().lock();
             let mut input = pipes.input;
-            if single_line {
-                // Print without tools expects EOF after its one JSON line.
-                // The separate Windows pipe stays open to express ownership.
-                if one_line(&mut stdin, &mut input).is_err() {
-                    owner.store(true, Ordering::Release);
-                }
-            } else if io::copy(&mut stdin, &mut input).is_ok() {
+            let host_gone = match mode {
+                Input::Terminal => io::copy(&mut stdin, &mut input).is_ok(),
+                Input::Print { tools } => print_input(&mut stdin, &mut input, tools).is_err(),
+            };
+            if host_gone {
                 owner.store(true, Ordering::Release);
             }
+            // Closing the child's pipe here does not close the ownership pipe.
+            drop(input);
         })?;
         let (done, outgoing) = mpsc::sync_channel(1);
         let owner = closed.clone();
@@ -408,6 +423,18 @@ impl Relays {
             .map_err(|_| io::ErrorKind::TimedOut)??;
         Ok(())
     }
+}
+
+fn print_input(source: &mut impl BufRead, target: &mut impl Write, tools: bool) -> io::Result<()> {
+    one_line(source, target)?;
+    if tools {
+        let mut control = [0];
+        source.read_exact(&mut control)?;
+        if control != [wire::PRINT_FINISHED] {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 fn one_line(source: &mut impl BufRead, target: &mut impl Write) -> io::Result<()> {

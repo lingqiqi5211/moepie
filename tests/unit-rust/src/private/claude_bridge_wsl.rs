@@ -255,6 +255,35 @@ async fn windows_wsl_print_and_interactive_resume() {
 
 #[tokio::test]
 #[ignore = "requires the opt-in private Ubuntu-26.04 fixtures"]
+async fn windows_wsl_print_keeps_ownership_until_slow_exit_and_rejects_nonzero_status() {
+    let fixture = Fixture::start();
+    let successful = fixture.call(
+        Mode::Print,
+        json!([user("fixture slow exit")]),
+        false,
+        vec![],
+    );
+    let answer = message(fixture.send(successful).await.unwrap()).await;
+    assert_eq!(answer["content"][0]["text"], "synthetic wsl print reply");
+    assert_eq!(
+        fs::read(fixture.directory().join("fixture-print-cleaned")).unwrap(),
+        b"complete"
+    );
+    let failed = fixture.call(
+        Mode::Print,
+        json!([user("fixture nonzero exit")]),
+        false,
+        vec![],
+    );
+    assert!(matches!(
+        fixture.send(failed).await,
+        Err(StartError::Transport)
+    ));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires the opt-in private Ubuntu-26.04 fixtures"]
 async fn windows_wsl_early_exit_and_cancellation_reap_before_readmission() {
     let fixture = Fixture::start();
     let early = fixture.call(Mode::Print, json!([user("fixture early")]), false, vec![]);
@@ -291,7 +320,14 @@ async fn windows_wsl_early_exit_and_cancellation_reap_before_readmission() {
 #[ignore = "requires the opt-in private Ubuntu-26.04 fixtures"]
 async fn windows_wsl_tools_and_proxy_follow_the_witnessed_loopback() {
     let mut fixture = Fixture::start();
-    let tool_chain = tool_roundtrip(&fixture).await;
+    let tool_chain = tool_roundtrip(&fixture, Mode::Interactive).await;
+    if tool_chain {
+        assert!(tool_roundtrip(&fixture, Mode::Print).await);
+        assert_eq!(
+            fs::read(fixture.directory().join("fixture-print-cleaned")).unwrap(),
+            b"complete"
+        );
+    }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     assert!(!matches!(port, 3425 | 3430));
@@ -333,9 +369,9 @@ async fn proxy_witness(listener: TcpListener) {
     peer.write_all(b"fixture proxy passed\n").await.unwrap();
 }
 
-async fn tool_roundtrip(fixture: &Fixture) -> bool {
-    let original = user("fixture tool");
-    let first = fixture.call(Mode::Interactive, json!([original]), true, vec![]);
+async fn tool_roundtrip(fixture: &Fixture, mode: Mode) -> bool {
+    let original = user("fixture tool fixture slow exit");
+    let first = fixture.call(mode, json!([original]), true, vec![]);
     let reply = match fixture.send(first).await {
         Ok(response) => message(response).await,
         Err(StartError::InteractiveUnavailable(
@@ -349,7 +385,7 @@ async fn tool_roundtrip(fixture: &Fixture) -> bool {
     let id = tool["id"].as_str().unwrap().to_owned();
     let history = json!([original, {"role":"assistant","content":[tool]},
         {"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"synthetic wsl tool answer"}]}]);
-    let result = fixture.call(Mode::Interactive, history, true, vec![id]);
+    let result = fixture.call(mode, history, true, vec![id]);
     let answer = message(fixture.send(result).await.unwrap()).await;
     assert_eq!(answer["content"][0]["text"], "synthetic wsl tool answer");
     true

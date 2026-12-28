@@ -42,10 +42,28 @@ pub fn pin_directory_for_read(path: &std::path::Path) -> std::io::Result<std::fs
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn pin_file_for_read(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    pin_file(path, 3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+}
+
+/// Keep the bytes and name of an existing regular file fixed while reading it.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn pin_immutable_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::MetadataExt;
+    let file = pin_file(path, 1)?; // FILE_SHARE_READ
+    let info = file.metadata()?;
+    if !info.is_file() || info.file_attributes() & 0x0400 != 0 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn pin_file(path: &std::path::Path, share: u32) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
-        .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+        .share_mode(share)
         .custom_flags(0x0020_0000) // OPEN_REPARSE_POINT
         .open(path)
 }

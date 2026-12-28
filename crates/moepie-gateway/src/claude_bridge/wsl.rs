@@ -1,5 +1,6 @@
 //! One Windows WSL client per Claude run. The Linux CLI owns its children.
 use super::launch::Workspace;
+use companion::Companions;
 use moepie_core::{
     fs_store::{self, Access},
     logins,
@@ -13,15 +14,17 @@ use std::{
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     process::ChildStderr,
     time::{Instant, sleep, timeout},
 };
+
+#[path = "wsl_companion.rs"]
+mod companion;
 
 #[cfg(test)]
 #[path = "../../../../tests/unit-rust/src/private/claude_bridge_wsl_guest.rs"]
@@ -29,6 +32,8 @@ mod tests;
 
 const BOOTSTRAP: &str = include_str!("wsl_bootstrap.sh");
 const WAIT: Duration = Duration::from_secs(8);
+const GUEST_CLEANUP: Duration = Duration::from_secs(10);
+const COMPANION_COPY: Duration = Duration::from_secs(25);
 const FILE_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -36,8 +41,14 @@ pub(super) struct Identity {
     distro: String,
     uid: u32,
     generation: wire::Generation,
-    helper: String,
+    helper: HelperIdentity,
     program: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum HelperIdentity {
+    GuestPath(String),
+    Companion(String),
 }
 
 pub(super) struct Guest {
@@ -45,7 +56,7 @@ pub(super) struct Guest {
     control: ChildStderr,
     nonce: String,
     identity: Identity,
-    _companions: Arc<Companions>,
+    helper: String,
     owned: Option<Owned>,
     loopback: bool,
 }
@@ -59,6 +70,7 @@ impl Guest {
         }
         let system = system_program()?;
         let mut names = list(&system, true).await?;
+        names.retain(|name| wire::usable_distro(name));
         if names.is_empty() {
             return Ok(None);
         }
@@ -67,23 +79,33 @@ impl Guest {
             return Err(invalid());
         }
         wire::prefer_default(&mut names, all.first().map(String::as_str));
-        let companions = Arc::new(Companions::from_opener(opener));
+        let opener = opener.to_owned();
+        let companions = tokio::task::spawn_blocking(move || Companions::from_opener(&opener))
+            .await
+            .map_err(io::Error::other)?;
+        let mut missing_helper = false;
         for name in names {
             if !list(&system, true).await?.contains(&name) {
                 continue;
             }
-            if let Some(guest) = Self::open(&system, name, companions.clone()).await? {
-                return Ok(Some(guest));
+            match Self::open(&system, name, &companions).await? {
+                Ok(guest) => return Ok(Some(guest)),
+                Err(wire::BootstrapMiss::NoClaude) => {}
+                Err(wire::BootstrapMiss::NoHelper) => missing_helper = true,
             }
         }
-        Ok(None)
+        if missing_helper {
+            Err(invalid())
+        } else {
+            Ok(None)
+        }
     }
 
     async fn open(
         system: &Path,
         distro: String,
-        companions: Arc<Companions>,
-    ) -> io::Result<Option<Self>> {
+        companions: &Companions,
+    ) -> io::Result<Result<Self, wire::BootstrapMiss>> {
         let nonce = logins::nonce().map_err(|_| invalid())?;
         let command = wsl(system)?
             .args([
@@ -101,7 +123,7 @@ impl Guest {
                 &nonce,
                 wire::VERSION,
             ])
-            .args(companions.paths.iter().map(|(path, _file)| path));
+            .args(companions.args());
         Self::connect(command, distro, nonce, companions).await
     }
 
@@ -109,28 +131,34 @@ impl Guest {
         command: Tool,
         distro: String,
         nonce: String,
-        companions: Arc<Companions>,
-    ) -> io::Result<Option<Self>> {
+        companions: &Companions,
+    ) -> io::Result<Result<Self, wire::BootstrapMiss>> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
         let mut control = child.stderr.take().ok_or_else(invalid)?;
-        let ready = match timeout(WAIT, read::<wire::Ready>(&mut control)).await {
-            Ok(Ok(Some(ready))) => ready,
-            Ok(Ok(None)) => {
-                if timeout(WAIT, child.wait())
-                    .await
-                    .map_err(|_| invalid())??
-                    .code()
-                    == Some(42)
-                {
-                    return Ok(None);
-                }
-                return Err(invalid());
-            }
-            _ => return Err(invalid()),
+        let length = timeout(WAIT, frame_size(&mut control))
+            .await
+            .map_err(|_| invalid())??;
+        let Some(length) = length else {
+            let code = timeout(WAIT, child.wait())
+                .await
+                .map_err(|_| invalid())??
+                .code();
+            return wire::BootstrapMiss::from_exit(code)
+                .map(Err)
+                .ok_or_else(invalid);
+        };
+        let (ready, helper) = if length == 0 {
+            copy_companion(&mut child, &mut control, &nonce, companions).await?
+        } else {
+            let ready: wire::Ready = timeout(WAIT, frame(length, &mut control))
+                .await
+                .map_err(|_| invalid())??;
+            let helper = HelperIdentity::GuestPath(ready.helper.clone());
+            (ready, helper)
         };
         if ready.nonce != nonce
             || ready.version != wire::VERSION
@@ -142,18 +170,18 @@ impl Guest {
         {
             return Err(invalid());
         }
-        Ok(Some(Self {
+        Ok(Ok(Self {
             child,
             control,
             nonce,
-            _companions: companions,
+            helper: ready.helper,
             owned: None,
             loopback: false,
             identity: Identity {
                 distro,
                 uid: ready.uid,
                 generation: ready.generation,
-                helper: ready.helper,
+                helper,
                 program: ready.program,
             },
         }))
@@ -168,7 +196,7 @@ impl Guest {
     }
 
     pub(super) fn helper(&self) -> &Path {
-        Path::new(&self.identity.helper)
+        Path::new(&self.helper)
     }
 
     pub(super) fn program(&self) -> &Path {
@@ -201,15 +229,9 @@ impl Guest {
             },
         };
         self.send(&locate).await?;
-        let (mapped, reachable) = tokio::join!(
-            timeout(WAIT, read::<wire::Mapped>(&mut self.control)),
-            timeout(
-                Duration::from_millis(900),
-                witnessed(listener, &locate.probe.challenge)
-            ),
-        );
-        let mapped = mapped.map_err(|_| invalid())??.ok_or_else(invalid)?;
-        self.loopback = matches!(reachable, Ok(Ok(true)));
+        let (mapped, reachable) =
+            mapped_and_loopback(&mut self.control, listener, &locate.probe.challenge).await?;
+        self.loopback = reachable;
         if !work.unchanged()
             || !guest_path(&mapped.guest.work)
             || !guest_path(&mapped.guest.config)
@@ -264,7 +286,7 @@ impl Guest {
         let owned = self.owned.take().ok_or_else(invalid)?;
         // Do not kill the Windows WSL client as a substitute for guest cleanup.
         // Acknowledgement is tied to the private path and this run's nonce.
-        let end = Instant::now() + WAIT;
+        let end = Instant::now() + GUEST_CLEANUP;
         while !owned.stopped() {
             if Instant::now() >= end {
                 // The account's armed fence survives this client and the
@@ -326,6 +348,21 @@ impl Drop for Owned {
             let _ = fs::remove_dir_all(self.work.join(format!("guest-tmp-{}", self.nonce)));
         }
     }
+}
+
+async fn mapped_and_loopback(
+    control: &mut (impl AsyncRead + Unpin),
+    listener: TcpListener,
+    challenge: &str,
+) -> io::Result<(wire::Mapped, bool)> {
+    // The guest has already finished the probe when it sends this record.
+    // A short valid connection can wait in the listener backlog throughout mapping.
+    let mapped = timeout(WAIT, read::<wire::Mapped>(control))
+        .await
+        .map_err(|_| invalid())??
+        .ok_or_else(invalid)?;
+    let probe = timeout(Duration::from_millis(900), witnessed(listener, challenge)).await;
+    Ok((mapped, matches!(probe, Ok(Ok(true)))))
 }
 
 async fn witnessed(listener: TcpListener, challenge: &str) -> io::Result<bool> {
@@ -407,48 +444,63 @@ fn guest_path(path: &str) -> bool {
             .all(|item| !matches!(item, "" | "." | ".."))
 }
 
-#[derive(Default)]
-struct Companions {
-    paths: Vec<(String, File)>,
-}
-
-impl Companions {
-    fn from_opener(opener: &Path) -> Self {
-        let Some(directory) = opener
-            .canonicalize()
-            .ok()
-            .and_then(|path| path.parent().map(Path::to_owned))
-        else {
-            return Self::default();
-        };
-        let paths = ["moepie-cli-linux-amd64", "moepie-cli-linux-arm64"]
-            .into_iter()
-            .filter_map(|name| {
-                let path = directory.join(name);
-                let pin = plain(&path).ok()?;
-                let text = dos_path(&path).ok()?;
-                Some((text, pin))
-            })
-            .collect();
-        Self { paths }
+async fn copy_companion(
+    child: &mut Child,
+    control: &mut ChildStderr,
+    nonce: &str,
+    companions: &Companions,
+) -> io::Result<(wire::Ready, HelperIdentity)> {
+    let machine = timeout(WAIT, control.read_u8())
+        .await
+        .map_err(|_| invalid())??;
+    let file = companions.get(machine).ok_or_else(invalid)?;
+    let input = child.stdin.as_mut().ok_or_else(invalid)?;
+    timeout(COMPANION_COPY, file.write(input))
+        .await
+        .map_err(|_| invalid())??;
+    let ready: wire::Ready = timeout(WAIT, read(control))
+        .await
+        .map_err(|_| invalid())??
+        .ok_or_else(invalid)?;
+    let architecture = if machine == wire::COMPANION_AMD64 {
+        "x86_64"
+    } else {
+        "aarch64"
+    };
+    if ready.helper != format!("{}/moepie", wire::snapshot_dir(nonce))
+        || ready.architecture != architecture
+    {
+        return Err(invalid());
     }
+    Ok((ready, HelperIdentity::Companion(file.digest().to_owned())))
 }
 
-async fn read<T: DeserializeOwned>(pipe: &mut ChildStderr) -> io::Result<Option<T>> {
+async fn read<T: DeserializeOwned>(pipe: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<T>> {
+    let Some(length) = frame_size(pipe).await? else {
+        return Ok(None);
+    };
+    frame(length, pipe).await.map(Some)
+}
+
+async fn frame_size(pipe: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<usize>> {
     let mut size = [0; 4];
     if pipe.read(&mut size[..1]).await? == 0 {
         return Ok(None);
     }
     pipe.read_exact(&mut size[1..]).await?;
-    let length = u32::from_le_bytes(size) as usize;
+    Ok(Some(u32::from_le_bytes(size) as usize))
+}
+
+async fn frame<T: DeserializeOwned>(
+    length: usize,
+    pipe: &mut (impl AsyncRead + Unpin),
+) -> io::Result<T> {
     if length == 0 || length > wire::MAX_RECORD {
         return Err(invalid());
     }
     let mut bytes = vec![0; length];
     pipe.read_exact(&mut bytes).await?;
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|_| invalid())
+    serde_json::from_slice(&bytes).map_err(|_| invalid())
 }
 
 fn invalid() -> io::Error {

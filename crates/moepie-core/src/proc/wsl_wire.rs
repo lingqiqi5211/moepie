@@ -5,7 +5,23 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 pub const ACTION: &str = "--claude-wsl-supervisor";
-pub const VERSION: &str = concat!("moepie-claude-wsl/3@", env!("CARGO_PKG_VERSION"));
+pub const VERSION: &str = concat!("moepie-claude-wsl/4@", env!("CARGO_PKG_VERSION"));
+/// After the one Print JSON line, close child input while retaining host ownership.
+pub const PRINT_FINISHED: u8 = 0;
+pub const MAX_COMPANION: u64 = 256 * 1024 * 1024;
+pub const COMPANION_AMD64: u8 = 62;
+pub const COMPANION_ARM64: u8 = 183;
+
+pub fn snapshot_dir(nonce: &str) -> String {
+    format!("/tmp/moepie-claude-{nonce}")
+}
+
+pub fn companion_elf(header: &[u8; 20], machine: u8) -> bool {
+    header[..7] == [127, b'E', b'L', b'F', 2, 1, 1]
+        && matches!(header[16], 2 | 3)
+        && header[17..20] == [0, machine, 0]
+}
+
 pub const MAX_RECORD: usize = 4 * 1024 * 1024;
 pub fn owner_file(nonce: &str) -> String {
     format!(".moepie-guest-owner-{nonce}")
@@ -172,6 +188,30 @@ pub fn distros(bytes: &[u8]) -> Option<Vec<String>> {
         names.push(name.to_owned());
     }
     Some(names)
+}
+
+pub fn usable_distro(name: &str) -> bool {
+    const DOCKER: &str = "docker-desktop";
+    !name
+        .get(..DOCKER.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(DOCKER))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BootstrapMiss {
+    NoClaude,
+    NoHelper,
+}
+
+impl BootstrapMiss {
+    /// Only consulted if the control pipe closed without a single frame byte.
+    pub fn from_exit(code: Option<i32>) -> Option<Self> {
+        match code {
+            Some(42) => Some(Self::NoClaude),
+            Some(43) => Some(Self::NoHelper),
+            _ => None,
+        }
+    }
 }
 
 pub fn prefer_default(names: &mut [String], default: Option<&str>) {

@@ -564,31 +564,82 @@ async fn child_reply(
             }
         }
         Source::Print { input, .. } => {
-            let reply = print(stdin, stdout, std::mem::take(input), exchange, guest);
-            let (bytes, status) = tokio::try_join!(reply, async { Ok(child.wait().await?) })?;
-            status.success().then_some(bytes).ok_or(Fault::Interrupted)
+            print(
+                child,
+                (stdin, stdout),
+                std::mem::take(input),
+                exchange,
+                guest,
+            )
+            .await
         }
     }
 }
 
 async fn print(
-    mut stdin: ChildStdin,
-    stdout: ChildStdout,
+    child: &mut Child,
+    pipes: (ChildStdin, ChildStdout),
     input: Vec<u8>,
     exchange: &mut Exchange<'_>,
     guest: bool,
 ) -> Result<Vec<u8>, Fault> {
+    let tools = exchange.tools.is_some();
+    let (mut stdin, stdout) = pipes;
     let mut reader = BufReader::new(stdout);
-    let keep_stdin = guest || exchange.tools.is_some();
-    let write = async move {
-        stdin.write_all(&input).await?;
-        Ok::<_, Fault>(keep_stdin.then_some(stdin))
+    let waiting = child.wait();
+    tokio::pin!(waiting);
+    let (result, status, mut ownership) = {
+        let write = async move {
+            stdin.write_all(&input).await?;
+            Ok::<_, Fault>((guest || tools).then_some(stdin))
+        };
+        let read = print_reply(&mut reader, exchange);
+        let reply = async { tokio::try_join!(read, write) };
+        tokio::pin!(reply);
+        tokio::select! {
+            reply = &mut reply => {
+                let (result, ownership) = reply?;
+                (result, None, ownership)
+            }
+            status = &mut waiting => {
+                let (result, ownership) = reply.await?;
+                (result, Some(status?), ownership)
+            }
+        }
     };
-    let read = print_reply(&mut reader, exchange);
-    let (stdin, result) = tokio::try_join!(write, read)?;
-    drop(stdin);
-    tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
-    Ok(result)
+    let finish = async {
+        if guest && tools && status.is_none() {
+            let input = ownership.as_mut().ok_or(Fault::Interrupted)?;
+            if let Err(error) = input
+                .write_all(&[moepie_core::proc::wsl_wire::PRINT_FINISHED])
+                .await
+                && error.kind() != io::ErrorKind::BrokenPipe
+            {
+                return Err(error.into());
+            }
+        } else if !guest {
+            drop(ownership.take());
+        }
+        let drain =
+            async { Ok::<_, Fault>(tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?) };
+        let status = async {
+            Ok::<_, Fault>(match status {
+                Some(status) => status,
+                None => waiting.await?,
+            })
+        };
+        let (_, status) = tokio::try_join!(drain, status)?;
+        status.success().then_some(result).ok_or(Fault::Interrupted)
+    };
+    let result = if guest {
+        tokio::time::timeout(Duration::from_secs(10), finish)
+            .await
+            .map_err(|_| Fault::Interrupted)?
+    } else {
+        finish.await
+    };
+    drop(ownership);
+    result
 }
 
 async fn print_reply(

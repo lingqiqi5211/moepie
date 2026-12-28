@@ -26,6 +26,11 @@ async fn guest_cancellation_reaps_a_blocked_launcher_and_its_detached_child() {
     verify("blocks").await;
 }
 
+#[tokio::test]
+async fn guest_allows_slow_term_cleanup_before_forcing_a_detached_child() {
+    verify("slow-cleanup").await;
+}
+
 async fn verify(scenario: &str) {
     let root = tempfile::Builder::new()
         .prefix("d2-wsl-supervisor-")
@@ -68,9 +73,15 @@ fn guest_fixture() {
             if scenario == "exits" {
                 process::exit(23);
             }
-            let (_runtime, _term) = ignore_term();
+            let (runtime, mut term) = ignore_term();
             fs::write(root.join("launcher-ready"), b"TERM registered").unwrap();
-            thread::sleep(Duration::from_secs(8));
+            if scenario == "slow-cleanup" {
+                assert_eq!(runtime.block_on(term.recv()), Some(()));
+                thread::sleep(Duration::from_millis(1250));
+                fs::write(root.join("launcher-cleaned"), b"clean").unwrap();
+            } else {
+                thread::sleep(Duration::from_secs(8));
+            }
         }
         "detached" => {
             assert_eq!(nix::unistd::setsid().unwrap(), nix::unistd::getpid());
@@ -99,7 +110,13 @@ fn supervise(root: &Path, scenario: &str) {
     }
     let grace = Duration::from_millis(100);
     let started = Instant::now();
-    let status = reaper.stop(grace, Duration::from_secs(4)).unwrap().unwrap();
+    let status = if scenario == "slow-cleanup" {
+        super::super::wsl_guest::reap_tree(&mut reaper)
+    } else {
+        reaper.stop(grace, Duration::from_secs(4))
+    }
+    .unwrap()
+    .unwrap();
     assert!(
         started.elapsed() >= grace,
         "detached child should resist TERM"
@@ -108,6 +125,16 @@ fn supervise(root: &Path, scenario: &str) {
         assert!(
             matches!(status, WaitStatus::Exited(_, 23)),
             "launcher status: {status:?}"
+        );
+    } else if scenario == "slow-cleanup" {
+        assert!(
+            matches!(status, WaitStatus::Exited(_, 0)),
+            "launcher status: {status:?}"
+        );
+        assert_eq!(fs::read(root.join("launcher-cleaned")).unwrap(), b"clean");
+        assert!(
+            started.elapsed() >= Duration::from_secs(5),
+            "detached child resisted TERM"
         );
     } else {
         assert!(
