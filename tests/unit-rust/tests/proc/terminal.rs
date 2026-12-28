@@ -95,10 +95,6 @@ fn dialogue() {
     println!("synthetic-answer");
 }
 
-#[expect(
-    clippy::zombie_processes,
-    reason = "the supervisor must reap this descendant"
-)]
 fn family(case: &str, address: &str) {
     // Connect in a known order so the test can wait for the wrapper's exit.
     let mut line = TcpStream::connect(address).unwrap();
@@ -113,6 +109,7 @@ fn family(case: &str, address: &str) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    // The supervisor reaps the descendant after this program exits or blocks.
     let _leaf = command.spawn().unwrap();
     line.read_exact(&mut [0]).unwrap();
     if case == "blocked" {
