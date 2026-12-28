@@ -63,6 +63,11 @@ fn continuation_for(generation: u64, session: u8) -> Invocation {
 async fn parked_tool_result_is_one_use_and_bound_to_the_original_live_generation() {
     let table = Parked::default();
     let original = continuation_for(7, 1);
+    let scoped = |generation, session| {
+        let mut call = continuation_for(generation, session);
+        call.proxy = original.proxy.clone();
+        call
+    };
     let runs = Runs::new(Some(2));
     let slot = |due| {
         let mut pending = PendingTools::default();
@@ -86,6 +91,7 @@ async fn parked_tool_result_is_one_use_and_bound_to_the_original_live_generation
                 ids: original.tool_result_ids.clone(),
                 history: History::of(&original.request.turns[..2]),
                 settings: Settings::of(&original.request),
+                proxy: Arc::downgrade(&original.proxy),
                 pending,
                 ticket,
                 resume,
@@ -101,30 +107,31 @@ async fn parked_tool_result_is_one_use_and_bound_to_the_original_live_generation
     let (active, result) = slot(original.deadline);
     let active = table.insert(Scope::of(&original), active).unwrap();
     drop(prior);
+    assert!(table.continue_run(&scoped(8, 1), pipe()).is_none());
+    assert!(table.continue_run(&scoped(7, 2), pipe()).is_none());
     assert!(
         table
-            .continue_run(&continuation_for(8, 1), pipe())
+            .continue_run(&continuation_for(7, 1), pipe())
             .is_none()
     );
-    assert!(
-        table
-            .continue_run(&continuation_for(7, 2), pipe())
-            .is_none()
-    );
-    let mut changed_history = continuation_for(7, 1);
+    let mut changed_history = scoped(7, 1);
     changed_history.request.turns[0].parts[0].content = Content::Text("different history".into());
     assert!(table.continue_run(&changed_history, pipe()).is_none());
-    let mut changed_settings = continuation_for(7, 1);
+    let mut changed_settings = scoped(7, 1);
     changed_settings.request.tools[0].description = "different settings".into();
     assert!(table.continue_run(&changed_settings, pipe()).is_none());
-    let mut reordered = continuation_for(7, 1);
+    let mut reordered = scoped(7, 1);
+    // The protocol codec can pair the normalized results by call order.
+    // The raw order still has to match the outstanding calls.
+    reordered.tool_result_ids.swap(0, 1);
+    assert!(table.continue_run(&reordered, pipe()).is_none());
     reordered.tool_result_ids.swap(0, 1);
     reordered.request.turns[2].parts.swap(0, 1);
     assert!(table.continue_run(&reordered, pipe()).is_none());
-    let mut repeated = continuation_for(7, 1);
+    let mut repeated = scoped(7, 1);
     repeated.tool_result_ids.push("toolu_other".into());
     assert!(table.continue_run(&repeated, pipe()).is_none());
-    let mut missing = continuation_for(7, 1);
+    let mut missing = scoped(7, 1);
     missing.tool_result_ids.pop();
     assert!(table.continue_run(&missing, pipe()).is_none());
     let ticket = table.continue_run(&original, pipe()).unwrap();

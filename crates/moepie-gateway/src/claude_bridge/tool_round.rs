@@ -1,7 +1,7 @@
 //! Keep the assistant tool-call reply and its later client result on the
 //! same authorized process. The tool child's IDs never identify a caller.
 use super::{
-    Invocation,
+    Invocation, Proxy,
     history::{History, Scope, Settings},
     native::{Chunk, Fault, Pipe},
     reply::Reply,
@@ -19,7 +19,7 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 use tokio::{
@@ -40,6 +40,7 @@ struct Slot {
     ids: Vec<String>,
     history: History,
     settings: Settings,
+    proxy: Weak<dyn Proxy>,
     pending: PendingTools,
     ticket: Ticket,
     resume: oneshot::Sender<Resume>,
@@ -116,7 +117,11 @@ impl Slot {
     fn results(&mut self, call: &Invocation) -> Option<(HashMap<String, Value>, History)> {
         let request = &call.request;
         let (tail, prefix) = request.turns.split_last()?;
-        if tail.role != Role::User
+        if !self
+            .proxy
+            .upgrade()
+            .is_some_and(|proxy| Arc::ptr_eq(&proxy, &call.proxy))
+            || tail.role != Role::User
             || tail.parts.len() != self.ids.len()
             || call.tool_result_ids != self.ids
             || History::of(prefix) != self.history
@@ -247,6 +252,7 @@ impl Tools {
             ids,
             history,
             settings: Settings::of(&call.request),
+            proxy: Arc::downgrade(&call.proxy),
             pending,
             ticket: cancel.ticket(),
             resume,
