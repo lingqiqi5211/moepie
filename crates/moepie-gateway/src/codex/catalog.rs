@@ -1,7 +1,8 @@
 //! Codex's model_catalog_url for a caller using this gateway as a provider.
-use super::{backend, listing, models};
+use super::{listing, models};
 use crate::{Gateway, live::Frame};
 use axum::{
+    body::Body,
     http::{HeaderMap, StatusCode},
     response::Response,
 };
@@ -37,7 +38,11 @@ pub(crate) async fn get(g: Gateway) -> Response {
     } else {
         Vec::new()
     };
-    backend::response(models::catalog(rows, &used))
+    let catalog = models::catalog(rows, &used);
+    let mut response = Response::new(Body::from(catalog.body));
+    *response.status_mut() = catalog.status;
+    *response.headers_mut() = catalog.headers;
+    response
 }
 
 async fn used(g: &Gateway, frame: &Frame, now: Timestamp) -> Vec<String> {
