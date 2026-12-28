@@ -3,7 +3,7 @@
 #[path = "../../../../../tests/unit-rust/tests/assembly/codex_quota_cache.rs"]
 mod tests;
 
-use super::{Authorized, Checkout, Host, Ready, Reason, VERSION, expired_reply, platform};
+use super::{Authorized, Checkout, Host, Ready, Reason, expired_reply};
 use moepie_core::{
     accounts::{AccountKey, Snapshot, Store, codex::ID},
     allowance::{Allowance, Limit},
@@ -11,7 +11,6 @@ use moepie_core::{
     logins::{Error, Observed},
 };
 use moepie_gateway::{codex::limits, live::Frame, plan::Readings};
-use reqwest::{Method, Request, header};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, Weak},
@@ -369,43 +368,8 @@ fn rejected(reply: &(u16, Vec<u8>)) -> bool {
 
 async fn usage(ready: &Ready) -> Result<(u16, Vec<u8>), Error> {
     let base = moepie_protocol::vendor::CODEX_BASE.trim_end_matches("/codex");
-    let mut request = Request::new(
-        Method::GET,
-        format!("{base}/wham/usage")
-            .parse()
-            .map_err(|_| Error::Network)?,
-    );
-    if let Some(local) = ready.checkout.loopback {
-        local.apply(request.url_mut());
-    }
-    let h = request.headers_mut();
-    let access = ready.auth.access();
-    let token = std::str::from_utf8(&access.0).map_err(|_| Error::Unavailable)?;
-    let mut auth = header::HeaderValue::from_str(&format!("Bearer {token}"))
-        .map_err(|_| Error::Unavailable)?;
-    auth.set_sensitive(true);
-    h.insert(header::AUTHORIZATION, auth);
-    h.insert(
-        "chatgpt-account-id",
-        ready
-            .auth
-            .account_id
-            .parse()
-            .map_err(|_| Error::Unavailable)?,
-    );
-    h.insert(
-        "originator",
-        header::HeaderValue::from_static("codex_cli_rs"),
-    );
-    h.insert(
-        header::ACCEPT,
-        header::HeaderValue::from_static("application/json"),
-    );
-    h.insert(
-        header::USER_AGENT,
-        format!("codex_cli_rs/{VERSION} {}", platform())
-            .parse()
-            .map_err(|_| Error::Unavailable)?,
-    );
-    ready.network.send(request).await
+    ready
+        .network
+        .send(ready.get(&format!("{base}/wham/usage"))?)
+        .await
 }

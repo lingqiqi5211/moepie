@@ -1,4 +1,5 @@
 //! Production signing for the built-in Codex subscription provider.
+mod models;
 mod quota;
 
 use crate::{
@@ -31,6 +32,7 @@ pub(super) struct Host {
     runtime: Arc<Runtime>,
     renewals: Arc<Renewals>,
     quotas: Arc<quota::Cache>,
+    models: Arc<models::Cache>,
 }
 
 impl Host {
@@ -39,6 +41,7 @@ impl Host {
             runtime,
             renewals,
             quotas: Arc::default(),
+            models: Arc::default(),
         }
     }
 
@@ -66,7 +69,25 @@ impl Host {
             revision: candidate.provider.revision(),
             test_off,
         };
-        let actual = self.ready(&ask).await?;
+        let mut actual = self.ready(&ask).await?;
+        let model = ask
+            .generation
+            .groups
+            .lookup(&format!("{ID}/{}", candidate.row.member.model));
+        let slug = model.map_or(candidate.row.member.model.as_str(), |entry| {
+            entry.upstream.as_str()
+        });
+        let (prompt, waited) = self.models.prompt(&actual, slug).await;
+        if waited {
+            let checked = self.checkout(&ask).await?;
+            if !actual.checkout.snapshot.ptr_eq(&checked.checkout.snapshot)
+                || actual.checkout.observed != checked.checkout.observed
+                || actual.checkout.access_only != checked.checkout.access_only
+            {
+                return Err(Error::Conflict);
+            }
+            actual = checked;
+        }
         let access = String::from_utf8(actual.auth.access().0).map_err(|_| Error::Unavailable)?;
         Ok(Signed {
             login: Login::ChatGpt {
@@ -75,7 +96,7 @@ impl Host {
                 account: actual.auth.account_id,
                 version: VERSION.to_owned(),
                 platform: platform(),
-                prompt: String::new(),
+                prompt,
             },
             codex: Some(Box::new(actual.checkout)),
         })
@@ -229,6 +250,44 @@ struct Ready {
     auth: codex::Auth,
     checkout: Checkout,
     network: Network,
+}
+impl Ready {
+    fn get(&self, url: &str) -> Result<reqwest::Request, Error> {
+        use reqwest::{Method, Request, header};
+        let mut request = Request::new(Method::GET, url.parse().map_err(|_| Error::Network)?);
+        if let Some(local) = self.checkout.loopback {
+            local.apply(request.url_mut());
+        }
+        let h = request.headers_mut();
+        let access = self.auth.access();
+        let token = std::str::from_utf8(&access.0).map_err(|_| Error::Unavailable)?;
+        let mut auth = header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| Error::Unavailable)?;
+        auth.set_sensitive(true);
+        h.insert(header::AUTHORIZATION, auth);
+        h.insert(
+            "chatgpt-account-id",
+            self.auth
+                .account_id
+                .parse()
+                .map_err(|_| Error::Unavailable)?,
+        );
+        h.insert(
+            "originator",
+            header::HeaderValue::from_static("codex_cli_rs"),
+        );
+        h.insert(
+            header::ACCEPT,
+            header::HeaderValue::from_static("application/json"),
+        );
+        h.insert(
+            header::USER_AGENT,
+            format!("codex_cli_rs/{VERSION} {}", platform())
+                .parse()
+                .map_err(|_| Error::Unavailable)?,
+        );
+        Ok(request)
+    }
 }
 
 #[derive(Clone)]

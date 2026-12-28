@@ -23,13 +23,19 @@ use std::{
     fs,
     future::IntoFuture,
     net::{Ipv4Addr, SocketAddrV4},
-    sync::Mutex,
+    pin::Pin,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 
 const RESPONSES: &str = "/backend-api/codex/responses";
 const USAGE: &str = "/backend-api/wham/usage";
+const MODELS: &str = "/backend-api/codex/models";
 const MODEL: &str = "gpt-5.4";
 const MAIL: &str = "a@example.invalid";
 const TEAM: &str = "x.eyJlbWFpbCI6ImFAZXhhbXBsZS5pbnZhbGlkIiwiaHR0cHM6Ly9hcGkub3BlbmFpLmNvbS9hdXRoIjp7ImNoYXRncHRfcGxhbl90eXBlIjoidGVhbSJ9fQ.x";
@@ -48,6 +54,24 @@ struct Calls {
     posts: Mutex<Vec<(axum::http::HeaderMap, Bytes)>>,
     usage: Mutex<Vec<(String, String)>>,
     oauth: Mutex<Vec<Value>>,
+    models: Mutex<Vec<(String, String)>>,
+    empty_models: Mutex<bool>,
+    hold_turn: AtomicBool,
+}
+
+struct OpenStream(Option<Bytes>);
+impl hyper::body::Body for OpenStream {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+        self.0.take().map_or(Poll::Pending, |bytes| {
+            Poll::Ready(Some(Ok(hyper::body::Frame::data(bytes))))
+        })
+    }
 }
 
 struct Vendor {
@@ -63,7 +87,8 @@ impl Vendor {
         };
         assert!(!matches!(addr.port(), 1455 | 3425 | 3430));
         let calls = Arc::new(Calls::default());
-        let (turns, quotas, oauth) = (calls.clone(), calls.clone(), calls.clone());
+        let (turns, quotas, oauth, models) =
+            (calls.clone(), calls.clone(), calls.clone(), calls.clone());
         let routes = Router::new()
             .route(RESPONSES, post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
                 let expired = expire_turn && headers["authorization"] == "Bearer stale-one";
@@ -71,6 +96,9 @@ impl Vendor {
                 turns.posts.lock().unwrap().push((headers, body));
                 if expired {
                     (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"token_expired"}}))).into_response()
+                } else if turns.hold_turn.load(Ordering::Relaxed) {
+                    let initial = ANSWER.split("data: {\"type\":\"response.completed\"").next().unwrap();
+                    ([ ("content-type", "text/event-stream") ], axum::body::Body::new(OpenStream(Some(Bytes::from_static(initial.as_bytes()))))).into_response()
                 } else if capped {
                     ([("content-type", "text/event-stream")], format!("{CAPPED}{ANSWER}")).into_response()
                 } else {
@@ -89,6 +117,21 @@ impl Vendor {
                     "primary_window":{"used_percent":used,"limit_window_seconds":18000,"reset_after_seconds":3600},
                     "secondary_window":{"used_percent":7,"limit_window_seconds":604800,"reset_after_seconds":86400}
                 }})).into_response()
+            }))
+            .route(MODELS, get(move |headers: axum::http::HeaderMap, uri: axum::http::Uri| async move {
+                let seat = headers["chatgpt-account-id"].to_str().unwrap().to_owned();
+                let token = headers["authorization"].to_str().unwrap().to_owned();
+                assert_eq!(uri.query(), Some("client_version=0.169.1"));
+                assert!(!headers.contains_key("x-magpie-account"));
+                models.models.lock().unwrap().push((seat.clone(), token));
+                if *models.empty_models.lock().unwrap() {
+                    Json(json!({"models":[]}))
+                } else {
+                    Json(json!({"models":[{"slug":MODEL,
+                        "base_instructions":"fixture base",
+                        "model_messages":{"instructions_template":format!("fixture for {seat}")}
+                    }]}))
+                }
             }))
             .route("/oauth/token", post(move |Json(body): Json<Value>| async move {
                 oauth.oauth.lock().unwrap().push(body);
@@ -383,6 +426,92 @@ async fn capped_seat_usage_get_recovers_once_and_changes_the_next_route() {
     }
     let rows = rig.ledger().await;
     assert_eq!(rows.len(), 2);
+}
+
+#[tokio::test]
+async fn disconnect_after_output_never_replays_and_reopens_one_ledger_attempt() {
+    let vendor = Vendor::start(false, false, 76).await;
+    vendor.calls.hold_turn.store(true, Ordering::Relaxed);
+    let rig = Rig::start(&vendor, false).await;
+    let key = rig.key(Some("two"));
+    let mut response = rig.turn(&key, Some("two"), true).await;
+    assert_eq!(response.status(), 200);
+    timeout(Duration::from_secs(10), async {
+        let mut seen = Vec::new();
+        while !seen
+            .windows(b"response.output_text.delta".len())
+            .any(|s| s == b"response.output_text.delta")
+        {
+            seen.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+            assert!(seen.len() < 8192);
+        }
+    })
+    .await
+    .unwrap();
+    drop(response);
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].status, rows[0].tries), (499, 1));
+    assert_eq!(rows[0].caller_key_id, key.key.id);
+    assert_eq!(rows[0].provider_account, "a@example.invalid · ws-two");
+    assert_eq!(vendor.calls.posts.lock().unwrap().len(), 1);
+    assert!(vendor.calls.oauth.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn model_instructions_follow_the_checked_seat_and_empty_replaces_stale() {
+    let vendor = Vendor::start(false, false, 76).await;
+    let rig = Rig::start(&vendor, false).await;
+    let key = rig.key(None);
+    for (seat, stream) in [("one", false), ("two", true), ("one", false)] {
+        let response = rig.turn(&key, Some(seat), stream).await;
+        assert_eq!(response.status(), 200);
+        assert!(response.text().await.unwrap().contains("ok"));
+    }
+    assert_eq!(vendor.calls.models.lock().unwrap().len(), 2);
+    *vendor.calls.empty_models.lock().unwrap() = true;
+    let path = rig.home.path(".codex/auth.json");
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut auth: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    auth["tokens"]["access_token"] = "other-one".into();
+    fs::write(&path, auth.to_string()).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+    let response = rig.turn(&key, Some("one"), false).await;
+    assert_eq!(response.status(), 200);
+    assert!(response.text().await.unwrap().contains("ok"));
+
+    let reads = vendor.calls.models.lock().unwrap().clone();
+    assert_eq!(
+        reads,
+        [
+            ("ws-one".into(), "Bearer stale-one".into()),
+            ("ws-two".into(), "Bearer second".into()),
+            ("ws-one".into(), "Bearer other-one".into()),
+        ]
+    );
+    let posts = vendor.calls.posts.lock().unwrap().clone();
+    assert_eq!(posts.len(), 4);
+    let reader = moepie_gateway::body::Reader::new(Room::new(1 << 20, 4 << 20), 1 << 20);
+    for ((mut headers, wire), expected) in posts.into_iter().zip([
+        Some("fixture for ws-one"),
+        Some("fixture for ws-two"),
+        Some("fixture for ws-one"),
+        None,
+    ]) {
+        let body = reader
+            .read(&mut headers, axum::body::Body::from(wire))
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["instructions"].as_str(), expected);
+    }
+    assert_eq!(rig.ledger().await.len(), 4);
 }
 
 #[tokio::test]
