@@ -398,7 +398,8 @@ impl Records {
             return Ok(None);
         }
         // A conflicting ID in a different home cannot become a second pin.
-        if !valid_plugin_pin(target.id, target.user)
+        if !valid_identifier(target.id)
+            || target.user.trim().is_empty()
             || self
                 .0
                 .iter()
