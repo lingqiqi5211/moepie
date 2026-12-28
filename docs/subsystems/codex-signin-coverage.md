@@ -90,7 +90,7 @@ still race the last read and the write. No lock spans independent applications.
 | `keyring` | Use `Codex Auth` and `cli\|` plus the first 16 hex digits of the canonical directory's SHA-256. Unknown access stops the write. |
 | `auto` | Prefer the item. Only a confirmed missing item allows a new login to try creation and then the verified file after another missing check. Refresh stays at its original location. |
 | `ephemeral` | No persistent login can be selected. |
-| Invalid config, unknown backend or `secret_auth_storage` with system storage | Preserve uncertain storage. Checkout can use a verified read-only `auto` fallback. Rotation checks the destination is writable before contacting the token endpoint. |
+| Invalid config, unknown backend or `secret_auth_storage` with system storage | Preserve uncertain storage. Checkout can use a verified read-only `auto` fallback. Rotation checks the destination is writable before contacting the token endpoint. If the configured keychain cannot be read, a fallback file cannot establish ownership for a write or rotation. |
 
 A confirmed API-key login has no ChatGPT seat. Checkout and independently
 saved ChatGPT operations can proceed alongside it. Switching preserves an

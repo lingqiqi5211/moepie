@@ -17,6 +17,7 @@ pub(super) enum Target {
     File,
     Key(String),
     Auto(String),
+    ReadOnly,
     Unknown,
     Invalid,
     Memory,
@@ -54,8 +55,8 @@ impl Entry {
 impl Capture {
     pub(super) fn verify_ownership(&self) -> Result<(), Error> {
         if self.entries.iter().any(|entry| {
-            entry.target == Target::Invalid
-                || entry.target == Target::Unknown && entry.bytes.is_none()
+            matches!(entry.target, Target::Invalid | Target::Unknown)
+                || entry.target == Target::ReadOnly && entry.bytes.is_none()
         }) {
             return Err(Error::Unavailable);
         }
@@ -363,7 +364,7 @@ impl Codex {
                     Err(_) => (Target::Unknown, None),
                 }
             }
-            "auto" => (Target::Unknown, file()?),
+            "auto" => (Target::ReadOnly, file()?),
             "keyring" => (Target::Unknown, None),
             _ => (Target::Invalid, file()?),
         };

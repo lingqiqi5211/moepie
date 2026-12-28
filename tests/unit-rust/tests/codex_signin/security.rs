@@ -322,6 +322,46 @@ fn auto_signout_deletes_the_verified_fallback_and_preserves_a_concurrent_change(
 }
 
 #[test]
+fn denied_auto_keychain_fallback_does_not_authorize_a_write_or_rotation() {
+    let h = home();
+    let local = fixture(&h, "auto");
+    let db = library(&h);
+    let item = auth("ws-saved", "keychain");
+    let fallback = auth("ws-file", "fallback");
+    let rows = json!([
+        {"agent":"codex","id":"saved","user":"saved","auth":auth("ws-saved", "bookmark")},
+        {"agent":"codex","id":"file","user":"file","auth":auth("ws-file", "older")}
+    ])
+    .to_string();
+    fs::write(h.path("item"), item.to_string()).unwrap();
+    fs::write(h.path("logins.json"), &rows).unwrap();
+    put(&h, ".codex", fallback.clone());
+    fs::write(h.path("deny-read"), []).unwrap();
+    assert_eq!(
+        local
+            .checkout(&db, &key("file"), NOW)
+            .unwrap()
+            .auth
+            .access()
+            .0,
+        b"fallback"
+    );
+    assert!(matches!(
+        local.rotation(&db, &key("saved"), NOW),
+        Err(Error::Unavailable)
+    ));
+    assert_eq!(
+        local.import_access_only(&db, auth("ws-new", "new").to_string().as_bytes(), NOW),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(read(&h, "item"), item);
+    assert_eq!(read(&h, ".codex/auth.json"), fallback);
+    assert_eq!(fs::read(h.path("logins.json")).unwrap(), rows.as_bytes());
+    assert_eq!(calls(&h, "put"), 0);
+    assert_eq!(calls(&h, "delete"), 0);
+}
+
+#[test]
 fn failed_commit_compensates_only_the_exact_keychain_write() {
     for change in ["none", "original", "external"] {
         let h = home();
