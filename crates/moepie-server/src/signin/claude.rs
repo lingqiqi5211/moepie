@@ -27,6 +27,33 @@ use tokio::{
 mod host;
 use moepie_core::accounts::{AccountKey, Library};
 
+#[cfg(target_os = "macos")]
+pub fn system_security() -> claude::Security {
+    use nix::unistd::{Uid, User};
+
+    let user = std::env::var_os("USER").map(|name| name.to_string_lossy().into_owned());
+    keychain_security("/usr/bin/security".into(), user, || {
+        User::from_uid(Uid::current())
+            .ok()
+            .flatten()
+            .map(|user| user.name)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_security(
+    program: std::path::PathBuf,
+    user: Option<String>,
+    system_user: impl FnOnce() -> Option<String>,
+) -> claude::Security {
+    let user = user.filter(|name| !name.is_empty()).or_else(system_user);
+    claude::Security::new(program, user.as_deref().unwrap_or_default())
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/claude_security.rs"]
+mod security_tests;
+
 pub(crate) struct Login {
     pub(crate) accounts: claude::Claude,
     cli: Cli,

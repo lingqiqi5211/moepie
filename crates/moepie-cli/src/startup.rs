@@ -45,10 +45,7 @@ pub(crate) fn host_claude(
         .map(std::path::absolute)
         .transpose()?;
     #[cfg(target_os = "macos")]
-    let security = Some(moepie_core::accounts::claude::Security::new(
-        "/usr/bin/security".into(),
-        &std::env::var("USER").unwrap_or_default(),
-    ));
+    let security = Some(moepie_server::signin::claude::system_security());
     #[cfg(not(target_os = "macos"))]
     let security = None;
     let location =
