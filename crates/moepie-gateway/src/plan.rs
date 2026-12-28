@@ -330,6 +330,7 @@ pub fn plan(
             eligible: &|_| true,
             writer: None,
             legacy_compact: false,
+            direct_only: false,
         },
     )
 }
@@ -338,6 +339,7 @@ pub(crate) struct Filter<'a> {
     pub eligible: &'a dyn Fn(&Candidate) -> bool,
     pub writer: Option<&'a crate::codex::seals::Writer>,
     pub legacy_compact: bool,
+    pub direct_only: bool,
 }
 
 pub(crate) fn filtered(
@@ -362,6 +364,9 @@ pub(crate) fn filtered(
         ..Default::default()
     };
     let (mode, routing) = if let Some((group, members)) = root {
+        if filter.direct_only {
+            return Err(explain::error(404, "no direct route for this model").into());
+        }
         if view
             .identity
             .is_some_and(|who| !who.allows_group(groups, group, members))
@@ -395,7 +400,7 @@ pub(crate) fn filtered(
         let p = &view.directory.providers[&member.provider];
         let mode: String = expand::setting(p, "affinity");
         bind(&mut work, &mut result, &mode);
-        if filter.legacy_compact {
+        if filter.legacy_compact || filter.direct_only {
             work.add(scheduler, None, std::slice::from_ref(&member), false);
         } else {
             work.provider(scheduler, &member, p);

@@ -188,8 +188,11 @@ impl Request {
                     plan::Filter {
                         writer: self.account.writer.as_ref(),
                         legacy_compact: self.g.backend.compact(),
+                        direct_only: self.g.claude_probe,
                         eligible: &|c| {
-                            (!matches!(self.text_only, TextOnly::Current) || !self.text_lane(c))
+                            (!self.g.claude_probe || self.claude_host(c).is_some())
+                                && (!matches!(self.text_only, TextOnly::Current)
+                                    || !self.text_lane(c))
                                 && self
                                     .g
                                     .services()

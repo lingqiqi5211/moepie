@@ -65,6 +65,7 @@ pub struct Gateway {
     pub(super) backend: crate::codex::backend::Entry,
     /// Per-request client name supplied by the caller guard when attached.
     pub(super) caller: Arc<str>,
+    pub(super) claude_probe: bool,
     /// Original API entry when a local adapter delegates to Chat.
     pub(super) endpoint: &'static str,
     pub(super) hostname: Arc<str>,
@@ -98,6 +99,7 @@ impl Gateway {
             source: Arc::new(source),
             backend: Default::default(),
             caller: "api".into(),
+            claude_probe: false,
             endpoint: "",
             hostname: "".into(),
             trail: "".into(),

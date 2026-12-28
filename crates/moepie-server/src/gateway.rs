@@ -144,55 +144,7 @@ impl Running {
         claude_host: Option<Arc<dyn moepie_gateway::claude_bridge::Host>>,
         start: impl FnOnce(Arc<Runtime>) -> crate::refresh::Workers,
     ) -> io::Result<Self> {
-        let dir = runtime.root.join("v2");
-        let signatures = Arc::new(Signatures::new(&dir));
-        let cache = Mutex::new(None::<Arc<Frame>>);
-        let source = runtime.clone();
-        let child_loopback = claude_host
-            .as_ref()
-            .and(runtime.claude.as_ref())
-            .map(|login| login.child_loopback());
-        let pin = move || {
-            let active = source.pin();
-            let mut cache = cache.lock().unwrap();
-            if let Some(f) = &*cache
-                && Arc::ptr_eq(&f.generation, &active.generation)
-            {
-                return f.clone();
-            }
-            let mut frame = Frame::new(
-                active.generation.clone(),
-                Some(active.connections.clients.clone()),
-            );
-            frame.subscriptions = active
-                .accounts
-                .as_ref()
-                .map(|store| Arc::new(moepie_gateway::live::Subscriptions::new(store.clone())));
-            if let Some(loopback) = child_loopback
-                && let Some(provider) = active
-                    .generation
-                    .providers
-                    .get(moepie_core::accounts::claude::ID)
-            {
-                frame.claude_proxy = Some(Arc::new(claude::PinnedProxy {
-                    clients: active.connections.clients.clone(),
-                    provider: provider.clone(),
-                    loopback,
-                }));
-            }
-            frame.signatures = Some(signatures.clone());
-            let frame = Arc::new(frame);
-            *cache = Some(frame.clone());
-            frame
-        };
-        let client = builder()?;
-        let mut services = Services::open(&dir, pin(), runtime.clock.clone()).await?;
-        services.accounts = accounts;
-        services.claude = claude_host;
-        services.transport = Some(Arc::new(Transport::new(
-            runtime.pin().connections.clients.clone(),
-        )));
-        let gateway = Gateway::listen(pin, sockets, client, services);
+        let gateway = directory_gateway(&runtime, sockets, accounts, claude_host).await?;
         let sign_in = crate::signin::Hosts::new(runtime.clone());
         let mut workers = start(runtime.clone());
         workers.probes(
@@ -206,6 +158,25 @@ impl Running {
             gateway,
             sign_in: Some(sign_in),
             workers: Some(workers),
+        })
+    }
+
+    /// Build the same admitted request pipeline for a local administrator
+    /// without opening sockets, starting sign-in, or running refresh workers.
+    #[doc(hidden)]
+    pub async fn for_claude_probe(runtime: Arc<Runtime>) -> io::Result<Self> {
+        let login = runtime.claude.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Claude Code is unavailable to run the model test",
+            )
+        })?;
+        let host = Arc::new(login.gateway_host());
+        let gateway = directory_gateway(&runtime, Sockets::default(), None, Some(host)).await?;
+        Ok(Self {
+            gateway,
+            sign_in: None,
+            workers: None,
         })
     }
     pub(crate) fn prune(&mut self, keys: moepie_core::access::KeyStore) {
@@ -238,6 +209,63 @@ impl Running {
         )
         .await
     }
+}
+
+async fn directory_gateway(
+    runtime: &Arc<Runtime>,
+    sockets: Sockets,
+    accounts: Option<Arc<dyn moepie_gateway::live::Accounts>>,
+    claude_host: Option<Arc<dyn moepie_gateway::claude_bridge::Host>>,
+) -> io::Result<Gateway> {
+    let dir = runtime.root.join("v2");
+    let signatures = Arc::new(Signatures::new(&dir));
+    let cache = Mutex::new(None::<Arc<Frame>>);
+    let source = runtime.clone();
+    let child_loopback = claude_host
+        .as_ref()
+        .and(runtime.claude.as_ref())
+        .map(|login| login.child_loopback());
+    let pin = move || {
+        let active = source.pin();
+        let mut cache = cache.lock().unwrap();
+        if let Some(f) = &*cache
+            && Arc::ptr_eq(&f.generation, &active.generation)
+        {
+            return f.clone();
+        }
+        let mut frame = Frame::new(
+            active.generation.clone(),
+            Some(active.connections.clients.clone()),
+        );
+        frame.subscriptions = active
+            .accounts
+            .as_ref()
+            .map(|store| Arc::new(moepie_gateway::live::Subscriptions::new(store.clone())));
+        if let Some(loopback) = child_loopback
+            && let Some(provider) = active
+                .generation
+                .providers
+                .get(moepie_core::accounts::claude::ID)
+        {
+            frame.claude_proxy = Some(Arc::new(claude::PinnedProxy {
+                clients: active.connections.clients.clone(),
+                provider: provider.clone(),
+                loopback,
+            }));
+        }
+        frame.signatures = Some(signatures.clone());
+        let frame = Arc::new(frame);
+        *cache = Some(frame.clone());
+        frame
+    };
+    let client = builder()?;
+    let mut services = Services::open(&dir, pin(), runtime.clock.clone()).await?;
+    services.accounts = accounts;
+    services.claude = claude_host;
+    services.transport = Some(Arc::new(Transport::new(
+        runtime.pin().connections.clients.clone(),
+    )));
+    Ok(Gateway::listen(pin, sockets, client, services))
 }
 
 pub(super) async fn finish(

@@ -20,7 +20,7 @@ use moepie_protocol::{
 const CLIENT_CACHE: &str = "x-magpie-cache-marks";
 
 impl Request {
-    fn claude_host(&self, c: &Candidate) -> Option<&Arc<dyn claude_bridge::Host>> {
+    pub(super) fn claude_host(&self, c: &Candidate) -> Option<&Arc<dyn claude_bridge::Host>> {
         if c.provider.id != ID
             || !matches!(&c.credential, Credential::Account { agent, .. } if agent == ID)
             || c.provider.is_remote()

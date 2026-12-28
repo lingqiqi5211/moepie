@@ -258,12 +258,19 @@ impl Request {
             input: input.as_ref().or(ask.input),
             ..*ask
         };
-        if self.relaying() {
+        if self.relaying() && !self.g.claude_probe {
             return self.relay_attempt(model, c, &local, pending);
         }
         if let Some(attempt) = self.claude_attempt(c, &model.upstream, ask.stream) {
             let lane = super::passing::Lane { c, ask: &local };
             return self.prepare_claude(model, lane, pending, attempt);
+        }
+        if self.g.claude_probe {
+            return Err(Box::new(crate::failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Claude Code is unavailable to run the model test",
+                ask.protocol,
+            )));
         }
         if !adapter(&model.provider) {
             return prepare::prepare(&self.g, model, &local, pending, self.wire_options(c));

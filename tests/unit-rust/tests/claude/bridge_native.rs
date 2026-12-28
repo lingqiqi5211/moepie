@@ -45,6 +45,87 @@ async fn native_interactive_reports_login_without_launching_print() {
     native_requests(Scenario::LoginPrompt).await;
 }
 
+#[tokio::test]
+async fn local_probe_uses_a_claude_lease_and_the_gateway_ledger_without_a_listener() {
+    let (temp, _) = setup();
+    let root = temp.path();
+    Inputs::initialize(
+        root,
+        GatewaySettings {
+            claude_print_mode: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    put(root.join("logins.json"), &json!([row("a")]));
+    let providers = ProviderFile::open(&root.join("v2/providers.json")).unwrap();
+    let mut claude = claude::provider();
+    claude.models.push(MODEL.into());
+    claude.proxy = Some("direct".into());
+    providers.insert(claude).unwrap();
+    let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = unused.local_addr().unwrap();
+    assert!(!matches!(address.port(), 3425 | 3430));
+    let mut keyed = moepie_core::providers::ProviderSettings::new("keyed");
+    keyed.endpoints.anthropic = Some(format!("http://{address}"));
+    keyed.models.push(MODEL.into());
+    keyed.add_key("synthetic-key-never-used", None).unwrap();
+    providers.insert(keyed).unwrap();
+    let program = root.join("synthetic-probe");
+    script(
+        &program,
+        &PRINT.replace("synthetic-native-input", "Reply with OK."),
+    );
+    let home = Location::home(root, Some(&root.join("home")), None).unwrap();
+    let cli = Cli {
+        root: root.into(),
+        executable: program,
+        opener: root.join("unused"),
+        security: None,
+        loopback: false,
+    };
+    let runtime = Arc::new(
+        Runtime::with_local_accounts(root, Arc::new(SystemClock), None, home, cli).unwrap(),
+    );
+    let accounts = runtime.claude_accounts().unwrap().clone();
+    let running = Running::for_claude_probe(runtime).await.unwrap();
+    assert!(running.sign_in.is_none());
+    let rows = tokio::time::timeout(
+        WAIT,
+        running
+            .gateway
+            .probe_claude(&[format!("keyed/{MODEL}"), format!("claude/{MODEL}")]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows[0].status, Some(400));
+    assert_eq!(
+        (rows[1].model.as_str(), rows[1].status, rows[1].available),
+        (MODEL, Some(200), true)
+    );
+    running.shutdown().await.unwrap();
+    assert!(matches!(
+        futures_util::poll!(Box::pin(unused.accept())),
+        std::task::Poll::Pending
+    ));
+    let reading = accounts
+        .kept(&AccountKey {
+            provider: "claude".into(),
+            id: "a".into(),
+        })
+        .unwrap();
+    assert_eq!(reading.windows[0].used, 40.0);
+    let ledger = SqliteLedger::open(&root.join("v2")).unwrap();
+    let rows = ledger
+        .requests(&Filter::default(), &Page::default())
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].record.provider_account, "me@example.invalid");
+    assert_eq!((rows[0].record.input, rows[0].record.output), (7, 3));
+    ledger.close().unwrap();
+}
+
 async fn native_requests(scenario: Scenario) {
     let (temp, _) = setup();
     let root = temp.path();
@@ -316,7 +397,7 @@ set -eu
 [ -z "${ANTHROPIC_BASE_URL:-}" ]
 IFS= read -r input
 case "$input" in
-  *synthetic-native-input*) ;;
+  *"synthetic-native-input"*) ;;
   *) exit 9 ;;
 esac
 printf '%s\n' \

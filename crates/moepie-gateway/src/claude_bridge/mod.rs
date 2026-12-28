@@ -5,6 +5,7 @@ mod interactive;
 mod launch;
 mod limits;
 mod native;
+mod probe;
 mod records;
 mod reply;
 mod runs;
