@@ -130,6 +130,12 @@ policy.
 ## Test map
 
 The `claude` target in `tests/unit-rust/tests` uses synthetic accounts.
+The two `claude_process` quota tests run the gateway with stand-in processes.
+The first request pins account A. The child reports 91% use against an 80% cap,
+through a print event or an interactive error transcript. An unpinned request
+then uses B. Both children identify the credential they opened over loopback.
+With both accounts capped, the third request returns 429 without starting a
+child. The tests reopen the ledger and check attempts, accounts and tokens.
 `legacy::handover_legacy_readback` uses the offline Go reader from
 `tests/unit-rust/tests/accounts/oracle.go` via `MOEPIE_ACCOUNT_ORACLE`.
 It checks the staged backup and final login file after switching from a

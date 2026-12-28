@@ -38,9 +38,25 @@ pub(super) struct Gateway {
 
 impl Gateway {
     pub(super) async fn start(root: &Path, settings: GatewaySettings, cli: Cli) -> Self {
+        Self::with_accounts(root, settings, cli, json!([row("a")]), None).await
+    }
+
+    pub(super) async fn with_accounts(
+        root: &Path,
+        settings: GatewaySettings,
+        cli: Cli,
+        logins: Value,
+        caps: Option<Value>,
+    ) -> Self {
         Inputs::initialize(root, settings).unwrap();
-        put(root.join("logins.json"), &json!([row("a")]));
+        put(root.join("logins.json"), &logins);
         let mut provider = claude::provider();
+        if let Some(caps) = caps {
+            provider.billing.insert(
+                "accountCaps".into(),
+                serde_json::value::to_raw_value(&caps).unwrap(),
+            );
+        }
         provider.models.push(MODEL.into());
         provider.proxy = Some("direct".into());
         ProviderFile::open(&root.join("v2/providers.json"))

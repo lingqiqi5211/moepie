@@ -19,11 +19,12 @@ use std::{env, ffi::OsString, panic, process::ExitCode};
 enum Case {
     Tools { print: bool },
     Resume { print: bool },
+    Quota { print: bool },
     Disconnect,
     McpFirst,
 }
 
-const CASES: [(&str, Case); 6] = [
+const CASES: [(&str, Case); 8] = [
     (
         "print_tools_roundtrip_and_cleanup",
         Case::Tools { print: true },
@@ -40,6 +41,14 @@ const CASES: [(&str, Case); 6] = [
         "interactive_pty_resumes_after_reaping_the_previous_child",
         Case::Resume { print: false },
     ),
+    (
+        "print_quota_routes_to_the_other_account",
+        Case::Quota { print: true },
+    ),
+    (
+        "interactive_pty_quota_routes_to_the_other_account",
+        Case::Quota { print: false },
+    ),
     ("print_client_disconnect_reaps_the_child", Case::Disconnect),
     ("interactive_pty_mcp_before_transcript", Case::McpFirst),
 ];
@@ -50,6 +59,7 @@ async fn exercise(case: Case) {
             tools::roundtrip(print, |root| program::install(root, print)).await
         }
         Case::Resume { print } => cases::resume(print).await,
+        Case::Quota { print } => cases::quota(print).await,
         Case::Disconnect => cases::disconnect().await,
         Case::McpFirst => tools::mcp_before_transcript(|root| program::install(root, false)).await,
     }

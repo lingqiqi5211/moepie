@@ -17,6 +17,7 @@ const WITNESS: &str = "d2-process-witness";
 pub(super) const FIRST: &str = "d2 synthetic first prompt";
 pub(super) const NEXT: &str = "d2 synthetic follow-up";
 pub(super) const BLOCK: &str = "d2 synthetic blocked prompt";
+pub(super) const QUOTA: &str = "d2 synthetic report usage";
 pub(super) const FIRST_REPLY: &str = "d2 synthetic first reply";
 pub(super) const NEXT_REPLY: &str = "d2 synthetic follow-up reply";
 pub(super) const CUT: &str = "33333333-3333-4333-8333-333333333333";
@@ -50,7 +51,7 @@ pub(super) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         return None;
     }
     let root = exe.parent().unwrap();
-    validate_sandbox(root);
+    let account = validate_sandbox(root);
     if name == CLAUDE {
         let cli = CliArgs::parse(args);
         assert_eq!(!io::stdin().is_terminal(), cli.print);
@@ -58,7 +59,7 @@ pub(super) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         if let Some(mcp) = cli.mcp {
             tools::tool_cli(cli.session, mcp, cli.allowed.unwrap());
         } else {
-            conversation(root, &cli);
+            conversation(root, &cli, account);
         }
         return Some(ExitCode::SUCCESS);
     }
@@ -87,7 +88,7 @@ pub(super) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     })
 }
 
-fn validate_sandbox(root: &Path) {
+fn validate_sandbox(root: &Path) -> u8 {
     let current = env::current_dir().unwrap().canonicalize().unwrap();
     assert_eq!(
         current.parent().unwrap(),
@@ -102,17 +103,20 @@ fn validate_sandbox(root: &Path) {
             .starts_with("claude-reply-")
     );
     let config = PathBuf::from(env::var_os("CLAUDE_CONFIG_DIR").unwrap());
-    assert_eq!(
-        config.canonicalize().unwrap(),
-        account_dir(root, "me@example.invalid")
-            .canonicalize()
-            .unwrap()
-    );
     let auth: Value =
         serde_json::from_slice(&fs::read(config.join(".credentials.json")).unwrap()).unwrap();
-    assert_eq!(auth["claudeAiOauth"]["accessToken"], "test-a");
+    let (account, expected) = match auth["claudeAiOauth"]["accessToken"].as_str() {
+        Some("test-a") => (b'a', "me@example.invalid"),
+        Some("test-b") => (b'b', "me@example.invalid · b"),
+        _ => panic!("unexpected test credentials"),
+    };
+    assert_eq!(
+        config.canonicalize().unwrap(),
+        account_dir(root, expected).canonicalize().unwrap()
+    );
     assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
     assert!(env::var_os("ANTHROPIC_BASE_URL").is_none());
+    account
 }
 
 struct CliArgs<'a> {
@@ -157,7 +161,7 @@ impl<'a> CliArgs<'a> {
     }
 }
 
-fn conversation(root: &Path, cli: &CliArgs<'_>) {
+fn conversation(root: &Path, cli: &CliArgs<'_>, account: u8) {
     let port = fs::read_to_string(root.join(WITNESS))
         .unwrap()
         .parse::<u16>()
@@ -175,6 +179,30 @@ fn conversation(root: &Path, cli: &CliArgs<'_>) {
         Value::String(tools::paste(terminal.as_mut().unwrap()))
     };
     let text = prompt.to_string();
+    if text.contains(QUOTA) {
+        use moepie_core::clock::{Clock, SystemClock};
+        witness.write_all(&[account]).unwrap();
+        let resets = SystemClock.now().as_second() + 5 * 3600;
+        let info = json!({"rateLimitType":"five_hour", "utilization":0.91, "resetsAt":resets});
+        if cli.print {
+            println!(
+                "{}",
+                json!({"type":"rate_limit_event", "rate_limit_info":info})
+            );
+        } else {
+            let session = cli.session.unwrap();
+            let (cwd, path) = tools::transcript_path(session);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut file = fs::File::create_new(path).unwrap();
+            let user = json!({"type":"user", "cwd":cwd, "sessionId":session, "message":{"role":"user", "content":prompt}});
+            let error = json!({"type":"assistant", "cwd":cwd, "sessionId":session, "isApiErrorMessage":true, "apiErrorStatus":400,
+                "apiErrorParams":{"rate_limit_info":info}, "message":{"model":"<synthetic>","content":[{"type":"text","text":"synthetic rate limit"}]}});
+            writeln!(file, "{user}\n{error}").unwrap();
+            drop(file);
+            let _ = witness.read(&mut [0]);
+            return;
+        }
+    }
     if text.contains(BLOCK) {
         assert!(cli.print);
         write_event(
