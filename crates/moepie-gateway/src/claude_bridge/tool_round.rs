@@ -190,9 +190,16 @@ pub(super) struct Tools {
 }
 
 impl Tools {
-    pub(super) async fn open(request: &Request, parked: Arc<Parked>) -> io::Result<Self> {
+    pub(super) async fn open(request: &Request, parked: Arc<Parked>) -> Result<Self, Fault> {
+        use super::tool_channel::OpenError;
+        let channel = ToolChannel::open(request)
+            .await
+            .map_err(|error| match error {
+                OpenError::Declarations => Fault::Status(axum::http::StatusCode::BAD_REQUEST),
+                OpenError::Channel => Fault::Interrupted,
+            })?;
         Ok(Self {
-            channel: ToolChannel::open(request).await?,
+            channel,
             parked,
             seen: HashSet::new(),
             history: None,

@@ -13,6 +13,27 @@ fn tools() -> Turn {
     .unwrap()
 }
 
+fn with_declarations(count: usize) -> Turn {
+    let declarations: Vec<_> = (0..count)
+        .map(|index| json!({"name":format!("lookup_{index}"),"input_schema":{"type":"object"}}))
+        .collect();
+    let body = json!({"model":"claude-test","messages":[{"role":"user","content":"test"}],"tools":declarations});
+    request::parse(Protocol::Messages, body.to_string().as_bytes()).unwrap()
+}
+
+#[test]
+fn tool_declarations_do_not_consume_the_call_budget() {
+    let definitions = Definitions::new(&with_declarations(40)).unwrap();
+    assert_eq!(definitions.names.len(), 40);
+    assert_eq!(definitions.mcp["tools"].as_array().unwrap().len(), 40);
+}
+
+#[tokio::test]
+async fn oversized_tool_declarations_are_rejected_as_client_input() {
+    let result = ToolChannel::open(&with_declarations(MAX_DECLARATIONS + 1)).await;
+    assert!(matches!(result, Err(OpenError::Declarations)));
+}
+
 fn endpoint(channel: &ToolChannel) -> (SocketAddr, [u8; 32]) {
     let (port, tag) = channel.capability.split_once(':').unwrap();
     let addr = (Ipv4Addr::LOCALHOST, port.parse::<u16>().unwrap()).into();

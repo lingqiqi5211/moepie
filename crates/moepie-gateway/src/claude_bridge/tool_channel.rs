@@ -16,6 +16,14 @@ use tokio::{
 
 const SERVER: &str = "tools";
 const PREFIX: &str = "mcp__tools__";
+// Keep the generated allowed-tools argument bounded even on Windows.
+const MAX_DECLARATIONS: usize = 256;
+
+#[derive(Debug)]
+pub(super) enum OpenError {
+    Declarations,
+    Channel,
+}
 
 pub(super) struct ToolChannel {
     capability: String,
@@ -40,7 +48,7 @@ struct Definitions {
 
 impl Definitions {
     fn new(request: &Turn) -> io::Result<Self> {
-        if request.tools.len() > MAX_CALLS {
+        if request.tools.len() > MAX_DECLARATIONS {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut names = Vec::new();
@@ -86,12 +94,15 @@ impl Definitions {
 }
 
 impl ToolChannel {
-    pub(super) async fn open(request: &Turn) -> io::Result<Self> {
-        let definitions = Arc::new(Definitions::new(request)?);
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    pub(super) async fn open(request: &Turn) -> Result<Self, OpenError> {
+        let definitions = Arc::new(Definitions::new(request).map_err(|_| OpenError::Declarations)?);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| OpenError::Channel)?;
         let key = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
-            .map_err(|_| io::ErrorKind::Other)?;
-        let mut capability = format!("{}:", listener.local_addr()?.port());
+            .map_err(|_| OpenError::Channel)?;
+        let address = listener.local_addr().map_err(|_| OpenError::Channel)?;
+        let mut capability = format!("{}:", address.port());
         for b in hmac::sign(&key, PROOF).as_ref() {
             write!(&mut capability, "{b:02x}").expect("writes to String succeed");
         }
