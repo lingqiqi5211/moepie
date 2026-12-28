@@ -13,6 +13,12 @@ use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let Some(result) = moepie_core::proc::terminal_child(&args) {
+        return match result {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => finish(Err(error)),
+        };
+    }
     if let Some(accepted) = moepie_core::accounts::claude::browser(&args) {
         return if accepted {
             ExitCode::SUCCESS

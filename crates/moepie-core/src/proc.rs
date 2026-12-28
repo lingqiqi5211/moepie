@@ -2,7 +2,10 @@
 //!
 //! A command runs in a group of its own: a session on Unix, a job on Windows.
 //! When it ends, is stopped, or its [`Child`] is dropped, everything it started
-//! ends with it. It has no terminal, and no window on Windows.
+//! ends with it. Commands have no terminal by default and no window on Windows.
+
+mod terminal;
+pub use terminal::terminal_child;
 
 use std::{
     ffi::OsStr,
@@ -82,6 +85,17 @@ impl Command {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         Self(command)
+    }
+
+    /// Wrap a program in a pseudo-terminal after the helper enters its process group.
+    /// Arguments, the working directory and environment are set on the returned command.
+    pub fn with_terminal(helper: &Path, program: impl AsRef<OsStr>) -> Self {
+        Self::new(helper)
+            .arg(terminal::ACTION)
+            .arg(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
     }
 
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
