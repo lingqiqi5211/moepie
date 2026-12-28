@@ -170,32 +170,65 @@ async fn missed_probe_replaces_only_an_unresponsive_process() {
     }
 }
 
-// Wait for real peer I/O without letting scheduling consume the simulated
-// exit grace. The blocking watchdog also prevents Tokio auto-advance.
-async fn finish_renewal(h: &Host, s: &TestSandbox, peers: &[Snapshot]) {
+// A frame on the same pipe as Renewing confirms that each generation has
+// consumed the transition. Move the simulated clock only after that point.
+async fn release_peers(
+    s: &TestSandbox,
+    peers: &[Snapshot],
+    phase: &'static str,
+    elapsed: Duration,
+) {
+    let loads: Vec<_> = peers.iter().map(|peer| peer.loads.clone()).collect();
+    let now = Instant::now();
+    tokio::task::spawn_blocking(move || {
+        let start = std::time::Instant::now();
+        for load in loads {
+            while load.read().unwrap().get("test", "", phase, now).is_none() {
+                assert!(start.elapsed() < Duration::from_secs(4), "missing {phase}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::advance(elapsed).await;
+    fs::write(s.path(&format!("release-{phase}")), []).unwrap();
+}
+
+async fn finish_renewal(h: &Host, s: &TestSandbox, first: Snapshot, heavy: bool) -> Vec<Snapshot> {
+    // Freeze before the old host starts retiring, including the time it takes
+    // to start its replacement. A real watchdog also inhibits auto-advance.
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let watchdog = tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(10)));
     tokio::time::pause();
     let start = Instant::now();
-    let save = async {
-        // Both the old generation and its replacement must have processed
-        // Renewing before the test crosses the original 200 ms deadline.
-        for peer in peers {
-            let waiting = || peer.loads.read().unwrap().get("test", "", "saving", start);
-            while waiting().is_none() {
-                tokio::task::yield_now().await;
-            }
+    let mut peers = vec![first];
+    let retire = async {
+        h.set_provider_options(Default::default()).await.unwrap();
+        if heavy {
+            peers.push(h.get().await.unwrap());
+            assert_ne!(peers[0].pid, peers[1].pid);
+            assert_eq!(starts(s), 2);
         }
-        tokio::time::advance(Duration::from_millis(250)).await;
-        fs::write(s.path("release-save"), []).unwrap();
+        let wall = std::time::Instant::now();
+        let save = async {
+            // Cross the initial 200 ms limit, then use most of the fresh
+            // 200 ms grace granted when the final renewal is persisted.
+            release_peers(s, &peers, "saving", Duration::from_millis(250)).await;
+            release_peers(s, &peers, "flushing", Duration::from_millis(150)).await;
+        };
+        let (result, ()) = tokio::join!(h.shutdown(), save);
+        result.unwrap();
+        assert!(wall.elapsed() < Duration::from_secs(4));
     };
     tokio::select! {
         _ = watchdog => panic!("renewal or shutdown stalled"),
-        (result, ()) = async { tokio::join!(h.shutdown(), save) } => result.unwrap(),
+        () = retire => {}
     }
-    assert_eq!(start.elapsed(), Duration::from_millis(250));
+    assert_eq!(start.elapsed(), Duration::from_millis(400));
     tokio::time::resume();
     drop(release);
+    peers
 }
 
 #[tokio::test]
@@ -210,32 +243,25 @@ async fn unsaved_renewals_survive_shutdown_and_replacement() {
             &["ok"],
             Arc::new(move |line| logs.lock().unwrap().push(line.to_owned())),
         );
-        let mut peers = vec![h.get().await.unwrap()];
-        h.set_provider_options(Default::default()).await.unwrap();
-        if mode == "heavy" {
-            peers.push(h.get().await.unwrap());
-            assert_ne!(peers[0].pid, peers[1].pid);
-            assert_eq!(starts(&s), 2);
-        }
-        let start = Instant::now();
+        let first = h.get().await.unwrap();
         if mode == "never" {
+            h.set_provider_options(Default::default()).await.unwrap();
+            let start = Instant::now();
             timeout(Duration::from_secs(10), h.shutdown())
                 .await
                 .unwrap()
                 .unwrap();
             assert!(start.elapsed() >= Duration::from_secs(4));
-            let pid = peers[0].pid.unwrap();
+            let pid = first.pid.unwrap();
             assert!(!s.path(&format!("saved-{pid}")).exists());
         } else {
-            finish_renewal(&h, &s, &peers).await;
-            for peer in peers {
+            for peer in finish_renewal(&h, &s, first, mode == "heavy").await {
                 let pid = peer.pid.unwrap();
                 let read = |name| fs::read_to_string(s.path(&format!("{name}-{pid}"))).unwrap();
                 assert_eq!(read("saved"), "saved\n");
                 assert_eq!(read("exited"), format!("{pid}\n"));
                 assert!(saved.lock().unwrap().contains(&format!("saved by {pid}")));
             }
-            assert!(start.elapsed() < Duration::from_secs(4));
         }
     }
 }
