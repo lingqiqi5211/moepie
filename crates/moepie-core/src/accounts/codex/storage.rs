@@ -381,36 +381,65 @@ impl Codex {
     }
     pub(super) fn sign_out(&self, old: &Entry, now: Timestamp) -> Result<(), Error> {
         if let Target::Key(key) = &old.target {
-            let file = old.path.join("auth.json");
-            if let Some(bytes) = read(&file)? {
-                let current = old.auth()?.ok_or(Error::Conflict)?;
-                let fallback = Auth::parse(&bytes)?;
-                if current.seat != fallback.seat
-                    || current.hash() != fallback.hash()
-                    || canonical(&old.path)? != old.path
-                    || !old.unchanged(&self.read_entry(old.path.clone(), now, true)?)
-                    || read(&file)?.as_deref() != Some(bytes.as_slice())
-                {
-                    return Err(Error::Conflict);
-                }
-                // Remove the item first. A failed keychain deletion leaves the
-                // file untouched. Never delete a file changed during the prompt.
-                let security = self.security.as_ref().ok_or(Error::Unavailable)?;
-                let removed = run(security.remove(SERVICE, key));
-                self.cache.clear();
-                removed.map_err(|_| Error::Storage)?;
-                let after = self.read_entry(old.path.clone(), now, true)?;
-                if after.config != old.config
-                    || !matches!(after.target, Target::Auto(_) | Target::Key(_))
-                    || matches!(after.target, Target::Key(_)) && after.bytes.is_some()
-                    || read(&file)?.as_deref() != Some(bytes.as_slice())
-                {
-                    return Err(Error::Conflict);
-                }
-                return fs::remove_file(file).map_err(|_| Error::Storage);
-            }
+            return self.sign_out_key(old, key, now);
         }
         self.replace(old, None, now).map(drop)
+    }
+
+    fn sign_out_key(&self, old: &Entry, key: &str, now: Timestamp) -> Result<(), Error> {
+        let file = old.path.join("auth.json");
+        let mode = parse(old.config.as_deref())?.cli_auth_credentials_store;
+        let auto = mode.as_deref() == Some("auto");
+        let fallback = if auto { read(&file)? } else { None };
+        if let Some(bytes) = &fallback {
+            let current = old.auth()?.ok_or(Error::Conflict)?;
+            let candidate = Auth::parse(bytes).map_err(|_| Error::Conflict)?;
+            if current.seat != candidate.seat
+                || current.refresh() != candidate.refresh()
+                || current.access().0 != candidate.access().0
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        let file_unchanged = || -> Result<bool, Error> { Ok(!auto || read(&file)? == fallback) };
+        if canonical(&old.path)? != old.path
+            || !old.unchanged(&self.read_entry(old.path.clone(), now, true)?)
+            || !file_unchanged()?
+        {
+            return Err(Error::Conflict);
+        }
+        // Remove the verified item first and recheck both locations after the prompt.
+        let security = self.security.as_ref().ok_or(Error::Unavailable)?;
+        let removed = run(security.remove(SERVICE, key));
+        self.cache.clear();
+        let after = self
+            .read_entry(old.path.clone(), now, true)
+            .map_err(|_| Error::Recovery)?;
+        if !file_unchanged().map_err(|_| Error::Recovery)?
+            || !canonical(&old.path).is_ok_and(|path| path == old.path)
+        {
+            return Err(Error::Recovery);
+        }
+        if removed.is_err() {
+            return Err(if old.unchanged(&after) {
+                Error::Storage
+            } else {
+                Error::Recovery
+            });
+        }
+        let gone = if auto {
+            matches!(&after.target, Target::Auto(actual) if actual == key)
+                && after.bytes == fallback
+        } else {
+            after.target == old.target && after.bytes.is_none()
+        };
+        if after.config != old.config || !gone {
+            return Err(Error::Recovery);
+        }
+        if fallback.is_some() {
+            fs::remove_file(file).map_err(|_| Error::Recovery)?;
+        }
+        Ok(())
     }
     pub(super) fn capture(
         &self,

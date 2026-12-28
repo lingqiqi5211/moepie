@@ -275,9 +275,22 @@ impl Codex {
                     return Ok(());
                 }
                 let main = &before.entries[0];
+                if !main.writable() {
+                    return Err(Error::Unavailable);
+                }
                 let backup =
                     login::Recovery::save(root, main.bytes.as_deref().ok_or(Error::Conflict)?)?;
-                self.sign_out(main, now).map_err(|_| Error::Recovery)?;
+                if let Err(error) = self.sign_out(main, now) {
+                    if error != Error::Recovery
+                        && self
+                            .capture(root, now, true)
+                            .is_ok_and(|actual| actual == before)
+                    {
+                        backup.clear()?;
+                        return Err(error);
+                    }
+                    return Err(Error::Recovery);
+                }
                 handle.remove(old).map_err(|_| Error::Recovery)?;
                 backup.clear()?;
                 return storage::mark(root, storage::GONE, &main.path, None);

@@ -18,7 +18,16 @@ add-generic-password) [ "$2" = -U ] && [ "$3" = -s ] && [ "$4" = 'Codex Auth' ] 
     ;;
 find-generic-password|delete-generic-password)
     [ "$2" = -s ] && [ "$3" = 'Codex Auth' ] && [ "$4" = -a ] || exit 2
-    if [ "$1" = delete-generic-password ]; then printf 'delete %s\n' "$5" >> calls; /bin/rm -f item; exit 0; fi
+    if [ "$1" = delete-generic-password ]; then
+        printf 'delete %s\n' "$5" >> calls
+        if [ -e deny-delete ]; then
+            if [ -e concurrent-fallback ]; then /bin/mv concurrent-fallback .codex/auth.json; fi
+            exit 51
+        fi
+        /bin/rm -f item
+        if [ -e concurrent-fallback ]; then /bin/mv concurrent-fallback .codex/auth.json; fi
+        exit 0
+    fi
     if [ "${6-}" = -w ]; then
         printf 'get %s\n' "$5" >> calls
         [ ! -e deny-read ] || exit 51
@@ -190,6 +199,128 @@ fn keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable
     assert!(!h.path("item").exists());
     assert_eq!(calls(&h, "delete"), 1);
 }
+#[test]
+fn keychain_signout_preserves_unconfirmed_fallbacks_without_leaving_recovery_copies() {
+    let mut different_access = auth("ws-one", "current");
+    different_access["tokens"]["access_token"] = json!("old-access");
+    let mut different_refresh = auth("ws-one", "current");
+    different_refresh["tokens"]["refresh_token"] = json!("old-refresh");
+    for (mode, fallback, denied, success) in [
+        (
+            "keyring",
+            auth("ws-two", "independent").to_string(),
+            false,
+            true,
+        ),
+        ("keyring", "{".into(), false, true),
+        ("auto", different_access.to_string(), false, false),
+        ("auto", different_refresh.to_string(), false, false),
+        ("auto", auth("ws-two", "current").to_string(), false, false),
+        (
+            "auto",
+            r#"{"OPENAI_API_KEY":"fixture","auth_mode":"apikey"}"#.into(),
+            false,
+            false,
+        ),
+        ("auto", "{}".into(), false, false),
+        ("auto", "{".into(), false, false),
+        (
+            "keyring",
+            auth("ws-one", "current").to_string(),
+            true,
+            false,
+        ),
+    ] {
+        let h = home();
+        let local = fixture(&h, mode);
+        let current = auth("ws-one", "current");
+        fs::write(h.path("item"), current.to_string()).unwrap();
+        let file = h.path(".codex/auth.json");
+        fs::write(&file, &fallback).unwrap();
+        let rows = h.path("logins.json");
+        let original =
+            json!([{"id":"one","user":"first","agent":"codex","auth":current}]).to_string();
+        fs::write(&rows, &original).unwrap();
+        if denied {
+            fs::write(h.path("deny-delete"), []).unwrap();
+        }
+        let result = local.forget(&library(&h), &key("one"), NOW);
+        if success {
+            assert_eq!(result, Ok(()), "{mode}");
+            assert!(!h.path("item").exists());
+            assert_eq!(read(&h, "logins.json"), json!([]));
+        } else {
+            assert_eq!(
+                result,
+                Err(if denied {
+                    Error::Storage
+                } else {
+                    Error::Conflict
+                }),
+                "{mode}"
+            );
+            assert_eq!(read(&h, "item"), current);
+            assert_eq!(fs::read(&rows).unwrap(), original.as_bytes());
+        }
+        assert_eq!(fs::read(&file).unwrap(), fallback.as_bytes());
+        assert_eq!(calls(&h, "delete"), usize::from(success || denied));
+        assert!(!fs::read_dir(h.home()).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("codex-recovery-")
+        }));
+    }
+}
+
+#[test]
+fn auto_signout_deletes_the_verified_fallback_and_preserves_a_concurrent_change() {
+    for (changed, denied) in [(false, false), (true, false), (true, true)] {
+        let h = home();
+        let local = fixture(&h, "auto");
+        let current = auth("ws-one", "current");
+        fs::write(h.path("item"), current.to_string()).unwrap();
+        put(&h, ".codex", current.clone());
+        let rows = h.path("logins.json");
+        let original =
+            json!([{"id":"one","user":"first","agent":"codex","auth":current}]).to_string();
+        fs::write(&rows, &original).unwrap();
+        let outside = auth("ws-two", "external");
+        if changed {
+            fs::write(h.path("concurrent-fallback"), outside.to_string()).unwrap();
+        }
+        if denied {
+            fs::write(h.path("deny-delete"), []).unwrap();
+        }
+        let result = local.forget(&library(&h), &key("one"), NOW);
+        assert_eq!(h.path("item").exists(), denied);
+        let copies = fs::read_dir(h.home())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("codex-recovery-")
+            })
+            .collect::<Vec<_>>();
+        if changed {
+            assert_eq!(result, Err(Error::Recovery));
+            assert_eq!(read(&h, ".codex/auth.json"), outside);
+            assert_eq!(fs::read(rows).unwrap(), original.as_bytes());
+            assert_eq!(copies.len(), 1);
+            let backup: Value =
+                serde_json::from_slice(&fs::read(copies[0].path()).unwrap()).unwrap();
+            assert_eq!(backup, current);
+        } else {
+            assert_eq!(result, Ok(()));
+            assert!(!h.path(".codex/auth.json").exists());
+            assert_eq!(read(&h, "logins.json"), json!([]));
+            assert!(copies.is_empty());
+        }
+    }
+}
+
 #[test]
 fn failed_commit_compensates_only_the_exact_keychain_write() {
     for change in ["none", "original", "external"] {
