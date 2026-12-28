@@ -4,6 +4,7 @@ use moepie_core::{
     providers::{ProviderFile, ProviderSettings, ProviderStore},
     usage::{Record, SqliteLedger},
 };
+use moepie_gateway::codex::host::GENERIC_PROMPT;
 use serde_json::Value;
 
 const CATALOG: &str = "/v1/codex/models";
@@ -111,6 +112,33 @@ async fn catalog_uses_only_current_keys_codex_turns_for_first_hundred() {
             assert!(!ids[..100].contains(&id), "{id}");
         }
         assert!(!ids.contains(&"blocked/extra"));
+    }
+    server.end().await;
+}
+
+#[tokio::test]
+async fn api_key_only_catalogs_supply_generic_model_instructions() {
+    let h = home(GatewaySettings {
+        lan: true,
+        ..Default::default()
+    });
+    provider(&h, "pool", &["model".into()]);
+    let key = key(&h, "remote-codex");
+    let server = TestServer::start(&h, environment()).await;
+    for path in [CATALOG, "/backend-api/codex/models"] {
+        let response = server
+            .remote(path)
+            .bearer_auth(key.secret())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(ids(&body), ["pool/model"], "{path}");
+        assert_eq!(
+            body["models"][0]["base_instructions"], GENERIC_PROMPT,
+            "{path}"
+        );
     }
     server.end().await;
 }

@@ -545,6 +545,33 @@ async fn model_instructions_follow_the_checked_seat_and_empty_replaces_stale() {
         let value: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["instructions"].as_str(), expected);
     }
+    let key = rig.key(Some("two"));
+    let at = rig.control.address().unwrap();
+    for path in ["/v1/codex/models", MODELS] {
+        let response = rig
+            .client
+            .get(format!("http://{at}{path}"))
+            .header("x-magpie-page-port", "1")
+            .bearer_auth(key.secret())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        let body: Value = response.json().await.unwrap();
+        let row = body["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["slug"] == format!("codex/{MODEL}"))
+            .unwrap();
+        assert_eq!(
+            row["base_instructions"],
+            moepie_gateway::codex::host::GENERIC_PROMPT,
+            "{path}"
+        );
+        assert!(!body.to_string().contains("fixture for ws-"), "{path}");
+    }
+    assert_eq!(vendor.calls.models.lock().unwrap().len(), 3);
     assert_eq!(rig.ledger().await.len(), 4);
 }
 
