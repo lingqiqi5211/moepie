@@ -277,6 +277,12 @@ impl Order {
     pub(super) fn reject_account(&mut self, c: &Candidate) {
         self.drop_where(|x| x.row.key == c.row.key);
     }
+    pub fn claude_full(&mut self, r: &Request) {
+        // The local process budget is shared by all seats in this request.
+        let local = |c: &Candidate| r.claude_host(c).is_some();
+        self.drop_where(local);
+        self.patience.exclude(local);
+    }
     fn drop_where(&mut self, exclude: impl Fn(&Candidate) -> bool) {
         self.queue.retain(|x| !exclude(x));
         self.small.retain(|x| !exclude(x));

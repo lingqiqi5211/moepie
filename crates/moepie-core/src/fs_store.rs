@@ -23,6 +23,34 @@ pub fn append_private(path: &std::path::Path, record: &[u8]) -> std::io::Result<
     AppendFile::open(path)?.append(record)
 }
 
+/// Read an existing directory while preventing its deletion or rename.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn pin_directory_for_read(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let directory = std::fs::OpenOptions::new()
+        .access_mode(1) // FILE_LIST_DIRECTORY
+        .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+        .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+        .open(path)?;
+    if directory.metadata()?.file_attributes() & 0x0400 != 0 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(directory)
+}
+
+/// Read an existing file while preventing its deletion or rename.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn pin_file_for_read(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+        .custom_flags(0x0020_0000) // OPEN_REPARSE_POINT
+        .open(path)
+}
+
 /// Open an existing lock directory for timestamp updates. Refuse reparse
 /// points and deny deletion until the heartbeat owner closes the handle.
 #[cfg(windows)]

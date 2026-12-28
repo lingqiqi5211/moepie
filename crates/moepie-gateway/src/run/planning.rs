@@ -144,6 +144,17 @@ impl Request {
         }
         reply
     }
+    fn route_eligible(&self, ask: &Ask<'_>, c: &Candidate) -> bool {
+        (!self.g.claude_probe || self.claude_host(c).is_some())
+            && (!matches!(self.text_only, TextOnly::Current) || !self.text_lane(c))
+            && self
+                .g
+                .services()
+                .accounts
+                .as_ref()
+                .is_none_or(|accounts| accounts.eligible(ask.body, c))
+    }
+
     async fn choose(&mut self, ask: &Ask<'_>, compact: bool) -> Result<(), NoRoute> {
         let generation = &self.frame.generation;
         let defaults = generation.settings.group_defaults();
@@ -188,14 +199,9 @@ impl Request {
                     plan::Filter {
                         writer: self.account.writer.as_ref(),
                         legacy_compact: self.g.backend.compact(),
+                        direct_only: self.g.claude_probe,
                         eligible: &|c| {
-                            (!matches!(self.text_only, TextOnly::Current) || !self.text_lane(c))
-                                && self
-                                    .g
-                                    .services()
-                                    .accounts
-                                    .as_ref()
-                                    .is_none_or(|a| a.eligible(ask.body, c))
+                            self.route_eligible(ask, c)
                                 && self.account.eligible(c, preview.as_ref())
                         },
                     },

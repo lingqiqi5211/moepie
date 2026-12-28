@@ -2,6 +2,7 @@
 mod account;
 pub(crate) mod billing;
 mod checkpoint;
+mod claude;
 mod compact;
 mod direct;
 pub(crate) mod offline;
@@ -245,6 +246,18 @@ impl Request {
         }
     }
 
+    async fn terminal_failure(
+        mut self,
+        mut failure: Failure,
+        ask: &Ask<'_>,
+        model: &moepie_core::providers::Model,
+    ) -> Response {
+        let mut reply = failure.reply.take().expect("terminal failure has a reply");
+        Self::member_headers(model, reply.headers_mut());
+        self.failed(&failure, false);
+        stream::final_error(ask, self.stop(reply, trace::Failure::Http)).await
+    }
+
     async fn wait_to_retry(
         &mut self,
         failure: Failure,
@@ -348,6 +361,7 @@ impl Request {
                 ResultOf::Looped => {
                     return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
                 }
+                ResultOf::Terminal(f) => return self.terminal_failure(*f, &ask, &model).await,
                 ResultOf::Failed(f) => *f,
             };
             if self.plan.test_off {

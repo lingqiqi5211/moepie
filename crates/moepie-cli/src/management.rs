@@ -128,7 +128,9 @@ impl Commands {
             args.write(&Context::open(&root, now)?, &mut stdout)?;
             return stdout.flush();
         }
-        output(self.execute(&root, now)?)
+        let mut ctx = Context::open(&root, now)?;
+        ctx.home = Some(&paths.home);
+        output(self.execute_in(&ctx, import::prompt)?)
     }
 
     /// Use an already selected root. Never search for an alternative directory.
@@ -145,38 +147,46 @@ impl Commands {
         now: Timestamp,
         prompt: impl FnOnce() -> io::Result<String>,
     ) -> io::Result<String> {
-        let ctx = Context::open(root, now)?;
+        self.execute_in(&Context::open(root, now)?, prompt)
+    }
+
+    fn execute_in(
+        self,
+        ctx: &Context<'_>,
+        prompt: impl FnOnce() -> io::Result<String>,
+    ) -> io::Result<String> {
         match self {
             Self::Usage(args) => {
                 let mut buf = Vec::new();
-                args.write(&ctx, &mut buf)?;
+                args.write(ctx, &mut buf)?;
                 String::from_utf8(buf).map_err(|_| invalid())
             }
             Self::Sessions { .. } => Err(failure(1, "Sessions are not available in this release.")),
             Self::Account { args } if args.first().is_some_and(|s| s == "add") => {
-                accounts::run(root, &args)
+                accounts::run(ctx.root, &args)
             }
             Self::Account { .. } | Self::Quota { .. } => Err(failure(
                 1,
                 "Subscription accounts and quotas are not available in this release.",
             )),
-            Self::Models { agent } => models::list(&ctx, agent),
-            Self::Model { args } => models::run(&ctx, &args),
-            Self::Visible { args } => models::visible(&ctx, &args),
-            Self::Sync => network::sync(&ctx),
-            Self::Groups => groups::run(&ctx, &[]),
-            Self::Group { args } => groups::run(&ctx, &args),
+            Self::Models { agent } => models::list(ctx, agent),
+            Self::Model { args } => models::run(ctx, &args),
+            Self::Visible { args } => models::visible(ctx, &args),
+            Self::Sync => network::sync(ctx),
+            Self::Groups => groups::run(ctx, &[]),
+            Self::Group { args } => groups::run(ctx, &args),
             Self::Presets => Ok(providers::presets()),
-            Self::Providers => providers::list(&ctx),
-            Self::Provider { args } => providers::run(&ctx, &args),
-            Self::Import { link, yes } => import::run(&ctx, &link, yes, prompt),
-            Self::GatewayKey { action } => action.unwrap_or(keys::Action::List).run(&ctx),
+            Self::Providers => providers::list(ctx),
+            Self::Provider { args } => providers::run(ctx, &args),
+            Self::Import { link, yes } => import::run(ctx, &link, yes, prompt),
+            Self::GatewayKey { action } => action.unwrap_or(keys::Action::List).run(ctx),
         }
     }
 }
 
 struct Context<'a> {
     root: &'a Path,
+    home: Option<&'a Path>,
     now: Timestamp,
 }
 impl<'a> Context<'a> {
@@ -187,7 +197,11 @@ impl<'a> Context<'a> {
                 "Moepie data directory is missing. Run moepie serve first.",
             ));
         }
-        Ok(Self { root, now })
+        Ok(Self {
+            root,
+            home: None,
+            now,
+        })
     }
     fn providers(&self) -> io::Result<ProviderSet> {
         let bytes = fs_store::read(&self.root.join("v2/providers.json"))?

@@ -66,6 +66,7 @@ pub struct Gateway {
     pub(super) backend: crate::codex::backend::Entry,
     /// Per-request client name supplied by the caller guard when attached.
     pub(super) caller: Arc<str>,
+    pub(super) claude_probe: bool,
     /// Original API entry when a local adapter delegates to Chat.
     pub(super) endpoint: &'static str,
     pub(super) hostname: Arc<str>,
@@ -100,6 +101,7 @@ impl Gateway {
             source: Arc::new(source),
             backend: Default::default(),
             caller: "api".into(),
+            claude_probe: false,
             endpoint: "",
             hostname: "".into(),
             trail: "".into(),
@@ -170,6 +172,8 @@ enum Tables {
 pub struct Services {
     pub clock: Arc<dyn Clock>,
     pub accounts: Option<Arc<dyn Accounts>>,
+    #[doc(hidden)]
+    pub claude: Option<Arc<dyn crate::claude_bridge::Host>>,
     pub affinity: Affinity,
     /// The host supplies one upstream socket pool per listening gateway.
     pub transport: Option<Arc<crate::codex::Transport>>,
@@ -182,6 +186,7 @@ impl Services {
         Self {
             clock,
             accounts: None,
+            claude: None,
             affinity: Default::default(),
             transport: None,
             root: None,
@@ -217,6 +222,7 @@ impl Services {
         Ok(Self {
             clock,
             accounts: None,
+            claude: None,
             affinity: Affinity::open(root.join("affinity.json"), now.as_millisecond()).await,
             transport: None,
             root: Some(root.to_owned()),

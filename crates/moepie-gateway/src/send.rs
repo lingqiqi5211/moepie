@@ -12,6 +12,7 @@ use std::time::Duration;
 pub(super) enum Backend {
     Plugin(Box<crate::plugins::Attempt>),
     Account(crate::codex::dispatch::Attempt),
+    Claude(crate::claude_bridge::Attempt),
     Http(reqwest::RequestBuilder, crate::vendor::Transport),
 }
 #[derive(Debug)]
@@ -22,6 +23,8 @@ pub(super) enum SendError {
     Transport,
     Connect,
     Proxy,
+    ClaudeInteractiveUnavailable(&'static str),
+    ClaudeFull,
     Refusal(StatusCode, Box<ErrorDetail>, Option<HeaderValue>),
 }
 pub(super) struct Dispatch<'a> {
@@ -158,6 +161,7 @@ impl Backend {
         let builder = match self {
             Self::Plugin(a) => return a.request.url().clone(),
             Self::Account(a) => return a.url().clone(),
+            Self::Claude(_) => return crate::claude_bridge::endpoint(),
             Self::Http(builder, _) => builder,
         };
         builder
@@ -190,7 +194,7 @@ impl Backend {
         let headers = match self {
             Self::Plugin(a) => a.request.headers(),
             Self::Account(crate::codex::dispatch::Attempt::Http(r)) => r.headers(),
-            Self::Account(_) => return vec![],
+            Self::Account(_) | Self::Claude(_) => return vec![],
             Self::Http(request, _) => {
                 req = request
                     .try_clone()
@@ -232,6 +236,7 @@ impl Backend {
         let (builder, transport) = match self {
             Self::Plugin(a) => return a.send(g, dispatch, body, betas).await,
             Self::Account(a) => return a.send(g, dispatch, body, betas).await,
+            Self::Claude(a) => return a.send(dispatch, body).await,
             Self::Http(builder, transport) => (builder, transport),
         };
         let mut request = builder.try_clone().expect("buffered");

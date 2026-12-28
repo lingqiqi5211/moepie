@@ -269,6 +269,8 @@ fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
 }
 #[path = "cli_manage/answers.rs"]
 mod answers;
+#[path = "cli_manage/claude_shapes.rs"]
+mod claude_shapes;
 #[path = "cli_manage/picks.rs"]
 mod picks;
 #[path = "cli_manage/refresh.rs"]

@@ -10,6 +10,9 @@ mod chat;
 #[doc(hidden)]
 pub mod classify;
 #[doc(hidden)]
+pub mod claude_bridge;
+mod client_shapes;
+#[doc(hidden)]
 pub mod code_assist;
 #[doc(hidden)]
 pub mod codex;
@@ -129,7 +132,20 @@ pub fn guarded_routes(
 ) -> Router {
     state.reader = Some(reader.clone());
     let management = own::wire::routes(state.clone(), reader.clone(), guard.clone());
-    let app = models(reader.clone())
+    let mut models = models(reader.clone());
+    if let Some(root) = state
+        .services()
+        .root
+        .as_deref()
+        .and_then(std::path::Path::parent)
+    {
+        let samples = std::sync::Arc::new(client_shapes::Samples::new(root.to_owned()));
+        models = models.layer(middleware::from_fn_with_state(
+            samples,
+            client_shapes::capture,
+        ));
+    }
+    let app = models
         .route(
             "/backend-api/codex/{*rest}",
             axum::routing::any(codex::backend::handler),

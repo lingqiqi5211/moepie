@@ -1,6 +1,8 @@
 //! Provider settings and the read-only input format for `serve --config`.
 
 mod addresses;
+#[doc(hidden)]
+pub mod client_shapes;
 pub(crate) mod config;
 mod diagnostics;
 mod icon;

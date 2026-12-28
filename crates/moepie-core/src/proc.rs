@@ -2,7 +2,14 @@
 //!
 //! A command runs in a group of its own: a session on Unix, a job on Windows.
 //! When it ends, is stopped, or its [`Child`] is dropped, everything it started
-//! ends with it. It has no terminal, and no window on Windows.
+//! ends with it. Commands have no terminal by default and no window on Windows.
+
+mod terminal;
+pub use terminal::terminal_child;
+
+/// Pass the current Claude tool capability through the native terminal adapter.
+#[doc(hidden)]
+pub const CLAUDE_TOOL_CHANNEL_ENV: &str = "MOEPIE_CLAUDE_TOOL_CHANNEL";
 
 use std::{
     ffi::OsStr,
@@ -82,6 +89,17 @@ impl Command {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         Self(command)
+    }
+
+    /// Wrap a program in a pseudo-terminal after the helper enters its process group.
+    /// Arguments, the working directory and environment are set on the returned command.
+    pub fn with_terminal(helper: &Path, program: impl AsRef<OsStr>) -> Self {
+        Self::new(helper)
+            .arg(terminal::ACTION)
+            .arg(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
     }
 
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
@@ -245,6 +263,21 @@ impl Child {
             && let Ok(result) = timeout(grace, self.wait()).await
         {
             return result;
+        }
+        #[cfg(windows)]
+        let _ = grace;
+        self.kill().await
+    }
+
+    /// Let an active Claude process group close its account files before reaping it.
+    #[doc(hidden)]
+    pub async fn stop_claude(&mut self, grace: Duration) -> io::Result<ExitStatus> {
+        #[cfg(unix)]
+        if self.ended.is_none()
+            && self.group.signal(libc::SIGTERM).is_ok()
+            && let Ok(Ok(status)) = timeout(grace, self.wait()).await
+        {
+            return Ok(status);
         }
         #[cfg(windows)]
         let _ = grace;

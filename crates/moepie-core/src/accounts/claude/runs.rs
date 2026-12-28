@@ -6,7 +6,8 @@ use super::{
 };
 use crate::proc::Command;
 use serde_json::{Value, json};
-use std::{path::Path, sync::Mutex};
+use sha2::{Digest, Sha256};
+use std::{fs, io, io::Read, path::Path, sync::Mutex};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Purpose {
@@ -28,6 +29,52 @@ pub struct Run {
     active: bool,
     pub(super) mark: locks::Mark,
     pub(super) observed: Mutex<Option<u64>>,
+}
+
+fn same_resume_directory(pinned: &fs::File, path: &Path) -> io::Result<bool> {
+    let held = pinned.metadata()?;
+    let named = fs::symlink_metadata(path)?;
+    if !named.is_dir() || named.file_type().is_symlink() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((held.dev(), held.ino()) == (named.dev(), named.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // The pinned handle denies rename or replacement of this directory.
+        Ok(named.file_attributes() & 0x400 == 0 && held.created()? == named.created()?)
+    }
+}
+
+fn resume_settings(path: &Path) -> Result<Option<[u8; 32]>, Error> {
+    const MAX: usize = 4 * 1024 * 1024;
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Error::Read),
+    };
+    if !metadata.is_file() || metadata.len() > MAX as u64 {
+        return Err(Error::Read);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(Error::Read);
+        }
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take((MAX + 1) as u64).read_to_end(&mut bytes))
+        .map_err(|_| Error::Read)?;
+    if bytes.len() > MAX {
+        return Err(Error::Read);
+    }
+    Ok(Some(Sha256::digest(bytes).into()))
 }
 
 pub(super) fn older(candidate: &Value, saved: &Value) -> bool {
@@ -219,6 +266,44 @@ impl Claude {
 }
 
 impl Run {
+    /// Create an in-process comparison for a later, independently acquired
+    /// lease. The comparison owns no account lease or raw credential.
+    #[doc(hidden)]
+    pub fn resume_check(&self) -> Result<impl Fn(&Run) -> bool + Send + Sync + use<>, Error> {
+        self.mark.check()?;
+        let directory = self.directory().canonicalize().map_err(|_| Error::Lock)?;
+        #[cfg(unix)]
+        let pinned = fs::File::open(&directory).map_err(|_| Error::Lock)?;
+        #[cfg(windows)]
+        let pinned =
+            crate::fs_store::pin_directory_for_read(&directory).map_err(|_| Error::Lock)?;
+        let key = self.key.clone();
+        let owner = self.owner.clone();
+        let credential = self.credential.clone();
+        let profile = self.dir.profile.clone();
+        let active = self.active;
+        let settings_path = directory.join("settings.json");
+        let settings = resume_settings(&settings_path)?;
+        let profile_state = resume_settings(&profile)?;
+        self.mark.check()?;
+        Ok(move |run: &Run| {
+            run.key == key
+                && run.owner == owner
+                && run.credential == credential
+                && run.dir.profile == profile
+                && run.active == active
+                && run.mark.check().is_ok()
+                && run
+                    .directory()
+                    .canonicalize()
+                    .is_ok_and(|path| path == directory)
+                && same_resume_directory(&pinned, &directory).unwrap_or(false)
+                && resume_settings(&settings_path).is_ok_and(|current| current == settings)
+                && resume_settings(&profile).is_ok_and(|current| current == profile_state)
+                && run.mark.check().is_ok()
+        })
+    }
+
     pub fn user(&self) -> &str {
         &self.user
     }
