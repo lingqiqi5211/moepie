@@ -21,11 +21,7 @@ use moepie_protocol::{
     request,
 };
 use serde_json::json;
-use std::{
-    fs,
-    net::Ipv4Addr,
-    path::{Path, PathBuf},
-};
+use std::{fs, net::Ipv4Addr, path::PathBuf};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -38,14 +34,24 @@ const USER: &str = "me@example.invalid";
 
 struct Fixture {
     root: PathBuf,
+    _base: fs::File,
     host: Arc<NativeHost>,
     proxy: Arc<LocalProxy>,
 }
 
 impl Fixture {
     fn start() -> Self {
-        let base = Path::new("E:/AI/scratch/ttl-7d/t2/d2-wsl-probe");
-        assert!(base.is_dir());
+        let base = std::env::var_os("MOEPIE_TEST_WSL_ROOT")
+            .map(PathBuf::from)
+            .expect("set MOEPIE_TEST_WSL_ROOT to an existing isolated Windows test directory");
+        assert!(base.is_absolute(), "MOEPIE_TEST_WSL_ROOT must be absolute");
+        let pin = moepie_core::fs_store::pin_directory_for_read(&base)
+            .expect("MOEPIE_TEST_WSL_ROOT must be an existing directory without a reparse point");
+        assert!(
+            pin.metadata().unwrap().is_dir(),
+            "MOEPIE_TEST_WSL_ROOT must be a directory"
+        );
+        let base = base.canonicalize().unwrap();
         let root = base.join(format!("wsl-bridge-{}", logins::nonce().unwrap()));
         fs::create_dir(&root).unwrap();
         for name in ["home", "v2"] {
@@ -78,6 +84,7 @@ impl Fixture {
         let host = NativeHost::new(accounts, cli, None);
         Self {
             root,
+            _base: pin,
             host: Arc::new(host),
             proxy: Arc::new(LocalProxy(None)),
         }
