@@ -25,6 +25,7 @@ use tokio::{
 };
 
 const BUFFERED_FRAMES: usize = 8;
+const RUN_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 pub(super) type Pipe = mpsc::Sender<Result<Chunk, Fault>>;
 type Reader = mpsc::Receiver<Result<Chunk, Fault>>;
@@ -136,11 +137,9 @@ impl NativeHost {
         let launcher = self.launcher.clone();
         let parked = self.parked.clone();
         let shelf = self.shelf.clone();
-        let expires = if launch::has_tools(&call.request) {
-            tokio::time::Instant::now() + Duration::from_secs(30 * 60)
-        } else {
-            call.deadline
-        };
+        // The attempt owns its first-token deadline and drops the ticket on
+        // timeout. After delivery begins, only the run limit bounds its lifetime.
+        let expires = tokio::time::Instant::now() + RUN_LIMIT;
         Ok(registration.spawn(cancel, expires, |cancel| async move {
             let result = run_attempt(
                 &launcher,

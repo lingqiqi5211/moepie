@@ -29,6 +29,7 @@ enum Scenario {
     PrintFollowup,
     PrintPressure,
     PrintCut,
+    PrintAfterFirstDeadline,
     PrintBoundary(Boundary),
     Interactive,
     InteractiveFollowup,
@@ -43,6 +44,7 @@ impl Scenario {
                 | Self::PrintFollowup
                 | Self::PrintPressure
                 | Self::PrintCut
+                | Self::PrintAfterFirstDeadline
                 | Self::PrintBoundary(_)
         )
     }
@@ -61,6 +63,11 @@ async fn native_print_sends_only_the_new_turn_for_matching_history() {
 #[tokio::test]
 async fn native_print_does_not_restart_after_translated_text_is_delivered() {
     native_requests(Scenario::PrintCut).await;
+}
+
+#[tokio::test]
+async fn native_print_finishes_after_the_first_token_deadline() {
+    native_requests(Scenario::PrintAfterFirstDeadline).await;
 }
 
 #[tokio::test]
@@ -201,13 +208,20 @@ async fn native_requests(scenario: Scenario) {
     )
     .unwrap();
     put(root.join("logins.json"), &json!([row("a")]));
+    let delayed = matches!(scenario, Scenario::PrintAfterFirstDeadline);
     let mut provider = claude::provider();
     provider.models.push(MODEL.into());
     provider.proxy = Some("direct".into());
-    ProviderFile::open(&root.join("v2/providers.json"))
-        .unwrap()
-        .insert(provider)
-        .unwrap();
+    if delayed {
+        provider.options.first_token_seconds = 1;
+    }
+    let providers = ProviderFile::open(&root.join("v2/providers.json")).unwrap();
+    providers.insert(provider).unwrap();
+    let fallback = if delayed {
+        Some(super::bridge::keyed_fallback(root, &providers).await)
+    } else {
+        None
+    };
     let program = root.join("synthetic-claude");
     let helper = root.join("synthetic-terminal-helper");
     match scenario {
@@ -216,6 +230,7 @@ async fn native_requests(scenario: Scenario) {
             script(&program, &PRINT.replace("followup=0", "followup=1"));
         }
         Scenario::PrintCut => script(&program, &PRINT.replace("cut=0", "cut=1")),
+        Scenario::PrintAfterFirstDeadline => script(&program, &PRINT.replace("delay=0", "delay=2")),
         _ => terminal_program(root, &program, &helper, scenario),
     }
     let cli = Cli {
@@ -262,7 +277,7 @@ async fn native_requests(scenario: Scenario) {
         .unwrap();
     let cut = matches!(scenario, Scenario::PrintCut);
     let requests: &[(bool, RequestTurn)] = match scenario {
-        Scenario::PrintCut => &[(true, RequestTurn::First)],
+        Scenario::PrintCut | Scenario::PrintAfterFirstDeadline => &[(true, RequestTurn::First)],
         Scenario::PrintBoundary(boundary) => &[
             (false, RequestTurn::First),
             (true, RequestTurn::Boundary(boundary)),
@@ -283,7 +298,7 @@ async fn native_requests(scenario: Scenario) {
         if let RequestTurn::Boundary(boundary) = turn {
             change_boundary(boundary, root);
         }
-        let (path, body) = if cut {
+        let (path, mut body) = if cut {
             (
                 "responses",
                 json!({"model":format!("claude/{MODEL}"), "stream":true,
@@ -296,6 +311,9 @@ async fn native_requests(scenario: Scenario) {
                        "messages":turn.messages(), "max_tokens":if matches!(turn, RequestTurn::Boundary(Boundary::Options)) { 31 } else { 30 }}),
             )
         };
+        if delayed {
+            body["model"] = "group/budget-fallback".into();
+        }
         let mut request = client
             .post(format!("http://{address}/v1/{path}"))
             .header("anthropic-version", "2023-06-01")
@@ -345,6 +363,10 @@ async fn native_requests(scenario: Scenario) {
     stop.send(()).unwrap();
     tokio::time::timeout(WAIT, server).await.unwrap().unwrap();
     running.shutdown().await.unwrap();
+    if let Some((stop, server)) = fallback {
+        stop.send(()).unwrap();
+        tokio::time::timeout(WAIT, server).await.unwrap().unwrap();
+    }
     assert!(!root.join("print-was-launched").exists());
     let reading = accounts.kept(&AccountKey {
         provider: "claude".into(),
@@ -645,6 +667,7 @@ set -eu
 [ -z "${ANTHROPIC_BASE_URL:-}" ]
 followup=0
 cut=0
+delay=0
 if [ "$cut" = 1 ]; then printf '1\n' >> ../synthetic-d2-cut-launches; fi
 session=
 resume=
@@ -703,6 +726,7 @@ while IFS= read -r input; do
   '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$reply"'"}}}' \
   '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
   if [ "$cut" = 1 ]; then exit 0; fi
+  if [ "$delay" != 0 ]; then /bin/sleep "$delay"; fi
   if [ "$followup" = 1 ]; then
     /bin/mkdir -p "$path"
     [ -n "$session" ] && [ ! -e "$path/$session.jsonl" ] || exit 15

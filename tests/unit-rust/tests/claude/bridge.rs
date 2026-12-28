@@ -343,7 +343,7 @@ async fn model_requests(settings: GatewaySettings, interactive: bool, expected: 
     ledger.close().unwrap();
 }
 
-async fn keyed_fallback(
+pub(super) async fn keyed_fallback(
     root: &std::path::Path,
     providers: &ProviderFile,
 ) -> (
