@@ -256,10 +256,10 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
     let alias = listing["result"]["tools"][0]["name"].as_str().unwrap();
     let full_name = format!("mcp__tools__{alias}");
     assert_eq!(allowed, full_name);
-    let mut input = io::stdin().lock();
+    let mut terminal = session.map(|_| terminal_input());
     let mut output: Box<dyn Write> = if let Some(session) = session {
         show_prompt();
-        let prompt = paste(&mut input);
+        let prompt = paste(terminal.as_mut().unwrap());
         assert!(prompt.contains(INPUT));
         exit_on_signal(&prompt);
         let (cwd, path) = transcript_path(session);
@@ -274,7 +274,7 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         Box::new(transcript)
     } else {
         let mut line = String::new();
-        input.read_line(&mut line).unwrap();
+        io::stdin().lock().read_line(&mut line).unwrap();
         assert!(line.contains(INPUT));
         exit_on_signal(&line);
         Box::new(io::stdout())
@@ -331,7 +331,14 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
     if session.is_none() {
         std::process::exit(0);
     }
-    let _ = input.read(&mut [0]);
+    let _ = terminal.unwrap().read(&mut [0]);
+}
+
+pub(super) fn terminal_input() -> impl Read {
+    #[cfg(unix)]
+    return io::stdin().lock();
+    #[cfg(windows)]
+    super::windows_input::Input::open()
 }
 
 pub(super) fn show_prompt() {

@@ -21,7 +21,11 @@ pub(super) const FIRST_REPLY: &str = "d2 synthetic first reply";
 pub(super) const NEXT_REPLY: &str = "d2 synthetic follow-up reply";
 pub(super) const CUT: &str = "33333333-3333-4333-8333-333333333333";
 
-pub(super) fn install(root: &Path) -> Cli {
+pub(super) fn install(root: &Path, #[cfg_attr(unix, allow(unused_variables))] print: bool) -> Cli {
+    #[cfg(windows)]
+    if !print {
+        super::windows_input::install(root);
+    }
     let exe = env::current_exe().unwrap();
     for name in [CLAUDE, HELPER] {
         fs::copy(&exe, root.join(name)).unwrap();
@@ -160,15 +164,15 @@ fn conversation(root: &Path, cli: &CliArgs<'_>) {
         .unwrap();
     assert!(!matches!(port, 0 | 3425 | 3430));
     let mut witness = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    let mut stdin = io::stdin().lock();
+    let mut terminal = (!cli.print).then(tools::terminal_input);
     let prompt = if cli.print {
         let mut line = String::new();
-        assert_ne!(stdin.read_line(&mut line).unwrap(), 0);
+        assert_ne!(io::stdin().lock().read_line(&mut line).unwrap(), 0);
         let message: Value = serde_json::from_str(&line).unwrap();
         message["message"]["content"].clone()
     } else {
         tools::show_prompt();
-        Value::String(tools::paste(&mut stdin))
+        Value::String(tools::paste(terminal.as_mut().unwrap()))
     };
     let text = prompt.to_string();
     if text.contains(BLOCK) {

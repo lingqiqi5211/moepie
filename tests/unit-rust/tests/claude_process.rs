@@ -8,6 +8,9 @@ mod cases;
 mod program;
 #[path = "claude/bridge_tool_fixture.rs"]
 mod tools;
+#[cfg(windows)]
+#[path = "claude/windows_input.rs"]
+mod windows_input;
 
 use accounts::{put, row, setup};
 use std::{env, ffi::OsString, panic, process::ExitCode};
@@ -41,7 +44,9 @@ const CASES: [(&str, Case); 5] = [
 
 async fn exercise(case: Case) {
     match case {
-        Case::Tools { print } => tools::roundtrip(print, program::install).await,
+        Case::Tools { print } => {
+            tools::roundtrip(print, |root| program::install(root, print)).await
+        }
         Case::Resume { print } => cases::resume(print).await,
         Case::Disconnect => cases::disconnect().await,
     }

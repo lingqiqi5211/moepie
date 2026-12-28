@@ -22,7 +22,7 @@ pub(super) async fn resume(print: bool) {
         claude_runs_most: 1,
         ..Default::default()
     };
-    let gateway = Gateway::start(root, settings, program::install(root)).await;
+    let gateway = Gateway::start(root, settings, program::install(root, print)).await;
     let mut first =
         expect_child(&witness, reply(&gateway, json!([user(FIRST)]), FIRST_REPLY)).await;
     gone(&mut first).await;
@@ -43,7 +43,7 @@ pub(super) async fn disconnect() {
         claude_print_mode: true,
         ..Default::default()
     };
-    let gateway = Gateway::start(root, settings, program::install(root)).await;
+    let gateway = Gateway::start(root, settings, program::install(root, true)).await;
     let mut response = request(&gateway, json!([user(BLOCK)]))
         .send()
         .await
