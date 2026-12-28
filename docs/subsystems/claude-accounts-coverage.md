@@ -100,12 +100,13 @@ F1 calls `moepie_server::signin::claude::read_usage(runtime, key, zone)` for one
 identity. `Claude::invalidate` clears the entry and supersedes in-flight reads.
 A newer observation can supersede a CLI read even on a fixed clock. When a run
 verifies a legacy owner change in its isolated directory, a usage result is
-stored with the saved owner. A UUID upgrade checks the plan that will be saved.
-If the credential omits the subscription type, the saved plan still applies.
-A team or enterprise row without an organization UUID keeps its original
-login and backup when that upgrade is rejected. Reply limits follow the owner
-only while their observation is still current. A denied read clears the cached
-value. Use `Reading::elapsed` to age windows for presentation. `Reading::allowance(now)` provides numeric windows for gateway
+stored with the saved owner. Before saving an updated credential or UUID,
+Claude checks the identity against the resulting profile and plan. If the
+credential omits the subscription type, the saved plan still applies. A team or
+enterprise identity with an account UUID requires an organization UUID. A
+rejected update leaves the current login and backup intact. Reply limits follow
+the owner only while their observation is still current. A denied read clears
+the cached value. Use `Reading::elapsed` to age windows for presentation. `Reading::allowance(now)` provides numeric windows for gateway
 routing and filters the textual `Extra usage` window, as in `routing.go`.
 
 F2 can use `Reading::switch_used_past(share, now)` and
@@ -135,4 +136,4 @@ warm-up scheduling and the shared history service require separate checks.
 | `ClaudeSwitchOnlyServesNothingAndStillSwitches`, `logins.go` removal paths | `runtime` checks switch-only mode, explicit definitions, startup with discovery disabled or no home, and reads with a read-only config parent on Unix. `removal` checks fallback order, failed switches and rediscovery. |
 | `ClaudeSwitchTakesTheAccountsProxy`, `ClaudeAccountProxyEditedByTheUserStays`, `ClaudeAccountProxyLeavesABrokenSettings` | `proxy_env` checks ownership, JSONC preservation, logout and failure. |
 | `routedAllowance`, `usedPast`, `roomLeft` | `readings` checks 10% and 40% ordinary windows, a 100% window, expiry, and a lone overage notice against both calling paths. |
-| `ParseClaudeUsage`, `ClaudeResetTime*`, `ClaudeUsageOfAnotherAccountNotKept`, `ClaudeUsageGoesThroughTheSignedInAccountsProxy` | `usage` checks dates, time zones, scopes and overages. `readings` checks delayed results, denial, original sample time, isolated execution and byte-for-byte preservation of both files when a legacy UUID upgrade is invalid. The usage child sends one request through the selected account proxy. The other account and provider route receives zero. |
+| `ParseClaudeUsage`, `ClaudeResetTime*`, `ClaudeUsageOfAnotherAccountNotKept`, `ClaudeUsageGoesThroughTheSignedInAccountsProxy` | `usage` checks dates, time zones, scopes and overages. `readings` checks delayed results, denial, original sample time, isolated execution and byte-for-byte preservation of both files when a legacy UUID upgrade or known account's subscription refresh is invalid. The usage child sends one request through the selected account proxy. The other account and provider route receives zero. |
