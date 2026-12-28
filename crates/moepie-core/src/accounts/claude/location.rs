@@ -59,11 +59,12 @@ impl Security {
         if raw.starts_with(b"{") {
             return Ok(Some((decode(raw)?, false)));
         }
-        if raw.len() % 2 != 0 || !raw.iter().all(u8::is_ascii_hexdigit) {
+        let (pairs, remainder) = raw.as_chunks::<2>();
+        if !remainder.is_empty() || !raw.iter().all(u8::is_ascii_hexdigit) {
             return Err(Error::InvalidData);
         }
-        let bytes: Vec<_> = raw
-            .chunks_exact(2)
+        let bytes: Vec<_> = pairs
+            .iter()
             .map(|s| u8::from_str_radix(std::str::from_utf8(s).unwrap(), 16).unwrap())
             .collect();
         Ok(Some((decode(&bytes)?, true)))

@@ -52,7 +52,7 @@ pub fn eligible(set: &crate::providers::ProviderSet) -> bool {
 pub fn account_dir(root: &Path, user: &str) -> PathBuf {
     let hash = Sha256::digest(user.trim().to_lowercase().as_bytes());
     root.join("claude-accounts")
-        .join(format!("{hash:x}")[..16].to_owned())
+        .join(&format!("{hash:x}")[..16])
 }
 
 pub fn directory_service(dir: &str) -> String {
