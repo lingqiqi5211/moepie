@@ -51,7 +51,7 @@ pub(super) fn resize(src: &RgbaImage, width: u32, height: u32) -> RgbaImage {
         let from = y.weights(at_y as u32, &mut wy);
         for (src_y, weight) in from.zip(&wy) {
             let offset = src_y as usize * stride;
-            let source = src.as_raw()[offset..offset + stride].chunks_exact(4);
+            let (source, _) = src.as_raw()[offset..offset + stride].as_chunks::<4>();
             for (sum, pixel) in row.iter_mut().zip(source) {
                 for (sum, channel) in sum.iter_mut().zip(pixel) {
                     *sum += f32::from(*channel) * weight;

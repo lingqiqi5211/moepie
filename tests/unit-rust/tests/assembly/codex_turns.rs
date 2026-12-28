@@ -80,13 +80,20 @@ impl hyper::body::Body for OpenStream {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Expiry {
+    None,
+    Turn,
+    Usage,
+}
+
 struct Vendor {
     addr: SocketAddrV4,
     calls: Arc<Calls>,
     task: JoinHandle<io::Result<()>>,
 }
 impl Vendor {
-    async fn start(expire_turn: bool, expire_usage: bool, usage_percent: u8) -> Self {
+    async fn start(expiry: Expiry, usage_percent: u8) -> Self {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let SocketAddr::V4(addr) = socket.local_addr().unwrap() else {
             unreachable!()
@@ -102,14 +109,14 @@ impl Vendor {
         );
         let routes = Router::new()
             .route(RESPONSES, post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
-                let rejected = if expire_turn && headers["authorization"] == "Bearer stale-one" {
+                let rejected = if matches!(expiry, Expiry::Turn) && headers["authorization"] == "Bearer stale-one" {
                     Some("token_expired")
                 } else if headers["chatgpt-account-id"] == "ws-two" {
                     *turns.reject_second.lock().unwrap()
                 } else {
                     None
                 };
-                let capped = expire_usage && headers["chatgpt-account-id"] == "ws-one";
+                let capped = matches!(expiry, Expiry::Usage) && headers["chatgpt-account-id"] == "ws-one";
                 turns.posts.lock().unwrap().push((headers, body));
                 if let Some(code) = rejected {
                     (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":code}}))).into_response()
@@ -130,7 +137,7 @@ impl Vendor {
                 if seat == "ws-one" && let Some((status, code)) = failure {
                     return (status, Json(json!({"error":{"code":code}}))).into_response();
                 }
-                if expire_usage && token == "Bearer stale-one" {
+                if matches!(expiry, Expiry::Usage) && token == "Bearer stale-one" {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"token_expired"}}))).into_response();
                 }
                 let used = if seat == "ws-one" { usage_percent } else { 12 };
@@ -337,7 +344,7 @@ impl Rig {
 
 #[tokio::test]
 async fn production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger() {
-    let vendor = Vendor::start(false, false, 76).await;
+    let vendor = Vendor::start(Expiry::None, 76).await;
     let rig = Rig::start(&vendor, false).await;
     let frame = rig.runtime.pin();
     let snap = frame
@@ -397,7 +404,7 @@ async fn production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger() 
 
 #[tokio::test]
 async fn expired_generation_renews_for_a_later_turn_without_resending() {
-    let vendor = Vendor::start(true, false, 76).await;
+    let vendor = Vendor::start(Expiry::Turn, 76).await;
     let rig = Rig::start(&vendor, false).await;
     let key = rig.key(Some("one"));
     let response = rig.turn(&key, Some("one"), false).await;
@@ -427,7 +434,7 @@ async fn expired_generation_renews_for_a_later_turn_without_resending() {
 
 #[tokio::test]
 async fn capped_seat_usage_get_recovers_once_and_changes_the_next_route() {
-    let vendor = Vendor::start(false, true, 76).await;
+    let vendor = Vendor::start(Expiry::Usage, 76).await;
     let rig = Rig::start(&vendor, true).await;
     let key = rig.key(None);
     for turn in 1..=2 {
@@ -457,7 +464,7 @@ async fn capped_seat_usage_get_recovers_once_and_changes_the_next_route() {
 
 #[tokio::test]
 async fn disconnect_after_output_never_replays_and_reopens_one_ledger_attempt() {
-    let vendor = Vendor::start(false, false, 76).await;
+    let vendor = Vendor::start(Expiry::None, 76).await;
     vendor.calls.hold_turn.store(true, Ordering::Relaxed);
     let rig = Rig::start(&vendor, false).await;
     let key = rig.key(Some("two"));
@@ -487,7 +494,7 @@ async fn disconnect_after_output_never_replays_and_reopens_one_ledger_attempt() 
 
 #[tokio::test]
 async fn model_instructions_follow_the_checked_seat_and_empty_replaces_stale() {
-    let vendor = Vendor::start(false, false, 76).await;
+    let vendor = Vendor::start(Expiry::None, 76).await;
     let rig = Rig::start(&vendor, false).await;
     let key = rig.key(None);
     for (seat, stream) in [("one", false), ("two", true), ("one", false)] {
@@ -543,7 +550,7 @@ async fn model_instructions_follow_the_checked_seat_and_empty_replaces_stale() {
 
 #[tokio::test]
 async fn usage_already_over_cap_keeps_the_first_turn_off_that_seat() {
-    let vendor = Vendor::start(false, false, 91).await;
+    let vendor = Vendor::start(Expiry::None, 91).await;
     let rig = Rig::start(&vendor, true).await;
     let key = rig.key(None);
     let response = rig.turn(&key, None, false).await;

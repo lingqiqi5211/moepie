@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn explicit_expiry_lapses_only_the_access_token_without_oauth() {
-    let vendor = Vendor::start(false, false, 76).await;
+    let vendor = Vendor::start(Expiry::None, 76).await;
     *vendor.calls.reject_second.lock().unwrap() = Some("token_expired");
     let rig = Rig::start(&vendor, false).await;
     let path = rig.home.path("logins.json");
@@ -33,7 +33,7 @@ async fn explicit_expiry_lapses_only_the_access_token_without_oauth() {
 
 #[tokio::test]
 async fn unrelated_unauthorized_does_not_renew_or_mark_sign_in_rejected() {
-    let vendor = Vendor::start(false, false, 76).await;
+    let vendor = Vendor::start(Expiry::None, 76).await;
     *vendor.calls.reject_second.lock().unwrap() = Some("request_denied");
     let rig = Rig::start(&vendor, false).await;
     let path = rig.home.path("logins.json");
@@ -50,7 +50,7 @@ async fn unrelated_unauthorized_does_not_renew_or_mark_sign_in_rejected() {
 
 #[tokio::test]
 async fn revoked_usage_rechecks_once_and_excludes_the_rejected_credential() {
-    let vendor = Vendor::start(false, false, 76).await;
+    let vendor = Vendor::start(Expiry::None, 76).await;
     *vendor.calls.usage_rejection.lock().unwrap() =
         Some((StatusCode::UNAUTHORIZED, "token_revoked"));
     let rig = Rig::start(&vendor, true).await;
@@ -83,7 +83,7 @@ async fn unrelated_usage_errors_keep_the_account_usable_without_oauth() {
         (StatusCode::TOO_MANY_REQUESTS, "rate_limit_exceeded"),
         (StatusCode::BAD_GATEWAY, "token_revoked"),
     ] {
-        let vendor = Vendor::start(false, false, 76).await;
+        let vendor = Vendor::start(Expiry::None, 76).await;
         *vendor.calls.usage_rejection.lock().unwrap() = Some((status, code));
         let rig = Rig::start(&vendor, true).await;
         let path = rig.home.path("logins.json");
@@ -107,7 +107,7 @@ async fn unrelated_usage_errors_keep_the_account_usable_without_oauth() {
 async fn ordinary_openai_key_never_uses_subscription_signing_or_account() {
     use moepie_core::providers::ProviderSettings;
 
-    let vendor = Vendor::start(false, false, 76).await;
+    let vendor = Vendor::start(Expiry::None, 76).await;
     let rig = Rig::start(&vendor, false).await;
     let mut provider = ProviderSettings::new("api-only");
     provider.endpoints.chat = Some(format!("http://{}/v1", vendor.addr));

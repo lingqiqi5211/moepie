@@ -232,15 +232,13 @@ impl Cache {
                 let limits: Vec<_> = entry
                     .windows
                     .values()
-                    .filter_map(|(at, limit)| {
-                        limit
-                            .resets
-                            .map_or(
-                                tick.saturating_duration_since(*at) < UNKNOWN_RESET_TTL,
-                                |reset| reset > now,
-                            )
-                            .then(|| limit.clone())
+                    .filter(|(at, limit)| {
+                        limit.resets.map_or(
+                            tick.saturating_duration_since(*at) < UNKNOWN_RESET_TTL,
+                            |reset| reset > now,
+                        )
                     })
+                    .map(|(_, limit)| limit.clone())
                     .collect();
                 if !limits.is_empty() {
                     readings.allowances.insert(

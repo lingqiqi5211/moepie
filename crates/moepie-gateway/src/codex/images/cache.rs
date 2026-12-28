@@ -65,10 +65,10 @@ impl Cache {
     }
 
     fn evict(&mut self) {
-        if let Some((_, key)) = self.order.pop_first() {
-            if let Some((_, Some(value))) = self.entries.remove(&key) {
-                self.bytes -= value.len();
-            }
+        if let Some((_, key)) = self.order.pop_first()
+            && let Some((_, Some(value))) = self.entries.remove(&key)
+        {
+            self.bytes -= value.len();
         }
     }
 }

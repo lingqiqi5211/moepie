@@ -174,6 +174,41 @@ impl Request {
             ResultOf::Skip(reply)
         })
     }
+    async fn send_attempt(
+        &mut self,
+        lane: Lane<'_>,
+        model: &Model,
+        (prepared, betas): (&mut Prepared<'_>, &[String]),
+        (order, alive): (&mut Order, &mut hold::KeepAlive),
+    ) -> Result<checkpoint::Accepted, Box<Failure>> {
+        let Lane { c, ask } = lane;
+        let dest = prepared.delivery.dest;
+        self.row.effort = self.sent_effort(c, ask, prepared);
+        self.begin(c, &model.upstream, prepared.body.len());
+        let rules = self.rules(
+            c,
+            dest,
+            lane.vendor(prepared),
+            wire::HoldTarget {
+                ask,
+                last: order.last(),
+                translated: prepared.delivery.translated(),
+            },
+        );
+        let dispatch = self.dispatch(c, rules.first_wait);
+        let send = prepared.backend.send(
+            (&self.g, &dispatch),
+            &model.provider,
+            (prepared.body.clone(), prepared.delta.take()),
+            (dest == Protocol::Messages).then_some(betas),
+        );
+        let up = order
+            .comments
+            .wait(ask.protocol, self.started, true, send)
+            .await;
+        self.accept(up, rules, alive, (&model.provider, ask.protocol))
+            .await
+    }
     pub(super) async fn exchange<'a>(
         &mut self,
         lane: Lane<'_>,
@@ -189,31 +224,8 @@ impl Request {
             let dest = prepared.delivery.dest;
             let target = prepared.backend.url();
             let vendor = lane.vendor(&prepared);
-            self.row.effort = self.sent_effort(c, ask, &prepared);
-            self.begin(c, &model.upstream, prepared.body.len());
-            let rules = self.rules(
-                c,
-                dest,
-                vendor,
-                wire::HoldTarget {
-                    ask,
-                    last: order.last(),
-                    translated: prepared.delivery.translated(),
-                },
-            );
-            let dispatch = self.dispatch(c, rules.first_wait);
-            let send = prepared.backend.send(
-                (&self.g, &dispatch),
-                &model.provider,
-                (prepared.body.clone(), prepared.delta.take()),
-                (dest == Protocol::Messages).then(|| edits.betas()),
-            );
-            let up = order
-                .comments
-                .wait(ask.protocol, self.started, true, send)
-                .await;
             let mut f = match self
-                .accept(up, rules, alive, (&model.provider, ask.protocol))
+                .send_attempt(lane, model, (&mut prepared, edits.betas()), (order, alive))
                 .await
             {
                 Ok(checkpoint::Accepted::Checked(reply)) => {

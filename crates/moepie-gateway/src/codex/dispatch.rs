@@ -55,9 +55,7 @@ impl Attempt {
                     platform: &platform,
                 };
                 match (&*current, &signed.codex) {
-                    (Some(a), Some(b)) if a.key == b.key && a.observed.seat == b.observed.seat => {
-                        ()
-                    }
+                    (Some(a), Some(b)) if a.key == b.key && a.observed.seat == b.observed.seat => {}
                     (None, None) => (),
                     _ => return Err(upstream::Error::Credential),
                 }
