@@ -35,7 +35,8 @@ Keep the public file flat and in place. Seed `v2/gateway.json` for the existing 
 | workbuddyCheckin, traeCheckin, minimaxCheckin, qoderCheckin, pluginCheckins, pluginOptions, checkinOff | Preserve for subscriptions and plugins (T2) |
 | claudePrintMode | Project the explicit switch to `v2/gateway.json` under `settings.claudePrintMode`. A missing, null or false value selects interactive Claude subscription model requests. True selects `claude -p`. |
 | claudeTUIOnly | Preserve in `settings.json`. Both the old interactive-only mode and the old auto mode use the new interactive default when `claudePrintMode` is off. |
-| conciseOutput, claudeLeanPrompt, claudeRunsMost, codexTitles, codexDescriptions, codexPredictions, codexAutoReview, codexAsyncCompact, codexAsyncCompactPercent | Preserve for subscription bridges and client options (T2/T4) |
+| claudeRunsMost | Project to `v2/gateway.json`. A positive value overrides the local subscription process limit. Missing, null, zero and negative values retain the machine default. |
+| conciseOutput, claudeLeanPrompt, codexTitles, codexDescriptions, codexPredictions, codexAutoReview, codexAsyncCompact, codexAsyncCompactPercent | Preserve for subscription bridges and client options (T2/T4) |
 | vision, visionEffort, imageGen, imageTimeout, searcher, searcherThen, searcherEffort, searchFirst, searchAll | Preserve for media and search tools (T2) |
 | theme, colorblind, reduceMotion, noSavings, noSavingsCard, noSavingsPanel, noGroupSavings, noGroupTokens, lang, currency, chineseUnits, cardHide, textSize, uiFont, codeFont, guideHidden | Preserve for appearance and localization (T3) |
 | tray, panelShortcut, trayUsages, trayUsage, trayUsageEvery, trayNoLogos, trayNoBird, trayPace, trayNoCost, trayWindows, dock, dockWindow, dockNever, dockSettled, lightweight, keepAwake, keepAwakeDisplay, window, windowMaximised, windowAt | Preserve for desktop and tray (T3) |

@@ -154,6 +154,29 @@ fn claude_print_mode_requires_the_explicit_legacy_switch() {
 }
 
 #[test]
+fn claude_runs_limit_keeps_the_legacy_override() {
+    for (old, expected) in [
+        (json!({}), 0),
+        (json!({"claudeRunsMost":null}), 0),
+        (json!({"claudeRunsMost":0}), 0),
+        (json!({"claudeRunsMost":-1}), -1),
+        (json!({"claudeRunsMost":3}), 3),
+    ] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        let raw = old.to_string();
+        let settings = root.join("settings.json");
+        fs::write(&settings, &raw).unwrap();
+        standard(&Control::default(), &env)
+            .import_legacy(false)
+            .unwrap();
+        let gateway = json(root.join("v2/gateway.json"));
+        assert_eq!(gateway["settings"]["claudeRunsMost"], expected, "{old}");
+        assert_eq!(fs::read(settings).unwrap(), raw.as_bytes());
+    }
+}
+
+#[test]
 fn all_catalog_preferences_and_private_settings_keep_their_boundaries() {
     let (_tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();
