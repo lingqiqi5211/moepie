@@ -5,25 +5,27 @@ import { ui } from "./pi-ui.ts";
 import type { Thinking } from "./pi-input.ts";
 import { credentials, hooks, type Runtime } from "./pi-provider.ts";
 import { object, strings, text, type ObjectMap } from "./projection.ts";
+import type { PiIncompatibility } from "./wire.ts";
 
 const agent = "@earendil-works/pi-coding-agent";
 const legacy = "@mariozechner/pi-coding-agent";
 
 // These release manifests and credential operations were verified upstream.
 // Discovery imports entries and runs their initialization before our hooks.
-const incompatible = new Map([
+const badReleases = new Map<PiIncompatibility, { entries: string[]; capability: string }>([
   ["pi-zcode@0.1.4", { entries: ["src/index.ts", "index.ts"], capability: "requires a shared Pi auth.json" }],
   ["@rahularya01/pi-cursor@1.4.39", { entries: ["dist/index.js", "src/index.ts"], capability: "uses shared Pi auth.json and system credentials" }],
 ]);
-function checkPackage(pkg: ObjectMap, entry?: string) {
-  const release = `${text(pkg.name)}@${text(pkg.version)}`;
-  const known = incompatible.get(release);
-  if (known && (!entry || known.entries.includes(entry))) {
-    throw new Error(`${release} ${known.capability}. This host cannot isolate its accounts. Saved sign-ins were kept.`);
+type Incompatibility = { release: PiIncompatibility; reason: string };
+function checkPackage(pkg: ObjectMap, entry?: string): Incompatibility | undefined {
+  for (const [release, known] of badReleases) {
+    if (release === `${text(pkg.name)}@${text(pkg.version)}` && (!entry || known.entries.includes(entry))) {
+      return { release, reason: `${release} ${known.capability}. This host cannot isolate its accounts. Saved sign-ins were kept.` };
+    }
   }
 }
 
-export function checkPiEntry(target: string) {
+export function checkPiEntry(target: string): Incompatibility | undefined {
   let file = resolve(target);
   try { file = realpathSync(file); } catch { /* Let the loader resolve missing or extensionless paths. */ }
   for (let dir = dirname(file); ; dir = dirname(dir)) {
@@ -33,27 +35,30 @@ export function checkPiEntry(target: string) {
       try { pkg = object(JSON.parse(readFileSync(manifest, "utf8"))); }
       catch { return; } // A loose script does not need a package manifest.
       const entry = relative(dir, file).replaceAll("\\", "/");
-      checkPackage(pkg, process.platform === "win32" ? entry.toLowerCase() : entry);
-      return;
+      return checkPackage(pkg, process.platform === "win32" ? entry.toLowerCase() : entry);
     }
     if (dir === dirname(dir)) return;
   }
 }
 
-export function isPi(target: string) {
+export function inspectPi(target: string): { pi: boolean; incompatible?: Incompatibility } {
   const stat = statSync(target, { throwIfNoEntry: false });
-  if (!stat) return false;
+  if (!stat) return { pi: false };
   if (!stat.isDirectory()) {
-    checkPiEntry(target);
-    if (!/\.[cm]?[jt]sx?$/.test(target)) return false;
-    return /["']@(?:earendil-works|mariozechner)\/pi-coding-agent["']/.test(readFileSync(target, "utf8"));
+    const incompatible = checkPiEntry(target);
+    if (incompatible) return { pi: false, incompatible };
+    return { pi: /\.[cm]?[jt]sx?$/.test(target) &&
+      /["']@(?:earendil-works|mariozechner)\/pi-coding-agent["']/.test(readFileSync(target, "utf8")) };
   }
   const file = join(target, "package.json");
-  if (!existsSync(file)) return existsSync(join(target, "extensions")) && !["index.js", "index.ts"].some(x => existsSync(join(target, x)));
+  if (!existsSync(file)) {
+    return { pi: existsSync(join(target, "extensions")) && !["index.js", "index.ts"].some(x => existsSync(join(target, x))) };
+  }
   const pkg = object(JSON.parse(readFileSync(file, "utf8")));
-  checkPackage(pkg);
+  const incompatible = checkPackage(pkg);
+  if (incompatible) return { pi: false, incompatible };
   const deps = { ...object(pkg.peerDependencies), ...object(pkg.dependencies) };
-  return !!(pkg.pi && typeof pkg.pi === "object") || strings(pkg.keywords).includes("pi-package") || agent in deps || legacy in deps;
+  return { pi: !!(pkg.pi && typeof pkg.pi === "object") || strings(pkg.keywords).includes("pi-package") || agent in deps || legacy in deps };
 }
 
 type Discovered = {

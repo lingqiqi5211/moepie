@@ -8,7 +8,8 @@ type Call = { v: "1"; id: number };
 
 export type Plugin = { spec: string; target: string; options?: Config | null };
 export type Phase = "import" | "config";
-export type Outcome = { spec: string; provides: string[]; ok: boolean; reason: string | null };
+export type PiIncompatibility = "pi-zcode@0.1.4" | "@rahularya01/pi-cursor@1.4.39";
+export type Outcome = { spec: string; provides: string[]; ok: boolean; reason: string | null; piIncompatibility?: PiIncompatibility };
 export type Init = {
   plugins: Plugin[];
   directory: string;

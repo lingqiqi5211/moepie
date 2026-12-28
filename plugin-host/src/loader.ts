@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { Context, type Hooks } from "./context.ts";
 import { confidential, send } from "./pipes.ts";
 import { object } from "./projection.ts";
-import { checkPiEntry, isPi, loadPi } from "./pi-loader.ts";
+import { checkPiEntry, inspectPi, loadPi } from "./pi-loader.ts";
 import type { Init, Outcome, Phase, Plugin } from "./wire.ts";
 
 function declarations({ target }: Plugin) {
@@ -53,14 +53,17 @@ function servers(mod: Record<string, unknown>): Factory[] {
 }
 
 async function load(plugin: Plugin, input: ReturnType<Context["input"]>) {
-  if (isPi(plugin.target)) return confidential(() => loadPi(plugin.target, input.directory));
+  const pi = inspectPi(plugin.target);
+  if (pi.incompatible) return { incompatible: pi.incompatible };
+  if (pi.pi) return { hooks: await confidential(() => loadPi(plugin.target, input.directory)) };
   for (const file of entries(plugin.target)) {
-    if (file !== plugin.target) checkPiEntry(file);
+    const incompatible = file === plugin.target ? undefined : checkPiEntry(file);
+    if (incompatible) return { incompatible };
     const functions = servers(await import(pathToFileURL(file).href));
     if (!functions.length) continue;
     const hooks: Hooks[] = [];
     for (const fn of functions) hooks.push((await fn(input, plugin.options)) ?? {});
-    return hooks;
+    return { hooks };
   }
   throw new Error("Exports no OpenCode plugin function");
 }
@@ -102,8 +105,17 @@ export class Loader {
       outcome.provides = [];
     };
     const one = async (plugin: Plugin, i: number) => {
-      try { hooks[i] = await this.step(i, "import", () => load(plugin, input)); }
-      catch (e) { failure(i, e); }
+      try {
+        const result = await this.step(i, "import", () => load(plugin, input));
+        if (result.incompatible) {
+          const outcome = outcomes[i]!;
+          outcome.ok = false;
+          outcome.reason = result.incompatible.reason;
+          outcome.piIncompatibility = result.incompatible.release;
+        } else {
+          hooks[i] = result.hooks;
+        }
+      } catch (e) { failure(i, e); }
     };
     if (serial) {
       for (const [i, plugin] of plugins.entries()) await one(plugin, i);

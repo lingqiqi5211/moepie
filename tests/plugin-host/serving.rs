@@ -19,6 +19,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[path = "serving_pi.rs"]
+mod pi;
 #[path = "serving_updates.rs"]
 mod updates;
 

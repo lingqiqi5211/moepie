@@ -72,6 +72,14 @@ pub enum Phase {
     Config,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum PiIncompatibility {
+    #[serde(rename = "pi-zcode@0.1.4")]
+    ZcodeSharedFile,
+    #[serde(rename = "@rahularya01/pi-cursor@1.4.39")]
+    CursorSharedFile,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Outcome {
@@ -79,6 +87,12 @@ pub struct Outcome {
     pub provides: Vec<String>,
     pub ok: bool,
     pub reason: Option<String>,
+    #[serde(
+        rename = "piIncompatibility",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pi_incompatibility: Option<PiIncompatibility>,
 }
 
 #[derive(Serialize, Deserialize)]

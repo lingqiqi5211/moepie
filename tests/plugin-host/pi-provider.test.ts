@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { isPi, loadPi } from "../../plugin-host/src/pi-loader.ts";
+import { inspectPi, loadPi } from "../../plugin-host/src/pi-loader.ts";
 import type { Form, LoginRequest, Provider } from "../../plugin-host/src/wire.ts";
 import { Sandbox } from "./hosts.ts";
 import { localPi } from "./local-pi.ts";
@@ -189,7 +189,9 @@ test("known shared-file releases are refused before import, including explicit e
 
   const host = await box.host(undefined, false, [...expected.keys()]);
   const started = host.seen.find(frame => frame.type === "initialized")!;
-  expect(started.plugins.filter(p => !p.ok).map(p => p.reason)).toEqual([...expected.values()]);
+  expect(started.plugins.filter(p => !p.ok).map(p => [p.piIncompatibility, p.reason])).toEqual(
+    [...expected.values()].map(reason => [reason.split(" ")[0], reason]),
+  );
   const all = await providers(host, 2);
   expect(all.map(p => p.id)).toEqual(["localpi", "native", "loose", "compatible"]);
   expect(all[0]!.accounts.map(row => row.key)).toEqual(["localpi", "localpi#two"]);
@@ -209,7 +211,7 @@ test("Pi detection recognizes package forms and missing runtime never installs",
   mkdirSync(target);
   for (const meta of [{ pi: {} }, { keywords: ["pi-package"] }, { peerDependencies: { "@mariozechner/pi-coding-agent": "*" } }]) {
     writeFileSync(join(target, "package.json"), JSON.stringify(meta));
-    expect(isPi(target)).toBe(true);
+    expect(inspectPi(target)).toEqual({ pi: true });
   }
   const old = process.env.PI_CODING_AGENT_DIR;
   try { await expect(loadPi(target, box.dir)).rejects.toThrow("Pi runtime unavailable"); }
