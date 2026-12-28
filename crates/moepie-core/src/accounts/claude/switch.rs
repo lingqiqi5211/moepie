@@ -1,8 +1,9 @@
 use super::{
-    AccountKey, Claude, Error, SavedLogin,
+    AccountKey, Claude, Error, Hold, SavedLogin,
     identity::{self, identity, record, version},
-    location::{self, Snapshot},
-    locks::{self, Locks},
+    location::Snapshot,
+    locks::{self, Gate, Locks},
+    runs::older,
 };
 use serde_json::Value;
 
@@ -25,16 +26,22 @@ impl Claude {
     }
 
     pub async fn switch(&self, key: &AccountKey) -> Result<(), Error> {
-        let _home_gate = locks::gate(&self.home.dir).await?;
         let row = self.visible(key)?;
+        let home_gate = locks::gate(&self.home.dir).await?;
         let before = self.home.snapshot().await?.current()?;
-        self.handover(row, Expected::Owner(before)).await
+        self.handover(row, Expected::Owner(before), &home_gate)
+            .await
     }
 
     // Never sign Claude Code out. Pick in saved order within each tier, then
     // bind the switch to the owner observed before the removal began.
-    pub(super) async fn switch_before_removal(&self, owner: &str) -> Result<Option<String>, Error> {
+    pub(super) async fn switch_before_removal(
+        &self,
+        owner: &str,
+        home_gate: &Gate,
+    ) -> Result<Option<String>, Error> {
         let current = self.home.snapshot().await?.current()?;
+        home_gate.check()?;
         if current.as_ref().map(identity).transpose()?.as_deref() != Some(owner) {
             return Ok(None);
         }
@@ -61,57 +68,56 @@ impl Claude {
             .into_iter()
             .min_by_key(|(priority, _, _)| *priority)
             .ok_or(Error::Unavailable)?;
-        self.handover(next, Expected::Owner(current)).await?;
+        self.handover(next, Expected::Owner(current), home_gate)
+            .await?;
         Ok(Some(id))
     }
 
-    async fn handover(&self, row: SavedLogin, expected: Expected) -> Result<(), Error> {
+    async fn handover(
+        &self,
+        row: SavedLogin,
+        expected: Expected,
+        home_gate: &Gate,
+    ) -> Result<(), Error> {
         let data = record(&row)?;
         if data["auth"].get("setupToken").is_some() {
             return Err(Error::Unavailable);
         }
         let dir = self.directory(&row)?;
-        let _gate = locks::gate(&dir.dir).await?;
+        let gate = locks::gate(&dir.dir).await?;
         let _ = self.handed_over.send(row.login.key.clone());
-        locks::drain(&dir.dir).await?;
-        locks::drain(&self.home.dir).await?;
+        gate.drain().await?;
+        home_gate.drain().await?;
         let fresh = self.visible(&row.login.key)?;
         if fresh.login.user != row.login.user || identity(&record(&fresh)?)? != identity(&data)? {
             return Err(Error::Conflict);
         }
+        let staged = dir.snapshot().await?;
+        gate.check()?;
         let fresh = if matches!(expected, Expected::Exact(_)) {
             fresh
         } else {
-            self.sync_dir(&fresh, &dir).await?.0
+            self.sync_snapshot(&fresh, staged.clone(), false)?.0
         };
         let target = record(&fresh)?;
         let owner = identity(&target)?;
         if identity::lapsed(&target) {
             return Err(Error::Unavailable);
         }
-        location::create(&self.home.dir)?;
+        home_gate.check()?;
         let locks = Locks::acquire(&self.home.dir, &self.home.profile, self.clock.clone()).await?;
         let snapshot = self.home.snapshot().await?;
+        home_gate.check()?;
+        gate.check()?;
         locks.check()?;
         let current = snapshot.current()?;
         expected.verify(&snapshot, current.as_ref())?;
-        if let Some(old) = current {
-            let same = identity(&old)? == identity(&target)?;
-            if !same || matches!(expected, Expected::Owner(_)) {
-                let rows = self.rows()?;
-                let credential = version(&old["auth"])?;
-                locks.check()?;
-                // Save the outgoing credential and release its held marker
-                // before installing another seat. If claiming that seat later
-                // fails, a logout cannot be attributed to the outgoing one.
-                self.keep(&rows, old, !same)?;
-                if same {
-                    self.note_home(Some((&row.login.key, &credential)), false)?;
-                    drop(locks);
-                    self.sync_proxy(Some((&owner, &fresh.login.user))).await;
-                    return Ok(());
-                }
-            }
+        let kept = self.save_outgoing(&expected, current, &target, home_gate, &locks)?;
+        if kept {
+            drop(locks);
+            self.sync_proxy(Some((&owner, &fresh.login.user)), home_gate)
+                .await;
+            return Ok(());
         }
         let latest = record(&self.visible(&row.login.key)?)?;
         if version(&latest["auth"])? != version(&target["auth"])?
@@ -120,13 +126,55 @@ impl Claude {
         {
             return Err(Error::Conflict);
         }
-        self.home.install(&snapshot, &latest, &locks).await?;
-        self.note_home(Some((&row.login.key, &version(&latest["auth"])?)), false)?;
+        self.home
+            .install(&snapshot, &latest, (&locks, home_gate))
+            .await?;
+        home_gate.check()?;
+        let noted = self.note_home(Some((&row.login.key, &version(&latest["auth"])?)), false);
         drop(locks);
         self.invalidate(&row.login.key);
-        self.sync_proxy(Some((&owner, &fresh.login.user))).await;
-        dir.clear().await?;
-        Ok(())
+        self.sync_proxy(Some((&owner, &fresh.login.user)), home_gate)
+            .await;
+        let cleared = async {
+            home_gate.check()?;
+            if dir.snapshot().await? != staged {
+                return Err(Error::Conflict);
+            }
+            home_gate.check()?;
+            dir.clear_admitted(&gate).await
+        }
+        .await;
+        noted.and(cleared)
+    }
+
+    fn save_outgoing(
+        &self,
+        expected: &Expected,
+        current: Option<Value>,
+        target: &Value,
+        gate: &Gate,
+        locks: &Locks,
+    ) -> Result<bool, Error> {
+        gate.check()?;
+        locks.check()?;
+        if let Some(old) = current {
+            let same = identity(&old)? == identity(target)?;
+            if !same || matches!(expected, Expected::Owner(_)) {
+                let keep_current = same && !older(&old["auth"], &target["auth"]);
+                let hold = if keep_current {
+                    Hold::Current
+                } else {
+                    Hold::Release
+                };
+                let rows = self.rows()?;
+                gate.check()?;
+                locks.check()?;
+                self.keep(&rows, old, hold)?;
+                return Ok(keep_current);
+            }
+        }
+        self.note_home(None, false)?;
+        Ok(false)
     }
 }
 
@@ -163,9 +211,9 @@ impl Activation {
         {
             return Ok(());
         }
-        let _home_gate = locks::gate(&self.host.home.dir).await?;
+        let home_gate = locks::gate(&self.host.home.dir).await?;
         self.host
-            .handover(row, Expected::Exact(self.original))
+            .handover(row, Expected::Exact(self.original), &home_gate)
             .await
     }
 }

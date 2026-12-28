@@ -6,7 +6,7 @@ use super::{
 };
 use crate::proc::Command;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{path::Path, sync::Mutex};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Purpose {
@@ -26,7 +26,8 @@ pub struct Run {
     dir: Location,
     pub(super) setup: Option<String>,
     active: bool,
-    _mark: locks::Mark,
+    pub(super) mark: locks::Mark,
+    pub(super) observed: Mutex<Option<u64>>,
 }
 
 pub(super) fn older(candidate: &Value, saved: &Value) -> bool {
@@ -56,18 +57,31 @@ impl Claude {
         &self,
         row: &SavedLogin,
         dir: &Location,
+        gate: &locks::Gate,
     ) -> Result<(SavedLogin, bool), Error> {
-        self.sync_snapshot(row, dir.snapshot().await?, false)
+        let snapshot = dir.snapshot().await?;
+        gate.check()?;
+        self.sync_snapshot(row, snapshot, false)
     }
 
-    fn sync_snapshot(
+    pub(super) fn sync_snapshot(
         &self,
         row: &SavedLogin,
         state: Snapshot,
         active: bool,
     ) -> Result<(SavedLogin, bool), Error> {
         let data = record(row)?;
-        same_profile(state.profile.as_ref(), &data)?;
+        let actual = state.profile.as_ref().and_then(|v| v.get("oauthAccount"));
+        let upgraded = match (actual, &state.auth) {
+            (Some(profile), Some(auth)) if !active && !identity::cleared(auth) => {
+                version(auth)? == version(&data["auth"])?
+                    && identity::fills_account_uuid(&data["profile"], profile)?
+            }
+            _ => false,
+        };
+        if !upgraded {
+            same_profile(state.profile.as_ref(), &data)?;
+        }
         let Some(auth) = state.auth else {
             return Ok((self.visible(&row.login.key)?, false));
         };
@@ -84,8 +98,13 @@ impl Claude {
         }
         let new = version(&auth)?;
         let plan = field(&auth["claudeAiOauth"], "subscriptionType")?;
-        if old != new || !plan.is_empty() && plan != row.login.plan {
+        if upgraded || old != new || !plan.is_empty() && plan != row.login.plan {
             let mut patch = json!({"auth":auth});
+            if upgraded {
+                patch["profile"] =
+                    state.profile.as_ref().ok_or(Error::InvalidData)?["oauthAccount"].clone();
+                identity(&json!({"profile":patch["profile"], "auth":auth, "plan":plan}))?;
+            }
             if old != new {
                 patch["renewed"] = self.clock.now().to_string().into();
                 patch["lapsed"] = "".into();
@@ -108,14 +127,19 @@ impl Claude {
         Ok((now, true))
     }
 
-    async fn seed(&self, row: &SavedLogin, dir: &Location) -> Result<Value, Error> {
-        let (current, exists) = self.sync_dir(row, dir).await?;
+    async fn seed(
+        &self,
+        row: &SavedLogin,
+        dir: &Location,
+        gate: &locks::Gate,
+    ) -> Result<Value, Error> {
+        let (current, exists) = self.sync_dir(row, dir, gate).await?;
         let data = record(&current)?;
         if identity::lapsed(&data) {
             return Err(Error::Unavailable);
         }
         if !exists {
-            dir.clear().await?;
+            dir.clear_admitted(gate).await?;
             location::write(&dir.dir.join(".credentials.json"), Some(&data["auth"]))?;
         }
         let mut profile = location::read(&dir.profile)?.unwrap_or_else(|| json!({}));
@@ -131,10 +155,11 @@ impl Claude {
     pub async fn prepare_run(&self, key: &AccountKey, purpose: Purpose) -> Result<Run, Error> {
         // Take the home gate before any saved-directory gate. Keep it until a
         // run using the home is visible to a handover in another process.
-        let _home_gate = locks::gate(&self.home.dir).await?;
         let first = self.visible(key)?;
+        let home_gate = locks::gate(&self.home.dir).await?;
         let isolated = self.directory(&first)?;
-        let _gate = locks::gate(&isolated.dir).await?;
+        let gate = locks::gate(&isolated.dir).await?;
+        home_gate.check()?;
         let row = self.visible(key)?;
         let mut data = record(&row)?;
         if row.login.user != first.login.user {
@@ -147,11 +172,11 @@ impl Claude {
             if purpose != Purpose::Reply || identity::lapsed(&data) {
                 return Err(Error::Unavailable);
             }
-            location::create(&dir.dir)?;
-            dir.clear().await?;
+            dir.clear_admitted(&gate).await?;
             location::write(&dir.profile, Some(&json!({"hasCompletedOnboarding":true})))?;
         } else {
             let home = self.home.snapshot().await?;
+            home_gate.check()?;
             if let Some(current) = home.current()?
                 && identity(&current)? == identity(&data)?
             {
@@ -171,11 +196,10 @@ impl Claude {
                 active = true;
                 dir = self.home.clone();
             } else {
-                location::create(&dir.dir)?;
-                data = self.seed(&row, &dir).await?;
+                data = self.seed(&row, &dir, &gate).await?;
             }
         }
-        let mark = locks::mark(&dir.dir).await?;
+        let mark = if active { &home_gate } else { &gate }.mark().await?;
         Ok(Run {
             host: self.clone(),
             key: key.clone(),
@@ -185,7 +209,8 @@ impl Claude {
             dir,
             setup,
             active,
-            _mark: mark,
+            mark,
+            observed: Mutex::new(None),
         })
     }
 }
@@ -216,15 +241,17 @@ impl Run {
     }
 
     pub(super) async fn finish_with_owner(self, rejected: bool) -> Result<String, Error> {
+        self.mark.check()?;
         let row = self.host.visible(&self.key)?;
         let data = record(&row)?;
-        let mut owner = self.owner;
+        let mut owner = self.owner.clone();
         if version(&data["auth"])? != self.credential || identity(&data)? != owner {
             return Err(Error::Conflict);
         }
         let mut credentials_cleared = false;
         if self.setup.is_none() {
             let state = self.dir.snapshot().await?;
+            self.mark.check()?;
             let cleared = state.auth.as_ref().is_some_and(identity::cleared);
             if self.active {
                 if let Some(current) = state.current()? {
@@ -255,6 +282,7 @@ impl Run {
         if (rejected || credentials_cleared)
             && version(&record(&self.host.visible(&self.key)?)?["auth"])? == self.credential
         {
+            self.mark.check()?;
             self.host.save(
                 Some(&row),
                 &json!({"lapsed":identity::REFUSED,"refused":self.credential}),
@@ -262,6 +290,9 @@ impl Run {
         }
         if credentials_cleared {
             return Err(Error::Unavailable);
+        }
+        if owner != self.owner {
+            self.follow_observed_owner(&owner);
         }
         Ok(owner)
     }

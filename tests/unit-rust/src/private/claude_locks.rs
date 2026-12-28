@@ -1,4 +1,57 @@
 use super::*;
+
+#[tokio::test]
+async fn replacing_the_parent_never_reuses_the_old_run_mark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let parent = tmp.path().join("parent");
+    let config = parent.join("claude");
+    let gate = gate(&config).await.unwrap();
+    let mark = gate.mark().await.unwrap();
+    let path = mark.path.clone();
+    let previous = tmp.path().join("previous");
+    if let Err(error) = fs::rename(&parent, &previous) {
+        assert!(
+            cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)),
+            "{error}"
+        );
+        mark.check().unwrap();
+        drop(mark);
+        assert!(!path.exists());
+        drop(gate);
+        fs::rename(&parent, &previous).unwrap();
+        return;
+    }
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"new instance").unwrap();
+    assert_eq!(gate.check(), Err(Error::Lock));
+    assert_eq!(mark.check(), Err(Error::Lock));
+    drop(mark);
+    assert_eq!(fs::read(&path).unwrap(), b"new instance");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_private_directory_cannot_be_used_to_clean_elsewhere() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("claude");
+    let other = tmp.path().join("other");
+    let admitted = gate(&config).await.unwrap();
+    let mark = admitted.mark().await.unwrap();
+    let previous = config.join("previous");
+    let private = admitted.dir.path();
+    let file = other.join(mark.path.file_name().unwrap());
+    fs::create_dir(&other).unwrap();
+    fs::write(&file, b"outside config").unwrap();
+    fs::rename(&private, previous).unwrap();
+    symlink(&other, &private).unwrap();
+    assert!(matches!(gate(&config).await, Err(Error::Lock)));
+    assert_eq!(admitted.drain().await, Err(Error::Lock));
+    assert_eq!(mark.check(), Err(Error::Lock));
+    drop(mark);
+    assert_eq!(fs::read(&file).unwrap(), b"outside config");
+    assert!(!other.join("admit.lock").exists());
+}
 use crate::clock::{SystemClock, Timestamp};
 use std::sync::atomic::{AtomicI64, Ordering};
 

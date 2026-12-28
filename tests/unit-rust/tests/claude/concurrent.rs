@@ -53,6 +53,47 @@ async fn switch_and_forget_wait_for_the_active_home_run() {
 }
 
 #[tokio::test]
+async fn replacing_the_home_directory_cannot_change_the_owner_of_a_live_run() {
+    use moepie_core::accounts::Error;
+    let (tmp, h) = super::accounts::setup();
+    let root = tmp.path();
+    let home = root.join("home");
+    put(home.join(".credentials.json"), &row("a")["auth"]);
+    put(
+        home.join(".claude.json"),
+        &json!({"oauthAccount":row("a")["profile"]}),
+    );
+    let run = h.prepare_run(&key("a"), Purpose::Reply).await.unwrap();
+    assert!(run.active());
+    let before = fs::read(root.join("logins.json")).unwrap();
+    let old = root.join("previous-home");
+    if let Err(error) = fs::rename(&home, &old) {
+        assert!(
+            cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)),
+            "{error}"
+        );
+        run.finish(false).await.unwrap();
+        fs::rename(&home, &old).unwrap();
+        return;
+    }
+    fs::create_dir(&home).unwrap();
+    let mut changed = row("a")["auth"].clone();
+    changed["claudeAiOauth"]["accessToken"] = "synthetic-replacement-home".into();
+    changed["claudeAiOauth"]["expiresAt"] = 450.into();
+    put(home.join(".credentials.json"), &changed);
+    put(
+        home.join(".claude.json"),
+        &json!({"oauthAccount":row("a")["profile"]}),
+    );
+    assert!(matches!(
+        run.finish(false).await,
+        Err(Error::Lock | Error::Conflict)
+    ));
+    assert_eq!(fs::read(root.join("logins.json")).unwrap(), before);
+    assert_eq!(get(home.join(".credentials.json")), changed);
+}
+
+#[tokio::test]
 async fn other_process() {
     if std::env::var_os("MOEPIE_TEST_ROLE").as_deref()
         != Some(std::ffi::OsStr::new("claude-synthetic-run"))
@@ -66,15 +107,23 @@ async fn other_process() {
             .to_string_lossy()
             .starts_with("moepie-test-")
     );
-    let h = host(&root, None);
-    let run = h.prepare_run(&key("b"), Purpose::Reply).await.unwrap();
+    let shared =
+        std::env::var_os("MOEPIE_TEST_SHARED_CLAUDE").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let h = if shared {
+        shared_host(&root, &root.join("second-store"))
+    } else {
+        host(&root, None)
+    };
+    let account = key(if shared { "a" } else { "b" });
+    let run = h.prepare_run(&account, Purpose::Reply).await.unwrap();
+    assert_eq!(run.active(), shared);
     use std::io::{Read, Write};
     std::io::stdout().write_all(b"\x01").unwrap();
     std::io::stdout().flush().unwrap();
     let mut go = [0];
     std::io::stdin().read_exact(&mut go).unwrap();
     assert_eq!(go, [2]);
-    let mut auth = row("b")["auth"].clone();
+    let mut auth = row(if shared { "a" } else { "b" })["auth"].clone();
     auth["claudeAiOauth"]["accessToken"] = "synthetic-rotated".into();
     auth["claudeAiOauth"]["expiresAt"] = 300.into();
     put(run.directory().join(".credentials.json"), &auth);
@@ -86,10 +135,33 @@ async fn switch_waits_for_another_process_and_installs_its_refresh() {
     let sandbox = TestSandbox::new();
     fs::create_dir(sandbox.path("home")).unwrap();
     put(sandbox.path("logins.json"), &json!([row("a"), row("b")]));
+    switch_while_other_process_runs(&sandbox, false).await;
+    let auth = get(sandbox.path("home/.credentials.json"));
+    assert_eq!(auth["claudeAiOauth"]["accessToken"], "synthetic-rotated");
+    assert_eq!(get(sandbox.path("logins.json"))[1]["auth"], auth);
+    assert!(
+        fs::read_dir(
+            moepie_core::accounts::claude::account_dir(
+                sandbox.home(),
+                row("b")["user"].as_str().unwrap()
+            )
+            .join(".moepie-claude-locks")
+        )
+        .unwrap()
+        .all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("run-"))
+    );
+}
+
+async fn switch_while_other_process_runs(sandbox: &TestSandbox, shared: bool) {
     let mut child = sandbox
         .command(std::env::current_exe().unwrap())
         .args(["concurrent::other_process", "--exact", "--nocapture"])
         .env("MOEPIE_TEST_ROLE", "claude-synthetic-run")
+        .env("MOEPIE_TEST_SHARED_CLAUDE", if shared { "1" } else { "0" })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -111,7 +183,12 @@ async fn switch_waits_for_another_process_and_installs_its_refresh() {
         let mut switch = std::pin::pin!(h.switch(&target));
         assert!(futures_util::poll!(&mut switch).is_pending());
         assert_eq!(handover.try_recv().unwrap(), target);
-        assert!(!sandbox.path("home/.credentials.json").exists());
+        let credential = sandbox.path("home/.credentials.json");
+        if shared {
+            assert_eq!(get(&credential), row("a")["auth"]);
+        } else {
+            assert!(!credential.exists());
+        }
         input.write_all(&[2]).await.unwrap();
         assert!(child.wait().await.unwrap().success());
         switch.await.unwrap();
@@ -121,16 +198,51 @@ async fn switch_waits_for_another_process_and_installs_its_refresh() {
         let _ = child.kill().await;
     }
     result.unwrap();
-    let auth = get(sandbox.path("home/.credentials.json"));
-    assert_eq!(auth["claudeAiOauth"]["accessToken"], "synthetic-rotated");
-    assert_eq!(get(sandbox.path("logins.json"))[1]["auth"], auth);
-    assert!(
-        fs::read_dir(sandbox.path("claude-accounts"))
-            .unwrap()
-            .all(|entry| !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .contains(".run-"))
+}
+
+fn shared_host(
+    root: &std::path::Path,
+    store: &std::path::Path,
+) -> moepie_core::accounts::claude::Claude {
+    use moepie_core::{
+        accounts::{
+            Library,
+            claude::{Claude, Location, View},
+        },
+        clock::SystemClock,
+    };
+    use std::sync::Arc;
+
+    let clock = Arc::new(SystemClock);
+    let library =
+        Arc::new(Library::new(store, clock.clone(), vec![Arc::new(View::default())]).unwrap());
+    let config = root.join("home");
+    let home = Location::home(root, Some(&config), None).unwrap();
+    Claude::new(library, home, clock).unwrap()
+}
+
+#[tokio::test]
+async fn two_storage_roots_share_the_active_directory_gate_across_processes() {
+    let sandbox = TestSandbox::new();
+    let root = sandbox.home();
+    let other_store = sandbox.path("second-store");
+    fs::create_dir(&other_store).unwrap();
+    fs::create_dir(sandbox.path("home")).unwrap();
+    for store in [root.to_owned(), other_store.clone()] {
+        put(store.join("logins.json"), &json!([row("a"), row("b")]));
+    }
+    let credential = sandbox.path("home/.credentials.json");
+    put(&credential, &row("a")["auth"]);
+    put(
+        sandbox.path("home/.claude.json"),
+        &json!({"oauthAccount":row("a")["profile"]}),
     );
+    switch_while_other_process_runs(&sandbox, true).await;
+    let outgoing = get(root.join("logins.json"))[0]["auth"].clone();
+    assert_eq!(
+        outgoing["claudeAiOauth"]["accessToken"],
+        "synthetic-rotated"
+    );
+    assert_eq!(get(other_store.join("logins.json"))[0]["auth"], outgoing);
+    assert_eq!(get(credential), row("b")["auth"]);
 }

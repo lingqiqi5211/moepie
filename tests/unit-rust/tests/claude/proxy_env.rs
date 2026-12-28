@@ -3,7 +3,7 @@ use moepie_core::{accounts::claude, providers::ProviderSet};
 use serde_json::{Value, json, value::to_raw_value};
 use std::{fs, path::Path};
 
-fn routes(root: &Path, entries: Value, global: bool) {
+pub(super) fn routes(root: &Path, entries: Value, global: bool) {
     let mut provider = claude::provider();
     provider.proxy = Some("https://subscription.invalid:8081".into());
     provider

@@ -14,6 +14,10 @@ use std::{fs, path::Path, sync::Arc};
 
 fn open(root: &Path) -> Runtime {
     let home = Location::home(root, Some(&root.join("home")), None).unwrap();
+    open_at(root, home)
+}
+
+fn open_at(root: &Path, home: Location) -> Runtime {
     let cli = Cli {
         root: root.into(),
         executable: root.join("absent"),
@@ -22,6 +26,91 @@ fn open(root: &Path) -> Runtime {
         loopback: true,
     };
     Runtime::with_local_accounts(root, Arc::new(SystemClock), None, home, cli).unwrap()
+}
+
+#[test]
+fn startup_without_claude_leaves_the_user_home_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("store");
+    let user_home = tmp.path().join("user-home");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&user_home).unwrap();
+    Inputs::initialize(&root, GatewaySettings::default()).unwrap();
+    let location = Location::home(&user_home, None, None).unwrap();
+    let rt = open_at(&root, location);
+    assert!(rt.pin().generation.providers.get("claude").is_none());
+    assert!(fs::read_dir(&user_home).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn disabled_claude_does_not_write_home_locks_or_credentials() {
+    use moepie_core::accounts::{Error, claude::Purpose};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("store");
+    let user_home = tmp.path().join("user-home");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&user_home).unwrap();
+    Inputs::initialize(&root, GatewaySettings::default()).unwrap();
+    put(
+        root.join("settings.json"),
+        &json!({"noAccountDiscovery":true}),
+    );
+    put(root.join("logins.json"), &json!([row("a")]));
+    let before = fs::read(root.join("logins.json")).unwrap();
+    let rt = open_at(&root, Location::home(&user_home, None, None).unwrap());
+    assert!(rt.pin().generation.providers.get("claude").is_none());
+    let host = rt.claude_accounts().unwrap();
+    assert!(matches!(host.discover().await, Err(Error::DiscoveryOff)));
+    assert!(matches!(
+        host.switch(&key("a")).await,
+        Err(Error::DiscoveryOff)
+    ));
+    assert!(matches!(
+        host.forget(&key("a")).await,
+        Err(Error::DiscoveryOff)
+    ));
+    assert!(matches!(
+        host.prepare_run(&key("a"), Purpose::Reply).await,
+        Err(Error::DiscoveryOff)
+    ));
+    assert_eq!(fs::read(root.join("logins.json")).unwrap(), before);
+    assert!(fs::read_dir(&user_home).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn configured_home_can_be_read_without_sibling_lock_access() {
+    use moepie_core::accounts::claude::Purpose;
+    let (tmp, _) = setup();
+    let root = tmp.path();
+    Inputs::initialize(root, GatewaySettings::default()).unwrap();
+    let parent = root.join("config-container");
+    let config = parent.join("home");
+    fs::create_dir_all(&config).unwrap();
+    put(config.join(".credentials.json"), &row("a")["auth"]);
+    put(
+        config.join(".claude.json"),
+        &json!({"oauthAccount":row("a")["profile"]}),
+    );
+    let sibling = parent.join("home.admit.lock");
+    fs::create_dir(&sibling).unwrap();
+    #[cfg(unix)]
+    let original = {
+        use std::os::unix::fs::PermissionsExt;
+        let original = fs::metadata(&parent).unwrap().permissions();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+        original
+    };
+    let rt = open_at(root, Location::home(root, Some(&config), None).unwrap());
+    let host = rt.claude_accounts().unwrap();
+    let run = host.prepare_run(&key("a"), Purpose::Reply).await;
+    #[cfg(unix)]
+    fs::set_permissions(&parent, original).unwrap();
+    assert!(rt.pin().generation.providers.get("claude").is_some());
+    let run = run.unwrap();
+    assert!(run.active());
+    run.finish(false).await.unwrap();
+    assert!(sibling.is_dir());
+    assert!(config.join(".moepie-claude-locks/admit.lock").is_file());
 }
 
 #[tokio::test]

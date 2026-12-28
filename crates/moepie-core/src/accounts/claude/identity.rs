@@ -139,8 +139,6 @@ pub(super) fn identity(record: &Value) -> Result<String, Error> {
 
 /// Called only when the saved and incoming credentials have the same version.
 pub(super) fn fills_account_uuid(saved: &Value, incoming: &Value) -> Result<bool, Error> {
-    let saved = &saved["profile"];
-    let incoming = &incoming["profile"];
     let email = field(saved, "emailAddress")?;
     Ok(field(saved, "accountUuid")?.is_empty()
         && !field(incoming, "accountUuid")?.is_empty()

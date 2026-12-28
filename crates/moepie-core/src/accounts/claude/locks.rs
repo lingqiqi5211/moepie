@@ -1,5 +1,5 @@
-//! Claude Code's mkdir locks protect its own writes. The gate beside a
-//! saved directory serializes run admission with handover across processes.
+//! Gate and run marks coordinate Moepie processes in the same Claude
+//! directory. Claude Code's three mkdir locks protect its own writes.
 
 use super::super::Error;
 use crate::{clock::Clock, fs_store::FileLock, logins::nonce};
@@ -28,72 +28,184 @@ async fn pause(deadline: Instant) -> Result<(), Error> {
     Ok(())
 }
 
-async fn exclusive(path: &Path, until: Instant) -> Result<FileLock, Error> {
-    loop {
-        match FileLock::take(path, Duration::ZERO) {
-            Ok(lock) if lock.cross_process() => return Ok(lock),
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => pause(until).await?,
-            _ => return Err(Error::Lock),
+struct LockDir {
+    config: PathBuf,
+    handle: fs::File,
+}
+
+impl LockDir {
+    fn path(&self) -> PathBuf {
+        self.config.join(".moepie-claude-locks")
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        let held = self.handle.metadata().map_err(|_| Error::Lock)?;
+        let named = fs::metadata(&self.config).map_err(|_| Error::Lock)?;
+        let private = fs::symlink_metadata(self.path()).map_err(|_| Error::Lock)?;
+        if !named.is_dir() || !private.is_dir() {
+            return Err(Error::Lock);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+                return Err(Error::Lock);
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if private.file_attributes() & 0x400 != 0
+                || held.created().map_err(|_| Error::Lock)?
+                    != named.created().map_err(|_| Error::Lock)?
+            {
+                return Err(Error::Lock);
+            }
+        }
+        Ok(())
+    }
+
+    fn check_lock(&self, path: &Path, lock: &FileLock) -> Result<(), Error> {
+        self.check()?;
+        if !lock.names_file(path).unwrap_or(false) {
+            return Err(Error::Lock);
+        }
+        Ok(())
+    }
+
+    async fn exclusive(
+        &self,
+        path: &Path,
+        until: Instant,
+        create: bool,
+    ) -> Result<Option<FileLock>, Error> {
+        loop {
+            self.check()?;
+            match FileLock::take_protected(path, Duration::ZERO, create) {
+                Ok(lock) => {
+                    self.check_lock(path, &lock)?;
+                    return Ok(Some(lock));
+                }
+                Err(e) if !create && e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => pause(until).await?,
+                _ => return Err(Error::Lock),
+            }
         }
     }
 }
 
+pub(super) struct Gate {
+    dir: Arc<LockDir>,
+    path: PathBuf,
+    lock: FileLock,
+}
+
+pub(super) async fn gate(config: &Path) -> Result<Gate, Error> {
+    super::location::create(config)?;
+    let real = config.canonicalize().map_err(|_| Error::Lock)?;
+    let dir = Arc::new(LockDir {
+        config: config.to_owned(),
+        handle: directory(&real).map_err(|_| Error::Lock)?,
+    });
+    let private = dir.path();
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        let mut builder = builder;
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+    };
+    match builder.create(&private) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(_) => return Err(Error::Lock),
+    }
+    let path = private.join("admit.lock");
+    let lock = dir
+        .exclusive(&path, Instant::now() + Duration::from_secs(90), true)
+        .await?
+        .ok_or(Error::Lock)?;
+    Ok(Gate { dir, path, lock })
+}
+
+impl Gate {
+    pub(super) fn check(&self) -> Result<(), Error> {
+        self.dir.check_lock(&self.path, &self.lock)
+    }
+
+    pub(super) async fn mark(&self) -> Result<Mark, Error> {
+        self.check()?;
+        let path = self.dir.path().join(format!(
+            "run-{}-{}.lock",
+            std::process::id(),
+            nonce().map_err(|_| Error::Lock)?
+        ));
+        let lock = self.dir.exclusive(&path, Instant::now(), true).await?;
+        self.check()?;
+        Ok(Mark {
+            dir: self.dir.clone(),
+            path,
+            lock,
+        })
+    }
+
+    pub(super) async fn drain(&self) -> Result<(), Error> {
+        self.check()?;
+        let until = Instant::now() + Duration::from_secs(90);
+        for entry in fs::read_dir(self.dir.path()).map_err(|_| Error::Read)? {
+            let entry = entry.map_err(|_| Error::Read)?;
+            if !entry.file_type().map_err(|_| Error::Read)?.is_file()
+                || !entry.file_name().to_str().is_some_and(run_name)
+            {
+                continue;
+            }
+            let path = entry.path();
+            let lock = self.dir.exclusive(&path, until, false).await?;
+            self.check()?;
+            drop(Mark {
+                dir: self.dir.clone(),
+                path,
+                lock,
+            });
+        }
+        self.check()
+    }
+}
+
+fn run_name(name: &str) -> bool {
+    name.strip_prefix("run-")
+        .and_then(|s| s.strip_suffix(".lock"))
+        .and_then(|s| s.split_once('-'))
+        .is_some_and(|(pid, token)| {
+            pid.parse::<u32>().is_ok_and(|pid| pid != 0)
+                && token.len() == 43
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
 pub(super) struct Mark {
+    dir: Arc<LockDir>,
     path: PathBuf,
     lock: Option<FileLock>,
 }
 
+impl Mark {
+    pub(super) fn check(&self) -> Result<(), Error> {
+        self.dir
+            .check_lock(&self.path, self.lock.as_ref().ok_or(Error::Lock)?)
+    }
+}
+
 impl Drop for Mark {
     fn drop(&mut self) {
-        self.lock.take();
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-pub(super) async fn gate(dir: &Path) -> Result<FileLock, Error> {
-    exclusive(
-        &suffix(dir, ".admit.lock"),
-        Instant::now() + Duration::from_secs(90),
-    )
-    .await
-}
-
-pub(super) async fn mark(dir: &Path) -> Result<Mark, Error> {
-    let path = suffix(
-        dir,
-        &format!(
-            ".run-{}-{}.lock",
-            std::process::id(),
-            nonce().map_err(|_| Error::Lock)?
-        ),
-    );
-    let lock = exclusive(&path, Instant::now()).await?;
-    Ok(Mark {
-        path,
-        lock: Some(lock),
-    })
-}
-
-pub(super) async fn drain(dir: &Path) -> Result<(), Error> {
-    let until = Instant::now() + Duration::from_secs(90);
-    let prefix = format!(
-        "{}.run-",
-        dir.file_name()
-            .and_then(|p| p.to_str())
-            .ok_or(Error::InvalidData)?
-    );
-    for entry in fs::read_dir(dir.parent().ok_or(Error::Read)?).map_err(|_| Error::Read)? {
-        let entry = entry.map_err(|_| Error::Read)?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with(&prefix) && name.ends_with(".lock") {
-            let path = entry.path();
-            let lock = exclusive(&path, until).await?;
-            drop(lock);
-            let _ = fs::remove_file(path);
+        if self.check().is_ok() {
+            #[cfg(windows)]
+            drop(self.lock.take());
+            let _ = fs::remove_file(&self.path);
         }
     }
-    Ok(())
 }
 
 struct Lease {

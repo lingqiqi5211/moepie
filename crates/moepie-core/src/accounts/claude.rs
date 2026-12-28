@@ -34,6 +34,13 @@ pub use switch::Activation;
 
 pub const ID: &str = "claude";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    Preserve,
+    Current,
+    Release,
+}
+
 pub fn provider() -> crate::providers::ProviderSettings {
     let mut p = crate::providers::ProviderSettings::new(ID);
     p.account_only = true;
@@ -128,7 +135,7 @@ impl Claude {
         &self,
         rows: &[SavedLogin],
         mut data: Value,
-        departing: bool,
+        hold: Hold,
     ) -> Result<Option<AccountKey>, Error> {
         let owner = identity(&data)?;
         let mark = version(&data["auth"])?;
@@ -141,7 +148,7 @@ impl Claude {
                 if !same_credential {
                     continue;
                 }
-                if !identity::fills_account_uuid(&prior, &data)? {
+                if !identity::fills_account_uuid(&prior["profile"], &data["profile"])? {
                     return Err(Error::Conflict);
                 }
             }
@@ -150,23 +157,21 @@ impl Claude {
             }
         }
         let previous = if let Some((row, prior, same_credential)) = found {
-            let release = departing && prior["held"] == true;
             if runs::older(&data["auth"], &prior["auth"])
                 || row.hidden && (prior["hidden"] == mark || same_credential)
                 || !row.hidden
                     && prior["auth"] == data["auth"]
                     && prior["profile"] == data["profile"]
             {
-                if release {
-                    self.save(Some(row), &json!({"held":false,"heldCredential":""}))?;
+                if hold != Hold::Preserve {
+                    let active = (hold == Hold::Current && !row.hidden && same_credential)
+                        .then_some((&row.login.key, mark.as_str()));
+                    let patches = Self::held_patches(rows, active, false, None)?;
+                    self.save_home_rows(patches)?;
                 }
                 return Ok((!row.hidden).then(|| row.login.key.clone()));
             }
             data["user"] = row.login.user.clone().into();
-            if release {
-                data["held"] = false.into();
-                data["heldCredential"] = "".into();
-            }
             if !same_credential {
                 data["lapsed"] = "".into();
                 data["refused"] = "".into();
@@ -186,7 +191,23 @@ impl Claude {
             None
         };
         data["seen"] = self.clock.now().to_string().into();
-        self.save(previous, &data).map(Some)
+        if hold == Hold::Preserve {
+            return self.save(previous, &data).map(Some);
+        }
+        data["held"] = (hold == Hold::Current).into();
+        data["heldCredential"] = if hold == Hold::Current {
+            mark
+        } else {
+            String::new()
+        }
+        .into();
+        let except = previous.map(|row| &row.login.key);
+        let mut patches = Self::held_patches(rows, None, false, except)?;
+        patches.push((previous, data));
+        self.save_home_rows(patches)?
+            .pop()
+            .map(Some)
+            .ok_or(Error::Write)
     }
 
     fn note_home(
@@ -195,8 +216,21 @@ impl Claude {
         signed_out: bool,
     ) -> Result<(), Error> {
         let rows = self.rows()?;
+        self.save_home_rows(Self::held_patches(&rows, active, signed_out, None)?)?;
+        Ok(())
+    }
+
+    fn held_patches<'a>(
+        rows: &'a [SavedLogin],
+        active: Option<(&AccountKey, &str)>,
+        signed_out: bool,
+        except: Option<&AccountKey>,
+    ) -> Result<Vec<(Option<&'a SavedLogin>, Value)>, Error> {
         let mut patches = Vec::new();
-        for row in rows.iter().filter(|r| !r.hidden) {
+        for row in rows
+            .iter()
+            .filter(|r| !r.hidden && Some(&r.login.key) != except)
+        {
             let data = record(row)?;
             let current = version(&data["auth"]).ok();
             let held = identity::string(&data, "heldCredential");
@@ -220,24 +254,53 @@ impl Claude {
             } else {
                 continue;
             };
-            patches.push((row, to_raw_value(&patch).map_err(|_| Error::InvalidData)?));
+            patches.push((Some(row), patch));
         }
-        if !patches.is_empty() {
-            let replacements: Vec<_> = patches
-                .iter()
-                .map(|(row, record)| Replacement {
-                    previous: Some(row),
-                    record,
-                    state: None,
-                })
-                .collect();
-            self.saved.save(&replacements, self.clock.now())?;
+        Ok(patches)
+    }
+
+    fn save_home_rows(
+        &self,
+        patches: Vec<(Option<&SavedLogin>, Value)>,
+    ) -> Result<Vec<AccountKey>, Error> {
+        if patches.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(())
+        let raw = patches
+            .iter()
+            .map(|(_, patch)| to_raw_value(patch))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Error::InvalidData)?;
+        let replacements: Vec<_> = patches
+            .iter()
+            .zip(&raw)
+            .map(|((previous, _), record)| Replacement {
+                previous: *previous,
+                record,
+                state: None,
+            })
+            .collect();
+        self.saved.save(&replacements, self.clock.now())
     }
 
     pub async fn discover(&self) -> Result<Arc<View>, Error> {
-        let _home_gate = locks::gate(&self.home.dir).await?;
+        let rows = self.rows()?;
+        if !self.home.dir.try_exists().map_err(|_| Error::Read)?
+            && self.home.snapshot().await?.current()?.is_none()
+            && Self::held_patches(&rows, None, false, None)?.is_empty()
+            && !self
+                .library
+                .sign_in_root()
+                .join("claude-proxy-env.json")
+                .try_exists()
+                .map_err(|_| Error::Read)?
+        {
+            return Ok(Arc::new(View {
+                present: rows.iter().any(|row| !row.hidden),
+                ..View::default()
+            }));
+        }
+        let gate = locks::gate(&self.home.dir).await?;
         let rows = self.rows()?;
         let snapshot = self.home.snapshot().await?;
         let present = rows.iter().any(|r| !r.hidden);
@@ -245,23 +308,24 @@ impl Claude {
             if self.home.snapshot().await? != snapshot {
                 return Err(Error::Conflict);
             }
+            gate.check()?;
             self.note_home(None, true)?;
-            self.sync_proxy(None).await;
+            self.sync_proxy(None, &gate).await;
             return Ok(Arc::new(View {
                 present,
                 ..View::default()
             }));
         };
         let owner = identity(&data)?;
-        let credential = version(&data["auth"])?;
         if self.home.snapshot().await? != snapshot {
             return Err(Error::Conflict);
         }
-        let active = self.keep(&rows, data, false)?;
-        self.note_home(active.as_ref().map(|key| (key, credential.as_str())), false)?;
+        gate.check()?;
+        let active = self.keep(&rows, data, Hold::Current)?;
         if let Some(key) = &active {
             let row = self.visible(key)?;
-            self.sync_proxy(Some((&owner, &row.login.user))).await;
+            self.sync_proxy(Some((&owner, &row.login.user)), &gate)
+                .await;
         }
         Ok(Arc::new(View {
             present: present || active.is_some(),
@@ -272,19 +336,19 @@ impl Claude {
 
     pub fn setup_token(&self, input: &str) -> Result<AccountKey, Error> {
         let data = identity::setup_record(input)?;
-        self.keep(&self.rows()?, data, false)?
+        self.keep(&self.rows()?, data, Hold::Preserve)?
             .ok_or(Error::Conflict)
     }
 
     pub async fn forget(&self, key: &AccountKey) -> Result<(), Error> {
-        let _home_gate = locks::gate(&self.home.dir).await?;
         let row = self.visible(key)?;
+        let home_gate = locks::gate(&self.home.dir).await?;
         let owner = identity(&record(&row)?)?;
-        let switched = self.switch_before_removal(&owner).await?;
+        let switched = self.switch_before_removal(&owner, &home_gate).await?;
         let dir = self.directory(&row)?;
-        let _gate = locks::gate(&dir.dir).await?;
+        let gate = locks::gate(&dir.dir).await?;
         let _ = self.handed_over.send(key.clone());
-        locks::drain(&dir.dir).await?;
+        gate.drain().await?;
         // Handover may have saved a rotation of the outgoing credential.
         // Recheck both identities after the wait, before touching either file.
         let current = self.visible(key)?;
@@ -292,6 +356,8 @@ impl Claude {
             return Err(Error::Conflict);
         }
         let active = self.home.snapshot().await?.current()?;
+        home_gate.check()?;
+        gate.check()?;
         let active = active.as_ref().map(identity).transpose()?;
         if active.as_ref() == Some(&owner) || switched.is_some() && active != switched {
             return Err(Error::Conflict);
@@ -301,7 +367,7 @@ impl Claude {
         runs::same_profile(profile.as_ref(), &data)?;
         self.saved.remove(&current)?;
         self.invalidate(key);
-        dir.clear().await?;
+        dir.clear_admitted(&gate).await?;
         if location::read(&dir.profile)? != profile {
             return Err(Error::Conflict);
         }

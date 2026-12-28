@@ -225,6 +225,104 @@ async fn discovery_recovers_after_the_held_write_fails() {
     }
 }
 
+#[tokio::test]
+async fn installed_seat_gets_its_proxy_even_if_the_held_save_conflicts() {
+    use moepie_core::accounts::claude::Purpose;
+    let (tmp, original) = setup();
+    let root = tmp.path();
+    super::proxy_env::routes(
+        root,
+        json!({
+            "me@example.invalid":"http://first.invalid:8080",
+            "me@example.invalid · b":"http://second.invalid:8080",
+        }),
+        false,
+    );
+    current(root);
+    original.discover().await.unwrap();
+    let b = key("b");
+    let run = original.prepare_run(&b, Purpose::Usage).await.unwrap();
+    let staged = run.directory().join(".credentials.json");
+    run.finish(false).await.unwrap();
+    let settings = root.join("home/settings.json");
+    assert_eq!(
+        get(&settings)["env"]["HTTPS_PROXY"],
+        "http://first.invalid:8080"
+    );
+    let inspected_root = root.to_owned();
+    let host = observed_host(root, move || {
+        if get(inspected_root.join("home/.claude.json"))["oauthAccount"] != row("b")["profile"] {
+            return;
+        }
+        let path = inspected_root.join("logins.json");
+        let mut saved = get(&path);
+        if saved[1]["on"] == true {
+            saved[1]["on"] = false.into();
+            put(path, &saved);
+        }
+    });
+    assert_eq!(host.switch(&b).await, Err(Error::Conflict));
+    assert_eq!(get(root.join("home/.credentials.json")), row("b")["auth"]);
+    assert_eq!(get(root.join("logins.json"))[1]["on"], false);
+    assert_eq!(
+        get(&settings)["env"]["HTTPS_PROXY"],
+        "http://second.invalid:8080"
+    );
+    assert!(!staged.exists());
+}
+
+#[tokio::test]
+async fn discovering_new_home_seat_releases_the_previous_seat_in_the_same_save() {
+    let (tmp, first) = setup();
+    let root = tmp.path();
+    let path = root.join("logins.json");
+    let mut c = row("c");
+    c["held"] = true.into();
+    put(&path, &json!([c]));
+    current(root);
+    let inspected_root = root.to_owned();
+    let host = observed_host(root, move || {
+        let saved = get(inspected_root.join("logins.json"));
+        let saved = saved.as_array().unwrap();
+        let lost = saved.len() == 2 && saved.iter().any(|r| r["id"] == "c" && r["held"] == true);
+        let backup = inspected_root.join("logins.json.bak");
+        if lost && backup.is_file() {
+            fs::remove_file(&backup).unwrap();
+            fs::create_dir(&backup).unwrap();
+        }
+    });
+    let view = host.discover().await.unwrap();
+    assert!(view.present());
+    fn seat<'a>(saved: &'a serde_json::Value, org: &str) -> &'a serde_json::Value {
+        saved
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["profile"]["organizationUuid"] == org)
+            .unwrap()
+    }
+    let saved = get(&path);
+    assert_eq!(seat(&saved, "c")["held"], false);
+    assert_eq!(seat(&saved, "a")["held"], true);
+    assert_eq!(seat(&saved, "a")["auth"], row("a")["auth"]);
+    fs::remove_file(root.join("home/.credentials.json")).unwrap();
+    fs::remove_file(root.join("home/.claude.json")).unwrap();
+    first.discover().await.unwrap();
+    let saved = get(&path);
+    assert!(
+        seat(&saved, "c")["lapsed"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    assert!(
+        !seat(&saved, "a")["lapsed"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn held_lock_times_out_without_writes_and_allows_retry() {
     let (tmp, host) = setup();

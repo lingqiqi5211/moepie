@@ -45,7 +45,10 @@ fn protected_lock_detects_or_prevents_name_reuse() {
     #[cfg(unix)]
     {
         fs::rename(&path, &original).unwrap();
-        assert_eq!(guard.names_file(&path).unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(
+            guard.names_file(&path).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
         fs::write(&path, b"new object").unwrap();
         assert!(!guard.names_file(&path).unwrap());
         assert!(guard.names_file(&original).unwrap());
@@ -66,13 +69,17 @@ fn a_protected_lookup_does_not_create_a_missing_parent_or_file() {
     let parent = temp.path().join("absent");
     let path = parent.join("marker.lock");
     assert_eq!(
-        FileLock::take_protected(&path, Duration::ZERO, true).unwrap_err().kind(),
+        FileLock::take_protected(&path, Duration::ZERO, true)
+            .unwrap_err()
+            .kind(),
         ErrorKind::NotFound
     );
     assert!(!parent.exists());
     fs::create_dir(parent).unwrap();
     assert_eq!(
-        FileLock::take_protected(&path, Duration::ZERO, false).unwrap_err().kind(),
+        FileLock::take_protected(&path, Duration::ZERO, false)
+            .unwrap_err()
+            .kind(),
         ErrorKind::NotFound
     );
     assert!(!path.exists());

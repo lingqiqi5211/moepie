@@ -224,7 +224,20 @@ impl Claude {
 }
 
 impl Run {
+    pub(super) fn follow_observed_owner(&self, saved_owner: &str) {
+        let mut entries = self.host.cache.entries();
+        let observed = *self.observed.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = entries.get_mut(&self.key)
+            && entry.owner == self.owner
+            && observed == Some(entry.generation)
+        {
+            entry.owner = saved_owner.to_owned();
+            entry.generation += 1;
+        }
+    }
+
     pub fn observe_limits(&self, limits: &[Limit<'_>]) -> Result<(), super::Error> {
+        self.mark.check()?;
         let current = record(&self.host.visible(&self.key)?)?;
         if identity(&current)? != self.owner
             || lapsed(&current)
@@ -238,6 +251,7 @@ impl Run {
         }
         let sampled = self.host.clock.now();
         self.host.cache.update(&self.key, &self.owner, |e| {
+            *self.observed.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.generation);
             let mut windows = e.reading.take().map(|r| r.windows).unwrap_or_default();
             for window in heard {
                 windows.retain(|w| w.name != window.name);

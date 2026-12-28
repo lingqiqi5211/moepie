@@ -138,7 +138,7 @@ pub struct Location {
     keychain: Option<(Security, String)>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Snapshot {
     pub auth: Option<Value>,
     pub profile: Option<Value>,
@@ -222,9 +222,19 @@ impl Location {
     }
 
     pub(super) async fn clear(&self) -> Result<(), Error> {
+        self.clear_if(|| Ok(())).await
+    }
+
+    pub(super) async fn clear_admitted(&self, gate: &super::locks::Gate) -> Result<(), Error> {
+        self.clear_if(|| gate.check()).await
+    }
+
+    async fn clear_if(&self, check: impl Fn() -> Result<(), Error>) -> Result<(), Error> {
+        check()?;
         if let Some((security, name)) = &self.keychain {
             security.put(name, None).await?;
         }
+        check()?;
         write(&self.file(), None)
     }
 
@@ -232,8 +242,12 @@ impl Location {
         &self,
         before: &Snapshot,
         data: &Value,
-        locks: &super::locks::Locks,
+        leases: (&super::locks::Locks, &super::locks::Gate),
     ) -> Result<(), Error> {
+        let check = || {
+            leases.1.check()?;
+            leases.0.check()
+        };
         let mut profile = before.profile.clone().unwrap_or_else(|| json!({}));
         profile["oauthAccount"] = data["profile"].clone();
         profile["hasCompletedOnboarding"] = true.into();
@@ -242,11 +256,11 @@ impl Location {
         }
         // A rejected keychain write leaves the profile untouched.
         let installed = &data["auth"];
-        locks.check()?;
+        check()?;
         self.set(before, Some(installed)).await?;
-        locks.check()?;
+        check()?;
         // A successful write can already have been superseded by the CLI.
-        if !self.matches_install(before, installed, locks).await? {
+        if !self.matches_install(before, installed, check).await? {
             return Err(Error::Conflict);
         }
         let outcome = match read(&self.profile) {
@@ -256,7 +270,7 @@ impl Location {
         };
         // The user may have changed both files. Roll back only the
         // credential we installed, on the same backend and lease.
-        if outcome.is_err() && self.matches_install(before, installed, locks).await? {
+        if outcome.is_err() && self.matches_install(before, installed, check).await? {
             self.set(before, before.auth.as_ref()).await?;
         }
         outcome
@@ -266,10 +280,10 @@ impl Location {
         &self,
         before: &Snapshot,
         installed: &Value,
-        locks: &super::locks::Locks,
+        check: impl Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
         let (auth, keychain) = self.credentials().await?;
-        locks.check()?;
+        check()?;
         Ok(keychain == before.keychain && auth.as_ref() == Some(installed))
     }
 

@@ -195,6 +195,99 @@ async fn isolated_legacy_reading_is_kept_after_its_verified_refresh() {
     assert!(h.kept(&key("b")).is_none());
 }
 
+fn legacy_row() -> serde_json::Value {
+    let mut a = row("a");
+    a["profile"].as_object_mut().unwrap().remove("accountUuid");
+    a
+}
+
+#[tokio::test]
+async fn reply_limits_follow_the_verified_isolated_credential_refresh() {
+    let (tmp, h) = setup();
+    let path = tmp.path().join("logins.json");
+    let a = legacy_row();
+    put(&path, &json!([a, row("b")]));
+    let key = key("a");
+    let run = h.prepare_run(&key, Purpose::Reply).await.unwrap();
+    assert!(!run.active());
+    run.observe_limits(&[Limit {
+        kind: "five_hour",
+        used: 0.3,
+        resets: None,
+    }])
+    .unwrap();
+    let before = h.kept(&key).unwrap();
+    let mut refreshed = a["auth"].clone();
+    refreshed["claudeAiOauth"]["accessToken"] = "synthetic-reply-refresh".into();
+    refreshed["claudeAiOauth"]["expiresAt"] = 400.into();
+    put(run.directory().join(".credentials.json"), &refreshed);
+    run.finish(false).await.unwrap();
+    assert_eq!(get(&path)[0]["auth"], refreshed);
+    let after = h.kept(&key).unwrap();
+    assert_eq!(after.windows, before.windows);
+    assert_eq!(after.sampled, before.sampled);
+}
+
+#[tokio::test]
+async fn isolated_uuid_upgrade_requires_the_same_credential_and_preserves_readings() {
+    for (reply, rotated) in [(true, false), (false, false), (true, true)] {
+        let (tmp, h) = setup();
+        let path = tmp.path().join("logins.json");
+        let a = legacy_row();
+        put(&path, &json!([a, row("b")]));
+        let key = key("a");
+        let upgrade = |dir: &std::path::Path| {
+            if rotated {
+                let mut changed = a["auth"].clone();
+                changed["claudeAiOauth"]["accessToken"] = "synthetic-unverified-other".into();
+                changed["claudeAiOauth"]["expiresAt"] = 450.into();
+                put(dir.join(".credentials.json"), &changed);
+            }
+            put(
+                dir.join(".claude.json"),
+                &json!({"oauthAccount":row("a")["profile"]}),
+            );
+        };
+        let reading = if reply {
+            let run = h.prepare_run(&key, Purpose::Reply).await.unwrap();
+            assert!(!run.active());
+            run.observe_limits(&[Limit {
+                kind: "five_hour",
+                used: 0.3,
+                resets: None,
+            }])
+            .unwrap();
+            let reading = h.kept(&key).unwrap();
+            upgrade(run.directory());
+            let finished = run.finish(false).await;
+            if rotated {
+                assert!(matches!(
+                    finished,
+                    Err(moepie_core::accounts::Error::Conflict)
+                ));
+                assert_eq!(get(&path)[0], a);
+                continue;
+            }
+            finished.unwrap();
+            reading
+        } else {
+            h.read_usage(&key, &TimeZone::UTC, |run| async {
+                assert!(!run.active());
+                upgrade(run.directory());
+                (run, Ok("Current session: 30% used".into()))
+            })
+            .await
+            .unwrap()
+        };
+        assert_eq!(get(&path)[0]["profile"], row("a")["profile"]);
+        assert_eq!(get(&path)[0]["auth"], a["auth"]);
+        assert_eq!(get(&path)[1], row("b"));
+        let kept = h.kept(&key).unwrap();
+        assert_eq!(kept.windows, reading.windows);
+        assert_eq!(kept.sampled, reading.sampled);
+    }
+}
+
 #[tokio::test]
 async fn cleared_credential_preserves_denial_and_expires_its_cached_reading() {
     for active in [true, false] {

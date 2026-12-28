@@ -90,15 +90,24 @@ fn replace(path: &Path, before: Option<&[u8]>, after: Option<&[u8]>) -> Result<(
 }
 
 impl Claude {
-    pub(super) async fn sync_proxy(&self, account: Option<(&str, &str)>) {
-        if self.update_proxy(account).await.is_err() {
+    pub(super) async fn sync_proxy(
+        &self,
+        account: Option<(&str, &str)>,
+        gate: &super::locks::Gate,
+    ) {
+        if self.update_proxy(account, gate).await.is_err() {
             use std::io::Write;
             let _ = std::io::stderr()
                 .write_all(b"Warning: could not update Claude Code proxy settings.\n");
         }
     }
 
-    async fn update_proxy(&self, account: Option<(&str, &str)>) -> Result<(), Error> {
+    async fn update_proxy(
+        &self,
+        account: Option<(&str, &str)>,
+        gate: &super::locks::Gate,
+    ) -> Result<(), Error> {
+        gate.check()?;
         let root = self.library.sign_in_root();
         let providers = root.join("v2/providers.json");
         let record = root.join("claude-proxy-env.json");
@@ -142,6 +151,7 @@ impl Claude {
             Ok(changes)
         })?;
         let current = self.home.snapshot().await?.current()?;
+        gate.check()?;
         if current.as_ref().map(identity).transpose()?.as_deref() != account.map(|(id, _)| id)
             || read(&providers)? != source
             || read(&settings)? != original

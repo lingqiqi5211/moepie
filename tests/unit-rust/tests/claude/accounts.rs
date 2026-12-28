@@ -241,6 +241,29 @@ async fn home_run_accepts_a_known_seats_refresh_but_never_uses_an_older_copy() {
 }
 
 #[tokio::test]
+async fn switching_to_the_active_seat_installs_its_newer_saved_credential() {
+    let (tmp, h) = setup();
+    let root = tmp.path();
+    home(root, "a");
+    let latest = auth("saved-after-another-login", 500);
+    let mut a = row("a");
+    a["auth"] = latest.clone();
+    put(root.join("logins.json"), &json!([a]));
+    let key = key("a");
+    assert!(matches!(
+        h.prepare_run(&key, Purpose::Usage).await,
+        Err(Error::Conflict)
+    ));
+    h.switch(&key).await.unwrap();
+    assert_eq!(get(root.join("home/.credentials.json")), latest);
+    assert_eq!(get(root.join("home/.claude.json"))["keep"], 789);
+    assert_eq!(saved(root, "a")["auth"], latest);
+    let run = h.prepare_run(&key, Purpose::Usage).await.unwrap();
+    assert!(run.active());
+    run.finish(false).await.unwrap();
+}
+
+#[tokio::test]
 async fn no_rollback_on_old_directory_or_changed_owner() {
     let (tmp, h) = setup();
     let root = tmp.path();
@@ -390,6 +413,48 @@ esac"#,
             .lines()
             .any(|s| s == service)
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn default_home_discovers_keychain_before_creating_the_missing_config() {
+    let (tmp, _) = setup();
+    let root = tmp.path();
+    let user_home = root.join("user-home");
+    let bin = executable(
+        root,
+        "security",
+        r#"
+d=${0%/*}
+[ "$1" = find-generic-password ] && [ "$3" = 'Claude Code-credentials' ] && [ "$5" = synthetic ] || exit 7
+[ -f "$d/synthetic-keychain" ] || exit 44
+cat "$d/synthetic-keychain"
+"#,
+    );
+    let clock = Arc::new(SystemClock);
+    let library =
+        Arc::new(Library::new(root, clock.clone(), vec![Arc::new(View::default())]).unwrap());
+    let location = Location::home(&user_home, None, Some(Security::new(bin, "synthetic"))).unwrap();
+    let h = Claude::new(library, location, clock).unwrap();
+    assert!(h.discover().await.unwrap().present());
+    assert!(!user_home.exists());
+    fs::create_dir(&user_home).unwrap();
+    put(root.join("synthetic-keychain"), &row("a")["auth"]);
+    put(
+        user_home.join(".claude.json"),
+        &json!({"oauthAccount":row("a")["profile"]}),
+    );
+    let config = user_home.join(".claude");
+    assert!(!config.exists());
+    assert!(h.discover().await.unwrap().present());
+    assert_eq!(saved(root, "a")["held"], true);
+    assert!(config.join(".moepie-claude-locks/admit.lock").is_file());
+    fs::remove_file(root.join("synthetic-keychain")).unwrap();
+    fs::remove_dir_all(config).unwrap();
+    assert!(h.discover().await.unwrap().present());
+    let a = saved(root, "a");
+    assert_eq!(a["held"], false);
+    assert!(a["lapsed"].as_str().is_some_and(|s| !s.is_empty()));
 }
 
 #[cfg(unix)]
