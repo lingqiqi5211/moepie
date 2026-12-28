@@ -1076,6 +1076,7 @@ dependencies = [
  "jiff",
  "libc",
  "moepie-protocol",
+ "nix 0.32.0",
  "percent-encoding",
  "portable-pty",
  "process-wrap",
