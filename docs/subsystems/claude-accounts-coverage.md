@@ -45,7 +45,13 @@ and waits up to 90 seconds for running children. It checks the isolated login,
 then takes the home refresh lock, the lock beside the resolved directory and
 the profile lock in order. It saves the outgoing login before installing the
 destination. `Claude::forget` must switch away before removing the active seat.
-If that fails, it leaves the seat in place.
+If that fails, it leaves the seat in place. If a concurrent edit blocks the
+home profile write after the credential is installed, the handover restores
+its previous credential only while it still owns the locks and the installed
+value is current on the same backend.
+
+The `accounts add claude` command uses the sign-in host. F2 owns the common
+switch and remove commands and can call the typed methods on `Claude`.
 
 `proxy.rs` tracks the three managed keys in `claude-proxy-env.json`. A saved
 account proxy map and a current account are required. Only explicit HTTP(S)
@@ -72,11 +78,11 @@ warm-up scheduling and the shared history service require separate checks.
 | Go cases or source | Rust tests under `claude/` |
 | --- | --- |
 | `ClaudeSeatAndPersonalOfOneEmailAreTwo`, `ClaudeSwitchSavesTheFreshCredential` | `accounts` checks one personal seat, two organizations and rotations on both sides of a switch. |
-| `ClaudeConfigDirKeychainItem`, `ClaudeLoginKeychainWriteFailureKeepsLoginsFile` | The target root checks NFC service names. `accounts` checks missing, denied, hex and failed writes through fake `security`. |
-| `ClaudeSignInByPaste`, `ClaudeSignInByPastedAddress`, `ClaudeSignInGoesThroughItsProxy` | `login` covers the browser handoff, printed codes, callback rejection, cancellation before claim and reauthentication. `accounts` checks destination and state. |
+| `ClaudeConfigDirKeychainItem`, `ClaudeLoginKeychainWriteFailureKeepsLoginsFile` | The target root checks NFC service names. `accounts` checks missing, denied, hex and failed writes through fake `security`, and checks credential rollback and preservation of user edits after a profile conflict. |
+| `ClaudeSignInByPaste`, `ClaudeSignInByPastedAddress`, `ClaudeSignInGoesThroughItsProxy` | `login` covers the browser handoff, printed codes, callback rejection, cancellation before claim and reauthentication. In the reauthentication test, the canceled route sees one loopback request for login. The next route sees two, for login and status. `accounts` checks destination and state. |
 | `ClaudeSignInBridgesASOCKSProxy` | `proxy` exercises the child bridge against a loopback SOCKS peer. |
 | `ClaudeSwitchWaitsForAnotherMagpiesRun` | `concurrent` coordinates two processes through pipes and checks the installed credential. |
 | `ClaudeSwitchWaitsForClaudeCodesRefresh`, `ClaudeSwitchStaleAndHeldLocks` | `refresh` checks lock order, backup bytes, timeout, retry and stale takeover. `locking` replaces a lock during a keychain read. `tests/unit-rust/src/private/claude_locks.rs` checks lease identity and release. |
 | `ClaudeSwitchOnlyServesNothingAndStillSwitches`, `logins.go` removal paths | `runtime` checks switch-only mode and explicit definitions. `removal` checks fallback order, failed switches and rediscovery. |
 | `ClaudeSwitchTakesTheAccountsProxy`, `ClaudeAccountProxyEditedByTheUserStays`, `ClaudeAccountProxyLeavesABrokenSettings` | `proxy_env` checks ownership, JSONC preservation, logout and failure. |
-| `ParseClaudeUsage`, `ClaudeResetTime*`, `ClaudeUsageOfAnotherAccountNotKept`, `ClaudeUsageGoesThroughTheSignedInAccountsProxy` | `usage` checks dates, time zones, scopes and overages. `readings` checks delayed results, denial, original sample time and isolated execution. |
+| `ParseClaudeUsage`, `ClaudeResetTime*`, `ClaudeUsageOfAnotherAccountNotKept`, `ClaudeUsageGoesThroughTheSignedInAccountsProxy` | `usage` checks dates, time zones, scopes and overages. `readings` checks delayed results, denial, original sample time and isolated execution. The usage child sends one request through the selected account proxy. The other account and provider route receives zero. |
