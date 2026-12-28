@@ -293,7 +293,7 @@ impl Store {
         Err(io::Error::other("Git revision did not advance"))
     }
     pub async fn check_updates(&self, now: Timestamp, busy: bool) -> io::Result<Updates> {
-        self.check_with(now, busy, None).await
+        self.check_with(now, busy, None, &mut || {}).await
     }
     /// Check activity after the remote lookup, just before replacing a package.
     pub async fn scheduled_updates(
@@ -302,13 +302,33 @@ impl Store {
         host: &Host,
         wait: &mut UpdateWait,
     ) -> io::Result<Updates> {
-        self.check_with(now, false, Some((host, wait))).await
+        self.check_with(now, false, Some((host, wait)), &mut || {})
+            .await
     }
+
+    /// Repair first, then look for upgrades even if a repair failed. Notify
+    /// after each confirmed install so a later error or cancellation cannot
+    /// hide an earlier change from the serving directory.
+    pub async fn maintain_packages(
+        &self,
+        now: Timestamp,
+        host: &Host,
+        wait: &mut UpdateWait,
+        mut installed: impl FnMut(),
+    ) -> io::Result<()> {
+        let repair = self.repair_with(&mut installed).await;
+        let update = self
+            .check_with(now, false, Some((host, wait)), &mut installed)
+            .await;
+        repair.and(update).map(|_| ())
+    }
+
     async fn check_with(
         &self,
         now: Timestamp,
         busy: bool,
         mut schedule: Option<(&Host, &mut UpdateWait)>,
+        installed: &mut impl FnMut(),
     ) -> io::Result<Updates> {
         let state = StateFile::<Updates>::new(
             self.runtime.env.root.join("plugin-updates.json"),
@@ -349,6 +369,7 @@ impl Store {
                     continue;
                 }
             };
+            installed();
             made.push(Updated {
                 package: item.package,
                 from: item.version,
@@ -374,12 +395,21 @@ impl Store {
         Ok((*current.value).clone())
     }
     pub async fn repair_missing(&self) -> io::Result<usize> {
+        self.repair_with(&mut || {}).await
+    }
+
+    async fn repair_with(&self, installed: &mut impl FnMut()) -> io::Result<usize> {
         let mut count = 0;
         let mut failure = None;
         for e in self.read()?.plugins {
             if !local(&e.spec) && self.installed(&e.spec).is_none() {
                 match self.reinstall(&e.spec, None).await {
-                    Ok(()) => count += 1,
+                    Ok(()) => {
+                        count += 1;
+                        if self.installed(&e.spec).is_some() {
+                            installed();
+                        }
+                    }
                     Err(error) => {
                         failure.get_or_insert(error);
                     }

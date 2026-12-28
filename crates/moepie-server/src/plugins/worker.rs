@@ -11,9 +11,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::{
-    sync::broadcast,
+    sync::{broadcast, mpsc},
     time::{Instant, MissedTickBehavior},
 };
+
+#[path = "package_updates.rs"]
+mod package_updates;
 
 const FIRST: Duration = Duration::from_secs(60);
 const SOON: Duration = Duration::from_secs(300);
@@ -121,6 +124,7 @@ struct Worker {
     fallback: BTreeSet<(String, String, String)>,
     pending: bool,
     stale: bool,
+    installed: bool,
     next: Instant,
     first: bool,
 }
@@ -204,11 +208,13 @@ impl Worker {
                 .provider_options
                 .clone_from(&files.init.provider_options);
         }
-        let restart = files.init != self.files.init
+        let restart = self.installed
+            || files.init != self.files.init
             || files.disabled != self.files.disabled
             || files.targets != self.files.targets;
         let account_change = self.files.auth != files.auth || self.files.logins != files.logins;
         if restart || options {
+            self.installed = false;
             self.listing.invalidate(&files.init);
             self.pending = false;
             self.changes = None;
@@ -238,7 +244,7 @@ impl Worker {
         }
     }
 
-    async fn run(&mut self) {
+    async fn run(&mut self, mut installed: mpsc::Receiver<()>) {
         if !self.files.init.plugins.is_empty() {
             self.publish();
             self.start();
@@ -248,6 +254,10 @@ impl Worker {
         loop {
             tokio::select! {
                 _ = beat.tick() => self.poll().await,
+                Some(()) = installed.recv() => {
+                    self.installed = true;
+                    self.poll().await;
+                }
                 result = self.listing.finish(), if self.pending => {
                     self.pending = false;
                     if result.is_ok() || matches!(result,Err(moepie_core::plugins::listed::Error::Publish(_))) {
@@ -297,10 +307,23 @@ pub(super) async fn listen(
         fallback: Default::default(),
         pending: false,
         stale: false,
+        installed: false,
         next: Instant::now() + FIRST,
         first: true,
     };
-    tokio::select! { biased; _ = stop.changed() => (), _ = worker.run() => () }
+    let (installed, reload) = mpsc::channel(1);
+    let packages = package_updates::run(
+        worker.store.clone(),
+        worker.host.clone(),
+        worker.runtime.clock.clone(),
+        installed,
+    );
+    tokio::select! {
+        biased;
+        _ = stop.changed() => (),
+        _ = worker.run(reload) => (),
+        _ = packages => (),
+    }
     worker.runtime.plugins.current.send_replace(None);
     worker.listing.settle();
     worker.host.shutdown().await.map_err(io::Error::other)

@@ -19,6 +19,9 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[path = "serving_updates.rs"]
+mod updates;
+
 fn install(s: &TestSandbox, version: i32, off: bool) {
     let plugin = json!({"spec":s.path("fixture.ts"),"off":off,"options":{"version":version}});
     let data = json!({"plugins":[plugin]}).to_string();
