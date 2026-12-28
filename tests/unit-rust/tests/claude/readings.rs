@@ -2,13 +2,62 @@ use super::accounts::{get, host, key, put, row, setup};
 use moepie_core::{
     accounts::{
         Library,
-        claude::{Claude, Limit, Location, Purpose, View, usage::UsageError},
+        claude::{
+            Claude, Limit, Location, Purpose, Reading, View,
+            usage::{self, UsageError},
+        },
     },
     clock::{Clock, TimeZone},
 };
 use moepie_unit_tests::ManualClock;
 use serde_json::json;
 use std::sync::Arc;
+
+#[test]
+fn switching_uses_extra_usage_until_reset_while_gateway_keeps_numeric_windows() {
+    let clock = ManualClock::at("2026-01-01T12:00:00Z");
+    let now = clock.now();
+    let at_reset = now + jiff::SignedDuration::from_secs(3600);
+    let reading = |text| Reading {
+        sampled: now,
+        windows: usage::parse(text, now, &TimeZone::UTC).unwrap(),
+        partial: false,
+    };
+    fn no_cap(_: &str) -> Option<f64> {
+        None
+    }
+    let ordinary = reading(
+        "Current session: 10% used\nCurrent week: 40% used\nCurrent week (Sonnet): 100% used",
+    );
+    assert_eq!(ordinary.switch_room_left(65.0, now, no_cap), 25.0);
+    assert!(!ordinary.switch_used_past(65.0, now));
+    assert!(ordinary.switch_used_past(40.0, now));
+    assert_eq!(
+        ordinary.switch_room_left(65.0, now, |name| (name == "7 days").then_some(35.0)),
+        -5.0
+    );
+
+    let full = reading(
+        "Current session: 100% used · resets 1pm (UTC)\nCurrent week: 40% used\nYou are using your overages",
+    );
+    assert!(full.switch_used_past(100.0, now));
+    assert_eq!(full.switch_room_left(65.0, now, no_cap), -35.0);
+    assert!(!full.switch_used_past(65.0, at_reset));
+    assert_eq!(full.switch_room_left(65.0, at_reset, no_cap), 25.0);
+    assert_eq!(full.allowance(now).limits.len(), 2);
+    assert_eq!(full.allowance(at_reset).limits.len(), 2);
+
+    let below_quota =
+        reading("Current session: 10% used\nCurrent week: 40% used\nYou are using your overages");
+    assert_eq!(below_quota.allowance(now).for_model("", now).0, 40.0);
+    assert!(below_quota.switch_used_past(100.0, now));
+    assert_eq!(below_quota.switch_room_left(65.0, now, no_cap), -35.0);
+
+    let overage = reading("You are using your overages");
+    assert!(overage.switch_used_past(100.0, now));
+    assert_eq!(overage.switch_room_left(65.0, now, no_cap), -35.0);
+    assert!(overage.allowance(now).limits.is_empty());
+}
 
 #[tokio::test]
 async fn switched_mid_read_drops_other_seats_result_and_keeps_original_time() {

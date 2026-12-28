@@ -44,6 +44,32 @@ impl Reading {
             now,
         )
     }
+    fn switching_windows(&self, now: Timestamp) -> impl Iterator<Item = &Window> {
+        self.windows
+            .iter()
+            .filter(move |w| w.model.is_empty() && w.resets_at.is_none_or(|t| t > now))
+    }
+
+    /// A live account-wide window at the switch threshold, including Extra usage.
+    pub fn switch_used_past(&self, share: f64, now: Timestamp) -> bool {
+        self.switching_windows(now).any(|w| w.used >= share)
+    }
+
+    /// Room below the configured share or lower per-window cap, in percentage points.
+    pub fn switch_room_left(
+        &self,
+        share: f64,
+        now: Timestamp,
+        cap: impl Fn(&str) -> Option<f64>,
+    ) -> f64 {
+        self.switching_windows(now).fold(share, |room, w| {
+            let line = cap(&w.name)
+                .filter(|&c| c > 0.)
+                .map_or(share, |c| share.min(c));
+            room.min(line - w.used)
+        })
+    }
+
     pub fn elapsed(mut self, now: Timestamp) -> Self {
         for window in &mut self.windows {
             window.elapsed(self.sampled, now);
