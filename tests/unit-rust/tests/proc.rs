@@ -104,11 +104,15 @@ impl Family {
 
     fn assert_gone(&mut self) {
         for line in &mut self.lines {
-            match line.read_to_end(&mut Vec::new()) {
-                Ok(0) => {}
-                Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
-                other => panic!("one of them is still running: {other:?}"),
-            }
+            Self::assert_closed(line);
+        }
+    }
+
+    fn assert_closed(line: &mut TcpStream) {
+        match line.read_to_end(&mut Vec::new()) {
+            Ok(0) => {}
+            Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+            other => panic!("one of them is still running: {other:?}"),
         }
     }
 }

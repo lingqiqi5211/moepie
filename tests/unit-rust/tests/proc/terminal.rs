@@ -99,11 +99,18 @@ fn dialogue() {
 fn family(case: &str, address: &str) {
     // Connect in a known order so the test can wait for the wrapper's exit.
     let mut line = TcpStream::connect(address).unwrap();
-    let _leaf = std::process::Command::new(env::current_exe().unwrap())
+    let mut command = std::process::Command::new(env::current_exe().unwrap());
+    command
         .args(["helper_program", "--exact", "--nocapture"])
-        .env("MOEPIE_TEST_ROLE", format!("child {address}"))
-        .spawn()
-        .unwrap();
+        .env("MOEPIE_TEST_ROLE", format!("child {address}"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // The descendant stays in the Job without keeping the console alive.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _leaf = command.spawn().unwrap();
     line.read_exact(&mut [0]).unwrap();
     if case == "blocked" {
         let mut stdout = io::stdout().lock();
@@ -180,8 +187,7 @@ async fn terminal_cancellation_reaps_descendants_even_if_the_wrapper_exited_or_o
         assert_eq!(timeout(SOON, handovers.recv()).await.unwrap().unwrap(), key);
         assert!(!switch.is_finished(), "switch passed the live lease");
         if case == "early" {
-            let mut ignored = Vec::new();
-            family.lines[0].read_to_end(&mut ignored).unwrap();
+            Family::assert_closed(&mut family.lines[0]);
         }
         timeout(SOON, child.kill()).await.unwrap().unwrap();
         family.assert_gone();
