@@ -13,7 +13,6 @@ use std::{
     io::{self, IsTerminal, Read, Write},
     net::TcpStream,
     sync::Arc,
-    thread,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -151,15 +150,21 @@ async fn terminal_supplies_a_real_terminal_and_preserves_its_environment() {
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let mut diagnostics = BufReader::new(child.stderr.take().unwrap()).lines();
     timeout(SOON, async {
+        let dialogue = async {
+            line_contains(&mut output, "synthetic-ready").await;
+            input.write_all(b"synthetic input\r").await.unwrap();
+            line_contains(&mut output, "synthetic-answer").await;
+            assert!(child.wait().await.unwrap().success());
+        };
+        tokio::pin!(dialogue);
         tokio::select! {
-            () = line_contains(&mut output, "synthetic-ready") => {},
-            message = diagnostics.next_line() => panic!("terminal helper error: {message:?}"),
+            () = &mut dialogue => {},
+            message = diagnostics.next_line() => {
+                assert_eq!(message.unwrap(), None, "terminal helper wrote a diagnostic");
+                dialogue.await;
+            }
         }
-        input.write_all(b"synthetic input\r").await.unwrap();
-        line_contains(&mut output, "synthetic-answer").await;
-        let status = child.wait().await.unwrap();
-        let diagnostic = diagnostics.next_line().await.unwrap();
-        assert!(status.success(), "{status}: {diagnostic:?}");
+        assert_eq!(diagnostics.next_line().await.unwrap(), None);
     })
     .await
     .unwrap();
