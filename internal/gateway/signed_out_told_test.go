@@ -164,48 +164,46 @@ func TestRefusedKeyIsNotToldForAnother(t *testing.T) {
 	}
 }
 
-// One the plan left out at its usage cap, or that serves no more
-// conversations, isn't asked before the signed-out one: the agent is told
+// One the plan left out at its usage cap isn't asked before the signed-out one: the agent is told
 // that cap, which it can wait out, and not the 401.
 func TestSignedOutLastTellsTheOthersCap(t *testing.T) {
 	bun := testenv.Bun(t)
-	setup := func(t *testing.T, change func(*provider.Provider)) (*Server, *atomic.Int32) {
-		fresh(t)
-		t.Setenv("MAGPIE_BUN", bun)
-		var gone atomic.Int32
-		signedOutMember(t, &gone)
-		serveOn(t, "other", "sk-other", []string{"m"}, http.HandlerFunc(streamed))
-		p, err := provider.Find("other")
-		if err != nil {
-			t.Fatal(err)
+	codexSignedIn(t)
+	t.Setenv("MAGPIE_BUN", bun)
+	old := allowances
+	t.Cleanup(func() { allowances = old })
+	allowances = func(agent string) map[string]provider.Allowance {
+		if agent != "codex" {
+			return nil
 		}
-		change(p)
-		if err := provider.Save(*p); err != nil {
-			t.Fatal(err)
-		}
-		if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"other/m", "fakeco/fake-1"}, Routing: provider.Ordered}); err != nil {
-			t.Fatal(err)
-		}
-		return New(), &gone
+		return map[string]provider.Allowance{"me@example.com": {{Name: "5 hours", Used: 99, Resets: time.Now().Add(2 * time.Hour), Span: 5 * time.Hour}}}
 	}
-	const ask = `{"model":"group/g","stream":true,"messages":[{"role":"user","content":"q"}]}`
-	t.Run("usage", func(t *testing.T) {
-		now := time.Now()
-		keyWindows(t, map[string]provider.Allowance{"sk-other": {{Name: "5 hours", Used: 99, Resets: now.Add(2 * time.Hour), Span: 5 * time.Hour}}})
-		s, gone := setup(t, func(p *provider.Provider) { p.AccountCaps = map[string]int{provider.KeyID("sk-other"): 90} })
-		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(ask)))
-		code, body := rec.Code, rec.Body.String()
-		if wait, _ := strconv.Atoi(rec.Header().Get("Retry-After")); wait < 7000 || wait > 7200 {
-			t.Errorf("Retry-After %q, want until the other's window renews", rec.Header().Get("Retry-After"))
-		}
-		if code != 429 || !strings.Contains(body, "90%") || strings.Contains(body, "sign in again") {
-			t.Errorf("told %d %.300s, want the other's cap", code, body)
-		}
-		if gone.Load() == 0 {
-			t.Error("the signed-out one wasn't asked, though nothing else was left")
-		}
-	})
+	var gone atomic.Int32
+	signedOutMember(t, &gone)
+	// this fork caps an account, not a key
+	p, err := provider.Find("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.AccountCaps = map[string]int{"me@example.com": 90}
+	if err := provider.Save(*p); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"codex/gpt-5.5", "fakeco/fake-1"}, Routing: provider.Ordered}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	New().Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"group/g","stream":true,"messages":[{"role":"user","content":"q"}]}`)))
+	code, body := rec.Code, rec.Body.String()
+	if wait, _ := strconv.Atoi(rec.Header().Get("Retry-After")); wait < 7000 || wait > 7200 {
+		t.Errorf("Retry-After %q, want until the other's window renews", rec.Header().Get("Retry-After"))
+	}
+	if code != 429 || !strings.Contains(body, "90%") || strings.Contains(body, "sign in again") {
+		t.Errorf("told %d %.300s, want the other's cap", code, body)
+	}
+	if gone.Load() == 0 {
+		t.Error("the signed-out one wasn't asked, though nothing else was left")
+	}
 }
 
 // Busy for as many asks as it gets and refused at the last of them, its 401

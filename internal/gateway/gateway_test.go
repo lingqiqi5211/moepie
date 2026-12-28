@@ -104,6 +104,7 @@ func noRests() {
 	restingUntil.Lock()
 	restingUntil.m = map[string]time.Time{}
 	restingUntil.note = map[string]Rest{}
+	restingUntil.backAsks = nil
 	restingUntil.Unlock()
 	lacking.Lock()
 	lacking.m = nil
