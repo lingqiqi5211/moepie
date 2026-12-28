@@ -1,5 +1,5 @@
 use super::{Runtime, Stamp, stamp};
-use moepie_core::plugins::{SignIn, listed::Published, projection::MovedLapse};
+use moepie_core::plugins::{SignIn, Snapshot, listed::Published, projection::MovedLapse};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
@@ -7,15 +7,26 @@ pub(super) struct Lapses {
     file: Stamp,
     settled: BTreeMap<(String, String, String), SignIn>,
     moved: Vec<MovedLapse>,
+    unlisted: Option<Snapshot>,
 }
 
 impl Lapses {
     pub fn listener_moved(&mut self, rows: &Published) {
-        self.moved = rows.take_sign_in_for_move();
+        rows.carry_sign_in_for_move(&mut self.moved, self.unlisted.take().as_ref());
+    }
+
+    pub fn replacement_started(&mut self, host: Option<Snapshot>) {
+        if self.has_moved() {
+            self.unlisted = host;
+            if self.unlisted.is_none() {
+                self.cancel_move();
+            }
+        }
     }
 
     pub fn cancel_move(&mut self) {
         self.moved.clear();
+        self.unlisted = None;
     }
 
     pub fn has_moved(&self) -> bool {
@@ -34,7 +45,19 @@ impl Lapses {
         serving: impl Fn() -> bool + Send + 'static,
     ) -> bool {
         self.moved.retain(|notice| !notice.expired());
-        if self.moved.is_empty() || !rows.answered() || !serving() {
+        if self.moved.is_empty() {
+            self.unlisted = None;
+            return false;
+        }
+        if !rows.answered() || !serving() {
+            return false;
+        }
+        if self
+            .unlisted
+            .take()
+            .is_some_and(|host| !rows.same_lapse_host(&host))
+        {
+            self.cancel_move();
             return false;
         }
         let root = runtime.root.clone();

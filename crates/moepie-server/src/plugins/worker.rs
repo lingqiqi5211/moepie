@@ -337,7 +337,8 @@ impl Worker {
             self.publish();
             if restart {
                 self.first = true;
-                let _ = self.host.reload(files.init.clone()).await;
+                let replacement = self.host.reload(files.init.clone()).await;
+                self.lapses.replacement_started(replacement.ok());
             } else if self
                 .host
                 .set_provider_options(files.init.provider_options.clone())

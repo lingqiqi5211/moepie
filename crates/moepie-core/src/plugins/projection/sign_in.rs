@@ -5,26 +5,6 @@ use std::{
     io::ErrorKind,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::time::Instant;
-
-/// Evidence already admitted before a listener move. A replacement host
-/// receives neither the previous session's binding nor its notification.
-pub struct MovedLapse {
-    provider: String,
-    account: String,
-    seat: String,
-    spec: String,
-    said: SignIn,
-    version: rpc::AuthVersion,
-    until: Instant,
-}
-
-impl MovedLapse {
-    pub fn expired(&self) -> bool {
-        Instant::now() >= self.until
-    }
-}
-
 struct Lapse<'a> {
     provider: &'a rpc::Provider,
     position: usize,
@@ -125,33 +105,56 @@ impl Published {
         Err(accounts::Error::Conflict)
     }
 
-    pub fn take_sign_in_for_move(&self) -> Vec<MovedLapse> {
-        let Some(host) = self
-            .providers
+    fn lapse_host(&self) -> Option<&Snapshot> {
+        self.providers
             .iter()
-            .find_map(|p| self.serving(&p.id).map(|(host, _)| host))
-        else {
-            return Vec::new();
+            .find_map(|p| self.serving(&p.id).map(|(host, _)| host.as_ref()))
+    }
+
+    pub fn same_lapse_host(&self, host: &Snapshot) -> bool {
+        self.lapse_host()
+            .is_some_and(|listed| listed.same_generation(host))
+    }
+
+    pub fn carry_sign_in_for_move(
+        &self,
+        pending: &mut Vec<MovedLapse>,
+        unlisted: Option<&Snapshot>,
+    ) {
+        let answered = self.answered();
+        if answered && unlisted.is_some_and(|host| !self.same_lapse_host(host)) {
+            pending.clear();
+        }
+        let host = if answered {
+            self.lapse_host()
+        } else {
+            unlisted
         };
-        host.take_sign_in_for_move(|notice, binding| {
-            self.serving(&notice.provider)
-                .and_then(|(_, provider)| seat(provider, &notice.account, &notice.proof.seat))
-                .is_some_and(|(_, slot)| binding.unwrap_or(&slot.binding) == notice.binding())
-        })
-        .into_iter()
-        .filter_map(|(notice, until)| {
-            let (_, provider) = self.serving(&notice.provider)?;
-            Some(MovedLapse {
-                provider: notice.provider,
-                account: notice.account,
-                seat: notice.proof.seat,
-                spec: provider.spec.clone(),
-                said: notice.said,
-                version: notice.proof.version,
-                until,
+        let binding = answered.then_some(|moved: &MovedLapse| {
+            let (_, provider) = self.serving(&moved.provider)?;
+            let (_, slot) = Self::moved_seat(provider, moved)?;
+            Some(slot.binding.as_str())
+        });
+        if !host.is_some_and(|host| {
+            host.carry_lapses(pending, binding, |notice, binding| {
+                let (_, provider) = self.serving(&notice.provider)?;
+                let (_, slot) = seat(provider, &notice.account, &notice.proof.seat)?;
+                (binding.unwrap_or(&slot.binding) == notice.binding())
+                    .then_some(provider.spec.as_str())
             })
-        })
-        .collect()
+        }) {
+            pending.clear();
+        }
+    }
+
+    fn moved_seat<'a>(
+        provider: &'a rpc::Provider,
+        moved: &MovedLapse,
+    ) -> Option<(usize, &'a rpc::Account)> {
+        if provider.spec != moved.spec {
+            return None;
+        }
+        seat(provider, &moved.account, &moved.seat)
     }
 
     /// Retry a detached observation only against the same installed owner
@@ -167,7 +170,7 @@ impl Published {
             .serving(&moved.provider)
             .ok_or(accounts::Error::Conflict)?;
         let (position, slot) =
-            seat(provider, &moved.account, &moved.seat).ok_or(accounts::Error::Conflict)?;
+            Self::moved_seat(provider, moved).ok_or(accounts::Error::Conflict)?;
         self.write_lapse(
             root,
             clock,
@@ -177,12 +180,7 @@ impl Published {
                 said: moved.said,
                 version: &moved.version,
             },
-            || {
-                !moved.expired()
-                    && serving()
-                    && provider.spec == moved.spec
-                    && host.accepts_moved_sign_in(&moved.provider, slot)
-            },
+            || !moved.expired() && serving() && host.accepts_moved_sign_in(&moved.provider, slot),
         )
     }
 

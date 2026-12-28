@@ -4,6 +4,7 @@
 mod seats;
 mod sign_in;
 
+pub use super::rpc::MovedLapse;
 use super::{Snapshot, listed::Published, rpc};
 use crate::{
     accounts::{self, AccountKey, Library, Source, Store},
@@ -12,7 +13,6 @@ use crate::{
     providers::{ProviderSet, ProviderSettings, presets},
 };
 use seats::Seats;
-pub use sign_in::MovedLapse;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
