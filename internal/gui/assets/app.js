@@ -18328,6 +18328,9 @@ function quotaWindows(sub) {
       // the tightest of an account's windows is the one with least left
       quota.dataset.used = to100(w.used);
       if (to100(w.used) > 90) quota.classList.add("low");
+      // slower than an even pace or on it, a window well used isn't a warning
+      const pace = !sub.history && quotaPace(w);
+      if (pace) quota.dataset.pace = pace.over ? "over" : "ok";
       // where an even pace through the window would be by now
       const s = Date.parse(w.startsAt), e = Date.parse(w.resetsAt), f = (Date.now() - s) / (e - s);
       if (!sub.history && f > 0 && f < 1 && !cardHide.includes("pace")) {

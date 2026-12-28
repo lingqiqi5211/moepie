@@ -351,7 +351,8 @@ function renderGatewayAddress(s) {
           (v) => { lanSelectedURL = lanWant = v; keepPick("magpie.lanAddress", v); update(); renderSideGw(); }, "Address", "lan-address-menu");
       };
     }
-    const copyControl = el("span", "lan-copy");
+    const copyControl = el("span", "lan-copy"), at = el("div", "lan-address-at");
+    at.append(address, copyControl);
     const update = () => {
       const label = lanProtocol === "openai" ? "OpenAI" : "Anthropic";
       const url = lanSelectedURL + (lanProtocol === "openai" ? "/v1" : "");
@@ -364,7 +365,7 @@ function renderGatewayAddress(s) {
       copyControl.replaceChildren(button);
     };
     controls.append(segs([["openai", "OpenAI"], ["anthropic", "Anthropic"]], lanProtocol,
-      (v) => { lanProtocol = v; update(); }), address, copyControl);
+      (v) => { lanProtocol = v; update(); }), at);
     row(t("Address"), "", "", controls).classList.add("lan-address-row");
     update();
   }

@@ -35,6 +35,14 @@ of one has no row. In all five languages at 1000px and 360px on Chromium
 and WebKit; the API is faked, and `MAGPIE_ASSETS` selects older assets to
 see it fail.
 
+`small-looks.test.cjs` checks the Gateway page's address row (its API switch,
+address and copy apart and level, at 1100px and 420px), the Default model
+limit field (one focus ring, no native arrows, light and dark), and that an
+allowance at 75% or more is amber only when used faster than an even pace or
+with no pace known, opened, folded and in the strip over several accounts,
+in the four meter styles. The API is faked; `MAGPIE_ASSETS` selects older
+assets to see it fail, `ARTIFACT_DIR` keeps screenshots.
+
 `modal-backdrop.test.cjs` checks the modal's computed backdrop filter using
 the real stylesheet and platform marker: Windows desktop windows and panels
 keep the dimming veil without filtering, while browser pages, macOS and Linux
