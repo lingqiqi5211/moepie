@@ -1,6 +1,6 @@
 //! Project the pinned directory into the signed-in client's model list.
 use super::{
-    host::Catalog,
+    host::{Catalog, GENERIC_PROMPT},
     models::{self, Window},
 };
 use crate::{Gateway, live::Frame, plan::Readings};
@@ -35,6 +35,11 @@ pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog
             Window::Configured(prefs.compact_at)
         }
     };
+    let prompt = if cfg.prompt.is_empty() {
+        GENERIC_PROMPT
+    } else {
+        &cfg.prompt
+    };
     let now = g.services().clock.now();
     crate::own::wire::catalog::with_inventory(f, now, |inv| {
         let serves = |provider: &str, model: &str| {
@@ -46,16 +51,16 @@ pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog
                     .is_some_and(|p| p.account_only)
                     && restricted.is_none_or(|who| inv.serves(who, provider, model));
             };
-            let Some(who) = restricted else {
+            if provider != "codex" && restricted.is_none() {
                 return true;
-            };
+            }
             let original = inv
                 .groups
                 .lookup(&format!("{provider}/{model}"))
                 .map_or(model, |entry| entry.original.as_str());
             rows.iter().any(|a| {
                 a.current(now.as_millisecond())
-                    && who.allows_account(provider, &a.id)
+                    && restricted.is_none_or(|who| who.allows_account(provider, &a.id))
                     && a.permits(model, original)
             })
         };
@@ -66,7 +71,7 @@ pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog
             .map(|e| {
                 models::listed(
                     e,
-                    &cfg.prompt,
+                    prompt,
                     prefs.agent_efforts.get(&e.id).map_or("", String::as_str),
                     &cfg.tiers,
                     window(),

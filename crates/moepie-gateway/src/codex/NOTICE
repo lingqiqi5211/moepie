@@ -1,0 +1,4 @@
+codex_prompt.md is the generic Codex system prompt from OpenAI Codex,
+core/gpt-5.2-codex_prompt.md, distributed under the Apache License, Version 2.0.
+It is copied unchanged from magpie 0.1.17 (53919f2f82),
+internal/codexcat/codex_prompt.md. See LICENSE-APACHE in this directory.

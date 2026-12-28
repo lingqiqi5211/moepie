@@ -86,6 +86,7 @@ async fn blocking<T: Send + 'static>(
 /// All login requests (including polling, identity and refresh) use the same
 /// choice. The non-following client has no provider TLS exemptions. Bound
 /// resolution, headers and body together and discard vendor error text.
+#[derive(Clone)]
 pub struct Network {
     clients: Arc<Clients>,
     choice: Option<String>,
@@ -94,7 +95,7 @@ pub struct Network {
     launch: Option<tokio::sync::watch::Receiver<bool>>,
 }
 impl Network {
-    fn new(clients: Arc<Clients>, route: &Route) -> Self {
+    pub(crate) fn new(clients: Arc<Clients>, route: &Route) -> Self {
         Self {
             clients,
             choice: route.choice().map(str::to_owned),
@@ -102,6 +103,14 @@ impl Network {
         }
     }
     pub async fn send(&self, request: reqwest::Request) -> Result<(u16, Vec<u8>), Error> {
+        self.send_bounded(request, 1 << 20).await
+    }
+
+    pub(crate) async fn send_bounded(
+        &self,
+        request: reqwest::Request,
+        limit: usize,
+    ) -> Result<(u16, Vec<u8>), Error> {
         timeout(Duration::from_secs(30), async {
             let client = self
                 .clients
@@ -115,7 +124,7 @@ impl Network {
             }
             let mut body = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|_| Error::Network)? {
-                if body.len() + chunk.len() > 1024 * 1024 {
+                if body.len() + chunk.len() > limit {
                     return Err(Error::Network);
                 }
                 body.extend_from_slice(&chunk);

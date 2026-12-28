@@ -16,7 +16,7 @@ plain bytes for the socket), the enable switch and wiring. The result carries a
 | `codexLimitHeaders` | `limits.rs` synthesize missing headers |
 | gateway/codex_socket_keep.go `close`, `closeNormally`, `codexKeepKey/Take/Put/Drop/Drain`, `codexKeptCount` | `pool.rs` exclusive checkout, bounded expiry, shutdown, socket ownership |
 | `codexShape`, `codexSocketItem`, `codexSocketItemBare`, `delta`, `withField`, `codexReplyItem` | `frames.rs` history fingerprints and raw input tail |
-| gateway/codex_limits.go `codexHeaderLimits`, `codexEventLimits`, `codexLimitsTap.Read/look`, `heardCodexLimits` | `limits.rs` headers and transparent first-event tap. 3c-4 supplies Codex account context, T2-2 owns account updates |
+| gateway/codex_limits.go `codexHeaderLimits`, `codexEventLimits`, `codexLimitsTap.Read/look`, `heardCodexLimits` | `limits.rs` headers and transparent first-event tap. The B2 host accepts updates scoped to the checked credential and records each window in send-time order. |
 | provider/codex_http1.go `init`, `codexBackend` | existing `server/outbound.rs` route health and HTTP/1-only builder, reused through `catalog::Outbound` |
 
 ## Handoff and state
@@ -140,6 +140,6 @@ Names below omit `TestCodex`. Tests live in `tests/unit-rust/tests/codex_socket*
 | KeptSocketTakenOnce | `exclusive` |
 | KeptSocketOtherReplyGoesWhole | `history` |
 | SocketRowCountsWhatTheSocketSent | `reuse_and_retry` for wire bytes, 5d-5 owns ledger handoff |
-| ReplyHoldsTheCap | `wire_turn` for measured share, T2-2 and 5d-5 for enforcing it on the next account choice |
-| LimitsHeard | `limits_heard` |
-| BackendOwnRequestsOverHTTP1 | `wire_turn`, existing `live_outbound/http2.rs` `alpn_silence_reconnect_and_slow_upload` for ALPN, 3c-4 and T2-2 for model, warmup, allowance and reset callers |
+| ReplyHoldsTheCap | `wire_turn` for WS quota delivery, `assembly::codex_turns::capped_seat_usage_get_recovers_once_and_changes_the_next_route` for HTTP SSE and next selection, `usage_already_over_cap_keeps_the_first_turn_off_that_seat` for the initial GET cap |
+| LimitsHeard | `limits_heard`, `quota_header_precedence_and_invalid_values` |
+| BackendOwnRequestsOverHTTP1 | `wire_turn` and `live_outbound/http2.rs::alpn_silence_reconnect_and_slow_upload` cover wire behavior and ALPN. B2 checkout carries the same A2 network and selected proxy into generation, model and allowance requests. Warmup and reset callers belong to B3. |

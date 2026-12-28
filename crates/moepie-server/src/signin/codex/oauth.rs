@@ -163,6 +163,9 @@ impl ChatGpt {
     ) -> Result<Auth, Error> {
         let body = json!({"client_id":CLIENT,"grant_type":"refresh_token","refresh_token":auth.refresh().ok_or(Error::Refused)?,"refresh_reason":reason});
         let (status, body) = self.post(net, "/oauth/token", &body).await?;
+        if status != 200 && !(400..500).contains(&status) {
+            return Err(Error::Network);
+        }
         let reply = response(&body).map_err(|_| Error::Network)?;
         if status != 200 {
             let code = [&reply["error"], &reply["error"]["code"], &reply["code"]]

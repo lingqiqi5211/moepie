@@ -81,6 +81,10 @@ impl Frame {
         eprintln!("gateway: subscription {message}");
     }
 
+    pub(crate) fn same_inputs(&self, other: &Self) -> bool {
+        self.version.same_contents(&other.version)
+    }
+
     pub fn deadline(&self) -> Option<Timestamp> {
         self.version
             .deadline()
@@ -95,6 +99,8 @@ pub struct Runtime {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) codex: Option<Codex>,
     pub(crate) claude: Option<Arc<crate::signin::claude::Login>>,
+    // Set only by the in-crate assembly tests, never loaded from settings.
+    pub(crate) codex_fixture: Option<std::net::SocketAddrV4>,
     zone: TimeZone,
     slot: RwLock<Arc<Frame>>,
     published: tokio::sync::watch::Sender<()>,
@@ -169,6 +175,7 @@ impl Runtime {
                     root: root.to_owned(),
                     codex,
                     claude,
+                    codex_fixture: None,
                     clock,
                     zone,
                     slot: RwLock::new(Arc::new(frame)),

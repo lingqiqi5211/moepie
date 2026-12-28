@@ -1,4 +1,7 @@
 //! One listener owner for explicit catalogs and the persistent gateway.
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/tests/assembly/codex_turns.rs"]
+mod codex_turns;
 mod network;
 #[cfg(test)]
 #[path = "../../../tests/unit-rust/tests/assembly/network.rs"]

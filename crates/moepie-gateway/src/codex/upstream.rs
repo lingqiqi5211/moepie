@@ -35,6 +35,7 @@ pub struct Prepared {
     plain: Option<Vec<u8>>,
     account: String,
     translated: bool,
+    fixture: Option<Url>,
 }
 
 pub(super) fn target(model: &str) -> Target<'_> {
@@ -263,10 +264,17 @@ fn prepare(
         plain,
         account: account.into(),
         translated,
+        fixture: None,
     })
 }
 
 impl Prepared {
+    pub(super) fn with_loopback(&mut self, local: super::host::Loopback) {
+        local.apply(self.request.url_mut());
+        let mut endpoint = endpoint();
+        local.apply(&mut endpoint);
+        self.fixture = Some(endpoint);
+    }
     pub(super) fn with_body(&self, body: &[u8]) -> Result<Self, Error> {
         let mut request = self.request.try_clone().ok_or(Error::Body)?;
         if self.plain.is_some() {
@@ -302,11 +310,12 @@ impl Prepared {
     where
         F: Future<Output = Result<Response, E>>,
     {
+        let endpoint = self.fixture.unwrap_or_else(endpoint);
         transport
             .send_via(
                 Turn {
                     request: self.request,
-                    endpoint: &endpoint(),
+                    endpoint: &endpoint,
                     account: &self.account,
                     gateway_key,
                     proxy,

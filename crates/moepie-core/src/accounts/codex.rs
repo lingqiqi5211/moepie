@@ -18,8 +18,8 @@ use crate::{
 };
 use identity::Record;
 pub use identity::{Auth, challenge, naming, saved_seat};
-pub use projection::View;
 pub(crate) use projection::local_id;
+pub use projection::{Observation, View};
 use serde_json::value::RawValue;
 use std::{
     path::{Path, PathBuf},

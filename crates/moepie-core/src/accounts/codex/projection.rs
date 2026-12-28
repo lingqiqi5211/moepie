@@ -1,8 +1,17 @@
 //! Project immutable facts only. No IO or credential copies in pinned frames.
 use super::*;
-use crate::{accounts::Lapse, logins::Workspace};
+use crate::{
+    accounts::Lapse,
+    logins::{Observed, Workspace},
+};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Observation {
+    pub observed: Observed,
+    pub access_only: bool,
+}
 
 #[derive(PartialEq, Eq)]
 struct Seat {
@@ -12,6 +21,7 @@ struct Seat {
     primary: bool,
     gone: bool,
     mark: String,
+    observed: Observed,
 }
 #[derive(Default, PartialEq, Eq)]
 pub struct View {
@@ -43,6 +53,10 @@ impl View {
                 continue;
             }
             let gone = input.gone.get(&entry.path) == Some(&mark);
+            let Ok(observed) = auth.observed() else {
+                view.unknown = true;
+                continue;
+            };
             view.seats.push(Seat {
                 seat: auth.seat,
                 user: auth.user,
@@ -50,6 +64,7 @@ impl View {
                 primary: i == 0,
                 gone,
                 mark,
+                observed,
             });
         }
         view
@@ -132,6 +147,43 @@ impl Source for View {
     }
     fn provider(&self) -> &str {
         ID
+    }
+    fn codex_credentials(&self, saved: &[SavedLogin]) -> HashMap<AccountKey, Observation> {
+        let mut credentials = HashMap::new();
+        for local in &self.seats {
+            let key = AccountKey {
+                provider: ID.into(),
+                id: local_id(&local.seat),
+            };
+            credentials.insert(
+                key,
+                Observation {
+                    observed: local.observed.clone(),
+                    access_only: false,
+                },
+            );
+        }
+        for row in saved.iter().filter(|row| !row.hidden) {
+            let Ok(record) = Record::read(row) else {
+                continue;
+            };
+            let Ok(auth) = record.auth() else { continue };
+            let observed = match self.seats.iter().find(|seat| seat.seat == auth.seat) {
+                Some(local) => local.observed.clone(),
+                None => match auth.observed() {
+                    Ok(observed) => observed,
+                    Err(_) => continue,
+                },
+            };
+            credentials.insert(
+                row.login.key.clone(),
+                Observation {
+                    observed,
+                    access_only: record.access_only.unwrap_or(false),
+                },
+            );
+        }
+        credentials
     }
     fn logins(&self, saved: &[SavedLogin], now: Timestamp) -> Result<Vec<Login>, AccountError> {
         let mut rows = Vec::new();

@@ -45,6 +45,7 @@ impl Credential {
 pub(super) struct Listener {
     pub services: Services,
     pub compactions: Mutex<crate::codex::compact::Failures>,
+    pub codex_images: Arc<crate::codex::images::Images>,
     pub scheduler: Mutex<Scheduler>,
     pub admission: Admission,
     pub trace: Trace,
@@ -109,6 +110,7 @@ impl Gateway {
             listener: Arc::new(Listener {
                 services,
                 compactions: Default::default(),
+                codex_images: Default::default(),
                 scheduler: Default::default(),
                 admission: Admission::new(tokio::time::Instant::now),
                 trace: Trace::new(clock.clone()),

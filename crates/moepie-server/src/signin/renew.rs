@@ -1,6 +1,6 @@
 use super::{
     Network, Operation, blocking,
-    codex::{ChatGpt, Reason},
+    codex::{ChatGpt, Reason, RouteScope},
     lock,
 };
 use crate::live::{Frame, Runtime};
@@ -37,6 +37,13 @@ pub trait Refresh: Send + Sync {
 }
 type ResultToken = Result<Arc<Credential>, Error>;
 type Key = (AccountKey, Observed);
+
+pub(super) struct Request {
+    pub target: Key,
+    pub reason: Reason,
+    pub scope: Option<RouteScope>,
+}
+
 #[derive(Default)]
 struct Flights {
     closed: bool,
@@ -76,7 +83,26 @@ impl Renewals {
         observed: Observed,
         reason: Reason,
     ) -> ResultToken {
-        let mut receiver = self.subscribe((key, observed), reason)?;
+        self.request((key, observed), reason, None).await
+    }
+
+    pub(crate) async fn renew_for_admission(
+        self: &Arc<Self>,
+        key: AccountKey,
+        observed: Observed,
+        reason: Reason,
+        scope: RouteScope,
+    ) -> ResultToken {
+        self.request((key, observed), reason, Some(scope)).await
+    }
+
+    async fn request(
+        self: &Arc<Self>,
+        key: Key,
+        reason: Reason,
+        scope: Option<RouteScope>,
+    ) -> ResultToken {
+        let mut receiver = self.subscribe(key, reason, scope)?;
         receiver
             .wait_for(Option::is_some)
             .await
@@ -88,6 +114,7 @@ impl Renewals {
         self: &Arc<Self>,
         key: Key,
         reason: Reason,
+        scope: Option<RouteScope>,
     ) -> Result<watch::Receiver<Option<ResultToken>>, Error> {
         let mut flights = lock(&self.flights);
         if flights.closed {
@@ -110,8 +137,12 @@ impl Renewals {
         tokio::spawn(async move {
             let rt = host.runtime.clone();
             let wait = host.wait;
-            let request = key.clone();
-            let result = tokio::spawn(rotate(rt, adapter, request, wait, reason))
+            let request = Request {
+                target: key.clone(),
+                reason,
+                scope,
+            };
+            let result = tokio::spawn(rotate(rt, adapter, request, wait))
                 .await
                 .unwrap_or(Err(Error::Unavailable));
             let mut flights = lock(&host.flights);
@@ -170,15 +201,15 @@ fn checkout(rt: &Runtime, key: &AccountKey) -> Result<Checkout, Error> {
 async fn rotate(
     rt: Arc<Runtime>,
     adapter: Arc<dyn Refresh>,
-    (key, observed): Key,
+    request: Request,
     wait: Duration,
-    reason: Reason,
 ) -> ResultToken {
     if let Some(chatgpt) = adapter.chatgpt() {
         let root = rt.root.clone();
         let guard = blocking(move || rotation_lock(&root, wait)).await?;
-        return chatgpt.rotate(rt, guard, (key, observed), reason).await;
+        return chatgpt.rotate(rt, guard, request).await;
     }
+    let (key, observed) = request.target;
     let runtime = rt.clone();
     let (guard, previous) = blocking(move || {
         let guard = rotation_lock(&runtime.root, wait)?;

@@ -175,27 +175,30 @@ impl Options {
         cache: Vec<Value>,
         listed: &[Value],
     ) -> Buffered {
-        self.reply_with(upstream, cache, listed, |_| true)
+        self.reply_with(upstream.as_ref(), cache, listed, |_| true)
     }
     pub(super) fn reply_with(
         &self,
-        upstream: Option<Buffered>,
+        upstream: Option<&Buffered>,
         cache: Vec<Value>,
         listed: &[Value],
         enabled: impl Fn(&str) -> bool,
     ) -> Buffered {
         let mut own = cache;
         let mut etag = String::new();
-        if let Some(mut r) = upstream {
+        if let Some(r) = upstream {
             if matches!(r.status.as_u16(), 401 | 403)
                 && !moepie_core::outage::revoked_sign_in(r.status.as_u16(), &r.body)
             {
-                let content_type = r.headers.remove("content-type");
-                r.headers.clear();
-                if let Some(value) = content_type {
-                    r.headers.insert("content-type", value);
+                let mut headers = HeaderMap::new();
+                if let Some(v) = r.headers.get("content-type") {
+                    headers.insert("content-type", v.clone());
                 }
-                return r;
+                return Buffered {
+                    status: r.status,
+                    headers,
+                    body: r.body.clone(),
+                };
             }
             #[derive(serde::Deserialize)]
             struct List {

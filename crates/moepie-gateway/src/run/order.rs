@@ -274,6 +274,9 @@ impl Order {
         // failure can open a reserve, never a full local queue.
         self.drop_where(|c| c.provider.id == provider && c.row.reserve > 0);
     }
+    pub(super) fn reject_account(&mut self, c: &Candidate) {
+        self.drop_where(|x| x.row.key == c.row.key);
+    }
     fn drop_where(&mut self, exclude: impl Fn(&Candidate) -> bool) {
         self.queue.retain(|x| !exclude(x));
         self.small.retain(|x| !exclude(x));

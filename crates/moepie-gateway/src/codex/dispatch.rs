@@ -1,5 +1,9 @@
 //! A signed attempt uses the pinned network and the runner's permit/deadline.
-use super::{Failure, host::Refresh, limits, upstream};
+use super::{
+    Failure,
+    host::{Checkout, Refresh, Signed},
+    limits, upstream,
+};
 use crate::{
     Gateway,
     send::{Dispatch, SendError},
@@ -8,7 +12,7 @@ use axum::http::{Response as Http, StatusCode};
 use reqwest::{Request, Response, Url};
 
 pub(crate) enum Attempt {
-    Codex(upstream::Prepared, String),
+    Codex(upstream::Prepared, String, Option<Box<Checkout>>),
     Http(Request),
     Google(Request),
     Refresh(Url, Refresh),
@@ -27,13 +31,13 @@ impl Attempt {
     pub(crate) fn renew(
         &mut self,
         c: &crate::plan::Candidate,
-        login: super::host::Login,
+        signed: Signed,
         body: &[u8],
     ) -> Result<(), upstream::Error> {
         use super::host::Login;
-        let (req, token) = match (self, login) {
+        let (req, token) = match (self, signed.login) {
             (
-                Self::Codex(p, _),
+                Self::Codex(p, _, current),
                 Login::ChatGpt {
                     id,
                     token,
@@ -50,7 +54,14 @@ impl Attempt {
                     version: &version,
                     platform: &platform,
                 };
-                return upstream::sign(p.request.headers_mut(), &login, body);
+                match (&*current, &signed.codex) {
+                    (Some(a), Some(b)) if a.key == b.key && a.observed.seat == b.observed.seat => {}
+                    (None, None) => (),
+                    _ => return Err(upstream::Error::Credential),
+                }
+                upstream::sign(p.request.headers_mut(), &login, body)?;
+                *current = signed.codex;
+                return Ok(());
             }
             (Self::Http(req), Login::OpenAi { id, token })
                 if upstream::agent(c, &id)? == "codex" =>
@@ -68,6 +79,12 @@ impl Attempt {
         req.headers_mut()
             .insert("authorization", upstream::bearer(&token)?);
         Ok(())
+    }
+    pub(crate) fn checkout(&self) -> Option<&Checkout> {
+        match self {
+            Self::Codex(_, _, checkout) => checkout.as_deref(),
+            _ => None,
+        }
     }
     pub fn bytes(&self) -> &[u8] {
         let req = match self {
@@ -113,12 +130,27 @@ impl Attempt {
                 d.execute(&g.client, req, None).await
             }
             Self::Google(r) => google(d.execute(&g.client, replace(r)?, None).await?),
-            Self::Codex(p, key) => {
-                let p = p.with_body(&body).map_err(|_| SendError::Transport)?;
+            Self::Codex(p, key, checkout) => {
+                let mut p = p.with_body(&body).map_err(|_| SendError::Transport)?;
+                if let Some(local) = checkout.as_ref().and_then(|c| c.loopback) {
+                    p.with_loopback(local);
+                }
                 let key = key.clone();
-                let r = send(g, d, p).await?;
+                let policy = Dispatch {
+                    proxy: checkout.as_ref().map_or(d.proxy, |a| a.proxy.as_deref()),
+                    ..*d
+                };
+                let sent = tokio::time::Instant::now();
+                let r = send(g, &policy, p).await?;
                 let Some(accounts) = g.services().accounts.clone() else { return Ok(r) };
-                Ok(limits::observe(r, g.services().clock.clone(), move |v| accounts.limits(&key,v)))
+                let checkout = checkout.clone();
+                Ok(limits::observe(r, g.services().clock.clone(), move |limits| {
+                    if let Some(checkout) = &checkout {
+                        accounts.codex_limits(checkout, sent, limits);
+                    } else {
+                        accounts.limits(&key, limits);
+                    }
+                }))
             }
         }
     }

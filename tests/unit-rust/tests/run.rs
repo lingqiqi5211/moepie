@@ -28,6 +28,8 @@ use tokio::{net::TcpListener, task::JoinHandle};
 mod account;
 #[path = "run/cases.rs"]
 mod cases;
+#[path = "run/codex_list.rs"]
+mod codex_list;
 #[path = "run/continuing.rs"]
 mod continuing;
 #[path = "run/counts.rs"]

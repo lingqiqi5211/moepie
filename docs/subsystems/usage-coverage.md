@@ -603,7 +603,7 @@ These are integration obligations. A storage test in this column covers only the
 | `cache_unknown_test.go` | `TestCacheUnknownReachesTheRoute` | Responses cache uncertainty agrees in the route and log. | Protocol, Service, Cache |
 | `cache_unknown_test.go` | `TestChatCacheUnknownReachesTheRoute` | Chat cache uncertainty agrees in the route and log. | Protocol, Service, Cache |
 | `caller_own_key_test.go` | `TestOwnKeyValueIsTheKey` | A personal credential maps two calls to the same named key until revoked. | Service |
-| `caller_regression_test.go` | `TestCallerUsageCodexOwnModel` | Codex native calls preserve route and caller despite upstream credentials. | Service, T2-2 |
+| `caller_regression_test.go` | `TestCallerUsageCodexOwnModel` | Codex native calls preserve route and caller despite upstream credentials. | `assembly::codex_turns::production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger` |
 | `caller_regression_test.go` | `TestCallerUsageSystemOne` | System One records route, caller and provider IDs without forwarding the caller secret. | Service, T4-5 |
 | `caller_regression_test.go` | `TestConcurrentCallerAttribution` | Concurrent requests leave exactly 60 rows per key with matching names. | Service. Parallel checks persistence without the guard. |
 | `caller_regression_test.go` | `TestLegacyCallerWithReadOnlyConfiguration` | A read-only configuration retains a stable legacy identity without leaking its secret. | Service, 8 |
@@ -620,17 +620,17 @@ These are integration obligations. A storage test in this column covers only the
 | `claude_chat_usage_test.go` | `TestClaudeChatCacheWrites` | Claude cache writes survive chat translation for JSON and SSE. | Protocol |
 | `claude_client_cache_test.go` | `TestClaudeClientCacheUsage` | Whole and streaming Claude replies keep read and TTL counters and preserve omitted splits. | Protocol, T2-4 |
 | `claude_dashed_test.go` | `TestClaudeDashedIDsReachTheDottedModel` | Record the provider and canonical request for an alternative model spelling. | Catalog, Service |
-| `codex_app_list_test.go` | `TestCodexCatalogKeepsTheKeysUsedModelsFirst` | Prioritize the authenticated key's own history when building its model list. | Catalog, Service |
-| `codex_app_list_test.go` | `TestCodexModelListKeepsUsedModelsInTheAppsHundred` | Include newly used models among the first hundred and change the list tag. | Catalog, T2-2 |
-| `codex_backend_test.go` | `TestCodexAPIKeyRecordedAsOpenAI` | Record OpenAI key calls with four input tokens and no subscription account. | T2-2, Service |
+| `codex_app_list_test.go` | `TestCodexCatalogKeepsTheKeysUsedModelsFirst` | Prioritize the authenticated key's own history when building its model list. | `assembly::codex_catalog::catalog_uses_only_current_keys_codex_turns_for_first_hundred` |
+| `codex_app_list_test.go` | `TestCodexModelListKeepsUsedModelsInTheAppsHundred` | Include newly used models among the first hundred and change the list tag. | `assembly::codex_catalog` covers promotion in `/v1/codex/models`. `models::denial_cache_and_tag` covers tag changes in the backend list. |
+| `codex_backend_test.go` | `TestCodexAPIKeyRecordedAsOpenAI` | Record OpenAI key calls with four input tokens and no subscription account. | `assembly::codex_turns::rejections::ordinary_openai_key_never_uses_subscription_signing_or_account` |
 | `codex_backend_test.go` | `TestCodexBackendKeepsNativeSession` | Keep native thread and routing override as distinct session IDs. | Fields, T2-2 |
 | `codex_backend_test.go` | `TestCodexOwnModelKindAccounting` | Match call kind across route, recent activity and the ledger. | Service, T2-2 |
 | `codex_backend_test.go` | `TestCodexOwnModelLogsEffort` | Persist the wire effort and agree with the attempt and trace. | Service, T2-2 |
-| `codex_backend_test.go` | `TestCodexOwnModelRecordedAsCodexAccount` | Preserve Codex account attribution, usage and host formatting on a native call. | T2-2, Service |
+| `codex_backend_test.go` | `TestCodexOwnModelRecordedAsCodexAccount` | Preserve Codex account attribution, usage and host formatting on a native call. | `assembly::codex_turns::production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger` |
 | `codex_backend_test.go` | `TestCodexOwnModelTraced` | The sole native call and finished trace share a nonzero route ID. | Service, Filter |
 | `codex_backend_test.go` | `TestCodexOwnRelayAnswersNoLead` | Keep a relay response out of a native lead's answering history. | Service, Routing |
 | `codex_backend_test.go` | `TestCodexOwnSignInKeepsItsMaskingTime` | Keep identical masking time in the trace and record. | T5-1, Service |
-| `codex_backend_test.go` | `TestCodexServedNamesTheAccountThatSigned` | Derive the account from sign-in evidence, leaving it absent for a key. | T2-2 |
+| `codex_backend_test.go` | `TestCodexServedNamesTheAccountThatSigned` | Derive the account from sign-in evidence, leaving it absent for a key. | `assembly::codex_turns` pins the signing workspace and checks the persisted account label. The OpenAI key case checks the empty label. |
 | `codex_backend_test.go` | `TestRenamedProviderAnsweredItsLead` | Resolve a historical answering key after a provider rename. | Catalog, Routing |
 | `codex_memory_test.go` | `TestCodexMemoryCallsGoWhereItsTurnsGo` | Send memory consolidation to the conversation's provider and reject unsupported standalone calls. | T2-2, Routing |
 | `codex_plugin_agent_test.go` | `TestCodexPluginForClaudeCodeIsCodex` | Name the originating Codex agent on turns from a Claude plugin. | Service, T2-2 |
@@ -638,7 +638,7 @@ These are integration obligations. A storage test in this column covers only the
 | `codex_predictions_test.go` | `TestNoPrediction` | A failed prediction has an explicit error and purpose even when the client gets a null suggestion. | T2-2, Service |
 | `codex_side_test.go` | `TestCodexSideTurnsOnThePickedModel` | Title, description and summary calls follow the selected side model and retain their kinds. | T2-2, Service |
 | `codex_socket_keep_test.go` | `TestCodexSocketRowCountsWhatTheSocketSent` | Each socket row counts only the bytes actually sent, including a small delta. | 3, Service, Fields |
-| `codex_stream_cut_test.go` | `TestCodexStreamCutToldTheClient` | A truncated native stream produces one 502 with an endpoint and diagnostic. | T2-2, Service |
+| `codex_stream_cut_test.go` | `TestCodexStreamCutToldTheClient` | A truncated native stream produces one 502 with an endpoint and diagnostic. | Socket tests cover upstream cuts. `assembly::codex_turns::disconnect_after_output_never_replays_and_reopens_one_ledger_attempt` covers downstream cancellation with one 499. The exact upstream 502 ledger assertion remains with Service. |
 | `codex_titles_test.go` | `TestCodexDescriptionsSetting` | Record description calls under the selected provider and purpose. | T2-2, Service |
 | `codex_titles_test.go` | `TestCodexTitleOnMagpieProvider` | Preserve the title failure while returning empty text. | T2-2, Service |
 | `codex_titles_test.go` | `TestCodexTitlesSetting` | Title purposes and providers reflect title settings and reconsiderations. | T2-2, Service |
