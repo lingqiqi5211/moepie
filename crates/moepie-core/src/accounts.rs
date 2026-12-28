@@ -3,6 +3,7 @@ mod disk;
 mod library;
 mod preferences;
 mod records;
+pub(crate) use records::PluginLapse;
 
 use crate::{clock::Timestamp, providers::ProviderSet};
 pub use library::{Library, StoredSource};

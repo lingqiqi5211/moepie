@@ -19,6 +19,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[path = "serving_lapse.rs"]
+mod lapse;
 #[path = "serving_limits.rs"]
 mod limits;
 #[path = "serving_pi.rs"]
@@ -47,6 +49,9 @@ struct Service {
 }
 impl Service {
     async fn start(s: &TestSandbox) -> Self {
+        Self::start_with(s, |_| {}).await
+    }
+    async fn start_with(s: &TestSandbox, configure: impl FnOnce(&mut ProviderSettings)) -> Self {
         Inputs::initialize(
             s.home(),
             GatewaySettings {
@@ -62,6 +67,7 @@ impl Service {
             "accountProxies":{"person":"direct", "API key":"direct"}
         }))
         .unwrap();
+        configure(&mut p);
         ProviderFile::open(&s.path("v2/providers.json"))
             .unwrap()
             .insert(p)

@@ -4,7 +4,7 @@ import { send } from "./pipes.ts";
 import { providers, quota, Refusal, request } from "./provider.ts";
 import { through } from "./route.ts";
 import { reading, reward } from "./projection.ts";
-import type { ErrorCode, LoginRequest, ToHost } from "./wire.ts";
+import type { ErrorCode, LoginRequest, SignInProof, ToHost } from "./wire.ts";
 
 type Open = Extract<ToHost, { method: "fetch" | "providers" | "usage" | "checkin" | LoginRequest["method"] }>;
 type Control = Extract<ToHost, { method: "credit" | "upload" | "abort" }>;
@@ -92,7 +92,7 @@ class Call {
     }
   }
 
-  async reply(response: Response) {
+  async reply(response: Response, proof?: SignInProof) {
     const { signal } = this.controller;
     const reader = this.reader = response.body?.getReader();
     try {
@@ -108,8 +108,9 @@ class Call {
       const said = response.headers.get("x-magpie-sign-in")?.trim().toLowerCase();
       const signIn = said === "expired" || said === "kept" || said === "renewed" ? said : undefined;
       const shape = response.status >= 400 && response.headers.get("x-magpie-shape-refused") === "1";
+      const evidence = proof && (signIn ? signIn !== "kept" : response.ok || response.status === 401);
       await send({ v: "1", id: this.id, type: "head", status: response.status, headers,
-        ...(signIn ? { signIn } : {}), ...(shape ? { shapeRefused: true } : {}) });
+        ...(signIn ? { signIn } : {}), ...(shape ? { shapeRefused: true } : {}), ...(evidence ? { proof } : {}) });
       if (reader) await this.chunks(reader);
       signal.throwIfAborted();
     } catch (error) {
@@ -173,8 +174,9 @@ export class Calls {
       const body = frame.bodyBytes ? await call.input(frame.bodyBytes) : frame.body ? decode(frame.body) : undefined;
       call.controller.signal.throwIfAborted();
       await through(frame.params.proxy, async () => {
-        const response = await request(this.context, frame.params, body, call.controller.signal);
-        await call.reply(response);
+        let proof: SignInProof | undefined;
+        const response = await request(this.context, frame.params, body, call.controller.signal, found => { proof = found; });
+        await call.reply(response, proof);
       }, frame.params.global);
       if (this.active.delete(id)) await send({ v, id, type: "end" });
     } catch (error) {

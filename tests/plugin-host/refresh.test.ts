@@ -11,6 +11,7 @@ const slot = "local#b";
 const stored = { type: "oauth", access: "old", refresh: "fake", expires: 1, uid: "abc", extra: { value: 7 } };
 const rotated = { access: "new", expires: Date.now() + 3_600_000, type: "api" };
 const live = new AbortController().signal;
+const version = { modified: "1", size: 1, inode: "1" };
 
 function fixture() {
   const dir = mkdtempSync(resolve(tmpdir(), "renewal-"));
@@ -20,10 +21,12 @@ function fixture() {
   const lifetime = new Renewals(async count => { events.push(count); });
   const host = () => new Refreshes({ file,
     read: key => slots.get(key),
-    async commit(key, seen, body) {
-      if (revision(slots.get(key)) !== seen) return false;
+    observe: key => ({ row: slots.get(key), version }),
+    continuing: (_, began) => began,
+    async commit(key, { seen, owns }, body) {
+      if (!owns() || revision(slots.get(key)) !== seen) return { saved: false };
       if (body) { slots.set(key, body); events.push("saved"); }
-      return true;
+      return { saved: true, version };
     },
     notify(key, result) { events.push(`${key}:${result}`); },
   }, lifetime);
@@ -51,16 +54,37 @@ test("0.1.x marker excludes another owner, stale takeover and late release prese
   expect(JSON.parse(original).pid).toBe(process.pid);
   expect(JSON.parse(original).n).toBeTruthy();
   const other = await lockRenew(f.file, "local");
-  other();
+  other.release();
   const next = lockRenew(f.file, slot);
   await Bun.sleep(25);
   expect(readFileSync(path, "utf8")).toBe(original);
   writeFileSync(path, JSON.stringify({ pid: process.pid, at: Date.now() - 61000, n: "stale" }));
   const second = await next;
-  first();
+  expect(first.owns()).toBe(false);
+  expect(second.owns()).toBe(true);
+  first.release();
   expect(existsSync(path)).toBe(true);
-  second();
+  second.release();
   expect(existsSync(path)).toBe(false);
+});
+
+test("a waiting login rechecks cancellation before taking a released renewal marker", async () => {
+  using f = fixture();
+  const first = await lockRenew(f.file, slot);
+  const retired = new Error("login retired");
+  let live = true;
+  let checked = false;
+  const waiting = lockRenew(f.file, slot, () => {
+    if (!live) throw retired;
+    checked = true;
+  });
+  // The first attempt found the occupied marker. Retire the login before
+  // the next attempt, then release the marker so even a broken waiter exits.
+  live = false;
+  first.release();
+  await expect(waiting).rejects.toBe(retired);
+  expect(checked).toBe(true);
+  expect(readdirSync(f.dir)).toEqual([]);
 });
 
 test("one exchange per slot across waiters and hosts, late save precedes shutdown", async () => {

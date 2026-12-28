@@ -14,6 +14,7 @@ pub(crate) fn with_inventory<T>(
     let plugin = frame.plugin_readings();
     let mut extra = Vec::new();
     let mut rules = Vec::new();
+    let mut plugin_providers = Vec::new();
     for p in &g.providers.providers {
         let Some(list) = g.catalog.listing(&p.id) else {
             continue;
@@ -28,8 +29,12 @@ pub(crate) fn with_inventory<T>(
             );
         }
         let mut add = |id, user, item| rules.push((&p.id, id, user, list, item));
-        if frame.plugins.as_ref().is_some_and(|d| d.owns(&p.id)) {
-            if p.enabled && !plugin.unavailable_accounts.contains(&p.id) {
+        if let Some(directory) = frame.plugins.as_ref().filter(|d| d.owns(&p.id)) {
+            plugin_providers.push(p.id.as_str());
+            if p.enabled
+                && directory.serving(&p.id).is_some()
+                && !plugin.unavailable_accounts.contains(&p.id)
+            {
                 for seat in plugin.accounts.get(&p.id).into_iter().flatten() {
                     if seat.current(now.as_millisecond()) {
                         add(seat.id.as_str(), seat.user.as_str(), Item::Login(seat));
@@ -73,6 +78,7 @@ pub(crate) fn with_inventory<T>(
         groups: &g.groups,
         preferences,
         accounts: &accounts,
+        plugin_providers: &plugin_providers,
         extra: &extra,
     })
 }

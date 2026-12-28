@@ -1,10 +1,11 @@
 import { Refusal, signingIn, slots, type Accounts } from "./accounts.ts";
-import { editAuthWhenReady, readAuth } from "./auth.ts";
+import { authFile, authWriteWait, editAuthWhenReady, readAuth } from "./auth.ts";
+import { lockRenew } from "./renew-lock.ts";
 import type { Hooks } from "./context.ts";
 import { object, text, type ObjectMap } from "./projection.ts";
 import { forHook, seatBody } from "./seat.ts";
 import { revision } from "./refresh.ts";
-import type { Target } from "./wire.ts";
+import type { AuthVersion, Target } from "./wire.ts";
 
 type Auth = NonNullable<Hooks["auth"]>;
 const own = (all: ObjectMap, key: string) => Object.hasOwn(all, key) ? all[key] : undefined;
@@ -79,19 +80,38 @@ type Write = { check: () => void; allowed: () => boolean };
 
 export async function saveLogin(accounts: Accounts, plan: ReturnType<typeof prepareLogin>, write: Write) {
   const { id, account, binding, duplicates, touched, seen, body } = plan;
-  const accepted = await editAuthWhenReady(write.check, now => {
-    if (!write.allowed()) return { result: false };
-    if (account) {
-      try { accounts.check(account, binding, own(now, account)); }
-      catch { return { result: false }; }
+  const reconnect = seen.has(id);
+  const deadline = performance.now() + authWriteWait;
+  const check = () => {
+    write.check();
+    if (performance.now() >= deadline) throw new Refusal("invalid_state");
+  };
+  const locks: Awaited<ReturnType<typeof lockRenew>>[] = [];
+  let version: AuthVersion | undefined;
+  try {
+    // Lock only existing credentials, in a fixed order, before taking the
+    // short write lock. A prepared re-login never holds either lock for a hook.
+    for (const slot of [...touched].filter(slot => seen.has(slot)).sort()) {
+      locks.push(await lockRenew(authFile, slot, check));
     }
-    for (const slot of touched) {
-      if ((seen.get(slot) ?? revision(undefined)) !== revision(own(now, slot))) return { result: false };
-    }
-    return { id, body, duplicates, result: true };
-  });
-  if (!accepted) throw new Refusal("account_changed");
-  accounts.changed(id, revision(body));
+    const accepted = await editAuthWhenReady(check, now => {
+      check();
+      if (!write.allowed() || locks.some(lock => !lock.owns())) return { result: false };
+      if (account) {
+        try { accounts.check(account, binding, own(now, account)); }
+        catch { return { result: false }; }
+      }
+      for (const slot of touched) {
+        if ((seen.get(slot) ?? revision(undefined)) !== revision(own(now, slot))) return { result: false };
+      }
+      return { id, body, duplicates, reconnect, result: true, saved: saved => { version = saved; } };
+    });
+    if (!accepted) throw new Refusal("account_changed");
+  } finally {
+    for (const lock of locks.reverse()) lock.release();
+  }
+  if (reconnect) accounts.reconnected(id, body, version);
+  else accounts.changed(id, revision(body));
   for (const duplicate of duplicates) accounts.changed(duplicate, revision(undefined));
   return id;
 }

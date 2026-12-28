@@ -186,8 +186,9 @@ impl Request {
             }
             Err(err) => Failure::transport(err, protocol),
             Ok(r) if r.status().is_redirection() => Failure::redirect(protocol),
-            Ok(r) => {
+            Ok(mut r) => {
                 let status = r.status().as_u16();
+                let feedback = r.extensions_mut().remove::<crate::plugins::Feedback>();
                 let advice = r
                     .extensions()
                     .get::<moepie_core::plugins::rpc::Advice>()
@@ -196,6 +197,7 @@ impl Request {
                     Held::Ready(pass) => return Ok(pass),
                     Held::Failed(f) => {
                         let mut failure = self.failure(*f, provider, protocol);
+                        crate::plugins::finish_sign_in(feedback, status, &failure.body);
                         if let Some(advice) = advice {
                             failure.apply_plugin_advice(advice, status);
                         }

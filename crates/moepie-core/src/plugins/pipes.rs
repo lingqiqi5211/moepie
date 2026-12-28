@@ -215,6 +215,11 @@ impl Session {
                 binding,
                 ..
             } => {
+                self.rpc
+                    .notices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .bind(&provider, &account, &binding);
                 return self.changed(rpc::Change {
                     provider,
                     account,
@@ -227,14 +232,20 @@ impl Session {
                 account,
                 binding,
                 said,
+                proof,
                 ..
             } => {
-                return self.changed(rpc::Change {
-                    provider,
-                    account,
-                    binding,
-                    said: Some(said),
-                });
+                if let Some(proof) = proof {
+                    self.rpc.sign_in_event(
+                        rpc::SignInNotice {
+                            provider,
+                            account,
+                            said,
+                            proof,
+                        },
+                        &binding,
+                    )?;
+                }
             }
             FromHost::Renewing { count, .. } => self.renewing = count,
             FromHost::Heavy { .. } => self.heavy = true,

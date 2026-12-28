@@ -67,15 +67,37 @@ impl Seats {
         self.positions.get()?.get(id).copied()
     }
 
+    /// A sign-in can clear a saved lapse before the model hooks have returned.
+    /// Keep the pin and preferences, but do not route the old binding again.
+    pub(super) fn suspend_replaced(&self, rows: &mut [accounts::Account]) {
+        let raw = &self.publication.providers[self.index];
+        let Some((host, _)) = self.publication.serving(&raw.id) else {
+            return;
+        };
+        let Some((channel, _)) = &host.rpc else {
+            return;
+        };
+        let notices = channel.notices.lock().unwrap_or_else(|e| e.into_inner());
+        for row in rows {
+            if let Some(index) = self.position(&row.login.key.id)
+                && notices.superseded(&raw.id, &raw.accounts[index])
+            {
+                row.login.on = false;
+                row.login.listed = Some(Vec::new());
+            }
+        }
+    }
+
     pub fn display(&self, login: &Login) -> Option<String> {
         let index = self.position(&login.key.id)?;
         let slot = &self.publication.providers[self.index].accounts[index];
         (!slot.seat.is_empty()).then(|| self.labels[index].clone())
     }
 
-    fn login(&self, slot: &rpc::Account, user: String) -> Login {
+    pub(super) fn login(&self, index: usize) -> Login {
+        let slot = &self.publication.providers[self.index].accounts[index];
         let (id, user) = if slot.seat.is_empty() {
-            (identity(&self.agent, &slot.key), user)
+            (identity(&self.agent, &slot.key), self.labels[index].clone())
         } else {
             (slot.seat.clone(), format!("seat-{}", slot.seat))
         };
@@ -104,8 +126,9 @@ impl Seats {
 }
 
 #[derive(serde::Deserialize)]
-struct Legacy {
+struct SavedSeat {
     home: Option<String>,
+    id: Option<String>,
     first: Option<bool>,
 }
 
@@ -143,7 +166,7 @@ impl Seats {
         {
             return Ok(Vec::new());
         }
-        let mut login = self.login(slot, label(slot));
+        let mut login = self.login(0);
         login.active = true;
         login.key.id = identity(&self.agent, "#public");
         self.positions
@@ -174,9 +197,9 @@ impl Seats {
         let mut positions = HashMap::new();
         let mut first = None;
         for saved in saved {
-            let legacy: Legacy =
+            let record: SavedSeat =
                 serde_json::from_str(saved.record.get()).map_err(|_| Error::InvalidData)?;
-            let Some(index) = legacy
+            let Some(index) = record
                 .home
                 .as_ref()
                 .and_then(|home| keys.get(home))
@@ -184,9 +207,10 @@ impl Seats {
             else {
                 continue;
             };
-            // A reused home is not proof of identity. A1 only knows the
-            // original login. Never revive its pause, alias or old pin.
-            if !p.accounts[index].seat.is_empty() {
+            let slot = &p.accounts[index];
+            // A1 selects records by the raw agent. A reused home can only
+            // carry its saved settings forward for the same nonce seat.
+            if !slot.seat.is_empty() && record.id.as_deref() != Some(slot.seat.as_str()) {
                 continue;
             }
             if !seen.insert(index) {
@@ -196,8 +220,8 @@ impl Seats {
                 continue;
             }
             let mut login = saved.login.clone();
-            login.listed.clone_from(&p.accounts[index].models);
-            if legacy.first == Some(true) {
+            login.listed.clone_from(&slot.models);
+            if record.first == Some(true) {
                 first = Some(rows.len());
             }
             positions.insert(login.key.id.clone(), index);
@@ -206,11 +230,11 @@ impl Seats {
         if let Some(first) = first {
             rows[..=first].rotate_right(1);
         }
-        for (index, slot) in p.accounts.iter().enumerate() {
+        for index in 0..p.accounts.len() {
             if seen.contains(&index) {
                 continue;
             }
-            let login = self.login(slot, self.labels[index].clone());
+            let login = self.login(index);
             positions.insert(login.key.id.clone(), index);
             rows.push(login);
         }

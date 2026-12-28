@@ -286,6 +286,48 @@ fn reused_home_and_label_do_not_reuse_preferences_or_proxy() {
 }
 
 #[test]
+fn nonce_lapse_matches_the_raw_agent_exact_seat_and_home() {
+    let s = TestSandbox::new();
+    let current = "a".repeat(32);
+    let previous = "b".repeat(32);
+    let user = format!("seat-{current}");
+    let mut plugin = ProviderSettings::new("local-plugin");
+    plugin.account_only = true;
+    plugin.accounts = serde_json::from_value(json!({"accountNames":{&user:"manual alias"},
+        "accountWeights":{&user:7},"accountProxies":{&user:"direct"}}))
+    .unwrap();
+    let providers = set(vec![ProviderSettings::new("local"), plugin]);
+    let cases = [
+        ("plugin:local", current.as_str(), "local", true),
+        ("plugin:local", previous.as_str(), "local", false),
+        ("plugin:local", current.as_str(), "local#other", false),
+        ("plugin:local-plugin", current.as_str(), "local", false),
+    ];
+    for (agent, id, home, matches) in cases {
+        let saved = json!([{"agent":agent,"id":id,"home":home,"user":&user,
+            "on":true,"paused":true,"lapsed":"Sign in again","future":{"v":[1,2]}}])
+        .to_string();
+        fs::write(s.path("logins.json"), &saved).unwrap();
+        let projection = project(&s, &managed(&current, "renamed"), providers.clone());
+        let rows = &projection.accounts().unwrap().accounts["local-plugin"];
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.login.key.id, current);
+        assert_eq!(row.login.user, user);
+        assert_eq!(row.login.agent, "plugin:local");
+        assert_eq!(
+            row.login.lapsed.is_some(),
+            matches,
+            "row {agent}/{id}/{home}"
+        );
+        assert_eq!(row.login.paused, matches);
+        assert_eq!((row.label.as_str(), row.weight), ("manual alias", 7));
+        assert_eq!(projection.proxies(&providers)["local"]["local"], "direct");
+        assert_eq!(fs::read_to_string(s.path("logins.json")).unwrap(), saved);
+    }
+}
+
+#[test]
 fn only_public_keyless_methods_can_supply_a_seat_when_discovery_is_disabled() {
     let s = TestSandbox::new();
     let settings = s.path("settings.json");

@@ -11,7 +11,7 @@ use moepie_core::{
     accounts::AccountKey,
     logins::proxy,
     plugins::{
-        ErrorCode, Failure,
+        ErrorCode, Failure, Snapshot,
         projection::{Projection, Route},
         rpc,
     },
@@ -140,8 +140,8 @@ impl Call {
             None
         };
         let params = rpc::Fetch {
-            provider: target.provider,
-            account: target.account,
+            provider: target.provider.clone(),
+            account: target.account.clone(),
             binding: target.binding,
             session: self.session.clone(),
             method: request.method().as_str().into(),
@@ -197,7 +197,7 @@ impl Call {
                 rpc::Error::Operation(ErrorCode::Proxy) => SendError::Proxy,
                 _ => SendError::Transport,
             })?;
-        response(reply)
+        response(reply, host, target.provider, target.account)
     }
 }
 
@@ -221,9 +221,38 @@ impl Attempt {
     }
 }
 
-fn response(reply: rpc::Response) -> Result<reqwest::Response, SendError> {
-    let reply_advice = reply.advice;
-    let mut out = axum::http::Response::builder().status(reply.status);
+#[derive(Clone)]
+pub(super) struct Feedback {
+    host: Arc<Snapshot>,
+    provider: String,
+    account: String,
+    proof: rpc::SignInProof,
+}
+
+impl Feedback {
+    fn note(self, said: moepie_core::plugins::SignIn) {
+        self.host
+            .note_sign_in(self.provider, self.account, said, self.proof);
+    }
+}
+
+pub(super) fn finish_sign_in(feedback: Option<Feedback>, status: u16, bytes: &[u8]) {
+    if let Some(feedback) = feedback
+        && let Some(said) = rpc::Advice::default().outcome(status, bytes)
+    {
+        feedback.note(said);
+    }
+}
+
+fn response(
+    reply: rpc::Response,
+    host: &Arc<Snapshot>,
+    provider: String,
+    account: String,
+) -> Result<reqwest::Response, SendError> {
+    let status = reply.status;
+    let advice = reply.advice;
+    let mut out = axum::http::Response::builder().status(status);
     for (name, value) in reply.headers {
         if !matches!(
             name.as_str(),
@@ -238,10 +267,23 @@ fn response(reply: rpc::Response) -> Result<reqwest::Response, SendError> {
         bytes.truncate(n);
         Ok::<_, rpc::Error>((n != 0).then_some((Bytes::from(bytes), body)))
     });
-    let reply = out
+    let converted = out
         .body(reqwest::Body::wrap_stream(stream))
         .map_err(|_| SendError::Transport)?;
-    let mut response = silence_limit(reply.into());
-    response.extensions_mut().insert(reply_advice);
+    let mut response = silence_limit(converted.into());
+    response.extensions_mut().insert(advice);
+    if let Some(proof) = reply.proof {
+        let feedback = Feedback {
+            host: host.clone(),
+            provider,
+            account,
+            proof,
+        };
+        if status == 401 && advice.sign_in.is_none() {
+            response.extensions_mut().insert(feedback);
+        } else if let Some(said) = advice.outcome(status, &[]) {
+            feedback.note(said);
+        }
+    }
     Ok(response)
 }

@@ -6,6 +6,9 @@ pub use facts::{Account, Method, Model, Provider, Switch, model_protocol};
 pub mod login;
 mod readings;
 pub use readings::{Card, Outcome as CheckinOutcome, Reading, Resets, Reward, Target, Window};
+mod sign_in;
+pub(super) use sign_in::AuthVersion;
+pub use sign_in::{SignInNotice, SignInProof};
 mod upload;
 
 use super::*;
@@ -151,7 +154,7 @@ impl Capacity {
 enum Message {
     Reply(Box<FromHost>),
     Received,
-    Head(u16, BTreeMap<String, String>, Advice),
+    Head(u16, BTreeMap<String, String>, Advice, Option<SignInProof>),
     Chunk(Vec<u8>),
     End,
 }
@@ -196,6 +199,7 @@ impl Advice {
 
 pub struct Response {
     pub advice: Advice,
+    pub proof: Option<SignInProof>,
     pub status: u16,
     pub headers: BTreeMap<String, String>,
     pub body: Body,
@@ -376,11 +380,12 @@ impl Snapshot {
         })
         .await
         .map_err(|_| Failure::Timeout)??;
-        let Message::Head(status, headers, advice) = head else {
+        let Message::Head(status, headers, advice, proof) = head else {
             return Err(Failure::Protocol.into());
         };
         Ok(Response {
             advice,
+            proof,
             status,
             headers,
             body: Body {

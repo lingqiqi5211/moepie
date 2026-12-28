@@ -189,8 +189,8 @@ test("Existing accepts the same anonymous key or verified identity and refuses a
   box.save({ local: before });
   const host = await box.host(), send = sender(host);
   send({ method: "providers" });
-  const { binding } = (await host.until("providers")).providers[0]!.accounts[0]!;
-  const target = { ...form({}, 0), account: "local", binding };
+  const initial = (await host.until("providers")).providers[0]!.accounts[0]!;
+  const target = { ...form({}, 0), account: "local", binding: initial.binding };
   send({ method: "apiKey", params: target, key: "fixture-private-unverified" });
   await expect(host.until("prepared")).rejects.toThrow("Unexpected host error: account_changed");
   expect(box.read()).toEqual({ local: before });
@@ -198,7 +198,15 @@ test("Existing accepts the same anonymous key or verified identity and refuses a
   send({ method: "commitLogin", handle: (await host.until("prepared")).handle });
   expect((await host.until("saved")).account).toBe("local");
   expect(box.read().local).toEqual(before);
-  send({ method: "apiKey", params: { ...target, inputs: { team: "known" } }, key: "fixture-private-verified" });
+  send({ method: "apiKey", params: target, key: before.key });
+  await expect(host.until("prepared")).rejects.toThrow("Unexpected host error: account_changed");
+  const renewed = host.seen.find(frame => frame.type === "signIn" && frame.said === "renewed");
+  expect(renewed?.type === "signIn" && renewed.proof?.seat).toBe(initial.seat);
+  send({ method: "providers" });
+  const current = (await host.until("providers")).providers[0]!.accounts[0]!;
+  expect(current.binding).not.toBe(initial.binding);
+  expect(current.seat).toBe(initial.seat);
+  send({ method: "apiKey", params: { ...target, binding: current.binding, inputs: { team: "known" } }, key: "fixture-private-verified" });
   send({ method: "commitLogin", handle: (await host.until("prepared")).handle });
   expect((await host.until("saved")).account).toBe("local");
   expect(box.read().local).toMatchObject({ key: "fixture-private-verified", __moepieSeat: nonce });

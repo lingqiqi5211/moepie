@@ -299,6 +299,8 @@ pub enum FromHost {
         account: String,
         binding: String,
         said: SignIn,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<rpc::SignInProof>,
     },
     Providers {
         v: Version,
@@ -330,6 +332,8 @@ pub enum FromHost {
         sign_in: Option<SignIn>,
         #[serde(rename = "shapeRefused", default)]
         shape_refused: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<rpc::SignInProof>,
     },
     Chunk {
         v: Version,

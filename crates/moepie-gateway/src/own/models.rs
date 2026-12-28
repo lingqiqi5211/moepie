@@ -25,6 +25,7 @@ pub struct Inventory<'a> {
     pub preferences: &'a Preferences,
     pub groups: &'a groups::Snapshot,
     pub accounts: &'a [Account<'a>],
+    pub plugin_providers: &'a [&'a str],
     /// Offered images, videos and decision entries from enabled providers.
     pub extra: &'a [Entry],
 }
@@ -36,15 +37,31 @@ impl Inventory<'_> {
             .filter(|a| a.provider == provider)
             .peekable();
         if refs.peek().is_none() {
-            return who.allows_account(provider, "");
+            return !self.plugin_providers.contains(&provider) && who.allows_account(provider, "");
         }
         refs.any(|a| who.allows_account(provider, a.id) && (a.serves)(model))
     }
     pub fn visible(&self, who: Option<&Identity>, e: &Entry) -> bool {
-        let Some(who) = who.filter(|id| id.restricted()) else {
+        if let Some(who) = who.filter(|id| id.restricted()) {
+            return self.visible_with(Some(who), e, |p, m| self.serves(who, p, m));
+        }
+        if self.plugin_providers.is_empty() {
             return true;
+        }
+        let available = |p: &str, m: &str| {
+            !self.plugin_providers.contains(&p)
+                || self
+                    .accounts
+                    .iter()
+                    .any(|a| a.provider == p && (a.serves)(m))
         };
-        self.visible_with(Some(who), e, |p, m| self.serves(who, p, m))
+        if let Some((_, members)) = self.groups.find(&e.id) {
+            return members.is_empty()
+                || members
+                    .iter()
+                    .any(|member| available(&member.provider, &member.model));
+        }
+        available(&e.provider, &e.model.id)
     }
     pub(crate) fn visible_with(
         &self,

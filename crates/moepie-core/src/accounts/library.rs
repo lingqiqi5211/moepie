@@ -87,6 +87,40 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Library {
+    pub(crate) fn note_plugin_lapse<T>(
+        root: &Path,
+        clock: Arc<dyn Clock>,
+        edit: PluginLapse<'_>,
+        confirm: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<bool, Error> {
+        let disk = Disk::new(root, clock);
+        if disk.disabled()? {
+            return Ok(false);
+        }
+        let mut loaded = disk.current()?;
+        let Some(mut bytes) = loaded.rows.plugin_lapse(loaded.bytes.as_deref(), edit)? else {
+            return Ok(false);
+        };
+        let _lock = disk.lock()?;
+        if disk.disabled()? {
+            return Ok(false);
+        }
+        let mut current = disk.current()?;
+        if current.bytes != loaded.bytes {
+            let Some(updated) = current.rows.plugin_lapse(current.bytes.as_deref(), edit)? else {
+                return Ok(false);
+            };
+            bytes = updated;
+        }
+        // Keep the caller's short credential lock through the atomic write.
+        let _confirmed = confirm()?;
+        if disk.disabled()? {
+            return Ok(false);
+        }
+        disk.commit(&current, &bytes)?;
+        Ok(true)
+    }
+
     /// Call reload before taking the first snapshot. All paths are explicit.
     pub fn new(
         root: &Path,

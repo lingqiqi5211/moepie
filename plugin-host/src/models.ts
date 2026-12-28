@@ -1,5 +1,6 @@
 import type { Context } from "./context.ts";
 import { object, positive, strings, text, type ObjectMap } from "./projection.ts";
+import type { SignIn } from "./wire.ts";
 
 const kinds = ["text", "image", "audio", "video", "pdf"];
 function modalities(value: unknown) {
@@ -67,6 +68,7 @@ export async function list(context: Context, id: string, metadata: ObjectMap, au
   const owner = context.owners.get(id)?.spec;
   const excluded = new Set(context.plugins.filter(p => p.spec !== owner && p.hooks.auth?.provider === id).map(p => p.spec));
   let fellBack = false;
+  const signIn: SignIn[] = [];
   for (const { spec, hooks } of context.plugins) {
     const ph = hooks.provider;
     if (!ph?.models || ph.id !== id || excluded.has(spec)) continue;
@@ -80,13 +82,15 @@ export async function list(context: Context, id: string, metadata: ObjectMap, au
       const rows = object(next);
       fellBack = Reflect.get(rows, Symbol.for("magpie.fellBack")) === true;
       info.models = Object.fromEntries(Object.entries(rows).map(([key, m]) => [key, { ...object(m), id: key, providerID: id }]));
-    } catch {
+    } catch (error) {
+      const said = object(error).signIn;
+      if (said === "expired" || said === "kept" || said === "renewed") signIn.push(said);
       fellBack = true;
     } finally { signal.removeEventListener("abort", cancel); }
     if (signal.aborted) break;
   }
   for (const key of disabled) delete info.models[key];
-  return { info, fellBack };
+  return { info, fellBack, signIn };
 }
 
 function rate(value: unknown) {

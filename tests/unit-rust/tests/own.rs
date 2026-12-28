@@ -75,6 +75,7 @@ fn inventory<'a>(
         groups: snap,
         preferences: &src.preferences,
         accounts,
+        plugin_providers: &[],
         extra: &[],
     }
 }

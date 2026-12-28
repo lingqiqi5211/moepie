@@ -9,10 +9,14 @@ function alive(pid: number) {
   catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
+function owns(path: string, marker: string) {
+  try { return readFileSync(path, "utf8") === marker; }
+  catch { return false; }
+}
+
 function remove(path: string, marker: string) {
-  try {
-    if (readFileSync(path, "utf8") === marker) unlinkSync(path);
-  } catch { /* The next holder can recover a stale file. */ }
+  try { if (owns(path, marker)) unlinkSync(path); }
+  catch { /* The next holder can recover a stale file. */ }
 }
 
 function reclaim(path: string) {
@@ -33,16 +37,17 @@ function reclaim(path: string) {
 
 // The name, owner marker and grace period must also work with 0.1.x hosts.
 // Never use the short plugin-auth.json.lock for an exchange with the vendor.
-export async function lockRenew(file: string, slot: string) {
+export async function lockRenew(file: string, slot: string, check = () => {}) {
   const digest = createHash("sha256").update(slot).digest("hex").slice(0, 16);
   const path = `${file}.renew-${digest}.lock`;
   mkdirSync(dirname(file), { recursive: true });
   const deadline = performance.now() + 2 * stale;
   for (let backoff = 10; performance.now() < deadline; backoff = Math.min(500, backoff * 2)) {
+    check();
     const marker = JSON.stringify({ pid: process.pid, at: Date.now(), n: randomUUID() });
     try {
       writeFileSync(path, marker, { flag: "wx", mode: 0o600 });
-      return () => remove(path, marker);
+      return { owns: () => owns(path, marker), release: () => remove(path, marker) };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES") break;

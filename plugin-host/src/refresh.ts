@@ -3,19 +3,23 @@ import type { Renewals } from "./lifetime.ts";
 import { object, type ObjectMap } from "./projection.ts";
 import { forHook, seatBody } from "./seat.ts";
 import { lockRenew } from "./renew-lock.ts";
+import type { AuthVersion } from "./wire.ts";
 
 export type Refresh = {
   refreshLead?: number;
   refresh?: (stored: ObjectMap, provider: string) => unknown;
 };
 type Result = "fresh" | "renewed" | "changed" | "expired" | "temporary" | "waiting" | "failed";
-type Failure = { revision: string; at: number; result: "temporary" | "expired" };
+type Failure = { revision: string; version: AuthVersion; at: number; result: "temporary" | "expired" };
+type Renewal = { seen: string; began?: AuthVersion; owns: () => boolean };
 type Storage = {
   file: string;
   read: (slot: string) => unknown;
-  // Compare the revision under the short write lock, including for a refusal.
-  commit: (slot: string, revision: string, body?: ObjectMap) => Promise<boolean>;
-  notify: (slot: string, result: "expired" | "renewed", seen: string, next?: string) => void;
+  observe: (slot: string) => { row: unknown; version?: AuthVersion };
+  continuing: (slot: string, version: AuthVersion) => AuthVersion | undefined;
+  // Recheck the slot and its renewal marker under the short write lock.
+  commit: (slot: string, renewal: Renewal, body?: ObjectMap) => Promise<{ saved: boolean; version?: AuthVersion }>;
+  notify: (slot: string, result: "expired" | "renewed", seen: string, next: string | undefined, began?: AuthVersion) => void;
 };
 
 // Only used in Bun. Comparing a slot independently lets changes in other slots stand.
@@ -55,7 +59,13 @@ export class Refreshes {
       if (!due(hook, stored)) return "fresh";
       const seen = revision(stored);
       const failed = this.failures.get(slot);
-      if (failed?.revision === seen && (failed.result === "expired" || Date.now() - failed.at < 30_000)) return failed.result;
+      if (failed?.revision === seen && (failed.result === "expired" || Date.now() - failed.at < 30_000)) {
+        const current = this.storage.continuing(slot, failed.version);
+        if (current) {
+          failed.version = current;
+          return failed.result;
+        }
+      }
       this.failures.delete(slot);
       const current = this.flights.get(slot);
       if (current) return current.revision === seen ? observe(current.result, signal) : "changed";
@@ -70,28 +80,31 @@ export class Refreshes {
   }
 
   private async exchange(slot: string, hook: Refresh, seen: string): Promise<Result> {
-    const release = await lockRenew(this.storage.file, slot);
+    const lock = await lockRenew(this.storage.file, slot);
     try {
-      const stored = this.storage.read(slot);
-      if (revision(stored) !== seen) return "changed";
+      const { row: stored, version: began } = this.storage.observe(slot);
+      if (revision(stored) !== seen || !lock.owns()) return "changed";
       if (!due(hook, stored)) return "fresh";
+      const renewal = { seen, began, owns: lock.owns };
       let value: unknown;
       try {
         value = await hook.refresh!(forHook(stored), slot.split("#")[0]!);
       } catch (error) {
         const result = object(error).signIn === "expired" ? "expired" : "temporary";
-        if (!await this.storage.commit(slot, seen)) return "changed";
-        this.failures.set(slot, { at: Date.now(), revision: seen, result });
-        if (result === "expired") this.storage.notify(slot, result, seen);
+        const { saved, version } = await this.storage.commit(slot, renewal);
+        if (!saved || !version) return "changed";
+        this.failures.set(slot, { at: Date.now(), revision: seen, version, result });
+        if (result === "expired") this.storage.notify(slot, result, seen, undefined, version);
         return result;
       }
       if (!value || typeof value !== "object" || Array.isArray(value)) return "fresh";
       // Evaluate any getters, serialization hooks and errors before the write lock.
       const fields = object(JSON.parse(JSON.stringify(value)));
       const body = seatBody({ ...object(stored), ...fields, type: "oauth" }, stored);
-      if (!await this.storage.commit(slot, seen, body)) return "changed";
-      this.storage.notify(slot, "renewed", seen, revision(body));
+      const { saved, version } = await this.storage.commit(slot, renewal, body);
+      if (!saved) return "changed";
+      this.storage.notify(slot, "renewed", seen, revision(body), version);
       return "renewed";
-    } finally { release(); }
+    } finally { lock.release(); }
   }
 }

@@ -2,6 +2,9 @@
 type Json = null | boolean | number | string | Json[] | Config;
 export type Config = { [key: string]: Json };
 export type ProviderOptions = Record<string, Record<string, boolean>>;
+export type SignIn = "expired" | "kept" | "renewed";
+export type AuthVersion = { modified: string; size: number; created?: string; inode?: string };
+export type SignInProof = { binding: string; seat: string; order: number; version: AuthVersion };
 
 // Positive uint32, local to this pipe pair. Abort and expire target existing IDs.
 type Call = { v: "1"; id: number };
@@ -92,7 +95,7 @@ export type FromHost =
       | { type: "checkin"; reward: ReturnType<typeof import("./projection.ts").reward> }
       | { type: "providers"; providers: Provider[] }
       | { type: "received"; nextOffset: number }
-      | { type: "head"; status: number; headers: Record<string, string>; signIn?: "expired" | "kept" | "renewed"; shapeRefused?: boolean }
+      | { type: "head"; status: number; headers: Record<string, string>; signIn?: SignIn; shapeRefused?: boolean; proof?: SignInProof }
       | { type: "chunk"; data: string }
       | { type: "end" }
       | { type: "initialized"; plugins: Outcome[] }
@@ -103,6 +106,6 @@ export type FromHost =
       | { type: "error"; code: ErrorCode; reason: string | null }
     ))
   | { v: "1"; type: "auth"; provider: string; account: string; binding: string }
-  | { v: "1"; type: "signIn"; provider: string; account: string; binding: string; said: "expired" | "kept" | "renewed" }
+  | { v: "1"; type: "signIn"; provider: string; account: string; binding: string; said: SignIn; proof?: SignInProof }
   | { v: "1"; type: "renewing" | "heavy"; count: number }
   | { v: "1"; type: "load"; provider: string; account?: string | null; loads: Record<string, number> };

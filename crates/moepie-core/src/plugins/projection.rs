@@ -2,6 +2,7 @@
 //! The account library applies its usual discovery, order and preferences. It is
 //! never handed to an editor or used to check out credentials.
 mod seats;
+mod sign_in;
 
 use super::{Snapshot, listed::Published, rpc};
 use crate::{
@@ -197,6 +198,7 @@ fn accounts(
                 })
         });
         if unique && channels[id].valid() {
+            seats.suspend_replaced(pool);
             return true;
         }
         Arc::make_mut(&mut rows.unavailable).insert(id.clone());
@@ -335,24 +337,25 @@ impl Projection {
         self.accounts.as_ref()
     }
 
-    pub fn max_accounts(&self, id: &str) -> Option<usize> {
+    pub fn serving(&self, id: &str) -> Option<(&Arc<Snapshot>, &rpc::Provider)> {
         let seats = self.channels.get(id)?;
-        let (_, provider) = self
-            .publication
-            .serving(&self.publication.providers[seats.index].id)?;
+        self.publication
+            .serving(&self.publication.providers[seats.index].id)
+    }
+
+    pub fn max_accounts(&self, id: &str) -> Option<usize> {
+        let (_, provider) = self.serving(id)?;
         (provider.max_accounts != 0).then_some(provider.max_accounts as usize)
     }
 
     /// A new login may start before this provider has an account. Resolve its
     /// raw name and owner through the same publication as existing bindings.
     pub fn login_provider(&self, id: &str) -> Option<(&Arc<Snapshot>, &rpc::Provider)> {
-        let seats = self.channels.get(id)?;
         let accounts = self.accounts.as_ref()?;
         if accounts.discovery != accounts::Discovery::Enabled || accounts.unavailable.contains(id) {
             return None;
         }
-        self.publication
-            .serving(&self.publication.providers[seats.index].id)
+        self.serving(id)
     }
 
     /// Keep provider and per-user settings pinned to the same public seat.

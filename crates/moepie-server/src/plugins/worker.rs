@@ -21,8 +21,11 @@ use tokio::{
 
 #[path = "bun_updates.rs"]
 mod bun_updates;
+#[path = "lapses.rs"]
+mod lapses;
 #[path = "package_updates.rs"]
 mod package_updates;
+use lapses::Lapses;
 
 const FIRST: Duration = Duration::from_secs(60);
 const SOON: Duration = Duration::from_secs(300);
@@ -147,6 +150,7 @@ struct Worker {
     files: Files,
     listing: Listed,
     changes: Option<broadcast::Receiver<rpc::Change>>,
+    lapses: Lapses,
     fallback: BTreeSet<(String, String, String)>,
     routing: Option<Routing>,
     pending: bool,
@@ -198,7 +202,15 @@ impl Worker {
         self.stale = false;
     }
 
-    fn answered(&mut self) {
+    async fn apply_lapses(&mut self) -> bool {
+        !self.files.disabled
+            && self
+                .lapses
+                .apply(self.listing.current(), &self.runtime)
+                .await
+    }
+
+    async fn answered(&mut self) {
         let current = self.listing.current();
         self.changes = current
             .providers
@@ -226,6 +238,8 @@ impl Worker {
         self.first = false;
         self.fallback = fallback;
         self.next = Instant::now() + delay;
+        self.lapses = Lapses::default();
+        self.apply_lapses().await;
         self.publish();
     }
 
@@ -313,14 +327,17 @@ impl Worker {
                 result = self.listing.finish_when(|| routing.is_some_and(|route| route.matches(&runtime.pin()))), if self.pending => {
                     self.pending = false;
                     match result {
-                        Ok(_) | Err(listed::Error::Publish(_)) => self.answered(),
+                        Ok(_) | Err(listed::Error::Publish(_)) => self.answered().await,
                         Err(listed::Error::Obsolete) => self.stale = true,
                         Err(_) => self.next = Instant::now() + FIRST,
                     }
                 }
                 event = async { self.changes.as_mut().unwrap().recv().await }, if self.changes.is_some() => {
-                    if matches!(event,Err(broadcast::error::RecvError::Closed)) { self.changes = None; }
-                    self.stale = true;
+                    if !matches!(&event, Ok(change) if change.said.is_some()) {
+                        if matches!(event, Err(broadcast::error::RecvError::Closed)) { self.changes = None; }
+                        self.stale = true;
+                    }
+                    if self.apply_lapses().await { self.publish(); }
                 }
             }
         }
@@ -356,6 +373,7 @@ pub(super) async fn listen(
         files,
         listing,
         changes: None,
+        lapses: Lapses::default(),
         fallback: Default::default(),
         routing: None,
         pending: false,

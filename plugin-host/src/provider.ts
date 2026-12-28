@@ -6,7 +6,7 @@ import { configured, endpoint, list, project } from "./models.ts";
 import { methods, object, switches, text } from "./projection.ts";
 import { through } from "./route.ts";
 import { fetchWith } from "./transport.ts";
-import type { Fetch, ListingRoutes, Provider, Target } from "./wire.ts";
+import type { Fetch, ListingRoutes, Provider, SignInProof, Target } from "./wire.ts";
 export { Refusal } from "./accounts.ts";
 
 function limit(value: unknown) {
@@ -57,11 +57,16 @@ export async function providers(context: Context, signal: AbortSignal, routing: 
           const end = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
           const selected = publicOnly ? await publicSeat(context, id, end) :
             key ? await context.accounts!.select(key, auth ?? {}, end, expected?.[key]) : undefined;
+          const began = selected && "proof" in selected ? selected.proof() : undefined;
           const load = async () => list(context, id, metadata, await selected?.get(), end);
-          const { info, fellBack } = await (selected ? selected.run(load) : load());
+          const { info, fellBack, signIn } = await (selected ? selected.run(load) : load());
           signal.throwIfAborted();
-          if (!fellBack && listing === context.listing && context.switches === switchesAtStart) {
-            context.infos.set(key || id, { binding: selected?.binding ?? "", info });
+          if (listing === context.listing && context.switches === switchesAtStart) {
+            if (!fellBack) context.infos.set(key || id, { binding: selected?.binding ?? "", info });
+            if (!end.aborted && began && selected && "notice" in selected) {
+              const said = signIn.findLast(said => said !== "kept") ?? signIn.at(-1);
+              if (said) selected.notice(said, began);
+            }
           }
           return { info, fellBack, models: project(info), selected };
         }, global);
@@ -114,13 +119,17 @@ export async function quota(context: Context, method: "usage" | "checkin", targe
   const selected = await select(context, target, signal);
   const info = infoFor(context, target.provider, target.account, selected.binding);
   signal.throwIfAborted();
+  const began = method === "usage" && "proof" in selected ? selected.proof() : undefined;
   const value = await selected.run(() => auth[method]!(selected.get, JSON.parse(JSON.stringify(info))));
   signal.throwIfAborted();
   await selected.get(); // Reject a result for an account replaced during the hook.
+  const said = object(value).signIn;
+  if (began && "notice" in selected && (said === "expired" || said === "renewed")) selected.notice(said, began);
   return value;
 }
 
-export async function request(context: Context, params: Fetch, bytes: Uint8Array<ArrayBuffer> | undefined, signal: AbortSignal) {
+export async function request(context: Context, params: Fetch, bytes: Uint8Array<ArrayBuffer> | undefined,
+    signal: AbortSignal, observe?: (proof: SignInProof | undefined) => void) {
   const { provider, account } = params;
   const auth = context.owners.get(provider)?.hooks.auth;
   if (!auth) throw new Refusal("unsupported");
@@ -128,7 +137,21 @@ export async function request(context: Context, params: Fetch, bytes: Uint8Array
   if (account) {
     const selected = await select(context, { ...params, binding: params.binding ?? "" }, signal);
     const info = infoFor(context, provider, account, selected.binding);
-    return selected.run(() => fetchWith(context, info, { ...params, binding: selected.binding }, bytes, signal, selected.get));
+    const began = "proof" in selected ? selected.proof() : undefined;
+    try {
+      const response = await selected.run(() => fetchWith(context, info, { ...params, binding: selected.binding }, bytes, signal, selected.get));
+      if (observe && began && "finishProof" in selected &&
+          (response.ok || response.status === 401 || response.headers.has("x-magpie-sign-in"))) {
+        observe(selected.finishProof(began));
+      }
+      return response;
+    } catch (error) {
+      const said = object(error).signIn;
+      if (!signal.aborted && began && "notice" in selected && (said === "expired" || said === "renewed")) {
+        selected.notice(said, began);
+      }
+      throw error;
+    }
   }
   if (params.binding || auth.methods?.length) throw new Refusal("account_changed");
   return fetchWith(context, infoFor(context, provider, "", ""), params, bytes, signal, async () => undefined);

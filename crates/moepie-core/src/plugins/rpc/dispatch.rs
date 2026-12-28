@@ -78,6 +78,7 @@ impl Pending {
                     mut headers,
                     sign_in,
                     shape_refused,
+                    proof,
                     ..
                 },
             ) if (200..600).contains(&status) => {
@@ -115,6 +116,7 @@ impl Pending {
                         sign_in,
                         shape_refused: shape_refused && status >= 400,
                     },
+                    proof,
                 ))
             }
             (Phase::Stream, FromHost::Chunk { data, .. })
@@ -222,6 +224,7 @@ impl State {
 #[derive(Default)]
 pub(in crate::plugins) struct Channel {
     pub(in crate::plugins) changes: std::sync::OnceLock<tokio::sync::broadcast::Sender<Change>>,
+    pub(in crate::plugins) notices: Mutex<super::sign_in::Notices>,
     state: Mutex<State>,
     ready: Notify,
     pub(super) logins: AtomicBool,
