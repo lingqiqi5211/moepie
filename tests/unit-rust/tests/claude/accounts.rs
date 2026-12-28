@@ -229,6 +229,29 @@ async fn switching_to_the_active_seat_installs_its_newer_saved_credential() {
 }
 
 #[tokio::test]
+async fn guest_reply_uses_and_finishes_only_the_saved_account_directory() {
+    let (temp, accounts) = setup();
+    let root = temp.path();
+    home(root, "a");
+    let key = key("a");
+    let run = accounts.prepare_guest_reply(&key).await.unwrap();
+    assert!(
+        !run.active(),
+        "guest run must never borrow the active login"
+    );
+    let directory = account_dir(root, "me@example.invalid");
+    assert_eq!(run.directory(), directory);
+    assert_eq!(get(directory.join(".credentials.json")), row("a")["auth"]);
+    let renewed = auth("guest-renewed", 500);
+    put(directory.join(".credentials.json"), &renewed);
+    run.finish(false).await.unwrap();
+    assert_eq!(saved(root, "a")["auth"], renewed);
+    assert_eq!(get(root.join("home/.credentials.json")), row("a")["auth"]);
+    assert_eq!(get(root.join("home/.claude.json"))["keep"], 789);
+    assert!(!root.join("home/.moepie-claude-locks").exists());
+}
+
+#[tokio::test]
 async fn no_rollback_on_old_directory_or_changed_owner() {
     let (tmp, h) = setup();
     let root = tmp.path();
