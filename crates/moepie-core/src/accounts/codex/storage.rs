@@ -10,6 +10,10 @@ use std::{
     sync::Mutex,
 };
 
+#[cfg(test)]
+#[path = "../../../../../tests/unit-rust/src/private/codex_bookmark_finish.rs"]
+mod bookmark_finish_tests;
+
 const SERVICE: &str = "Codex Auth";
 const MAX_HOMES: usize = 128;
 const MAX_ENTRIES: usize = 8192;
