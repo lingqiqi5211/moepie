@@ -268,12 +268,14 @@ async fn interact(
     let mut stdin = child.stdin.take().ok_or(Error::Unavailable)?;
     let mut stdout = child.stdout.take().ok_or(Error::Unavailable)?;
     let mut stderr = child.stderr.take().ok_or(Error::Unavailable)?;
+    let mut output = [LinkOutput::default(), LinkOutput::default()];
     let challenge = timeout(
         Duration::from_secs(30),
-        read_link(dir, &mut child, &mut stdout, &mut stderr),
+        read_link(dir, &mut child, &mut stdout, &mut stderr, &mut output),
     )
     .await
-    .map_err(|_| Error::Timeout)??;
+    .unwrap_or(Err(Error::Timeout))
+    .map_err(|error| link_failure(error, &output))?;
     offer.send(challenge).map_err(|_| Error::Canceled)?;
     let wait = async {
         tokio::select! {
@@ -317,9 +319,38 @@ enum Escape {
 struct LinkOutput {
     token: Vec<u8>,
     escape: Escape,
+    short: bool,
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/claude_links.rs"]
+mod link_tests;
+
+fn link_failure(error: Error, output: &[LinkOutput; 2]) -> Error {
+    match error {
+        Error::Refused | Error::Timeout if output.iter().any(LinkOutput::saw_short_link) => {
+            Error::ClaudeShortLink
+        }
+        other => other,
+    }
 }
 
 impl LinkOutput {
+    // Diagnostic only. The CLI can still supply a verifiable link on either
+    // pipe or via the browser helper, so keep the original wait and priority.
+    fn saw_short_link(&self) -> bool {
+        self.short
+            || self
+                .token
+                .strip_prefix(vendor::CLAUDE_SHORT_LINK.as_bytes())
+                .is_some_and(|value| {
+                    !value.is_empty()
+                        && value
+                            .iter()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(b))
+                })
+    }
+
     fn read(&mut self, byte: Option<u8>) -> Result<Option<Link>, Error> {
         use Escape::*;
         if let Some(byte) = byte {
@@ -347,6 +378,7 @@ impl LinkOutput {
     }
 
     fn take_link(&mut self) -> Option<Link> {
+        self.short = self.saw_short_link();
         let link = std::str::from_utf8(&self.token)
             .ok()
             .and_then(|token| Link::parse(token, false).ok());
@@ -360,11 +392,11 @@ async fn read_link(
     child: &mut Child,
     stdout: &mut (impl AsyncRead + Unpin + Send),
     stderr: &mut (impl AsyncRead + Unpin + Send),
+    output: &mut [LinkOutput; 2],
 ) -> Result<Link, Error> {
     let mut printed: Option<Link> = None;
     let mut grace = Instant::now();
     let mut pipes: [&mut (dyn AsyncRead + Unpin + Send); 2] = [stdout, stderr];
-    let mut output = [LinkOutput::default(), LinkOutput::default()];
     let mut open = [true, true];
     loop {
         if let Some(link) = dir.opened()? {

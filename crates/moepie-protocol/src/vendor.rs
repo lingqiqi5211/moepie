@@ -103,6 +103,8 @@ pub(crate) fn ark_beijing(host: &str) -> bool {
 }
 
 pub const CLAUDE_AUTHORIZE: &str = "claude.com";
+/// Claude Code 2.1.341+ prints this separately from the browser redirect.
+pub const CLAUDE_SHORT_LINK: &str = "https://claude.ai/oauth/authorize?z-";
 
 pub fn claude_authorize(host: &str) -> bool {
     host == CLAUDE_AUTHORIZE

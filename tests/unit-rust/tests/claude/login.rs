@@ -69,6 +69,16 @@ fi
 base='https://claude.com/cai/oauth/authorize?state=only-this-attempt&redirect_uri='
 case MODE in
   silent) exit 0;;
+  short-only) printf '%s\n' 'https://claude.ai/oauth/authorize?z-synthetic-challenge' >&2; exit 0;;
+  short-first)
+    printf '%s\n' 'https://claude.ai/oauth/authorize?z-synthetic-challenge' >&2
+    "$BROWSER" "${base}http://localhost:PORT/callback";;
+  short-last)
+    "$BROWSER" "${base}http://localhost:PORT/callback"
+    printf '%s\n' 'https://claude.ai/oauth/authorize?z-synthetic-challenge' >&2;;
+  short-printed)
+    printf '%s\n' 'https://claude.ai/oauth/authorize?z-synthetic-challenge'
+    printf '%s\n' "${base}https://platform.claude.com/oauth/code/callback";;
   printed) printf '%s\n' "${base}https://platform.claude.com/oauth/code/callback" >&2;;
   printed-ansi) printf '\033[36m\033[4m%s\033[24m\033[0m\n' "${base}https://platform.claude.com/oauth/code/callback" >&2;;
   printed-eof) printf '%s' "${base}https://platform.claude.com/oauth/code/callback" >&2; exec 2>&-;;
@@ -153,9 +163,37 @@ async fn printed_challenge_accepts_final_token_without_newline() {
 }
 
 #[tokio::test]
+async fn short_link_alone_reports_a_safe_next_step_and_cleans_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (host, scope) = fixture(root, 0, "short-only");
+    let Err(failure) = host.add(scope, None).await else {
+        panic!("short link unexpectedly started a sign-in");
+    };
+    assert_eq!(
+        failure.to_string(),
+        "Claude Code only provided a short link without a verifiable state. Run `claude auth login` in a terminal on this machine."
+    );
+    host.shutdown().await;
+    assert_eq!(get(root.join("logins.json")), json!([]));
+    assert!(!root.join("home/.credentials.json").exists());
+    assert_eq!(
+        fs::read_dir(root.join("claude-accounts")).unwrap().count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn short_link_does_not_replace_a_verified_printed_link() {
+    printed_challenge("short-printed").await;
+}
+
+#[tokio::test]
 async fn browser_and_printed_code_are_single_use_and_never_fetched() {
     for mode in [
         "opened",
+        "short-first",
+        "short-last",
         "printed",
         "printed-first",
         "printed-last",
