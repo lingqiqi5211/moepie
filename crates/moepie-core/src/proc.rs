@@ -7,6 +7,10 @@
 mod terminal;
 pub use terminal::terminal_child;
 
+/// Pass the current Claude tool capability through the native terminal adapter.
+#[doc(hidden)]
+pub const CLAUDE_TOOL_CHANNEL_ENV: &str = "MOEPIE_CLAUDE_TOOL_CHANNEL";
+
 use std::{
     ffi::OsStr,
     io::{self, ErrorKind},

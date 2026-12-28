@@ -5,7 +5,7 @@ use moepie_core::{
         claude::{Claude, Location, Purpose, View},
     },
     clock::SystemClock,
-    proc::{Command, terminal_child},
+    proc::{CLAUDE_TOOL_CHANNEL_ENV, Command, terminal_child},
 };
 use serde_json::json;
 use std::{
@@ -48,6 +48,10 @@ fn synthetic_terminal_program() {
     assert!(io::stdout().is_terminal());
     assert!(io::stderr().is_terminal());
     assert!(env::var_os("CARGO_MANIFEST_DIR").is_none());
+    assert_eq!(
+        env::var(CLAUDE_TOOL_CHANNEL_ENV).unwrap(),
+        "synthetic-private-channel"
+    );
     #[cfg(windows)]
     {
         assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
@@ -125,6 +129,7 @@ fn terminal(home: &TestSandbox, case: &str, address: &str) -> Command {
     std::fs::write(home.path("terminal-case"), format!("{case} {address}")).unwrap();
     home.helper(&format!("pty-{case} {address}"))
         .env("ANTHROPIC_API_KEY", "synthetic-must-not-cross-terminal")
+        .env(CLAUDE_TOOL_CHANNEL_ENV, "synthetic-private-channel")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
