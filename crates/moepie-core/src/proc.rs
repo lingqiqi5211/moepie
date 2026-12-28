@@ -7,6 +7,20 @@
 mod terminal;
 pub use terminal::terminal_child;
 
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod wsl_supervisor;
+
+#[doc(hidden)]
+pub mod wsl_wire;
+
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use wsl_guest::entry as claude_wsl_child;
+
+#[cfg(target_os = "linux")]
+mod wsl_guest;
+
 /// Pass the current Claude tool capability through the native terminal adapter.
 #[doc(hidden)]
 pub const CLAUDE_TOOL_CHANNEL_ENV: &str = "MOEPIE_CLAUDE_TOOL_CHANNEL";
