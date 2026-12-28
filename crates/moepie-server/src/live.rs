@@ -32,6 +32,13 @@ pub struct Connections {
     pub vertex: VertexClient,
 }
 impl Connections {
+    fn select(proxy: &str, clock: &Arc<dyn Clock>, old: Option<&Frame>) -> Arc<Self> {
+        match old {
+            Some(frame) if frame.generation.settings.proxy == proxy => frame.connections.clone(),
+            _ => Arc::new(Self::new(proxy, clock.clone())),
+        }
+    }
+
     fn new(proxy: &str, clock: Arc<dyn Clock>) -> Self {
         let clients = Arc::new(Clients::new(proxy));
         let vertex = VertexClient::new(clients.clone(), CredentialPaths::from_environment())
@@ -229,12 +236,7 @@ fn assemble(
     old: Option<&Frame>,
 ) -> Result<Frame, Problem> {
     let configured = data.providers.clone();
-    let connections = match old {
-        Some(frame) if frame.generation.settings.proxy == data.settings.proxy => {
-            frame.connections.clone()
-        }
-        _ => Arc::new(Connections::new(&data.settings.proxy, clock.clone())),
-    };
+    let connections = Connections::select(&data.settings.proxy, clock, old);
     let plugins = directory.project(&mut data, (root, clock, now), &connections.clients);
     let settings = data.settings;
     let prefs = &settings.preferences;
