@@ -158,8 +158,10 @@ impl Runtime {
         for _ in 0..4 {
             let now = clock.now();
             let inputs = Inputs::read(root, now)?;
-            let view =
-                LocalViews::discover(&inputs, codex.as_ref(), claude.as_deref(), root, now, None);
+            let view = LocalViews {
+                claude: discover_claude(&inputs, claude.as_deref(), now, None),
+                codex: discover(&inputs, codex.as_ref(), root, now),
+            };
             let frame = assemble(inputs, now, &zone, (root, &clock, view), None)?;
             if frame.version.unchanged(clock.now())? {
                 frame.report_accounts(None);
@@ -216,14 +218,15 @@ impl Runtime {
                 return Ok(false);
             }
             let data = Inputs::read(&self.root, now)?;
-            let view = LocalViews::discover(
-                &data,
-                self.codex.as_ref(),
-                self.claude.as_deref(),
-                &self.root,
-                now,
-                Some(&old.local_views),
-            );
+            let view = LocalViews {
+                claude: discover_claude(
+                    &data,
+                    self.claude.as_deref(),
+                    now,
+                    old.local_views.claude.as_ref(),
+                ),
+                codex: discover(&data, self.codex.as_ref(), &self.root, now),
+            };
             let changed = accounts_changed
                 || !old.version.same_contents(&data.version)
                 || old.local_views != view;
@@ -282,31 +285,23 @@ struct LocalViews {
     codex: Option<Arc<View>>,
     claude: Option<Arc<claude::View>>,
 }
-impl LocalViews {
-    fn discover(
-        data: &Inputs,
-        codex: Option<&Codex>,
-        login: Option<&crate::signin::claude::Login>,
-        root: &Path,
-        now: Timestamp,
-        previous: Option<&Self>,
-    ) -> Self {
-        let claude = login
-            .filter(|_| {
-                data.skipped.is_empty()
-                    && claude::eligible(&data.providers)
-                    && !data
-                        .settings
-                        .provider_off_until
-                        .get(claude::ID)
-                        .is_some_and(|at| *at > now)
-            })
-            .and_then(|host| host.discover().ok().or_else(|| previous?.claude.clone()));
-        Self {
-            codex: discover(data, codex, root, now),
-            claude,
-        }
-    }
+fn discover_claude(
+    data: &Inputs,
+    login: Option<&crate::signin::claude::Login>,
+    now: Timestamp,
+    previous: Option<&Arc<claude::View>>,
+) -> Option<Arc<claude::View>> {
+    login
+        .filter(|_| {
+            data.skipped.is_empty()
+                && claude::eligible(&data.providers)
+                && !data
+                    .settings
+                    .provider_off_until
+                    .get(claude::ID)
+                    .is_some_and(|at| *at > now)
+        })
+        .and_then(|host| host.discover().ok().or_else(|| previous.cloned()))
 }
 
 fn discover(

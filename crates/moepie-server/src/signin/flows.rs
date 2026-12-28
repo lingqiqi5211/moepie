@@ -139,6 +139,23 @@ struct Pending {
     destination: Option<Arc<Destination>>,
     external: Option<Arc<super::claude::Paste>>,
 }
+impl Pending {
+    fn validate_display(&self) -> Result<(), Error> {
+        let url = reqwest::Url::parse(&self.url).map_err(|_| Error::Unavailable)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || self.url.chars().any(char::is_control)
+            || self
+                .code
+                .as_ref()
+                .is_some_and(|c| c.chars().any(char::is_control))
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+}
 struct Attempt {
     scope: Scope,
     method: Method,
@@ -159,6 +176,57 @@ struct Work {
     net: Network,
     adapter: Arc<dyn Adapter>,
     runtime: Arc<Runtime>,
+}
+impl Work {
+    fn prepare(
+        runtime: Arc<Runtime>,
+        adapter: Arc<dyn Adapter>,
+        target: AccountKey,
+        revision: Option<String>,
+        choice: Option<LoginProxy>,
+    ) -> Result<Self, Error> {
+        runtime.reload().map_err(|_| Error::Storage)?;
+        let frame = runtime.pin();
+        let (ticket, local, activation) = if let Some(codex) = adapter.local_codex() {
+            let (ticket, local) =
+                super::codex::prepare(&runtime, codex, target, revision, choice.map(proxy))?;
+            (ticket, local, None)
+        } else if target.provider == moepie_core::accounts::claude::ID
+            && let Some(claude) = &runtime.claude
+        {
+            let ticket = claude.ticket(
+                &frame,
+                target.clone(),
+                (revision, choice.map(proxy)),
+                runtime.clock.now(),
+            )?;
+            let activation = adapter.prepare_activation(&runtime.root, &target)?;
+            (ticket, None, activation)
+        } else {
+            let library = frame.accounts.clone().ok_or(Error::Storage)?;
+            let revision = match revision {
+                Some(explicit) => explicit,
+                None => frame
+                    .generation
+                    .providers
+                    .get(&target.provider)
+                    .ok_or(Error::Missing)?
+                    .revision(),
+            };
+            let ticket = Ticket::begin(library, target.clone(), revision, choice.map(proxy))?;
+            let activation = adapter.prepare_activation(&runtime.root, &target)?;
+            (ticket, None, activation)
+        };
+        let net = Network::new(frame.connections.clients.clone(), ticket.route());
+        Ok(Self {
+            activation,
+            local,
+            ticket,
+            net,
+            adapter,
+            runtime,
+        })
+    }
 }
 enum Input {
     External(super::claude::External),
@@ -262,57 +330,8 @@ impl SignIns {
             .ok_or(Error::Unavailable)?;
         let runtime = self.runtime.clone();
         let target = scope.target.clone();
-        let work = blocking(move || {
-            runtime.reload().map_err(|_| Error::Storage)?;
-            let frame = runtime.pin();
-            let (ticket, local, activation) = if let Some(codex) = adapter.local_codex() {
-                let (ticket, local) = super::codex::prepare(
-                    &runtime,
-                    codex,
-                    target,
-                    revision,
-                    input.proxy.map(proxy),
-                )?;
-                (ticket, local, None)
-            } else if target.provider == moepie_core::accounts::claude::ID
-                && let Some(claude) = &runtime.claude
-            {
-                let ticket = claude.ticket(
-                    &frame,
-                    target.clone(),
-                    revision,
-                    input.proxy.map(proxy),
-                    runtime.clock.now(),
-                )?;
-                let activation = adapter.prepare_activation(&runtime.root, &target)?;
-                (ticket, None, activation)
-            } else {
-                let library = frame.accounts.clone().ok_or(Error::Storage)?;
-                let revision = match revision {
-                    Some(explicit) => explicit,
-                    None => frame
-                        .generation
-                        .providers
-                        .get(&target.provider)
-                        .ok_or(Error::Missing)?
-                        .revision(),
-                };
-                let ticket =
-                    Ticket::begin(library, target.clone(), revision, input.proxy.map(proxy))?;
-                let activation = adapter.prepare_activation(&runtime.root, &target)?;
-                (ticket, None, activation)
-            };
-            let net = Network::new(frame.connections.clients.clone(), ticket.route());
-            Ok(Work {
-                activation,
-                local,
-                ticket,
-                net,
-                adapter,
-                runtime,
-            })
-        })
-        .await?;
+        let work = blocking(move || Work::prepare(runtime, adapter, target, revision, input.proxy))
+            .await?;
         let method = match input.method {
             LoginMethod::Browser => Method::Browser,
             LoginMethod::Device => Method::Device,
@@ -550,18 +569,7 @@ impl Challenge {
         if ttl.is_zero() {
             return Err(Error::Expired);
         }
-        let url = reqwest::Url::parse(&public.url).map_err(|_| Error::Unavailable)?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || public.url.chars().any(char::is_control)
-            || public
-                .code
-                .as_ref()
-                .is_some_and(|c| c.chars().any(char::is_control))
-        {
-            return Err(Error::Unavailable);
-        }
+        public.validate_display()?;
         Ok((public, source, ttl))
     }
 }

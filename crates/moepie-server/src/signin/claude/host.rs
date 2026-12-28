@@ -50,10 +50,10 @@ impl Login {
         &self,
         frame: &Frame,
         target: AccountKey,
-        revision: Option<String>,
-        choice: Option<Choice>,
+        request: (Option<String>, Option<Choice>),
         now: Timestamp,
     ) -> Result<Ticket, Error> {
+        let (revision, choice) = request;
         let generation = &frame.generation;
         if target.provider != ID
             || !frame.skipped.is_empty()
