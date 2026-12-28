@@ -276,7 +276,7 @@ impl Run {
         let pinned = fs::File::open(&directory).map_err(|_| Error::Lock)?;
         #[cfg(windows)]
         let pinned =
-            crate::fs_store::directory_for_heartbeat(&directory).map_err(|_| Error::Lock)?;
+            crate::fs_store::pin_directory_for_read(&directory).map_err(|_| Error::Lock)?;
         let key = self.key.clone();
         let owner = self.owner.clone();
         let credential = self.credential.clone();

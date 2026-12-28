@@ -23,6 +23,10 @@ use tokio::{task::JoinHandle, time::Instant};
 const KEEP: Duration = Duration::from_secs(5 * 60);
 const CAPACITY: usize = 64;
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/claude_bridge_sessions.rs"]
+mod tests;
+
 #[derive(Clone, Eq, PartialEq)]
 struct Key {
     scope: Scope,
