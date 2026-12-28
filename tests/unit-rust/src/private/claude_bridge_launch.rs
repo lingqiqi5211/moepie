@@ -1,10 +1,29 @@
 use super::remove_when_unshared;
-use std::{cell::Cell, fs, io};
+use std::{cell::Cell, fs, io, path::PathBuf};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "claude-workspace-test-{}",
+            moepie_core::logins::nonce().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn retries_a_sharing_violation_on_the_workspace() {
-    let root = tempfile::tempdir().unwrap();
-    let work = root.path().join("workspace");
+    let root = Scratch::new();
+    let work = root.0.join("workspace");
     fs::create_dir(&work).unwrap();
     fs::write(work.join("synthetic-marker"), b"test").unwrap();
     let mut attempts = 0;
@@ -30,15 +49,18 @@ fn retries_a_sharing_violation_on_the_workspace() {
 
 #[test]
 fn a_sharing_violation_does_not_delete_a_replaced_workspace() {
-    let root = tempfile::tempdir().unwrap();
-    let work = root.path().join("workspace");
-    let moved = root.path().join("moved");
+    let root = Scratch::new();
+    let work = root.0.join("workspace");
+    let moved = root.0.join("moved");
     fs::create_dir(&work).unwrap();
     fs::write(work.join("original"), b"owned").unwrap();
     let mut attempts = 0;
     let result = remove_when_unshared(
         || {
             attempts += 1;
+            if attempts > 1 {
+                return fs::remove_dir_all(&work);
+            }
             fs::rename(&work, &moved).unwrap();
             fs::create_dir(&work).unwrap();
             fs::write(work.join("replacement"), b"keep").unwrap();
@@ -55,8 +77,8 @@ fn a_sharing_violation_does_not_delete_a_replaced_workspace() {
 #[cfg(windows)]
 #[test]
 fn windows_workspace_can_be_removed_after_a_real_share_conflict() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("workspace");
+    let root = Scratch::new();
+    let path = root.0.join("workspace");
     fs::create_dir(&path).unwrap();
     let mut work = super::Workspace::pin(path.clone()).unwrap();
     let locker = moepie_core::fs_store::pin_directory_for_read(&path).unwrap();
