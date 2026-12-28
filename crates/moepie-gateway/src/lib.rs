@@ -9,6 +9,8 @@ pub mod body;
 mod chat;
 #[doc(hidden)]
 pub mod classify;
+#[cfg(test)]
+mod claude_bridge;
 #[doc(hidden)]
 pub mod code_assist;
 #[doc(hidden)]
