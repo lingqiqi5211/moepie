@@ -1,6 +1,8 @@
 //! The production host, listener and ledger, with only the vendor addresses replaced.
 #[path = "codex_rejections.rs"]
 mod rejections;
+#[path = "codex_relisting.rs"]
+mod relisting;
 
 use super::{peers::home::TestSandbox, *};
 use axum::{
@@ -241,6 +243,7 @@ impl Drop for Vendor {
 
 struct Rig {
     home: TestSandbox,
+    accounts: Arc<dyn moepie_gateway::live::Accounts>,
     runtime: Arc<Runtime>,
     control: Control,
     stop: oneshot::Sender<()>,
@@ -310,6 +313,7 @@ impl Rig {
         )
         .await
         .unwrap();
+        let accounts = server.running.gateway.services().accounts.clone().unwrap();
         let control = server.control();
         let (stop, rx) = oneshot::channel();
         let task = tokio::spawn(server.run(async {
@@ -322,6 +326,7 @@ impl Rig {
             .unwrap();
         Self {
             home,
+            accounts,
             runtime,
             control,
             stop,

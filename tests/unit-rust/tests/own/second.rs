@@ -30,6 +30,7 @@ async fn bare_matches_routing() {
         let generation = Generation {
             settings: Arc::default(),
             serial: 1,
+            local_inputs: Arc::default(),
             providers: src.providers.clone(),
             catalog: src.catalog.clone(),
             groups: Arc::new(Snapshot::build(

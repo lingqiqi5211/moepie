@@ -17,6 +17,8 @@ pub use moepie_core::gateway_settings::GatewaySettings;
 pub struct Generation {
     pub settings: Arc<GatewaySettings>,
     pub serial: u64,
+    /// Shared only across plugin publications with unchanged local routing inputs.
+    pub local_inputs: Arc<()>,
     pub providers: Arc<moepie_core::providers::ProviderSet>,
     pub catalog: Arc<catalog::Snapshot>,
     pub groups: Arc<groups::Snapshot>,
@@ -199,6 +201,7 @@ impl Frame {
         let mut frame = Self::new(
             Arc::new(Generation {
                 serial: 1,
+                local_inputs: Arc::default(),
                 providers,
                 catalog,
                 groups,

@@ -182,6 +182,7 @@ impl Runtime {
                 root,
                 clock: &clock,
                 local: view,
+                local_inputs: Arc::default(),
                 plugins: &plugins,
             };
             let frame = assemble(inputs, now, &zone, sources, None)?;
@@ -229,8 +230,10 @@ impl Runtime {
             let now = self.clock.now();
             // A local edit publishes the new file digest immediately. The group
             // snapshot still belongs to the previous membership until reassembly.
-            let accounts_changed = old.plugins.changed()
-                || old.account_deadline.is_some_and(|at| now >= at)
+            // A directory notification can coincide with a credential edit.
+            // Check both before deciding to preserve the local subscription scope.
+            let relisted = old.plugins.changed();
+            let accounts_changed = old.account_deadline.is_some_and(|at| now >= at)
                 || old
                     .account_changes
                     .as_ref()
@@ -239,7 +242,7 @@ impl Runtime {
                     .accounts
                     .as_ref()
                     .is_some_and(|a| a.disk_changed().unwrap_or(true));
-            if !forced && !accounts_changed && old.version.unchanged(now)? {
+            if !forced && !relisted && !accounts_changed && old.version.unchanged(now)? {
                 return Ok(false);
             }
             let data = Inputs::read(&self.root, now)?;
@@ -252,14 +255,20 @@ impl Runtime {
                 ),
                 codex: discover(&data, self.codex.as_ref(), &self.root, now),
             };
-            let changed = accounts_changed
+            let local_changed = accounts_changed
                 || !old.version.same_contents(&data.version)
                 || old.local_views != view;
+            let changed = local_changed || relisted;
             let frame = if changed {
                 let sources = Sources {
                     root: &self.root,
                     clock: &self.clock,
                     local: view,
+                    local_inputs: if local_changed {
+                        Arc::default()
+                    } else {
+                        old.generation.local_inputs.clone()
+                    },
                     plugins: &self.plugins,
                 };
                 assemble(data, now, &self.zone, sources, Some(&old))?
@@ -392,6 +401,7 @@ struct Sources<'a> {
     root: &'a Path,
     clock: &'a Arc<dyn Clock>,
     local: LocalViews,
+    local_inputs: Arc<()>,
     plugins: &'a crate::plugins::Directory,
 }
 
@@ -491,6 +501,7 @@ fn assemble(
     let serial = old.map_or(1, |f| f.generation.serial + 1);
     let generation = Arc::new(Generation {
         serial,
+        local_inputs: sources.local_inputs,
         settings,
         providers,
         catalog,

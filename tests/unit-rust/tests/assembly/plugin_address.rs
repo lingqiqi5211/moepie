@@ -1,6 +1,40 @@
 //! Pin the order of listener notifications without sleeping or binding a port.
 use super::*;
 
+impl Runtime {
+    // Publish the same directory event as the worker, without starting a Bun process.
+    pub(crate) fn publish_fixture_plugin(&self, id: &str) {
+        let env = Environment {
+            root: self.root.clone(),
+            cache: self.root.join("fixture-cache"),
+            vars: Vec::new(),
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let store = Arc::new(Store::new(bun::Runtime::new(env, client)));
+        // Keep the file edit, publication and poll in one turn of the test runtime.
+        let mut files = Files::read(&store).unwrap();
+        files.init.gateway = self.plugins.address.borrow().clone();
+        let mut rows = Published::default();
+        rows.providers.push(rpc::Provider {
+            id: id.to_owned(),
+            ..Default::default()
+        });
+        self.plugins
+            .current
+            .send_replace(Some(Arc::new(Publication {
+                rows: Arc::new(rows),
+                origin: Origin {
+                    store,
+                    init: files.init,
+                    targets: files.targets,
+                    disabled: files.disabled,
+                },
+            })));
+        self.poll().unwrap();
+        assert!(self.pin().generation.providers.get(id).is_some());
+    }
+}
+
 #[tokio::test]
 async fn the_first_bind_unblocks_listing_and_only_a_move_changes_the_address() {
     let directory = Directory::default();
