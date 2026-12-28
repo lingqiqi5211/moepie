@@ -1,10 +1,14 @@
-use super::records::Record;
+use super::{
+    records::Record,
+    reply::{Output, Reply},
+};
 use moepie_core::logins;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 use tokio::{fs::File, io::AsyncReadExt};
@@ -17,6 +21,7 @@ pub(super) struct Transcript {
     opened: Option<(PathBuf, File, fs::File)>,
     pending: Vec<u8>,
     verified: bool,
+    before: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -26,6 +31,8 @@ struct Row {
     kind: String,
     subtype: Option<String>,
     session_id: String,
+    uuid: Option<String>,
+    parent_uuid: Option<String>,
     cwd: Option<PathBuf>,
     #[serde(default)]
     is_sidechain: bool,
@@ -61,11 +68,92 @@ impl Transcript {
             opened: None,
             pending: Vec::new(),
             verified: false,
+            before: None,
         })
     }
 
     pub(super) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(super) fn fork(&mut self, from: &Saved) {
+        self.before = Some(from.cut.clone());
+    }
+
+    pub(super) fn save(
+        &mut self,
+        prompt: &Value,
+        model: &str,
+        matches: impl FnOnce(&[u8]) -> bool,
+    ) -> io::Result<Option<Saved>> {
+        for path in &self.paths {
+            if !plain_file(path)? {
+                continue;
+            }
+            let file = pin(path)?;
+            let (bytes, digest) = contents(&file)?;
+            let mut reply = Some(Reply::new(model.to_owned(), false));
+            let mut matched = false;
+            let mut cut = None;
+            for line in bytes.split(|byte| *byte == b'\n') {
+                let Ok(row) = serde_json::from_slice::<Row>(line) else {
+                    continue;
+                };
+                if row.session_id != self.id || row.is_sidechain || row.is_meta {
+                    continue;
+                }
+                let Some(message) = row.message else { continue };
+                match row.kind.as_str() {
+                    "user" => {
+                        matched = row
+                            .cwd
+                            .is_some_and(|cwd| cwd == self.work || cwd == self.real_work)
+                            && same_prompt(&message["content"], prompt);
+                        reply = Some(Reply::new(model.to_owned(), false));
+                        cut = None;
+                    }
+                    "assistant" if matched => {
+                        cut = row.uuid.filter(|id| valid_id(id));
+                        if let Some(current) = &mut reply
+                            && current
+                                .receive(Record::Assistant {
+                                    message,
+                                    sidechain: false,
+                                })
+                                .is_err()
+                        {
+                            reply = None;
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            if !matched || !plain_file(path)? || !same_transcript(&file, path)? {
+                continue;
+            }
+            let saved = Saved {
+                path: path.clone(),
+                file: Some(file),
+                digest,
+                id: self.id.clone(),
+                cut: cut.clone().unwrap_or_default(),
+            };
+            self.opened.take();
+            let Some(mut reply) = reply else {
+                return Ok(None);
+            };
+            let Output::Finished(output) = reply.receive(Record::Result {
+                subtype: "success".into(),
+                is_error: false,
+                api_error_status: None,
+                structured_output: None,
+            })?
+            else {
+                return Ok(None);
+            };
+            return Ok((cut.is_some() && matches(&output)).then_some(saved));
+        }
+        Ok(None)
     }
 
     pub(super) async fn records(&mut self, prompt: &str) -> io::Result<Vec<Record>> {
@@ -110,6 +198,17 @@ impl Transcript {
         let Ok(row) = serde_json::from_slice::<Row>(line) else {
             return Ok(None);
         };
+        if let Some(before) = &self.before {
+            if row.uuid.as_ref() == Some(before) {
+                self.before = None;
+                return Ok(None);
+            }
+            if row.kind == "user" && row.parent_uuid.as_ref() == Some(before) {
+                self.before = None;
+            } else {
+                return Ok(None);
+            }
+        }
         if row.session_id != self.id || row.is_sidechain || row.is_meta {
             return Ok(None);
         }
@@ -166,7 +265,17 @@ impl Drop for Transcript {
 }
 
 fn prompt_text(message: &Value) -> Option<String> {
-    let content = &message["content"];
+    text(&message["content"])
+}
+
+fn same_prompt(observed: &Value, expected: &Value) -> bool {
+    observed == expected
+        || text(observed)
+            .zip(text(expected))
+            .is_some_and(|(a, b)| a == b)
+}
+
+fn text(content: &Value) -> Option<String> {
     if let Some(text) = content.as_str() {
         return Some(text.to_owned());
     }
@@ -207,7 +316,7 @@ fn plain_file(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-fn same_transcript(file: &fs::File, path: &Path) -> io::Result<bool> {
+pub(super) fn same_transcript(file: &fs::File, path: &Path) -> io::Result<bool> {
     let open = file.metadata()?;
     let named = fs::symlink_metadata(path)?;
     #[cfg(unix)]
@@ -228,6 +337,68 @@ fn config_path(path: PathBuf) -> PathBuf {
         return PathBuf::from(path);
     }
     path
+}
+
+pub(super) struct Saved {
+    path: PathBuf,
+    file: Option<fs::File>,
+    digest: [u8; 32],
+    pub id: String,
+    pub cut: String,
+}
+
+impl Saved {
+    pub(super) fn unchanged(&self) -> bool {
+        let Some(file) = &self.file else { return false };
+        plain_file(&self.path).unwrap_or(false)
+            && same_transcript(file, &self.path).unwrap_or(false)
+            && fs::File::open(&self.path)
+                .and_then(|named| contents(&named))
+                .is_ok_and(|(_, digest)| digest == self.digest)
+            && same_transcript(file, &self.path).unwrap_or(false)
+    }
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        if self.unchanged() {
+            drop(self.file.take());
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn pin(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(3).custom_flags(0x0020_0000);
+    }
+    options.open(path)
+}
+
+fn contents(file: &fs::File) -> io::Result<(Vec<u8>, [u8; 32])> {
+    let limit = moepie_protocol::reply::LIMIT;
+    let mut bytes = Vec::new();
+    file.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let digest = Sha256::digest(&bytes).into();
+    Ok((bytes, digest))
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, byte)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
 }
 
 fn session_id() -> io::Result<String> {

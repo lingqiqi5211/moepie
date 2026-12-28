@@ -1,18 +1,21 @@
 use super::{
-    Host, Invocation, Mode, StartError, interactive,
-    launch::{self, Launcher},
+    ChildProxy, Host, Invocation, Mode, StartError, interactive,
+    launch::{self, Launcher, Workspace},
     limits::{Limits, Sample},
     records::{self, Record},
     reply::{Output, Reply},
     runs::{Admission, Cancel, Runs, Ticket},
+    sessions::{self, Evidence, Publication, Saved, Shelf},
     tool_round::{self, Parked, Tools},
+    transcript::Transcript,
 };
 use axum::{body::Bytes, http};
 use futures_util::{future::BoxFuture, stream};
 use moepie_core::{
     accounts::claude::{Claude, Cli, Purpose, Run},
-    proc::Child,
+    proc::{Child, Command},
 };
+use serde_json::Value;
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncWriteExt, BufReader},
@@ -29,6 +32,7 @@ type Reader = mpsc::Receiver<Result<Chunk, Fault>>;
 pub(super) enum Chunk {
     Bytes(Bytes),
     Parked(Bytes),
+    Final(Bytes, Option<Box<Publication>>),
 }
 
 pub(super) enum Fault {
@@ -51,15 +55,18 @@ pub struct NativeHost {
     runs: Arc<Runs>,
     handovers: JoinHandle<()>,
     parked: Arc<Parked>,
+    shelf: Arc<Shelf>,
 }
 
 impl NativeHost {
     pub fn new(accounts: Claude, cli: Cli, memory_bytes: Option<u64>) -> Self {
         let runs = Arc::new(Runs::new(default_limit(memory_bytes)));
         let changes = accounts.handovers();
+        let shelf: Arc<Shelf> = Arc::default();
         let handovers = tokio::spawn({
             let runs = runs.clone();
-            async move { runs.watch(changes).await }
+            let shelf = shelf.clone();
+            async move { runs.watch(changes, || shelf.clear()).await }
         });
         Self {
             accounts,
@@ -67,6 +74,7 @@ impl NativeHost {
             runs,
             handovers,
             parked: Arc::default(),
+            shelf,
         }
     }
 }
@@ -74,6 +82,7 @@ impl NativeHost {
 impl Drop for NativeHost {
     fn drop(&mut self) {
         self.handovers.abort();
+        self.shelf.close();
     }
 }
 
@@ -99,6 +108,7 @@ impl Host for NativeHost {
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {
+            self.shelf.close();
             self.runs.shutdown().await;
             self.handovers.abort();
         })
@@ -125,16 +135,23 @@ impl NativeHost {
         let accounts = self.accounts.clone();
         let launcher = self.launcher.clone();
         let parked = self.parked.clone();
+        let shelf = self.shelf.clone();
         let expires = if launch::has_tools(&call.request) {
             tokio::time::Instant::now() + Duration::from_secs(30 * 60)
         } else {
             call.deadline
         };
         Ok(registration.spawn(cancel, expires, |cancel| async move {
-            let result =
-                run_attempt(&launcher, &accounts, call, &cancel, (&mut send, &parked)).await;
+            let result = run_attempt(
+                &launcher,
+                &accounts,
+                call,
+                &cancel,
+                (&mut send, &parked, &shelf),
+            )
+            .await;
             if let Some(item) = match result {
-                Ok(bytes) => Some(Ok(Chunk::Bytes(Bytes::from(bytes)))),
+                Ok((bytes, saved)) => Some(Ok(Chunk::Final(Bytes::from(bytes), saved))),
                 Err(error) if cancel.reason().is_none() => Some(Err(error)),
                 Err(_) => None,
             } {
@@ -176,6 +193,12 @@ async fn receive_reply(
                 Some((Ok(bytes), None))
             }
             Some(Ok(Chunk::Bytes(bytes))) => Some((Ok(bytes), Some((None, receive, ticket)))),
+            Some(Ok(Chunk::Final(bytes, saved))) => {
+                if let Some(saved) = saved {
+                    ticket.while_live(|| saved.publish());
+                }
+                Some((Ok(bytes), Some((None, receive, ticket))))
+            }
             Some(Err(_)) => Some((
                 Err(io::Error::new(
                     io::ErrorKind::ConnectionAborted,
@@ -227,8 +250,8 @@ async fn run_attempt(
     accounts: &Claude,
     call: Invocation,
     cancel: &Cancel,
-    exchange: (&mut Pipe, &Arc<Parked>),
-) -> Result<Vec<u8>, Fault> {
+    exchange: (&mut Pipe, &Arc<Parked>, &Arc<Shelf>),
+) -> Result<Finished, Fault> {
     if call.request.web_search {
         return Err(match call.mode {
             Mode::Interactive => Fault::Start(StartError::InteractiveUnavailable(
@@ -237,14 +260,6 @@ async fn run_attempt(
             Mode::Print => Fault::Status(http::StatusCode::BAD_REQUEST),
         });
     }
-    let input = match call.mode {
-        Mode::Interactive => {
-            Input::Interactive(interactive::prompt(&call.request).map_err(Fault::Start)?)
-        }
-        Mode::Print => Input::Print(
-            launch::print_input(&call).map_err(|_| Fault::Status(http::StatusCode::BAD_REQUEST))?,
-        ),
-    };
     let run = tokio::select! {
         biased;
         _ = cancel.wait() => return Err(Fault::Interrupted),
@@ -254,15 +269,16 @@ async fn run_attempt(
     let outcome = if run.user() == call.user {
         run_verified(
             launcher,
-            input,
             Exchange {
                 call: &call,
                 run: &run,
                 cancel,
                 send: exchange.0,
                 tools: None,
+                evidence: None,
             },
             exchange.1,
+            exchange.2,
         )
         .await
     } else {
@@ -281,10 +297,7 @@ async fn run_attempt(
     }
 }
 
-enum Input {
-    Interactive(String),
-    Print(Vec<u8>),
-}
+type Finished = (Vec<u8>, Option<Box<Publication>>);
 
 pub(super) struct Exchange<'a> {
     pub call: &'a Invocation,
@@ -292,14 +305,32 @@ pub(super) struct Exchange<'a> {
     pub cancel: &'a Cancel,
     pub send: &'a mut Pipe,
     pub tools: Option<&'a mut Tools>,
+    evidence: Option<&'a mut Evidence>,
 }
 
 async fn run_verified(
     launcher: &Launcher,
-    input: Input,
     exchange: Exchange<'_>,
     parked: &Arc<Parked>,
-) -> Result<Vec<u8>, Fault> {
+    shelf: &Arc<Shelf>,
+) -> Result<Finished, Fault> {
+    let proxy = tokio::select! {
+        biased;
+        _ = exchange.cancel.wait() => return Err(Fault::Interrupted),
+        resolved = exchange.call.proxy.resolve(exchange.run) => resolved.map_err(|_| Fault::Start(StartError::Proxy))?,
+    };
+    let result = run_child(launcher, exchange, parked, shelf, &*proxy).await;
+    proxy.close().await;
+    result
+}
+
+async fn run_child(
+    launcher: &Launcher,
+    exchange: Exchange<'_>,
+    parked: &Arc<Parked>,
+    shelf: &Arc<Shelf>,
+    proxy: &dyn ChildProxy,
+) -> Result<Finished, Fault> {
     let Exchange {
         call,
         run,
@@ -307,39 +338,25 @@ async fn run_verified(
         send,
         ..
     } = exchange;
-    let work = launcher.workspace()?;
-    let mut command = launcher.command(&work, call).map_err(Fault::Start)?;
+    let track = sessions::eligible(call);
+    let epoch = shelf.epoch();
+    let prior = shelf.find(call, run);
+    let work = match &prior {
+        Some(prior) => prior.work.clone(),
+        None => Arc::new(launcher.workspace()?),
+    };
+    let command = launcher.command(&work, call).map_err(Fault::Start)?;
+    let (mut source, command) = Source::prepare(call, run, &work, prior.as_deref(), command)?;
     let mut tools = if launch::has_tools(&call.request) {
         Some(Tools::open(&call.request, parked.clone()).await?)
     } else {
         None
     };
-    command = match &tools {
+    let command = match &tools {
         Some(tools) => tools.configure(command, launcher.helper()),
         None => command.args(["--mcp-config", "{}"]),
     };
-    let source = match input {
-        Input::Interactive(text) => {
-            let turn = interactive::Turn::new(run.directory(), work.path(), text)?;
-            command = command.args(["--session-id", turn.id()]);
-            Source::Interactive(Box::new(turn))
-        }
-        Input::Print(bytes) => Source::Print(bytes),
-    };
-    let proxy = tokio::select! {
-        biased;
-        _ = cancel.wait() => Err(Fault::Interrupted),
-        resolved = call.proxy.resolve(run) => resolved.map_err(|_| Fault::Start(StartError::Proxy)),
-    };
-    let proxy = match proxy {
-        Ok(proxy) => proxy,
-        Err(error) => {
-            if let Some(tools) = tools {
-                tools.close().await;
-            }
-            return Err(error);
-        }
-    };
+    let mut evidence = track.then(|| Evidence::new(call));
     let result = if cancel.reason().is_some() {
         Err(Fault::Interrupted)
     } else {
@@ -347,13 +364,14 @@ async fn run_verified(
             Ok(mut child) => {
                 drive(
                     &mut child,
-                    source,
+                    &mut source,
                     Exchange {
                         call,
                         run,
                         cancel,
                         send,
                         tools: tools.as_mut(),
+                        evidence: evidence.as_mut(),
                     },
                 )
                 .await
@@ -369,18 +387,99 @@ async fn run_verified(
     if let Some(tools) = tools {
         tools.close().await;
     }
-    proxy.close().await;
-    result
+    let saved = evidence.and_then(|mut evidence| {
+        if let Ok(bytes) = &result {
+            evidence.add(bytes);
+        }
+        let history = result.as_ref().ok().and_then(|_| evidence.complete(call));
+        let (transcript, prompt) = match &mut source {
+            Source::Interactive(turn) => turn.evidence(),
+            Source::Print { expected, .. } => {
+                let (transcript, prompt) = expected.as_deref_mut()?;
+                (transcript, prompt.take())
+            }
+        };
+        let file = transcript
+            .save(&prompt, &call.model, |output| {
+                let mut check = Evidence::new(call);
+                check.add(output);
+                history.is_some() && check.complete(call) == history
+            })
+            .ok()??;
+        let saved = Saved::new(work, file, run.resume_check().ok()?, call);
+        Some(Box::new(shelf.pending(call, history?, saved, epoch)))
+    });
+    result.map(|bytes| (bytes, saved))
 }
 
 enum Source {
     Interactive(Box<interactive::Turn>),
-    Print(Vec<u8>),
+    Print {
+        input: Vec<u8>,
+        expected: Option<Box<(Transcript, Value)>>,
+    },
+}
+
+impl Source {
+    fn prepare(
+        call: &Invocation,
+        run: &Run,
+        work: &Workspace,
+        prior: Option<&Saved>,
+        mut command: Command,
+    ) -> Result<(Self, Command), Fault> {
+        let transcript = if call.mode == Mode::Interactive || sessions::eligible(call) {
+            let mut transcript = Transcript::new(run.directory(), work.path())?;
+            command = command.args(["--session-id", transcript.id()]);
+            if let Some(prior) = prior {
+                transcript.fork(&prior.file);
+                command = command.args([
+                    "--resume",
+                    &prior.file.id,
+                    "--fork-session",
+                    "--resume-session-at",
+                    &prior.file.cut,
+                ]);
+            }
+            Some(transcript)
+        } else {
+            command = command.arg("--no-session-persistence");
+            None
+        };
+        let source = match call.mode {
+            Mode::Interactive => {
+                let text =
+                    interactive::prompt(&call.request, prior.is_some()).map_err(Fault::Start)?;
+                let turn = interactive::Turn::new(
+                    work.path(),
+                    text,
+                    transcript.expect("interactive transcript"),
+                )?;
+                Self::Interactive(Box::new(turn))
+            }
+            Mode::Print => {
+                let input = launch::print_input(call, prior.is_some())
+                    .map_err(|_| Fault::Status(http::StatusCode::BAD_REQUEST))?;
+                let expected = transcript
+                    .map(|transcript| {
+                        let mut row: Value = serde_json::from_slice(&input)?;
+                        Ok::<_, serde_json::Error>(Box::new((
+                            transcript,
+                            row["message"]["content"].take(),
+                        )))
+                    })
+                    .transpose()
+                    .map_err(io::Error::from)?;
+                Self::Print { input, expected }
+            }
+        };
+        Ok((source, command))
+    }
 }
 
 async fn drive(
     child: &mut Child,
-    mut source: Source,
+    source: &mut Source,
     mut exchange: Exchange<'_>,
 ) -> Result<Vec<u8>, Fault> {
     // The worker owns the child and transcript even when a client cancels.
@@ -388,7 +487,7 @@ async fn drive(
     let result = tokio::select! {
         biased;
         _ = cancel.wait() => Err(Fault::Interrupted),
-        result = child_reply(child, &mut source, &mut exchange) => result,
+        result = child_reply(child, source, &mut exchange) => result,
     };
     child.kill().await?;
     result
@@ -417,7 +516,7 @@ async fn child_reply(
                 }
             }
         }
-        Source::Print(input) => {
+        Source::Print { input, .. } => {
             let reply = print(stdin, stdout, std::mem::take(input), exchange);
             let (bytes, status) = tokio::try_join!(reply, async { Ok(child.wait().await?) })?;
             status.success().then_some(bytes).ok_or(Fault::Interrupted)
@@ -475,11 +574,16 @@ async fn print_reply(
         }
         match exchange.record(&mut reply, record).await? {
             Output::Waiting => {}
-            Output::Bytes(bytes) => exchange
-                .send
-                .send(Ok(Chunk::Bytes(Bytes::from(bytes))))
-                .await
-                .map_err(|_| Fault::Interrupted)?,
+            Output::Bytes(bytes) => {
+                if let Some(evidence) = &mut exchange.evidence {
+                    evidence.add(&bytes);
+                }
+                exchange
+                    .send
+                    .send(Ok(Chunk::Bytes(Bytes::from(bytes))))
+                    .await
+                    .map_err(|_| Fault::Interrupted)?;
+            }
             Output::Finished(bytes) => {
                 limits.finish();
                 return Ok(bytes);

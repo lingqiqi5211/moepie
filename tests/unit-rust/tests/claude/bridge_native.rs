@@ -26,8 +26,26 @@ const WAIT: Duration = Duration::from_secs(20);
 #[derive(Clone, Copy)]
 enum Scenario {
     Print,
+    PrintFollowup,
+    PrintPressure,
+    PrintCut,
+    PrintBoundary(Boundary),
     Interactive,
+    InteractiveFollowup,
     LoginPrompt,
+}
+
+impl Scenario {
+    fn print(self) -> bool {
+        matches!(
+            self,
+            Self::Print
+                | Self::PrintFollowup
+                | Self::PrintPressure
+                | Self::PrintCut
+                | Self::PrintBoundary(_)
+        )
+    }
 }
 
 #[tokio::test]
@@ -36,8 +54,52 @@ async fn native_print_supplies_the_leased_account_and_records_the_cli_reply() {
 }
 
 #[tokio::test]
+async fn native_print_sends_only_the_new_turn_for_matching_history() {
+    native_requests(Scenario::PrintFollowup).await;
+}
+
+#[tokio::test]
+async fn native_print_does_not_restart_after_translated_text_is_delivered() {
+    native_requests(Scenario::PrintCut).await;
+}
+
+#[tokio::test]
+async fn native_print_reaps_the_idle_child_before_using_its_slot_and_resumes_afterwards() {
+    native_requests(Scenario::PrintPressure).await;
+}
+
+#[derive(Clone, Copy)]
+enum Boundary {
+    History,
+    Options,
+    Agent,
+    Config,
+    Credential,
+    Directory,
+}
+
+#[tokio::test]
+async fn native_print_requires_the_same_history_settings_and_agent() {
+    for boundary in [Boundary::History, Boundary::Options, Boundary::Agent] {
+        native_requests(Scenario::PrintBoundary(boundary)).await;
+    }
+}
+
+#[tokio::test]
+async fn native_print_rechecks_the_lease_and_config_directory_before_resuming() {
+    for boundary in [Boundary::Config, Boundary::Credential, Boundary::Directory] {
+        native_requests(Scenario::PrintBoundary(boundary)).await;
+    }
+}
+
+#[tokio::test]
 async fn native_interactive_uses_the_pty_and_only_this_turns_transcript() {
     native_requests(Scenario::Interactive).await;
+}
+
+#[tokio::test]
+async fn native_interactive_forks_only_the_new_user_turn() {
+    native_requests(Scenario::InteractiveFollowup).await;
 }
 
 #[tokio::test]
@@ -132,7 +194,8 @@ async fn native_requests(scenario: Scenario) {
     Inputs::initialize(
         root,
         GatewaySettings {
-            claude_print_mode: matches!(scenario, Scenario::Print),
+            claude_print_mode: scenario.print(),
+            claude_runs_most: i64::from(matches!(scenario, Scenario::PrintPressure)),
             ..Default::default()
         },
     )
@@ -147,10 +210,13 @@ async fn native_requests(scenario: Scenario) {
         .unwrap();
     let program = root.join("synthetic-claude");
     let helper = root.join("synthetic-terminal-helper");
-    if matches!(scenario, Scenario::Print) {
-        script(&program, PRINT);
-    } else {
-        terminal_program(root, &program, &helper, scenario);
+    match scenario {
+        Scenario::Print => script(&program, PRINT),
+        Scenario::PrintFollowup | Scenario::PrintPressure | Scenario::PrintBoundary(_) => {
+            script(&program, &PRINT.replace("followup=0", "followup=1"));
+        }
+        Scenario::PrintCut => script(&program, &PRINT.replace("cut=0", "cut=1")),
+        _ => terminal_program(root, &program, &helper, scenario),
     }
     let cli = Cli {
         root: root.into(),
@@ -194,11 +260,50 @@ async fn native_requests(scenario: Scenario) {
         .timeout(WAIT)
         .build()
         .unwrap();
-    for stream in [false, true] {
-        let response = client.post(format!("http://{address}/v1/messages"))
+    let cut = matches!(scenario, Scenario::PrintCut);
+    let requests: &[(bool, RequestTurn)] = match scenario {
+        Scenario::PrintCut => &[(true, RequestTurn::First)],
+        Scenario::PrintBoundary(boundary) => &[
+            (false, RequestTurn::First),
+            (true, RequestTurn::Boundary(boundary)),
+        ],
+        Scenario::PrintFollowup | Scenario::InteractiveFollowup => &[
+            (false, RequestTurn::First),
+            (true, RequestTurn::Followup),
+            (true, RequestTurn::Branch),
+        ],
+        Scenario::PrintPressure => &[
+            (false, RequestTurn::First),
+            (false, RequestTurn::Pressure),
+            (true, RequestTurn::Followup),
+        ],
+        _ => &[(false, RequestTurn::First), (true, RequestTurn::First)],
+    };
+    for &(stream, turn) in requests {
+        if let RequestTurn::Boundary(boundary) = turn {
+            change_boundary(boundary, root);
+        }
+        let (path, body) = if cut {
+            (
+                "responses",
+                json!({"model":format!("claude/{MODEL}"), "stream":true,
+                       "input":"synthetic-native-input", "max_output_tokens":30}),
+            )
+        } else {
+            (
+                "messages",
+                json!({"model":format!("claude/{MODEL}"), "stream":stream,
+                       "messages":turn.messages(), "max_tokens":if matches!(turn, RequestTurn::Boundary(Boundary::Options)) { 31 } else { 30 }}),
+            )
+        };
+        let mut request = client
+            .post(format!("http://{address}/v1/{path}"))
             .header("anthropic-version", "2023-06-01")
-            .json(&json!({"model":format!("claude/{MODEL}"), "max_tokens":30,"stream":stream,"messages":[{"role":"user","content":"synthetic-native-input"}]}))
-            .send().await.unwrap();
+            .header("x-session-id", turn.session());
+        if matches!(turn, RequestTurn::Boundary(Boundary::Agent)) {
+            request = request.header("x-claude-code-agent-id", "synthetic-different-agent");
+        }
+        let response = request.json(&body).send().await.unwrap();
         let status = response.status();
         let body = response.text().await.unwrap();
         if matches!(scenario, Scenario::LoginPrompt) {
@@ -210,8 +315,30 @@ async fn native_requests(scenario: Scenario) {
             continue;
         }
         assert!(status.is_success(), "{status}: {body}");
-        assert!(body.contains("synthetic native reply"), "{body}");
-        if stream {
+        assert!(body.contains(turn.reply()), "{body}");
+        if cut {
+            let events: Vec<serde_json::Value> = body
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .map(|data| serde_json::from_str(data).unwrap())
+                .collect();
+            let delta = events.iter().position(|event| {
+                event["type"] == "response.output_text.delta" && event["delta"] == turn.reply()
+            });
+            let failed = events
+                .iter()
+                .position(|event| event["type"] == "response.failed");
+            assert!(
+                matches!((delta, failed), (Some(delta), Some(failed)) if delta < failed),
+                "{body}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .all(|event| event["type"] != "response.completed"),
+                "{body}"
+            );
+        } else if stream {
             assert_eq!(body.matches("event: message_stop").count(), 1, "{body}");
         }
     }
@@ -223,7 +350,7 @@ async fn native_requests(scenario: Scenario) {
         provider: "claude".into(),
         id: "a".into(),
     });
-    if matches!(scenario, Scenario::Print) {
+    if scenario.print() {
         let reading = reading.unwrap();
         assert_eq!(reading.windows.len(), 1);
         assert_eq!(reading.windows[0].used, 40.0);
@@ -241,7 +368,23 @@ async fn native_requests(scenario: Scenario) {
     let list = ledger
         .requests(&Filter::default(), &Page::default())
         .unwrap();
-    assert_eq!(list.items.len(), 2);
+    if cut {
+        assert_eq!(
+            fs::read(root.join("v2/synthetic-d2-cut-launches")).unwrap(),
+            b"1\n"
+        );
+        assert_eq!(list.items.len(), 1);
+        let row = &list.items[0].record;
+        assert_eq!(row.provider_account, "me@example.invalid");
+        assert_eq!(row.tries, 1);
+        assert_eq!(
+            (row.input, row.output, row.cache_read, row.cache_write),
+            (7, 0, 4, 2)
+        );
+        ledger.close().unwrap();
+        return;
+    }
+    assert_eq!(list.items.len(), requests.len());
     for row in list.items {
         assert_eq!(row.record.provider_account, "me@example.invalid");
         assert_eq!(
@@ -259,6 +402,74 @@ async fn native_requests(scenario: Scenario) {
         );
     }
     ledger.close().unwrap();
+}
+
+#[derive(Clone, Copy)]
+enum RequestTurn {
+    First,
+    Pressure,
+    Followup,
+    Branch,
+    Boundary(Boundary),
+}
+
+fn change_boundary(boundary: Boundary, root: &Path) {
+    let config = claude::account_dir(root, "me@example.invalid");
+    match boundary {
+        Boundary::Config => put(config.join("settings.json"), &json!({"synthetic":true})),
+        Boundary::Credential => {
+            let mut auth = row("a")["auth"].clone();
+            auth["claudeAiOauth"]["accessToken"] = "synthetic-rotated-access".into();
+            auth["claudeAiOauth"]["expiresAt"] = 300.into();
+            put(config.join(".credentials.json"), &auth);
+        }
+        Boundary::Directory => {
+            let moved = root.join("synthetic-former-config");
+            fs::rename(&config, &moved).unwrap();
+            fs::create_dir(&config).unwrap();
+            for name in [".credentials.json", ".claude.json"] {
+                fs::copy(moved.join(name), config.join(name)).unwrap();
+            }
+            fs::rename(moved.join("projects"), config.join("projects")).unwrap();
+        }
+        _ => (),
+    }
+}
+
+impl RequestTurn {
+    fn messages(self) -> serde_json::Value {
+        match self {
+            Self::First => json!([{"role":"user", "content":"synthetic-native-input"}]),
+            Self::Pressure => json!([{"role":"user", "content":"synthetic pressure input"}]),
+            Self::Boundary(boundary) => json!([
+                {"role":"user", "content":"synthetic-native-input"},
+                {"role":"assistant", "content":if matches!(boundary, Boundary::History) { "different reply" } else { "synthetic native reply" }},
+                {"role":"user", "content":"synthetic boundary input"},
+            ]),
+            Self::Followup | Self::Branch => json!([
+                {"role":"user", "content":"synthetic-native-input"},
+                {"role":"assistant", "content":"synthetic native reply"},
+                {"role":"user", "content":if matches!(self, Self::Branch) { "synthetic branch input" } else { "synthetic native follow-up" }},
+            ]),
+        }
+    }
+
+    fn session(self) -> &'static str {
+        match self {
+            Self::Pressure => "synthetic-d2-pressure",
+            _ => "synthetic-d2-conversation",
+        }
+    }
+
+    fn reply(self) -> &'static str {
+        match self {
+            Self::First => "synthetic native reply",
+            Self::Pressure => "synthetic pressure reply",
+            Self::Followup => "continued native reply",
+            Self::Branch => "branched native reply",
+            Self::Boundary(_) => "fresh native reply",
+        }
+    }
 }
 
 fn script(path: &Path, text: &str) {
@@ -283,6 +494,8 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     -p) exit 9;;
     --session-id) shift; export SYNTHETIC_D2_HELPER_SESSION="$1";;
+    --resume) shift; export SYNTHETIC_D2_HELPER_RESUME="$1";;
+    --resume-session-at) shift; export SYNTHETIC_D2_HELPER_CUT="$1";;
   esac
   shift
 done
@@ -305,6 +518,9 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     -p) : > {marker}; exit 9;;
     --session-id) shift; export SYNTHETIC_D2_SESSION="$1";;
+    --resume) shift; export SYNTHETIC_D2_RESUME="$1";;
+    --fork-session) export SYNTHETIC_D2_FORK=1;;
+    --resume-session-at) shift; export SYNTHETIC_D2_CUT="$1";;
   esac
   shift
 done
@@ -321,12 +537,21 @@ fn pty_helper() {
         return;
     };
     let session = env::var_os("SYNTHETIC_D2_HELPER_SESSION").unwrap();
-    let args = [
+    let mut args = vec![
         "--terminal-child".into(),
         program,
         "--session-id".into(),
         session,
     ];
+    if let Some(resume) = env::var_os("SYNTHETIC_D2_HELPER_RESUME") {
+        args.extend([
+            "--resume".into(),
+            resume,
+            "--fork-session".into(),
+            "--resume-session-at".into(),
+            env::var_os("SYNTHETIC_D2_HELPER_CUT").unwrap(),
+        ]);
+    }
     let code = moepie_core::proc::terminal_child(&args).unwrap().unwrap();
     std::process::exit(code.into());
 }
@@ -365,7 +590,23 @@ fn fake_interactive() {
         .split_once("\x1b[201~")
         .unwrap()
         .0;
-    assert!(text.contains("synthetic-native-input"));
+    let resumed = env::var("SYNTHETIC_D2_RESUME").ok();
+    let reply = if resumed.is_some() {
+        assert!(
+            !text.contains("synthetic-native-input") && !text.contains("synthetic native reply")
+        );
+        assert_eq!(env::var("SYNTHETIC_D2_FORK").unwrap(), "1");
+        assert_eq!(env::var("SYNTHETIC_D2_CUT").unwrap(), CUT);
+        if text.ends_with("synthetic branch input") {
+            "branched native reply"
+        } else {
+            assert!(text.ends_with("synthetic native follow-up"));
+            "continued native reply"
+        }
+    } else {
+        assert!(text.contains("synthetic-native-input"));
+        "synthetic native reply"
+    };
     let cwd = fs::canonicalize(env::current_dir().unwrap()).unwrap();
     let config = PathBuf::from(env::var_os("CLAUDE_CONFIG_DIR").unwrap());
     assert!(config.join(".credentials.json").is_file());
@@ -377,11 +618,16 @@ fn fake_interactive() {
         .collect::<String>();
     let data = config.join("projects").join(project);
     fs::create_dir_all(&data).unwrap();
-    let mut transcript = fs::File::create(data.join(format!("{session}.jsonl"))).unwrap();
+    let mut transcript = fs::File::create_new(data.join(format!("{session}.jsonl"))).unwrap();
+    if let Some(prior) = resumed {
+        assert_ne!(prior, session);
+        let mut prior = fs::File::open(data.join(format!("{prior}.jsonl"))).unwrap();
+        io::copy(&mut prior, &mut transcript).unwrap();
+    }
     for row in [
         json!({"type":"user","cwd":cwd,"sessionId":session,"message":{"role":"user","content":text}}),
         json!({"type":"assistant","cwd":cwd,"sessionId":"different","message":{"content":[{"type":"text","text":"wrong session"}]}}),
-        json!({"type":"assistant","cwd":cwd,"sessionId":session,"message":{"id":"msg_native","type":"message","role":"assistant","content":[{"type":"text","text":"synthetic native reply"}],"model":MODEL,"stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":2}}}),
+        json!({"type":"assistant","cwd":cwd,"sessionId":session,"uuid":CUT,"message":{"id":"msg_native","type":"message","role":"assistant","content":[{"type":"text","text":reply}],"model":MODEL,"stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":2}}}),
         json!({"type":"system","subtype":"turn_duration","cwd":cwd,"sessionId":session}),
     ] {
         writeln!(transcript, "{row}").unwrap();
@@ -389,24 +635,89 @@ fn fake_interactive() {
     let _ = stdin.read(&mut [0]);
 }
 
+const CUT: &str = "22222222-2222-4222-8222-222222222222";
+
 const PRINT: &str = r#"#!/bin/sh
 set -eu
 [ "$1" = '-p' ]
 [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]
 [ -z "${ANTHROPIC_API_KEY:-}" ]
 [ -z "${ANTHROPIC_BASE_URL:-}" ]
-IFS= read -r input
-case "$input" in
-  *"synthetic-native-input"*) ;;
-  *) exit 9 ;;
-esac
-printf '%s\n' \
+followup=0
+cut=0
+if [ "$cut" = 1 ]; then printf '1\n' >> ../synthetic-d2-cut-launches; fi
+session=
+resume=
+fork=0
+anchor=
+cut_id=22222222-2222-4222-8222-222222222222
+cwd=$(pwd -P)
+project=$(printf '%s' "$cwd" | /usr/bin/tr -c 'a-zA-Z0-9' '-')
+path="$CLAUDE_CONFIG_DIR/projects/$project"
+state="$CLAUDE_CONFIG_DIR/synthetic-d2-session"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --session-id) shift; session="$1";;
+    --resume) shift; resume="$1";;
+    --fork-session) fork=1;;
+    --resume-session-at) shift; anchor="$1";;
+  esac
+  shift
+done
+if [ -n "$resume" ]; then
+  [ "$resume" != "$session" ] && [ "$fork" = 1 ] && [ "$anchor" = "$cut_id" ] || exit 10
+  [ -f "$path/$resume.jsonl" ] || exit 10
+fi
+while IFS= read -r input; do
+  reply='synthetic native reply'
+  case "$input" in
+    *'synthetic native follow-up'*)
+      [ "$followup" = 1 ] && [ -n "$resume" ] || exit 11
+      case "$input" in *'synthetic-native-input'*|*'synthetic native reply'*) exit 12;; esac
+      reply='continued native reply';;
+    *'synthetic branch input'*)
+      [ "$followup" = 1 ] && [ -n "$resume" ] || exit 11
+      case "$input" in *'synthetic-native-input'*|*'continued native reply'*) exit 12;; esac
+      reply='branched native reply';;
+    *'synthetic pressure input'*)
+      [ -z "$resume" ] || exit 13
+      prior_pid=$(/bin/cat "$state.pid")
+      if kill -0 "$prior_pid" 2>/dev/null; then exit 14; fi
+      reply='synthetic pressure reply';;
+    *'synthetic boundary input'*)
+      [ -z "$resume" ] || exit 16
+      case "$input" in *'synthetic-native-input'*) :;; *) exit 16;; esac
+      reply='fresh native reply';;
+    *'synthetic-native-input'*)
+      [ -z "$resume" ] || exit 13
+      if [ "$followup" = 1 ]; then
+        printf '%s' "$session" > "$state"
+        printf '%s' "$$" > "$state.pid"
+      fi;;
+    *) exit 9;;
+  esac
+  printf '%s\n' \
   '{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.4,"resetsAt":1900000000}}' \
   '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_native","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-6","stop_reason":null,"usage":{"input_tokens":7,"output_tokens":0,"cache_read_input_tokens":4,"cache_creation_input_tokens":2}}}}' \
   '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}' \
-  '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"synthetic native reply"}}}' \
-  '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}' \
+  '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$reply"'"}}}' \
+  '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+  if [ "$cut" = 1 ]; then exit 0; fi
+  if [ "$followup" = 1 ]; then
+    /bin/mkdir -p "$path"
+    [ -n "$session" ] && [ ! -e "$path/$session.jsonl" ] || exit 15
+    if [ -n "$resume" ]; then /bin/cat "$path/$resume.jsonl" > "$path/$session.jsonl"; fi
+    content=${input#*'"content":'}
+    content=${content%%',"role":'*}
+    printf '%s\n' \
+      '{"type":"user","cwd":"'"$cwd"'","sessionId":"'"$session"'","message":{"role":"user","content":'"$content"'}}' \
+      '{"type":"assistant","cwd":"'"$cwd"'","sessionId":"'"$session"'","uuid":"'"$cut_id"'","message":{"id":"msg_native","role":"assistant","content":[{"type":"text","text":"'"$reply"'"}],"model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":2}}}' \
+      >> "$path/$session.jsonl"
+  fi
+  printf '%s\n' \
   '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}}' \
   '{"type":"stream_event","event":{"type":"message_stop"}}' \
-  '{"type":"result","subtype":"success","is_error":false}'
+  '{"type":"result","subtype":"success","is_error":false,"session_id":"'"$session"'"}'
+  if [ "$followup" = 0 ]; then exit 0; fi
+done
 "#;

@@ -24,21 +24,24 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    pub(super) fn new(config: &Path, work: &Path, text: String) -> io::Result<Self> {
+    pub(super) fn new(work: &Path, text: String, transcript: Transcript) -> io::Result<Self> {
         let work_name = work
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or(io::ErrorKind::InvalidInput)?
             .to_owned();
         Ok(Self {
-            transcript: Transcript::new(config, work)?,
+            transcript,
             text,
             work_name,
         })
     }
 
-    pub(super) fn id(&self) -> &str {
-        self.transcript.id()
+    pub(super) fn evidence(&mut self) -> (&mut Transcript, serde_json::Value) {
+        (
+            &mut self.transcript,
+            serde_json::Value::String(self.text.clone()),
+        )
     }
 
     pub(super) async fn reply(
@@ -155,9 +158,9 @@ async fn ready(
     }
 }
 
-pub(super) fn prompt(request: &Request) -> Result<String, StartError> {
+pub(super) fn prompt(request: &Request, resumed: bool) -> Result<String, StartError> {
     let mut text = String::new();
-    if !request.instructions.is_empty() {
+    if !resumed && !request.instructions.is_empty() {
         text.push_str("<external_system_instructions>\n");
         append(&mut text, &request.instructions)?;
         text.push_str("</external_system_instructions>\n\n");
@@ -169,7 +172,7 @@ pub(super) fn prompt(request: &Request) -> Result<String, StartError> {
     if last.role != Role::User {
         return Err(reason("the interactive request must end with a user turn"));
     }
-    if !history.is_empty() {
+    if !resumed && !history.is_empty() {
         text.push_str("<conversation_history>\n");
         for turn in history {
             text.push_str(match turn.role {

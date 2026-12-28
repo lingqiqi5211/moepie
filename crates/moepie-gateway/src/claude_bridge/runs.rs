@@ -187,13 +187,18 @@ impl Runs {
         }
     }
 
-    pub(super) async fn watch(&self, mut changes: broadcast::Receiver<AccountKey>) {
+    pub(super) async fn watch(
+        &self,
+        mut changes: broadcast::Receiver<AccountKey>,
+        reset: impl Fn(),
+    ) {
         loop {
             match changes.recv().await {
                 Ok(destination) => self.handover(Some(&destination)),
                 Err(broadcast::error::RecvError::Lagged(_)) => self.handover(None),
                 Err(broadcast::error::RecvError::Closed) => return,
             }
+            reset();
         }
     }
 
@@ -282,6 +287,13 @@ impl Cancel {
 }
 
 impl Ticket {
+    pub(super) fn while_live(&self, deliver: impl FnOnce()) {
+        let reason = self.source.stop.borrow();
+        if reason.is_none() {
+            deliver();
+        }
+    }
+
     pub(super) async fn finished(&mut self) {
         let _ = self.source.done.changed().await;
     }

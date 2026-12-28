@@ -11,6 +11,7 @@ mod records;
 mod reply;
 mod runs;
 mod screen;
+mod sessions;
 #[cfg(test)]
 #[path = "../../../../tests/unit-rust/src/private/claude_bridge.rs"]
 mod tests;

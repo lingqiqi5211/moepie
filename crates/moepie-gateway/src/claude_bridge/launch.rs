@@ -1,5 +1,5 @@
 use super::{Invocation, Mode, StartError};
-use moepie_core::{accounts::claude::Cli, logins, proc::Command};
+use moepie_core::{accounts::claude::Cli, logins, proc::Command as Tool};
 use moepie_protocol::{Protocol, ir, quirks::Rules, request};
 use serde_json::{Value, json};
 use std::{
@@ -53,7 +53,7 @@ impl Launcher {
         std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(&work)?;
         #[cfg(not(unix))]
         fs::create_dir(&work)?;
-        Ok(Workspace(work))
+        Workspace::pin(work)
     }
 
     fn program(&self) -> Option<PathBuf> {
@@ -78,11 +78,7 @@ impl Launcher {
             })
     }
 
-    pub(super) fn command(
-        &self,
-        work: &Workspace,
-        call: &Invocation,
-    ) -> Result<Command, StartError> {
+    pub(super) fn command(&self, work: &Workspace, call: &Invocation) -> Result<Tool, StartError> {
         let mode = call.mode;
         let program = self.program().ok_or(match mode {
             Mode::Interactive => {
@@ -106,19 +102,18 @@ impl Launcher {
             });
         }
         let command = match mode {
-            Mode::Interactive => Command::with_terminal(&self.cli.opener, program).args([
+            Mode::Interactive => Tool::with_terminal(&self.cli.opener, program).args([
                 "--permission-mode",
                 "default",
                 "--no-chrome",
             ]),
-            Mode::Print => Command::new(program).args([
+            Mode::Print => Tool::new(program).args([
                 "-p",
                 "--output-format",
                 "stream-json",
                 "--input-format",
                 "stream-json",
                 "--verbose",
-                "--no-session-persistence",
             ]),
         };
         let mut command = command
@@ -160,28 +155,72 @@ impl Launcher {
     }
 }
 
-pub(super) struct Workspace(PathBuf);
+pub(super) struct Workspace {
+    path: PathBuf,
+    real: PathBuf,
+    pin: Option<fs::File>,
+}
 
 impl Workspace {
+    fn pin(path: PathBuf) -> io::Result<Self> {
+        let real = path.canonicalize()?;
+        #[cfg(unix)]
+        let pin = fs::File::open(&real)?;
+        #[cfg(windows)]
+        let pin = {
+            use std::os::windows::fs::MetadataExt;
+            use std::os::windows::fs::OpenOptionsExt;
+            let pin = fs::OpenOptions::new()
+                .access_mode(1)
+                .share_mode(3)
+                .custom_flags(0x0200_0000 | 0x0020_0000)
+                .open(&real)?;
+            if pin.metadata()?.file_attributes() & 0x0400 != 0 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            pin
+        };
+        Ok(Self {
+            path,
+            real,
+            pin: Some(pin),
+        })
+    }
+
     pub(super) fn path(&self) -> &Path {
-        &self.0
+        &self.path
+    }
+
+    pub(super) fn unchanged(&self) -> bool {
+        self.path.canonicalize().is_ok_and(|path| path == self.real)
+            && self.pin.as_ref().is_some_and(|pin| {
+                super::transcript::same_transcript(pin, &self.path).unwrap_or(false)
+            })
     }
 }
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if self.unchanged() {
+            drop(self.pin.take());
+            let _ = fs::remove_dir_all(&self.path);
+        }
     }
 }
 
-pub(super) fn print_input(call: &Invocation) -> io::Result<Vec<u8>> {
+pub(super) fn print_input(call: &Invocation, resumed: bool) -> io::Result<Vec<u8>> {
     let encoded: Value = serde_json::from_slice(&request::encode_for(
         &call.request,
         Protocol::Messages,
         Rules::new("", "", &call.model),
     ))?;
     let mut blocks = Vec::new();
-    for block in encoded["system"].as_array().into_iter().flatten() {
+    for block in encoded["system"]
+        .as_array()
+        .filter(|_| !resumed)
+        .into_iter()
+        .flatten()
+    {
         let mut block = block.clone();
         let text = block["text"].as_str().ok_or(io::ErrorKind::InvalidInput)?;
         block["text"] =
@@ -196,7 +235,7 @@ pub(super) fn print_input(call: &Invocation) -> io::Result<Vec<u8>> {
     if last["role"] != "user" {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    if !history.is_empty() {
+    if !resumed && !history.is_empty() {
         // Carry history as context of one Claude Code turn. Sending each old
         // user message on stdin would make the CLI start another model turn.
         blocks.push(json!({"type":"text", "text":"Conversation history follows."}));

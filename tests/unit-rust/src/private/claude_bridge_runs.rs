@@ -104,7 +104,7 @@ async fn handover_stops_destination_home_and_unknown_but_not_other_isolated_runs
     let (changes, rx) = broadcast::channel(1);
     changes.send(key("next")).unwrap();
     drop(changes);
-    within(runs.watch(rx)).await;
+    within(runs.watch(rx, || {})).await;
     for (ticket, why) in [
         (&mut home, home_why),
         (&mut next, next_why),
@@ -135,7 +135,7 @@ async fn a_lagged_handover_stops_an_isolated_run_even_when_the_next_destination_
     changes.send(key("missed")).unwrap();
     changes.send(key("kept")).unwrap();
     drop(changes);
-    within(runs.watch(rx)).await;
+    within(runs.watch(rx, || {})).await;
     assert_eq!(within(why).await.unwrap(), Stop::Handover);
     within(ticket.finished()).await;
 }
