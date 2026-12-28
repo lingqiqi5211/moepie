@@ -97,6 +97,54 @@ fn collisions_never_displace_users_or_select_an_ambiguous_pin() {
     }
 }
 
+#[test]
+fn same_default_labels_keep_legacy_and_managed_seats_available() {
+    let s = TestSandbox::new();
+    let a = "a".repeat(32);
+    let b = "b".repeat(32);
+    let mut config = ProviderSettings::new("local");
+    config.account_only = true;
+    let user = format!("seat-{b}");
+    config.accounts = serde_json::from_value(json!({"accountProxies":{&user: "direct"}})).unwrap();
+    let providers = set(vec![config]);
+    for (kind, label) in [("api", "API key"), ("oauth", "Signed in")] {
+        for first in ["", &a] {
+            let slot = |key: &str, seat: &str| rpc::Account {
+                key: key.to_owned(),
+                seat: seat.to_owned(),
+                kind: kind.to_owned(),
+                ..Default::default()
+            };
+            let mut rows = Published::default();
+            rows.providers.push(rpc::Provider {
+                id: "local".into(),
+                accounts: vec![slot("local", first), slot("local#b", &b)],
+                ..Default::default()
+            });
+            let rows = Arc::new(rows);
+            let initial = project(&s, &rows, providers.clone());
+            let snapshot = initial.accounts().unwrap();
+            assert!(
+                !snapshot.unavailable.contains("local"),
+                "same default labels must not hide the pool"
+            );
+            let seats = &snapshot.accounts["local"];
+            assert_eq!(&seats[0].label, label);
+            assert_eq!(seats[1].label, format!("{label} (b)"));
+            let target = &seats[1].login;
+            assert_eq!(target.key.id, b);
+            assert_eq!(target.user, format!("seat-{b}"));
+            assert_eq!(initial.proxies(&providers)["local"]["local#b"], "direct");
+            let reopened = project(&s, &rows, providers.clone());
+            assert_eq!(
+                reopened.accounts().unwrap().accounts["local"][1].login.key,
+                target.key
+            );
+        }
+    }
+    assert!(!s.path("logins.json").exists());
+}
+
 fn managed(seat: &str, name: &str) -> Arc<Published> {
     let mut row = Published::default();
     row.providers.push(rpc::Provider {
@@ -185,8 +233,14 @@ fn reused_home_and_label_do_not_reuse_preferences_or_proxy() {
             seat: "c".repeat(32),
             ..Default::default()
         });
+    let mut explicit_alias = p.clone();
+    let alias_owner = format!("seat-{}", "c".repeat(32));
+    explicit_alias.accounts.insert(
+        "accountNames".into(),
+        serde_json::value::to_raw_value(&json!({&alias_owner:"same"})).unwrap(),
+    );
     assert!(
-        project(&s, &conflicting, providers)
+        project(&s, &conflicting, set(vec![explicit_alias]))
             .accounts()
             .unwrap()
             .unavailable

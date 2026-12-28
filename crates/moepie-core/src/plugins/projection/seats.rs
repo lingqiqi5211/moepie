@@ -8,6 +8,7 @@ pub(super) struct Seats {
     id: String,
     agent: String,
     publication: Arc<Published>,
+    labels: Vec<String>,
     positions: OnceLock<HashMap<String, usize>>,
 }
 
@@ -31,12 +32,30 @@ fn label(slot: &rpc::Account) -> String {
     slot.account_id.trim().to_owned()
 }
 
+fn labels(slots: &[rpc::Account]) -> Vec<String> {
+    let mut labels: Vec<_> = slots.iter().map(label).collect();
+    let mut names = HashMap::new();
+    for label in &labels {
+        *names.entry(label.to_lowercase()).or_insert(0usize) += 1;
+    }
+    for (slot, label) in slots.iter().zip(&mut labels) {
+        if names[&label.to_lowercase()] > 1
+            && let Some((_, suffix)) = slot.key.split_once('#')
+        {
+            label.push_str(&format!(" ({suffix})"));
+        }
+    }
+    labels
+}
+
 impl Seats {
     pub fn new(id: &str, index: usize, publication: Arc<Published>) -> Self {
+        let provider = &publication.providers[index];
         Self {
             id: id.into(),
-            agent: format!("plugin:{}", publication.providers[index].id),
+            agent: format!("plugin:{}", provider.id),
             index,
+            labels: labels(&provider.accounts),
             publication,
             positions: OnceLock::new(),
         }
@@ -51,7 +70,7 @@ impl Seats {
     pub fn display(&self, login: &Login) -> Option<String> {
         let index = self.position(&login.key.id)?;
         let slot = &self.publication.providers[self.index].accounts[index];
-        (!slot.seat.is_empty()).then(|| label(slot))
+        (!slot.seat.is_empty()).then(|| self.labels[index].clone())
     }
 
     fn login(&self, slot: &rpc::Account, user: String) -> Login {
@@ -136,7 +155,6 @@ impl Seats {
     fn project(&self, saved: &[SavedLogin]) -> Result<Vec<Login>, Error> {
         let p = &self.publication.providers[self.index];
         let mut keys = HashMap::new();
-        let mut names = HashMap::new();
         for (index, slot) in p.accounts.iter().enumerate() {
             if slot.public
                 || (!slot.seat.is_empty()
@@ -150,7 +168,6 @@ impl Seats {
             {
                 return Err(Error::InvalidData);
             }
-            *names.entry(label(slot).to_lowercase()).or_insert(0) += 1;
         }
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
@@ -193,13 +210,7 @@ impl Seats {
             if seen.contains(&index) {
                 continue;
             }
-            let mut user = label(slot);
-            if names[&user.to_lowercase()] > 1
-                && let Some((_, suffix)) = slot.key.split_once('#')
-            {
-                user.push_str(&format!(" ({suffix})"));
-            }
-            let login = self.login(slot, user);
+            let login = self.login(slot, self.labels[index].clone());
             positions.insert(login.key.id.clone(), index);
             rows.push(login);
         }
