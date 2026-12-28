@@ -282,6 +282,73 @@ async fn revoked_usage_rechecks_once_and_excludes_the_rejected_credential() {
 }
 
 #[tokio::test]
+async fn late_usage_rejection_does_not_retire_a_replaced_refresh_token() {
+    assert_late_usage_rejection_preserves_replacement("fresh-one", "replacement-rotate-one").await;
+}
+
+#[tokio::test]
+async fn late_usage_rejection_does_not_retire_a_replaced_access_token() {
+    assert_late_usage_rejection_preserves_replacement("replacement-one", "fresh-rotate-one").await;
+}
+
+async fn assert_late_usage_rejection_preserves_replacement(access: &str, refresh: &str) {
+    let vendor = Vendor::start(Expiry::None, 76).await;
+    *vendor.calls.usage_rejection.lock().unwrap() =
+        Some((StatusCode::UNAUTHORIZED, "token_revoked"));
+    let rig = Rig::start(&vendor, true).await;
+    let key = rig.key(None);
+    let (entered, resume) = vendor.pause_oauth();
+    let (response, ()) = tokio::join!(rig.turn(&key, None, false), async {
+        timeout(Duration::from_secs(3), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        let (entered, resume_usage) = RequestPause::arm(&vendor.calls.pause_usage);
+        resume.send(()).unwrap();
+        timeout(Duration::from_secs(3), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        rig.edit_home_credential(|tokens| {
+            assert_eq!(tokens["access_token"], "fresh-one");
+            assert_eq!(tokens["refresh_token"], "fresh-rotate-one");
+            tokens["access_token"] = access.into();
+            tokens["refresh_token"] = refresh.into();
+        });
+        resume_usage.send(()).unwrap();
+    });
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    assert_eq!(
+        *vendor.calls.usage.lock().unwrap(),
+        [
+            ("ws-one".into(), "Bearer stale-one".into()),
+            ("ws-one".into(), "Bearer fresh-one".into()),
+        ]
+    );
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert!(!rig.home.path("codex-signin-gone.json").exists());
+
+    *vendor.calls.usage_rejection.lock().unwrap() = None;
+    let response = rig.turn(&rig.key(Some("one")), Some("one"), false).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    {
+        let posts = vendor.calls.posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[1].0["chatgpt-account-id"], "ws-one");
+        assert_eq!(posts[1].0["authorization"], format!("Bearer {access}"));
+    }
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (rows[0].provider_account.as_str(), rows[0].tries),
+        (MAIL, 1)
+    );
+}
+
+#[tokio::test]
 async fn unrelated_usage_errors_keep_the_account_usable_without_oauth() {
     for (status, code) in [
         (StatusCode::UNAUTHORIZED, "request_denied"),

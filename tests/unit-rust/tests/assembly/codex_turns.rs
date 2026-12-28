@@ -172,7 +172,7 @@ impl Vendor {
                 let token = headers["authorization"].to_str().unwrap().to_owned();
                 let seat = headers["chatgpt-account-id"].to_str().unwrap().to_owned();
                 quotas.usage.lock().unwrap().push((seat.clone(), token.clone()));
-                if token == "Bearer stale-one" {
+                if seat == "ws-one" {
                     RequestPause::wait(&quotas.pause_usage).await;
                 }
                 let failure = *quotas.usage_rejection.lock().unwrap();
@@ -361,12 +361,18 @@ impl Rig {
     }
 
     fn replace_home_credential(&self, workspace: &str) {
+        self.edit_home_credential(|tokens| {
+            tokens["account_id"] = workspace.into();
+            tokens["access_token"] = "replacement-one".into();
+            tokens["refresh_token"] = "replacement-rotate-one".into();
+        });
+    }
+
+    fn edit_home_credential(&self, update: impl FnOnce(&mut Value)) {
         let home = self.home.path(".codex/auth.json");
         let logins = self.home.path("logins.json");
         let mut auth: Value = serde_json::from_slice(&fs::read(&home).unwrap()).unwrap();
-        auth["tokens"]["account_id"] = workspace.into();
-        auth["tokens"]["access_token"] = "replacement-one".into();
-        auth["tokens"]["refresh_token"] = "replacement-rotate-one".into();
+        update(&mut auth["tokens"]);
         let mut saved: Value = serde_json::from_slice(&fs::read(&logins).unwrap()).unwrap();
         saved[0]["auth"] = auth.clone();
         fs::write(home, auth.to_string()).unwrap();
