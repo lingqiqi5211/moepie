@@ -238,6 +238,21 @@ impl Request {
             .await;
         (up, rules)
     }
+    fn retire_region_route(
+        &self,
+        c: &Candidate,
+        target: &reqwest::Url,
+        backend: &crate::send::Backend,
+    ) {
+        if let Some(pool) = &self.frame.network {
+            let proxy = match backend {
+                crate::send::Backend::Account(a) => a.checkout().map(|a| a.proxy.as_deref()),
+                _ => None,
+            };
+            pool.retire(target, proxy.unwrap_or_else(|| wire::proxy(c)));
+        }
+    }
+
     pub(super) async fn exchange<'a>(
         &mut self,
         lane: Lane<'_>,
@@ -320,16 +335,8 @@ impl Request {
                             translated: prepared.delivery.translated(),
                         },
                     );
-                    if f.reason == Reason::Region
-                        && let Some(pool) = &self.frame.network
-                    {
-                        let proxy = match &prepared.backend {
-                            crate::send::Backend::Account(a) => {
-                                a.checkout().map(|a| a.proxy.as_deref())
-                            }
-                            _ => None,
-                        };
-                        pool.retire(&target, proxy.unwrap_or_else(|| wire::proxy(c)));
+                    if f.reason == Reason::Region {
+                        self.retire_region_route(c, &target, &prepared.backend);
                     }
                     return ResultOf::Failed(Box::new(f));
                 }
