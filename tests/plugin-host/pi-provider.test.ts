@@ -66,6 +66,8 @@ test("Pi retains separate refreshed model lists and requests for both seats", as
   request(host, pi!, 3, 0, "hello", "pro-model");
   request(host, pi!, 4, 1, "hello", "basic-model");
   const replies = await results(host, 2);
+  const heads = host.seen.filter(frame => frame.type === "head");
+  expect([3, 4].map(id => heads.find(head => head.id === id)?.status)).toEqual([200, 200]);
   expect([3, 4].map(id => replies.get(id).content[0].text)).toEqual(["pro", "basic"]);
   request(host, pi!, 5, 1, "hello", "pro-model");
   expect((await results(host, 1)).get(5).error.type).toBe("not_found_error");
