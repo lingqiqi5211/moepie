@@ -6455,6 +6455,17 @@ function rgExtractMeta(q) {
   const expired = /past|已过|已過|過去|vergangen|ended|已结束|已結束|終了|beendet/i.test(fullReset);
   return { resetShort, inlineReset, paceText, routedText, holdsText, etaText, fullReset, expired };
 }
+// each meter says whether its window is used faster than an even pace:
+// slower or on it, a window well used isn't a warning (rgItem)
+const quotaWindowsDrawn = quotaWindows;
+quotaWindows = function (sub) {
+  const box = quotaWindowsDrawn(sub);
+  if (!sub.history) [...box.querySelectorAll(":scope > .quota")].forEach((q, i) => {
+    const pace = quotaPace(sub.windows[i]);
+    if (pace) q.dataset.pace = pace.over ? "over" : "ok";
+  });
+  return box;
+};
 function rgItem(q) {
   const track = q.querySelector(".quota-track");
   const fill = track?.querySelector("i");
@@ -6476,7 +6487,7 @@ function rgItem(q) {
     q, name, v, used, unlimited,
     low: q.classList.contains("low"),
     eta: q.classList.contains("eta"),
-    warn: !q.classList.contains("low") && (q.classList.contains("eta") || (used != null && used >= 75)),
+    warn: !q.classList.contains("low") && (q.classList.contains("eta") || (used != null && used >= 75 && q.dataset.pace !== "ok")),
     full: !!(quotaLeft && used === 0),
     tick: !hidePace && tick ? parseFloat(tick.style.left) : null,
     ca: rgFill(q, track, fill),
@@ -6680,7 +6691,7 @@ function rgSmall(p) {
     const nums = el("span", "rg-nums");
     ws.forEach((it, i) => {
       if (i) nums.append(el("span", "rg-sep", " · "));
-      const part = el("span", "rg-part" + (it.low ? " low" : it.eta ? " eta" : ""));
+      const part = el("span", "rg-part" + (it.low ? " low" : it.warn ? " eta" : ""));
       part.append(el("span", "rg-win", rgSplit(it.name).win), " ", el("span", "rg-fig", rgFigure(it)));
       nums.append(part);
     });
@@ -6748,7 +6759,7 @@ function rgV4PoolCell(poolName, p) {
     r.append(rgSvgRing(p, 30));
     const tx = el("div", "rg-txt");
     for (const it of ws) {
-      const sub = el("span", "v4-ring-pair-line" + (it.low ? " low" : it.eta ? " eta" : ""));
+      const sub = el("span", "v4-ring-pair-line" + (it.low ? " low" : it.warn ? " eta" : ""));
       sub.append(el("span", "rg-win", rgShortWin(it.name)), " ", el("b", "rg-fig", rgFigure(it)));
       if (it.meta?.inlineReset) sub.append(el("span", "v4-pair-reset", " · " + it.meta.inlineReset));
       tx.append(sub);
@@ -7126,6 +7137,7 @@ function decorateQuotaUI() {
       const nText = q.querySelector(".quota-n")?.textContent.trim() || "";
       const isSimplePct = !nText.includes("/") && /\d+(?:\.\d+)?\s*%/.test(nText);
       q.classList.toggle("is-full", it.full);
+      q.classList.toggle("warned", it.warn); // the colour its folded meter has
       q.classList.toggle("is-zero", it.v === 0);
       q.dataset.qSimple = isSimplePct ? "1" : "0";
       q.querySelectorAll(":scope > .q-ring-row, :scope > .q-segs-row").forEach((n) => n.remove());
@@ -7136,13 +7148,13 @@ function decorateQuotaUI() {
       } else if (quotaStyle === "ring") {
         const row = el("div", "q-ring-row");
         const ring = rgSvgRing({ a: it, b: null }, 28);
-        const fig = el("span", "q-ring-fig" + (it.low ? " low" : it.eta ? " eta" : ""), rgFigure(it));
+        const fig = el("span", "q-ring-fig" + (it.low ? " low" : it.warn ? " eta" : ""), rgFigure(it));
         row.append(ring, fig);
         track.after(row);
       } else if (quotaStyle === "segs") {
         const row = el("div", "q-segs-row");
-        const cls = (it.low ? "low" : it.eta ? "eta" : "") + (it.full ? " is-full" : "");
-        const fig = el("span", "q-segs-fig" + (it.low ? " low" : it.eta ? " eta" : ""), rgFigure(it));
+        const cls = (it.low ? "low" : it.warn ? "eta" : "") + (it.full ? " is-full" : "");
+        const fig = el("span", "q-segs-fig" + (it.low ? " low" : it.warn ? " eta" : ""), rgFigure(it));
         row.append(rgSegsBar(it.v, it.tick, cls), fig);
         track.after(row);
       }

@@ -1030,8 +1030,8 @@ body.window .field.solo { grid-column: auto; }
 .quota-track.paced i { overflow: hidden; }
 .quota-tick { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--fg-2); opacity: .55; }
 /* one running out before its reset at this pace, and one nearly out */
-.quota.eta .quota-n { color: var(--amber); }
-.quota.eta .quota-track i { background: var(--amber); }
+.quota:is(.eta, .warned) .quota-n { color: var(--amber); }
+.quota:is(.eta, .warned) .quota-track i { background: var(--amber); }
 .quota.low .quota-track i { background: var(--red); }
 .quota-eta { margin-top: 3px; font-size: 10px; color: var(--amber); }
 .quota-windows.brief .quota-eta { display: none; }
@@ -2785,6 +2785,14 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 /* Share on local network, on the card under the state, and the addresses
    the gateway answers on: one quiet line each, the copy beside it */
 #gatewayLan { border-top: 1px solid var(--line-2); }
+/* the address to give another computer: which API's, the address, its copy */
+.lan-address-controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.lan-address-at { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.row.pref .lan-address-controls :is(.segs, .proto.pick) { margin-left: 0; }
+.row.pref .lan-address-controls .proto.pick { flex: 0 1 auto; min-width: 0; }
+.lan-interface .lan-url { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lan-copy { display: inline-flex; flex: none; }
+@media (max-width: 600px) { .lan-address-controls { flex-direction: column; align-items: flex-end; } }
 /* narrow, the choice goes under its name rather than wrap it word by word */
 .gw-share { min-height: 40px; padding: 5px 10px 5px 11px; flex-wrap: wrap; row-gap: 4px; }
 .gw-share .name { flex: 1 1 9em; font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
@@ -4126,7 +4134,9 @@ body:not(.side-nav) #view-settings .set-head.stuck::before { box-shadow: 0 1px 0
 .feat-sets .row.pref.feat-set { min-height: 44px; padding: 8px 0; }
 .row.pref.feat-set .name { font-size: 12.5px; }
 .row.pref .set-field { flex: none; width: 120px; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); }
-.row.pref .set-field[type=number] { width: 72px; text-align: right; }
+.row.pref .set-field[type=number] { width: 72px; text-align: right; -moz-appearance: textfield; }
+.row.pref .set-field[type=number]::-webkit-inner-spin-button, .row.pref .set-field[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.row.pref .set-field:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); outline: none; }
 .row.pref .set-field[aria-invalid=true] { border-color: var(--red); }
 /* the quick panel's shortcut: a field that listens for keys, and its clear */
 #panelKey { flex: none; margin-left: auto; display: flex; align-items: center; gap: 4px; }
@@ -6195,7 +6205,7 @@ body.masked #subscriptionUsage .v4-row-grid > .subscription-account.brief:hover 
   color: var(--fg-2);
   font-weight: 550;
 }
-#subscriptionUsage.qs-water .quota-windows:not(.brief) .quota.eta .quota-track > i,
+#subscriptionUsage.qs-water .quota-windows:not(.brief) .quota:is(.eta, .warned) .quota-track > i,
 #subscriptionUsage.qs-water .quota-windows:not(.brief) .quota-track.full > i {
   background: color-mix(in srgb, var(--amber) 14%, transparent);
   box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--amber) 74%, transparent);
@@ -6227,7 +6237,7 @@ body.masked #subscriptionUsage .v4-row-grid > .subscription-account.brief:hover 
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
-#subscriptionUsage.qs-water .quota-windows:not(.brief) .quota.eta .qw-num { color: var(--amber); }
+#subscriptionUsage.qs-water .quota-windows:not(.brief) .quota:is(.eta, .warned) .qw-num { color: var(--amber); }
 #subscriptionUsage.qs-water .quota-windows:not(.brief) .quota.low .qw-num { color: var(--red); }
 #subscriptionUsage.qs-water .quota-windows:not(.brief) .quota-track + .quota-reset { margin-top: 5px; }
 

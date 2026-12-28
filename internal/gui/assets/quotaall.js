@@ -46,7 +46,7 @@ function mergeQuotas(subs, now = Date.now(), opts = false) {
       if (!kind) continue;
       const k = JSON.stringify([w.name, w.family || "", w.pool || "", w.unit || "", kind]);
       let m = by.get(k);
-      if (!m) by.set(k, (m = { w, kind, plan: combinePlans ? "" : (q.plan || ""), planCounts: new Map(), n: 0, stale: 0, amount: 0, limit: 0, balance: 0, used: 0, soon: null, routedCalls: 0, routedDirect: 0, routedTokens: 0, routedCost: 0, routedPriced: true }));
+      if (!m) by.set(k, (m = { w, kind, plan: combinePlans ? "" : (q.plan || ""), planCounts: new Map(), n: 0, stale: 0, amount: 0, limit: 0, balance: 0, used: 0, even: 0, evenN: 0, soon: null, routedCalls: 0, routedDirect: 0, routedTokens: 0, routedCost: 0, routedPriced: true }));
       // a kept window that has reset since it was read (notReadSince) is
       // not known to be full: counted out, as stale (plugins#1923)
       if (w.notReadSince || q.asOf && w.resetsAt && Date.parse(w.resetsAt) <= now) { m.stale++; continue; }
@@ -58,6 +58,10 @@ function mergeQuotas(subs, now = Date.now(), opts = false) {
       if (kind === "c") { m.amount += Math.max(0, w.amount || 0); m.limit += w.limit; }
       else if (kind === "b") m.balance += w.balance;
       else if (kind !== "u") m.used += to100(w.used);
+      // how much of it an even pace would have used by now, weighed as its
+      // used is, for the strip's colour
+      const s = Date.parse(w.startsAt), e = Date.parse(w.resetsAt);
+      if (now >= s && now < e) { m.evenN++; m.even += ((now - s) / (e - s)) * (kind === "c" ? w.limit : 100); }
       const r = w.routed?.calls ? w.routed : w.holds?.routed;
       if (r?.calls > 0) {
         m.routedCalls += r.calls;
@@ -109,6 +113,8 @@ function mergeQuotas(subs, now = Date.now(), opts = false) {
       if (combinePlans && m.planCounts.size > 1) out.plansNote = [...m.planCounts.entries()].map(([p, c]) => `${p} ${c}`).join(" · ");
     }
     if (m.routedCalls > 0) out.routed = { calls: m.routedCalls, directCalls: m.routedDirect, tokens: m.routedTokens, cost: m.routedCost, priced: m.routedPriced && m.routedCost > 0 };
+    // known only when every account's is; over it by a whole point, as Pace
+    if (out.used != null && m.evenN === m.n) out.overPace = Math.round(out.used - (m.kind === "c" ? (100 * m.even) / m.limit : m.even / m.n)) > 0;
     if (m.soon) out.firstReset = new Date(m.soon).toISOString();
     windows.push(out);
   }
@@ -223,7 +229,7 @@ function quotaAll(cards, cls = "", max = Infinity) {
   box.append(head);
   const appendItem = (w, groupTotal, hidePlan) => {
     const u = w.used != null ? to100(w.used) : 0;
-    const sev = !w.unlimited && !quotaNoShare(w) ? (u >= 90 ? " low" : u >= 75 ? " warn" : "") : "";
+    const sev = !w.unlimited && !quotaNoShare(w) ? (u >= 90 ? " low" : u >= 75 && w.overPace !== false ? " warn" : "") : "";
     const item = el("span", "quota-all-w" + sev);
     const baseName = t(w.name) + (!hidePlan && w.plan ? " · " + w.plan : "");
     const nameEl = el("span", "quota-all-name", baseName);

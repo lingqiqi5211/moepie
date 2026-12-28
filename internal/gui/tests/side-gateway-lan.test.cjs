@@ -1,5 +1,6 @@
 // The LAN address picker lives on Gateway after settings move there.
-// Its choice still updates the sidebar immediately and survives reload.
+// Its choice still updates the sidebar immediately and survives reload, and
+// the key holders' page under the keys is at the address picked.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
@@ -28,11 +29,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await p.goto("http://magpie.test/?view=gateway");
       const picker = p.locator("#gatewayLan .lan-interface");
       await picker.waitFor();
+      const holders = () => p.locator("#view-gateway .gw-key-page code").textContent();
+      assert.equal(await holders(), lanURLs[0] + "/me");
       await reach(p, picker); await picker.click();
       await p.locator(".proto-menu .pm-item", { hasText: "10.0.0.10" }).click();
       await says("10.0.0.10:3999");
+      assert.equal(await holders(), lanURLs[1] + "/me");
       await p.reload(); await p.locator("#sideGw").waitFor();
       assert.match(await line(), /10\.0\.0\.10:3999/);
+      await p.waitForFunction((u) => document.querySelector("#view-gateway .gw-key-page code")?.textContent === u, lanURLs[1] + "/me");
       const share = p.locator("#gatewayLan .gw-share .segs");
       await share.locator(".opt").nth(0).click();
       await p.locator("#gatewayLan .lan-address-row").waitFor({ state: "detached" });
