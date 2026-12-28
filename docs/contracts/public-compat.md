@@ -30,6 +30,12 @@ distinguishes shared behavior from cases exercised only on the reference.
   `max_output_tokens` and `modalities` where available. Support `?format=text`.
 - Accept `X-Magpie-Session` and preserve the session route lookup below.
   A gateway key is distinct from the cookie on the web listener.
+- `GET /v1/codex/models` uses the gateway's caller and seat authorization and
+  returns a Codex catalog as `application/json` with a `models` array. For
+  catalogs with more than 100 models, prioritize the current key's own Codex
+  usage within the first 100 entries. The response fits within 1 MiB by skipping
+  entries that do not fit while still considering later entries.
+  `X-Magpie-Left-Out` counts authorized entries omitted for size.
 
 ### Route inventory
 

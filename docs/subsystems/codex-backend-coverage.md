@@ -24,8 +24,42 @@ The host supplies credentials, resolved account settings, clock and evidence.
 
 For item rewriting, ID normalization, third-party field removal, Google thinking
 and socket lifecycle see `codex-coverage.md`, `code-assist-coverage.md` and
-`codex-socket-coverage.md`. Image resizing is T2-2. Title, memory, summary model
-selection, desktop lists and subagent model changes are T4-1.
+`codex-socket-coverage.md`. Title, memory, summary model selection, desktop
+lists and subagent model changes are T4-1.
+
+## B2 production Codex and legacy cases
+
+`Running::with_host` installs the server's Codex account adapter when no host
+was injected. The gateway admits the caller and selects a seat from a pinned
+frame. The adapter checks the authoritative account again using B1, chooses
+the A2 network route and carries the observed credential into dispatch and
+quota sampling. Generation, including converted requests, uses the existing
+runner. Quota GETs and model lookups have their own time and body limits and
+create no turn records.
+
+| Legacy cases | B2 coverage or follow-up |
+| --- | --- |
+| `CodexOwnModelOneAccountRelayed`, `CodexOwnModelRecordedAsCodexAccount`, `CodexServedNamesTheAccountThatSigned`, `CallerUsageCodexOwnModel`, `CodexAccountTextTurnGoesZstd`, `CodexSignSessionHeaders` | `assembly::codex_turns::production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger` covers a restricted key, two workspaces, the signed and compressed loopback request, usage and ledger attribution. Existing `codex_backend::account_headers_and_body` checks additional session and client headers. |
+| `CodexAPIKeyRecordedAsOpenAI`, `KeyProviderTurnStaysPlain` | `ordinary_openai_key_never_uses_subscription_signing_or_account` covers distinct credentials, no subscription traffic and one correctly attributed row. |
+| `CodexExpired401RefreshesLogin`, `CodexOther401DoesntRefresh`, `CodexAccessOnlyNeverRefreshed`, `CodexAccessOnlyRunOutLapses` | `expired_generation_renews_for_a_later_turn_without_resending`, `unrelated_unauthorized_does_not_renew_or_mark_sign_in_rejected`, `explicit_expiry_lapses_only_the_access_token_without_oauth`. Refresh affects a later generation. B1 owns access-only imports, discovery and switching. |
+| `CodexUsageRenewsTokenCalledExpired`, `CodexUsageExpiredOnce`, `CodexUsageOther401NotRenewed`, `CodexUsageRevokedRefreshedFirst`, `CodexUsageRevokedAfterRefreshSignedOut`, `CodexUsageOtherFailuresMarkNobody` | `capped_seat_usage_get_recovers_once_and_changes_the_next_route`, `revoked_usage_rechecks_once_and_excludes_the_rejected_credential`, `unrelated_usage_errors_keep_the_account_usable_without_oauth`. A rejected quota GET can recover and re-read once. The test for two revoked replies checks that generation uses the second seat. |
+| `AllowancesCountFromTheReading`, `NoteCodexLimitsHoldsTheCap`, `CodexReplyHoldsTheCap`, `CodexLimitsHeard` | The cap loopbacks cover an initial 91% GET and a 76% GET followed by an 80% SSE event. Server quota tests cover directory and credential replacement, late samples and reset ordering. Existing socket tests cover header and event precedence and forwarding. F1 owns history, normalization across providers and scheduled polling. B3 owns credits, auto reset and proactive warmup. |
+| `CodexModelListSharedWhenSlow`, `CodexModelListStaleAnsweredAtOnce`, `CodexModelListBackendAlwaysSlow`, `CodexModelListRefusedSignInPassed`, `CodexModelListBackendSlow`, `CodexModelListBuildsProvidersOnce`, `CodexModelListRevokedSignIn` | `codex::model_cache::tests` and `run::codex_list::direct_models_reuses_only_the_same_authorized_wire_list` cover one in-flight fetch per key, independent cancellation, stale fallback, valid empty, denial, key/query/header isolation, reload and bounded retention. Only the authorized direct wire reply is cached. Rebuild visible rows from the current frame for each request. |
+| `CodexCatalogForAGatewayKey`, `CodexCatalogFitsCodexsLimit`, `CodexCatalogKeepsTheKeysUsedModelsFirst`, `CodexModelListKeepsOwnModelsInTheAppsHundred` | `assembly::codex_catalog` checks separate gateway authentication, first-100 promotion from the current key's Codex history, and the 1 MiB envelope, including the filtered count and a late small row after an oversized row. Existing `models::first_hundred` covers own model promotion. |
+| `CodexModelsOfTheAccount`, `CodexPoolModels`, `CodexModelListNotNarrowedWhileOff`, `CodexReviewPassesAnAccountsModelList` | `model_instructions_follow_the_checked_seat_and_empty_replaces_stale` covers seat templates, credential replacement and empty lists. The existing `models::picks_and_order` and `run::account::restricted_account_stays_invisible` cover visible models. The explicit directory-plus-plugin projection is an integration check with E2. CLI version probing and watching anonymous CLI cache files remain outside this path. |
+| `CodexImageSizeAsCodex`, `CodexScreenshotSizedAsCodex`, `CodexImagesSizedInEveryPlace`, `CodexImagesThatFitGoAsTheyCame`, `CodexImagesOnlyForChatGPT` | `codex::images::tests` covers resize dimensions for each detail tier, scoped placement, pass-through data, PNG, first-frame GIF and JPEG quality 85. The fit call is inside ChatGPT signing and precedes the existing zstd preparation. |
+| `CodexAHeaderAloneCantHoldPastTheBudget`, `CodexFourHeadersInOneRequestCantHoldTheHeap`, `CodexAHeaderBehindExifIsCounted`, `CodexFittingHoldsTheBudget`, `CodexFittingLeavesATurnThatFitsAsItWas`, `CodexFittedImagesPastTheBudget` | Tiny synthetic image headers and paused semaphore tests cover dimension/depth reservation, the 320 MiB single-image and 512 MiB aggregate limits, and cancellation. The Rust guard tests avoid allocating attacker-declared dimensions. |
+| `CodexScreenshotsAreNotFittedAgainEachTurn`, `CodexFittedImagesLetGoWhenIdle`, `CodexRealScreenshotsFitBytesTheyHold`, `ComputerUseTurnTiming`, `CopilotLongTurnTiming` | The decoded size guard and bounded result cache have unit coverage for image fitting; screenshot corpus, idle eviction and latency comparisons remain unmeasured. |
+| `CodexStreamCutToldTheClient`, `CanceledRouteUsageKeepsAttemptedModel` | `disconnect_after_output_never_replays_and_reopens_one_ledger_attempt` checks a downstream disconnect after a streamed delta and exactly one persisted 499. Existing `codex_socket::wire` covers upstream cuts and continuations. |
+
+The model template fetch stays within the checked seat and uses the bundled
+generic prompt as an offline fallback. The legacy prompt and CLI model files
+carry no verifiable seat ownership. The direct backend GET cache is separate
+from seat templates. It uses an in-memory digest over caller, credentials,
+seat, raw query, forwarded headers, destination and pinned network. It keeps
+up to 32 entries and 32 MiB of response data with four in-flight fetches. A
+successful empty list replaces stale data, a denial clears it, and a transient
+failure may retain the last list within the same authorized scope.
 
 ## Account adapter regressions and integration
 

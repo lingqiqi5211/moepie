@@ -1,8 +1,9 @@
 # Codex request coverage
 
-This is a stage 6 library for Responses requests. It has no gateway hook yet.
-Names refer to 0.1.17 (`53919f2f82`), under `internal/gateway` unless qualified.
-The destination files are in `moepie-protocol/src/quirks/codex/`.
+This describes stage 6 preparation for Responses requests. Names refer to
+0.1.17 (`53919f2f82`), under `internal/gateway` unless qualified. The protocol
+files are in `moepie-protocol/src/quirks/codex/`. The production subscription
+host and the B2 gateway paths are covered in [the account backend crosswalk](codex-backend-coverage.md).
 
 ## Function inventory
 
@@ -20,12 +21,12 @@ The destination files are in `moepie-protocol/src/quirks/codex/`.
 | 3765–3900 | compactResult.summary, calledTool, answeredWith, compactReply, recorder | Reply decoding, stream completion and buffering in 3c-4. |
 | codex_compact_guard.go | compactKey | compact.rs. held, failed, done, wantsWhole, asksCompaction, askCompaction and askWhole use gateway state or request context in 3c-4. |
 | codex_dropped.go | codexDropped, edgeMayDrop, edgeSaidDrop, codexReset | 3c-4 and 5d-6 classify transport failures and retry. No request edits. |
-| provider/codex_request.go | codexSign, codexClientHeaders, codexAccountHeaders, sessionHeaders, codexUserAgent, codexOS | 3c-4 and T2-2 supply credentials, session and client headers. Use the prepared prompt_cache_key. |
-| provider/codex_request.go | codexPromptsPath, codexPrompts, saveCodexPrompts, promptFile.drop/get, codexInstructions | T2-2 reads the prompt cache and supplies the chosen instructions. |
+| provider/codex_request.go | codexSign, codexClientHeaders, codexAccountHeaders, sessionHeaders, codexUserAgent, codexOS | `gateway/codex.rs::Host::issue` supplies the checked credentials. Gateway `codex/upstream.rs` sets the session and client headers using the prepared `prompt_cache_key`. |
+| provider/codex_request.go | codexPromptsPath, codexPrompts, saveCodexPrompts, promptFile.drop/get, codexInstructions | Server `gateway/codex/models.rs` reads templates from the checked seat's own model response. Missing templates use the Apache-2.0 generic prompt from 0.1.17 `codexcat`. The legacy `codex-prompts.json` and CLI `models_cache.json` have no verifiable seat ownership, so this path leaves them untouched. |
 | provider/codex_request.go | codexBody, InstructionsAfterInput, DeveloperMessage, conversationKey, codexInput, orphanOutput, cachedSearch, DeclareSearch, declareSearch, declaresSearch, firstLine, containsAny | items.rs handles the account body and standalone search declaration. BoundCallID lives in ids.rs. |
 | codexsummary/codexsummary.go | Message, UserMessage | compact.rs and items.rs. Encrypted builds a reply in 3c-4. |
 
-The existing request codecs own cross-protocol conversion, missing tool replies and Claude envelopes. Generic vendor rules own replay for DeepSeek, image detail and xAI tool choice. The account path must see standalone notifications before any generic history repair converts them to user text. Image resizing belongs to T2-2. Learned refusal state and time stay outside this library.
+The existing request codecs own cross-protocol conversion, missing tool replies and Claude envelopes. Generic vendor rules own replay for DeepSeek, image detail and xAI tool choice. The account path must see standalone notifications before any generic history repair converts them to user text. The gateway applies Q19 image fitting during ChatGPT account preparation. Learned refusal state and time stay outside this library.
 
 ## Test map
 
@@ -38,8 +39,8 @@ Names on the left omit the Go `Test` prefix. Rust names refer to `codex`, `codex
 | CodexStandaloneNotifications, CodexInputDropsStatusWithID | `stateless_history` |
 | CodexBodyShortensForeignCallIDs | `call_types_and_aliases` |
 | DeclareSearch | `search_placement`, `search_exclusions`, `search_choice_tracks_tools_offered_only_in_history` |
-| CodexSignSessionHeaders, CodexUserAgent | 3c-4 signs and sets HTTP headers. |
-| CodexInstructionsSaved, CodexPromptsSameMtime | T2-2 loads saved prompts and watches timestamps. |
+| CodexSignSessionHeaders, CodexUserAgent | `account_headers_and_body` checks header shaping. `assembly::codex_turns::production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger` checks the signed loopback request. |
+| CodexInstructionsSaved, CodexPromptsSameMtime | `model_instructions_follow_the_checked_seat_and_empty_replaces_stale`, `valid_empty_list_clears_instructions_but_unavailable_and_malformed_do_not` and `finished_old_model_get_cannot_publish_into_replaced_slot` check network replacements, valid empty responses, same-mtime seat switches and late results. These replace legacy prompt-file caching tests. |
 | SiwcBodyInstructionsFirstInInputOnGPT62 | Other subscription adapter, outside the ChatGPT account body. The shared version test is `instruction_order_and_cache`. |
 | CustomToolCallHasCtcID, MagpieModelOpenAICallIDs, ResponsesRelayCallIDs, CodexOwnModelCustomCallIDs, ToolSearchCallHasTscID, CodexOwnModelSearchCallIDs, CodexRelayBoundsLongCallIDs | `prefixes_and_pairs` |
 | CustomCallIDsUntouched, SearchCallIDsUntouched, CopilotTakesAnotherVendorsItemIDs, RelayRefusingItemIDsAskedAgain, MuseKeepsItsOwnItemIDs, CodexOwnModelTakesAnotherVendorsItemIDs | `strict_destinations_and_raw_fields`, `prefixes_and_pairs`. 5d-6 retries the refusal. |
