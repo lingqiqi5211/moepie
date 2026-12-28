@@ -297,10 +297,12 @@ function gatewayKeysArrange(list, rows) {
 // the key page (the gateway's /me): where a key's holder, with their key
 // alone, sees what it has used and may use and the setup for their agents
 // (zytszone on X: a department shares one magpie, whose app its people
-// can't be given). Its address is the one other machines reach.
+// can't be given). Its address is the one other machines reach: the one picked
+// in the card's Address row, else in Connect, else the first.
 function gatewayKeyPage() {
   const g = providers?.gateway, lan = g?.lanURLs || [];
-  const at = g?.publicURL || (lan.includes(connectURL) ? connectURL : lan[0]);
+  const want = typeof lanWant === "string" && lan.includes(lanWant) ? lanWant : connectURL;
+  const at = g?.publicURL || (lan.includes(want) ? want : lan[0]);
   if (!at || !gatewayKeys?.length) return null;
   const url = at.replace(/\/+$/, "") + "/me";
   const p = el("div", "usage-note gw-key-page");

@@ -348,7 +348,9 @@ function renderGatewayAddress(s) {
         if (address.classList.contains("open")) return closeProtoMenu();
         const suffix = lanProtocol === "openai" ? "/v1" : "";
         openProtoMenu(address, urls.map((u) => ({ v: u, name: u + suffix, note: "" })), lanSelectedURL,
-          (v) => { lanSelectedURL = lanWant = v; keepPick("magpie.lanAddress", v); update(); renderSideGw(); }, "Address", "lan-address-menu");
+          (v) => { lanSelectedURL = lanWant = v; keepPick("magpie.lanAddress", v); update(); renderSideGw();
+            const page = $("#view-gateway .gw-key-page"), next = page && gatewayKeyPage();
+            if (next) page.replaceWith(next); }, "Address", "lan-address-menu");
       };
     }
     const copyControl = el("span", "lan-copy"), at = el("div", "lan-address-at");
