@@ -165,7 +165,12 @@ export async function loadPi(target: string, directory: string) {
     await runner?.emit({ type: "session_start", reason: "startup" });
     return [...ids].map(id => {
       let started: Promise<void> | undefined;
-      const session = () => started ??= Promise.resolve(runner?.emit({ type: "session_start", reason: "new" })).then(() => {});
+      const session = () => started ??= Promise.resolve().then(async () => {
+        await runner?.emit({ type: "session_start", reason: "new" });
+      }).catch(error => {
+        started = undefined;
+        throw error;
+      });
       return hooks({ id, runtime, ai, session });
     });
   } catch { throw new Error("Pi extension failed"); }

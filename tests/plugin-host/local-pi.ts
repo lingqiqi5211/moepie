@@ -45,8 +45,21 @@ export class ModelRuntime {
   registerNativeProvider(c){this.registerProvider(c.id,c)}
   unregisterProvider(id){this.providers.delete(id)}
   getProvider(id){return this.providers.get(id)}
-  getModels(id){return this.getProvider(id).models.map(m=>({...m,provider:id,api:'fake'}))}
+  refreshed = new Map();
+  basic = Promise.withResolvers();
+  getModels(id){return (this.refreshed.get(id)??this.getProvider(id).models).map(m=>({...m,provider:id,api:'fake'}))}
   getModel(id,name){return this.getModels(id).find(m=>m.id===name)}
+  async refresh({providers:[id]}) {
+    const account=await this.credentials.read(id);
+    if (account.key==='fixture-private-pro') {
+      this.refreshed.set(id,[{id:'pro-model'}]);
+      await Promise.race([this.basic.promise,Bun.sleep(40)]);
+    } else {
+      this.refreshed.set(id,[{id:'basic-model'}]);
+      this.basic.resolve();
+    }
+    return {};
+  }
   async getAvailable(id){
     const entries=await this.credentials.list();
     if (entries.length!==1 || entries[0].providerId!==id || await this.credentials.read('foreign')) return [{id:'leak'}];
@@ -86,10 +99,11 @@ export class ModelRuntime {
     yield {type:'done',reason:'stop',message:{content:[{type:'text',text}],usage:{input:11,output:3}}};
   }
 }`;
-const extension = `
+type PiFixture = "seat-models" | "retry-session";
+const extension = (fixture?: PiFixture) => `
 import {createEventBus} from '@earendil-works/pi-coding-agent';
 export default pi=>{
-  let ui;
+  let ui, starts=0;
   const auth={oauth:{name:'Local Pi',
     async refresh(stored){return {...stored,access:'fixture-private-fresh',expires:4102444800000}},
     async login({prompt,notify,signal}){
@@ -102,17 +116,23 @@ export default pi=>{
     }
   }};
   const models=[{id:'think',reasoning:true,input:['text','image'],contextWindow:100000,maxTokens:8000}, {id:'omit',type:'embedding'}];
-  pi.on('session_start',(e,ctx)=>{ui=ctx.ui;if(e.reason==='new')models.push({id:'signed'})});
-  pi.registerProvider('localpi',{name:'Pi demo',models,auth});
+  pi.on('session_start',async (e,ctx)=>{
+    ui=ctx.ui;
+    if(e.reason==='new') {
+      if (${fixture === "retry-session"} && starts++===0) throw Error('fixture-private transient session failure');
+      models.push({id:'signed'});
+    }
+  });
+  pi.registerProvider('localpi',{name:'Pi demo',models,auth,${fixture === "seat-models" ? "refreshModels:()=>[]," : ""}});
   pi.registerNativeProvider({id:'native',name:'Native',models:[{id:'key'}],auth:{apiKey:true}});
 };`;
 
-export function localPi(box: Sandbox) {
+export function localPi(box: Sandbox, fixture?: PiFixture) {
   for (const [name, source] of [["pi-coding-agent", runtime], ["pi-ai", `export const getSupportedThinkingLevels=()=>['off','low','high'];`]] as const) {
     const dir = join(box.dir, "node_modules", "@earendil-works", name);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: `@earendil-works/${name}`, main: "index.js" }));
     writeFileSync(join(dir, "index.js"), source);
   }
-  box.plugin("localpi", extension);
+  box.plugin("localpi", extension(fixture));
 }

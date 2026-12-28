@@ -10,9 +10,8 @@ const key = (value: string) => ({ type: "api", key: "fixture-private-" + value, 
 const original = { localpi: { type: "oauth", access: "fixture-private-old", refresh: "fixture-private-refresh", expires: 1, flag: true },
   "localpi#two": key("two"), native: key("native"), foreign: key("foreign") };
 type Host = Awaited<ReturnType<Sandbox["host"]>>;
-function request(h: Host, p: Provider, id: number, slot: number, action = "hello") {
+function request(h: Host, p: Provider, id: number, slot: number, action = "hello", model = p.models[0]!.id) {
   const target = p.accounts[slot]!;
-  const model = p.models[0]!.id;
   const body = JSON.stringify({ model, stream: false, messages: [{ role: "user", content: action }] });
   h.send({ v: "1", id, method: "fetch", params: { provider: p.id, account: target.key, binding: target.binding, model,
     path: "/v1/messages", method: "POST", session: "test", headers: {}, proxy: "direct" }, window: 524288,
@@ -55,6 +54,35 @@ test("Pi is a local capability, mixed registrations and simultaneous seats keep 
   expect(box.read(".bak")).toEqual(original);
   expect(existsSync(join(box.dir, "pi", "auth.json"))).toBe(false);
   host.send({ v: "1", method: "shutdown", id: 6 }); await host.stopped();
+});
+
+test("Pi retains separate refreshed model lists and requests for both seats", async () => {
+  await using box = new Sandbox();
+  box.save({ localpi: key("pro"), "localpi#two": key("basic") });
+  localPi(box, "seat-models");
+  const host = await box.host();
+  const [pi] = await providers(host, 2);
+  expect(pi!.accounts.map(account => account.models)).toEqual([["pro-model"], ["basic-model"]]);
+  request(host, pi!, 3, 0, "hello", "pro-model");
+  request(host, pi!, 4, 1, "hello", "basic-model");
+  const replies = await results(host, 2);
+  expect([3, 4].map(id => replies.get(id).content[0].text)).toEqual(["pro", "basic"]);
+  request(host, pi!, 5, 1, "hello", "pro-model");
+  expect((await results(host, 1)).get(5).error.type).toBe("not_found_error");
+  host.send({ v: "1", method: "shutdown", id: 6 }); await host.stopped();
+});
+
+test("Pi can retry a rejected new session on the next list", async () => {
+  await using box = new Sandbox();
+  box.save({ localpi: key("pro") });
+  localPi(box, "retry-session");
+  const host = await box.host();
+  const [failed] = await providers(host, 2);
+  expect(failed!.fellBack).toBe(true);
+  const [retried] = await providers(host, 3);
+  expect(retried!.fellBack).toBe(false);
+  expect(retried!.models.map(model => model.id)).toContain("signed");
+  host.send({ v: "1", method: "shutdown", id: 4 }); await host.stopped();
 });
 
 test("Pi modify exceptions unlock, late capabilities expire, edit and delete touch only one slot", async () => {

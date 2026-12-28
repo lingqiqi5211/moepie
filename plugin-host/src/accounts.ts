@@ -56,7 +56,8 @@ export function piSeat(id: string) {
     if (!row || revision(row) !== active!.seen) throw new Refusal("account_changed");
     return forHook(row);
   }
-  return { read: checked, close() { live = false; },
+  return { key, signal: active.signal, revision: () => active.seen,
+    read: checked, close() { live = false; },
     async modify(decide: (prior: Record<string, unknown>) => Promise<object | undefined>) {
       checked();
       const seen = active.seen, saved = lifetime.begin();

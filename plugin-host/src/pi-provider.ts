@@ -86,30 +86,70 @@ function advertised(id: string, m: Model, ai: Thinking) {
 }
 
 type Provider = { id: string; runtime: Runtime; ai: Thinking; session: () => Promise<void> };
-async function models({ id, runtime, ai, session }: Provider, auth: unknown) {
-  if (auth) await session();
-  const refresh = auth && runtime.getProvider(id)?.refreshModels;
-  const error = refresh && (await runtime.refresh({ providers: [id], allowNetwork: true })).errors?.get(id);
-  let list = runtime.getModels(id) ?? [];
-  if (auth) {
-    try {
-      const available = await runtime.getAvailable(id);
-      if (available?.length) list = available;
-    } catch { /* retain registered models */ }
+type Seat = NonNullable<ReturnType<typeof piSeat>>;
+type Lists = Map<string, { revision: string; models: Map<string, Model> }>;
+const listing = new WeakMap<Runtime, Promise<void>>();
+
+// Pi refresh and the two registry reads are one operation. Other seats on
+// the runtime cannot replace its registered models in between them.
+async function serialized<T>(runtime: Runtime, work: () => Promise<T>) {
+  const prior = listing.get(runtime), done = Promise.withResolvers<void>();
+  listing.set(runtime, done.promise);
+  try { await prior; return await work(); }
+  finally {
+    if (listing.get(runtime) === done.promise) listing.delete(runtime);
+    done.resolve();
   }
-  const rows = Object.fromEntries(list.filter(m => !m.type || m.type === "chat").map(m => [m.id, advertised(id, m, ai)]));
-  if (error) Object.defineProperty(rows, Symbol.for("magpie.fellBack"), { value: true });
+}
+
+function cached(lists: Lists, seat?: Seat) {
+  const prior = seat && lists.get(seat.key);
+  return prior && prior.revision === seat.revision() ? prior.models : undefined;
+}
+
+async function inventory({ id, runtime, session }: Provider, lists: Lists, auth: unknown, seat?: Seat) {
+  return serialized(runtime, async () => {
+    seat?.signal?.throwIfAborted();
+    if (seat) seat.read();
+    if (auth) await session();
+    const refresh = auth && runtime.getProvider(id)?.refreshModels;
+    const fallback = () => ({ models: cached(lists, seat) ?? new Map<string, Model>(), fellBack: true });
+    if (refresh && (await runtime.refresh({ providers: [id], allowNetwork: true })).errors?.has(id)) return fallback();
+    let available: Model[] = [];
+    if (auth) {
+      try { available = await runtime.getAvailable(id) ?? []; }
+      catch { if (refresh) return fallback(); }
+    }
+    const list = refresh || available.length ? available : runtime.getModels(id) ?? [];
+    const models = new Map(list.filter(m => !m.type || m.type === "chat").map(m => [m.id, { ...m }]));
+    seat?.signal?.throwIfAborted();
+    if (seat && refresh) {
+      if (lists.size >= 1000 && !lists.has(seat.key)) lists.delete(lists.keys().next().value!);
+      lists.set(seat.key, { revision: seat.revision(), models });
+    }
+    return { models, fellBack: false };
+  });
+}
+
+async function models(p: Provider, lists: Lists, auth: unknown, seat?: Seat) {
+  const { models, fellBack } = await inventory(p, lists, auth, seat);
+  const rows = Object.fromEntries(Array.from(models, ([id, m]) => [id, advertised(p.id, m, p.ai)]));
+  if (fellBack) Object.defineProperty(rows, Symbol.for("magpie.fellBack"), { value: true });
   return rows;
 }
 
-async function request({ id, runtime, ai }: Provider, binding: string, init: RequestInit) {
+async function request(p: Provider, lists: Lists, binding: string, init: RequestInit) {
+  const { id, runtime, ai } = p;
   const signal = init.signal ?? new AbortController().signal;
   let body: ObjectMap;
   try { body = object(JSON.parse(text(init.body))); } catch { return failure(400); }
-  const model = runtime.getModel(id, text(body.model));
+  const seat = selected.getStore()?.seat;
+  const name = text(body.model);
+  const model = seat && runtime.getProvider(id)?.refreshModels
+    ? (cached(lists, seat) ?? (await inventory(p, lists, seat.read(), seat)).models).get(name)
+    : runtime.getModel(id, name);
   if (!model) return failure(404);
   const past = history(binding, model);
-  const seat = selected.getStore()?.seat;
   const out = { model: model.id, stream: body.stream !== false, signal, past, vendor: undefined as Vendor | undefined, release: seat?.close };
   let context: ObjectMap;
   try { context = await contextOf(body, model, past, signal); }
@@ -129,6 +169,7 @@ async function request({ id, runtime, ai }: Provider, binding: string, init: Req
 export const piLogin = Symbol("Pi OAuth");
 export function hooks(provider: Provider): Hooks {
   const { id, runtime } = provider;
+  const lists: Lists = new Map();
   const current = () => runtime.getProvider(id);
   const oauth = () => current()?.auth?.oauth;
   return {
@@ -156,13 +197,13 @@ export function hooks(provider: Provider): Hooks {
           fetch: (_, init) => {
             const seat = piSeat(id);
             if (!seat) throw new Refusal("account_changed");
-            return selected.run({ id, seat }, () => request(provider, binding, init));
+            return selected.run({ id, seat }, () => request(provider, lists, binding, init));
           } };
       },
     },
     provider: { id, models: (_, { auth }) => {
       const seat = piSeat(id);
-      return selected.run({ id, seat }, () => models(provider, auth)).finally(() => seat?.close());
+      return selected.run({ id, seat }, () => models(provider, lists, auth, seat)).finally(() => seat?.close());
     } },
   };
 }
