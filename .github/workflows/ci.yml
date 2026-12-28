@@ -130,11 +130,15 @@ jobs:
               status=0
               while IFS= read -r entry; do
                 case "$entry" in
-                  *': test') "$@" --exact "${entry%: test}" </dev/null || status=$? ;;
+                  *': test') python3 -I -B /work/workspace/tests/support/idroid.py "$@" --exact "${entry%: test}" </dev/null || status=$? ;;
                   *) echo "Unexpected test listing: $entry" >&2; exit 1 ;;
                 esac
               done <<< "$cases"
               exit "$status"
+              ;;
+            plugin_host-*)
+              # A paused test clock cannot wake a missed child exit either.
+              exec python3 -I -B /work/workspace/tests/support/idroid.py "$@"
               ;;
             moepie_server-*|migrate_recovery-*|signin-*)
               export RUST_TEST_THREADS=1
