@@ -72,6 +72,7 @@ pub struct Gateway {
     pub(super) trail: Arc<str>,
     pub(super) relay: Arc<axum::http::HeaderMap>,
     pub(super) identity: Option<Arc<Identity>>,
+    pub(super) reader: Option<crate::body::Reader>,
     pub(super) client: Client,
     pub(super) post: fn(&Client, reqwest::Url) -> reqwest::RequestBuilder,
     pub(super) listener: Arc<Listener>,
@@ -105,6 +106,7 @@ impl Gateway {
             relay: Default::default(),
             identity: None,
             client,
+            reader: None,
             post: Client::post,
             sockets,
             listener: Arc::new(Listener {

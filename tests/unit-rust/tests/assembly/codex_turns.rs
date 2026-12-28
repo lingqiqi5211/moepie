@@ -1,6 +1,8 @@
 //! The production host, listener and ledger, with only the vendor addresses replaced.
 #[path = "codex_rejections.rs"]
 mod rejections;
+#[path = "codex_relisting.rs"]
+mod relisting;
 
 use super::{peers::home::TestSandbox, *};
 use axum::{
@@ -65,6 +67,7 @@ struct Calls {
     oauth_error: Mutex<Option<(StatusCode, &'static str)>>,
     pause_oauth: Mutex<Option<RequestPause>>,
     models: Mutex<Vec<(String, String)>>,
+    pause_models: Mutex<Option<RequestPause>>,
     empty_models: Mutex<bool>,
     hold_turn: AtomicBool,
     reject_second: Mutex<Option<&'static str>>,
@@ -135,13 +138,7 @@ impl Vendor {
         };
         assert!(!matches!(addr.port(), 1455 | 3425 | 3430));
         let calls = Arc::new(Calls::default());
-        let (turns, quotas, oauth, models, api) = (
-            calls.clone(),
-            calls.clone(),
-            calls.clone(),
-            calls.clone(),
-            calls.clone(),
-        );
+        let [turns, quotas, oauth, models, api] = std::array::from_fn(|_| calls.clone());
         let routes = Router::new()
             .route(RESPONSES, post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
                 let rejected = if headers["authorization"] == "Bearer stale-one" {
@@ -197,6 +194,7 @@ impl Vendor {
                 assert_eq!(uri.query(), Some("client_version=0.169.1"));
                 assert!(!headers.contains_key("x-magpie-account"));
                 models.models.lock().unwrap().push((seat.clone(), token));
+                RequestPause::wait(&models.pause_models).await;
                 if *models.empty_models.lock().unwrap() {
                     Json(json!({"models":[]}))
                 } else {
@@ -241,6 +239,7 @@ impl Drop for Vendor {
 
 struct Rig {
     home: TestSandbox,
+    accounts: Arc<dyn moepie_gateway::live::Accounts>,
     runtime: Arc<Runtime>,
     control: Control,
     stop: oneshot::Sender<()>,
@@ -312,6 +311,7 @@ impl Rig {
         )
         .await
         .unwrap();
+        let accounts = server.running.gateway.services().accounts.clone().unwrap();
         let control = server.control();
         let usage_draining = server.running.usage_drain_observer();
         let first_usage = server.running.usage_sample("one");
@@ -326,6 +326,7 @@ impl Rig {
             .unwrap();
         Self {
             home,
+            accounts,
             runtime,
             control,
             stop,

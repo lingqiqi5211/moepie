@@ -97,6 +97,9 @@ impl Owner {
             install(&self.publish, next);
             at
         };
+        self.runtime
+            .plugins
+            .bound(place.local_address(bound.port()));
         self.place = place;
         Ok(bound)
     }

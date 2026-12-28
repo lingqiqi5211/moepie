@@ -16,7 +16,7 @@ workspace = true
 
 [dependencies]
 axum.workspace = true
-hyper.workspace = true
+hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
 moepie-core.workspace = true
 moepie-gateway.workspace = true

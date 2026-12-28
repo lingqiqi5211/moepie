@@ -457,7 +457,10 @@ impl Host {
         {
             return Some(readings);
         }
-        if !Arc::ptr_eq(&frame.generation, &initial.generation) {
+        if !Arc::ptr_eq(
+            &frame.generation.local_inputs,
+            &initial.generation.local_inputs,
+        ) {
             return Some(without_codex(readings));
         }
         let policy = Arc::new(RoutePolicy::new(&frame.generation, provider));
@@ -502,7 +505,7 @@ impl Host {
         let current = active
             .accounts
             .as_ref()
-            .and_then(|db| db.snapshot(&active.generation.providers, now).ok());
+            .and_then(|db| db.snapshot(&active.generation.local_inputs, now).ok());
         let Some(current) = current.filter(|current| {
             initial.same_inputs(&active)
                 && snapshot.discovery == current.discovery

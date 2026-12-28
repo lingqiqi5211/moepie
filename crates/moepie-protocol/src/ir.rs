@@ -142,6 +142,30 @@ pub enum Stop {
     Filter,
 }
 
+/// A Chat plugin can collect one cumulative snapshot for earlier steps.
+/// Keep this separate from the current prompt and all client-facing counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Deferred {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl Deferred {
+    /// Only distinct upstream segments add together. Within a segment the
+    /// latest reported snapshot replaces the previous one.
+    pub fn after(self, previous: Option<Self>) -> Self {
+        let p = previous.unwrap_or_default();
+        Self {
+            input: p.input.saturating_add(self.input),
+            output: p.output.saturating_add(self.output),
+            cache_read: p.cache_read.saturating_add(self.cache_read),
+            cache_write: p.cache_write.saturating_add(self.cache_write),
+        }
+    }
+}
+
 /// Input includes cached tokens. Output includes reasoning. Missing provider
 /// counters are distinct from zero, including on an early usage snapshot.
 #[derive(Default, Clone, Copy)]
@@ -152,9 +176,17 @@ pub struct Usage {
     pub cache_write: Option<u64>,
     pub cache_write_1h: Option<u64>,
     pub reasoning: Option<u64>,
+    pub deferred: Option<Deferred>,
+    pub cache_unknown: bool,
 }
 
 impl Usage {
+    pub fn cache_not_counted(&self) -> bool {
+        self.cache_unknown
+            && self.cache_read.unwrap_or(0) == 0
+            && self.cache_write.unwrap_or(0) == 0
+    }
+
     pub fn update(&mut self, later: Self) {
         self.input = later.input.or(self.input);
         self.output = later.output.or(self.output);
@@ -162,6 +194,8 @@ impl Usage {
         self.cache_write = later.cache_write.or(self.cache_write);
         self.cache_write_1h = later.cache_write_1h.or(self.cache_write_1h);
         self.reasoning = later.reasoning.or(self.reasoning);
+        self.deferred = later.deferred.or(self.deferred);
+        self.cache_unknown |= later.cache_unknown;
     }
 }
 

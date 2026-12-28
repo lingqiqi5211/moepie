@@ -365,6 +365,11 @@ async fn read_error(upstream: &mut reqwest::Response) -> Option<Value> {
         }
         bytes.extend_from_slice(&chunk);
     }
+    let status = upstream.status().as_u16();
+    let feedback = upstream
+        .extensions_mut()
+        .remove::<crate::plugins::Feedback>();
+    crate::plugins::finish_sign_in(feedback, status, &bytes);
     parse_error(&bytes, upstream.headers())
 }
 fn parse_error(bytes: &[u8], headers: &axum::http::HeaderMap) -> Option<Value> {

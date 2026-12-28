@@ -66,7 +66,7 @@ fn pin(rt: &Runtime) -> Result<(Arc<crate::live::Frame>, Arc<Library>), Error> {
         return Err(Error::Conflict);
     }
     let db = frame.accounts.clone().ok_or(Error::Storage)?;
-    let snapshot = db.snapshot(&g.providers, now)?;
+    let snapshot = db.snapshot(&g.local_inputs, now)?;
     if !matches!(
         snapshot.discovery,
         Discovery::Enabled | Discovery::Recovered

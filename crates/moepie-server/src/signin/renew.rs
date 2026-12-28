@@ -172,7 +172,7 @@ struct Checkout {
 fn checkout(rt: &Runtime, key: &AccountKey) -> Result<Checkout, Error> {
     rt.reload().map_err(|_| Error::Storage)?;
     let frame = rt.pin();
-    let providers = &frame.generation.providers;
+    let providers = &frame.generation.local_inputs;
     providers.get(&key.provider).ok_or(Error::Conflict)?;
     let store = frame.accounts.as_ref().ok_or(Error::Storage)?;
     let now = rt.clock.now();

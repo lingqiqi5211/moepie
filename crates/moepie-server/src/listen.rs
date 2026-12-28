@@ -117,12 +117,16 @@ impl Place {
     }
     /// The base URL that agents on this computer use.
     pub fn local_url(&self) -> String {
+        format!("http://{}", self.local_address(self.port))
+    }
+    /// Keep an explicit hostname, but use the port assigned by the listener.
+    pub(crate) fn local_address(&self, port: u16) -> String {
         let host = if self.everywhere() {
             LOOPBACK
         } else {
             &self.host
         };
-        format!("http://{}", join(host, self.port))
+        join(host, port)
     }
     /// Addresses to try in order. All interfaces means IPv6 and IPv4 on one
     /// socket, with IPv4 alone where the system has no IPv6.

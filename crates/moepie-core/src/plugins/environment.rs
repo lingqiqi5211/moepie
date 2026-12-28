@@ -29,10 +29,24 @@ impl Environment {
             })
             .map(|(_, v)| v.as_os_str())
     }
+    // These inputs configure the downloader. None are ambient inputs to a
+    // plugin, Git, or an executable probe. The installer sets a clean URL.
+    pub(super) fn download_variable(key: &OsStr) -> bool {
+        [
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "BUN_CONFIG_REGISTRY",
+            "NPM_CONFIG_REGISTRY",
+        ]
+        .iter()
+        .any(|name| key.eq_ignore_ascii_case(OsStr::new(name)))
+    }
     pub fn command(&self, exe: &Path, dir: &Path) -> ChildCommand {
         let mut cmd = ChildCommand::new(exe).current_dir(dir).env_clear();
         for (key, value) in &self.vars {
-            cmd = cmd.env(key, value);
+            if !Self::download_variable(key) {
+                cmd = cmd.env(key, value);
+            }
         }
         // Bun >=1.4.2 reads Windows machine and user stores, macOS trust
         // settings, or OpenSSL's bundle and certificate directory itself.
@@ -70,7 +84,9 @@ impl Environment {
         .find(|p| p.is_file())
     }
     pub fn launch(&self, exe: PathBuf, log: Logger) -> io::Result<Launch> {
-        let env = self.clone();
+        let mut env = self.clone();
+        env.vars.retain(|(key, _)| !Self::download_variable(key));
+        let public_only = crate::accounts::discovery_disabled(&env.root).unwrap_or(true);
         let directory = env.cache.join("plugin-host/v1");
         fs::create_dir_all(&env.root)?;
         macro_rules! embed {
@@ -79,16 +95,40 @@ impl Environment {
         embed!(
             "main.ts",
             "loader.ts",
+            "pi-loader.ts",
+            "pi-login.ts",
+            "pi-ui.ts",
+            "pi-provider.ts",
+            "pi-input.ts",
+            "pi-answer.ts",
             "lifetime.ts",
             "context.ts",
             "auth.ts",
+            "accounts.ts",
+            "seat.ts",
+            "refresh.ts",
+            "renew-lock.ts",
             "pipes.ts",
+            "calls.ts",
+            "login.ts",
+            "login-revision.ts",
+            "settle.ts",
+            "transport.ts",
+            "route.ts",
+            "provider.ts",
+            "public.ts",
+            "projection.ts",
+            "models.ts",
             "wire.ts"
         );
         let pin = super::bun::pin(&env.cache, &exe)?;
         let command = Arc::new(move || {
             let _keep_version = &pin;
             env.command(&exe, &env.root)
+                .env(
+                    "MOEPIE_PLUGIN_PUBLIC_ONLY",
+                    if public_only { "1" } else { "0" },
+                )
                 .arg("--no-install")
                 .arg(directory.join("main.ts"))
         });

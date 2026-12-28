@@ -1,7 +1,14 @@
 use super::*;
 use crate::{hold::Failed, send::SendError};
 use axum::{body::Bytes, http::HeaderMap};
-use moepie_core::providers::Provider;
+use moepie_core::{
+    plugins::{SignIn, rpc::Advice},
+    providers::Provider,
+};
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/plugin_advice.rs"]
+mod tests;
 
 pub(super) struct FailureContext<'a> {
     pub order: &'a mut Order,
@@ -24,6 +31,7 @@ pub(super) struct Failure {
     pub named: Option<u16>,
     pub alternate: bool,
     pub account_refused: bool,
+    pub plugin_decided: bool,
     pub repeat: bool,
     pub rested: bool,
     pub busy: bool,
@@ -45,11 +53,29 @@ impl Failure {
             named: None,
             alternate: false,
             account_refused: false,
+            plugin_decided: false,
             repeat: false,
             rested: false,
             busy: false,
             ready_after: Duration::ZERO,
         }
+    }
+    pub(super) fn apply_plugin_advice(&mut self, advice: Advice, status: u16) {
+        let reason = match status {
+            400.. if advice.sign_in == Some(SignIn::Expired) => Reason::Auth,
+            400 | 422 if advice.shape_refused => Reason::Shape,
+            401 => match advice.outcome(status, &self.body) {
+                Some(SignIn::Expired) => Reason::Auth,
+                _ if outage::plugin_model_only_401(status, &self.body) => Reason::Unserved,
+                _ => Reason::Other,
+            },
+            _ => return,
+        };
+        // Skip same-lane repair. A retained sign-in can still require an
+        // account verification or a model rest in the ordinary classifier.
+        self.reason = reason;
+        self.retryable = true;
+        self.plugin_decided = true;
     }
     pub fn quota(&self) -> bool {
         matches!(self.reason, Reason::Credit | Reason::Quota)
@@ -57,6 +83,10 @@ impl Failure {
     pub fn transport(err: SendError, client: Protocol) -> Self {
         let proxy = matches!(err, SendError::Proxy);
         let mut failure = Self::new(match err {
+            SendError::Full => {
+                let (status, message) = crate::body::Error::Full.detail();
+                crate::failure(status, message, client)
+            }
             SendError::Timeout => {
                 crate::failure(StatusCode::GATEWAY_TIMEOUT, "provider timed out", client)
             }
@@ -106,6 +136,7 @@ pub(super) fn target(c: &Candidate, vendor: Vendor) -> outage::Target<'_> {
         Credential::Account { agent, user, .. } => {
             t.agent = agent;
             t.user = user;
+            t.plugin = agent.starts_with("plugin:");
         }
         _ => (),
     }
@@ -241,7 +272,9 @@ impl Request {
             client,
             translated,
         } = context;
-        if f.account_refused {
+        if f.account_refused
+            || (f.plugin_decided && matches!(f.reason, Reason::Auth | Reason::Shape))
+        {
             return f;
         }
         let now = self.now();

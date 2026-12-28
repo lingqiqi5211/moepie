@@ -1,9 +1,20 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Context, type Hooks } from "./context.ts";
-import { send } from "./pipes.ts";
+import { confidential, send } from "./pipes.ts";
+import { object } from "./projection.ts";
+import { checkPiEntry, inspectPi, loadPi } from "./pi-loader.ts";
 import type { Init, Outcome, Phase, Plugin } from "./wire.ts";
+
+function declarations({ target }: Plugin) {
+  try {
+    const dir = statSync(target).isDirectory() ? target : dirname(target);
+    const pkg = JSON.parse(readFileSync(resolve(dir, "package.json"), "utf8"));
+    const { icon, maxConcurrency, maxAccounts } = object(pkg.magpie);
+    return { icon, maxConcurrency, maxAccounts };
+  } catch { return {}; }
+}
 
 function entries(target: string) {
   if (!statSync(target).isDirectory()) return [target];
@@ -42,12 +53,17 @@ function servers(mod: Record<string, unknown>): Factory[] {
 }
 
 async function load(plugin: Plugin, input: ReturnType<Context["input"]>) {
+  const pi = inspectPi(plugin.target);
+  if (pi.incompatible) return { incompatible: pi.incompatible };
+  if (pi.pi) return { hooks: await confidential(() => loadPi(plugin.target, input.directory)) };
   for (const file of entries(plugin.target)) {
+    const incompatible = file === plugin.target ? undefined : checkPiEntry(file);
+    if (incompatible) return { incompatible };
     const functions = servers(await import(pathToFileURL(file).href));
     if (!functions.length) continue;
     const hooks: Hooks[] = [];
     for (const fn of functions) hooks.push((await fn(input, plugin.options)) ?? {});
-    return hooks;
+    return { hooks };
   }
   throw new Error("Exports no OpenCode plugin function");
 }
@@ -89,23 +105,35 @@ export class Loader {
       outcome.provides = [];
     };
     const one = async (plugin: Plugin, i: number) => {
-      try { hooks[i] = await this.step(i, "import", () => load(plugin, input)); }
-      catch (e) { failure(i, e); }
+      try {
+        const result = await this.step(i, "import", () => load(plugin, input));
+        if (result.incompatible) {
+          const outcome = outcomes[i]!;
+          outcome.ok = false;
+          outcome.reason = result.incompatible.reason;
+          outcome.piIncompatibility = result.incompatible.release;
+        } else {
+          hooks[i] = result.hooks;
+        }
+      } catch (e) { failure(i, e); }
     };
     if (serial) {
       for (const [i, plugin] of plugins.entries()) await one(plugin, i);
     } else await Promise.all(plugins.map(one));
+    const manifests = plugins.map(declarations);
     const select = () => {
+      this.context.plugins.length = 0;
       this.context.owners.clear();
       for (const [i, outcome] of outcomes.entries()) {
         if (!outcome.ok) continue;
         for (const h of hooks[i]!) {
+          this.context.plugins.push({ spec: outcome.spec, hooks: h });
           const id = h.auth?.provider;
           if (typeof id !== "string" || !id) continue;
           if (!outcome.provides.includes(id)) outcome.provides.push(id);
           const current = this.context.owners.get(id);
           if (!current || current.spec !== prefer[id] || outcome.spec === prefer[id]) {
-            this.context.owners.set(id, { spec: outcome.spec, hooks: h });
+            this.context.owners.set(id, { spec: outcome.spec, hooks: h, manifest: manifests[i]! });
           }
         }
       }

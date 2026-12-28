@@ -3,6 +3,22 @@ use crate::assembly::{GatewayServer, peers::home::TestSandbox};
 use moepie_core::clock::SystemClock;
 use std::net::TcpListener;
 
+#[test]
+fn plugin_address_uses_the_bound_port_and_a_reachable_host() {
+    for (setting, expected) in [
+        ("", "127.0.0.1:42002"),
+        (":0", "127.0.0.1:42002"),
+        ("0.0.0.0:0", "127.0.0.1:42002"),
+        ("[::]:0", "127.0.0.1:42002"),
+        ("[::1]:0", "[::1]:42002"),
+        ("localhost:0", "localhost:42002"),
+        ("192.0.2.5:42002", "192.0.2.5:42002"),
+    ] {
+        let place = Place::new(setting, None).unwrap();
+        assert_eq!(place.local_address(42002), expected);
+    }
+}
+
 fn socket() -> TcpListener {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     assert!(!matches!(socket.local_addr().unwrap().port(), 3425 | 3430));

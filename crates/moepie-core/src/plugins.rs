@@ -11,8 +11,11 @@ use serde_json::{Map, Value};
 pub mod bun;
 pub mod environment;
 mod host;
+pub mod listed;
 pub mod loads;
 mod pipes;
+pub mod projection;
+pub mod rpc;
 mod startup;
 pub mod store;
 pub use host::{Failure, Host, Launch, Limits, Snapshot};
@@ -41,7 +44,7 @@ pub enum Version {
 }
 
 // Options and configuration can contain credentials. Do not derive Debug on payloads.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plugin {
     pub spec: String,
@@ -50,7 +53,7 @@ pub struct Plugin {
     pub options: Option<Config>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Init {
     pub plugins: Vec<Plugin>,
@@ -60,6 +63,10 @@ pub struct Init {
     pub provider_options: ProviderOptions,
     pub serial: bool,
     pub heavy_mb: u32,
+    /// Process environment only. A listener move requires a new host, even
+    /// for a plugin that captured the address at module import time.
+    #[serde(skip)]
+    pub gateway: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -69,6 +76,14 @@ pub enum Phase {
     Config,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum PiIncompatibility {
+    #[serde(rename = "pi-zcode@0.1.4")]
+    ZcodeSharedFile,
+    #[serde(rename = "@rahularya01/pi-cursor@1.4.39")]
+    CursorSharedFile,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Outcome {
@@ -76,11 +91,112 @@ pub struct Outcome {
     pub provides: Vec<String>,
     pub ok: bool,
     pub reason: Option<String>,
+    #[serde(
+        rename = "piIncompatibility",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pi_incompatibility: Option<PiIncompatibility>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ToHost {
+    Prompt {
+        v: Version,
+        id: Id,
+        params: rpc::login::Form,
+    },
+    Validate {
+        v: Version,
+        id: Id,
+        params: rpc::login::Form,
+        field: String,
+        value: String,
+    },
+    Authorize {
+        v: Version,
+        id: Id,
+        params: rpc::login::Form,
+    },
+    ApiKey {
+        v: Version,
+        id: Id,
+        params: rpc::login::Form,
+        key: String,
+    },
+    Callback {
+        v: Version,
+        id: Id,
+        handle: String,
+        reply: rpc::login::Callback,
+    },
+    CommitLogin {
+        v: Version,
+        id: Id,
+        handle: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guard: Option<rpc::login::WriteGuard>,
+    },
+    CancelLogin {
+        v: Version,
+        id: Id,
+        handle: String,
+    },
+    SignOut {
+        v: Version,
+        id: Id,
+        params: rpc::Target,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guard: Option<rpc::login::WriteGuard>,
+    },
+    RetireLogins {
+        v: Version,
+        id: Id,
+    },
+    Providers {
+        v: Version,
+        id: Id,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        proxies: rpc::Proxies,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bindings: Option<rpc::Proxies>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        global: Option<rpc::ProxyPolicy>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inventory: bool,
+    },
+    Usage {
+        v: Version,
+        id: Id,
+        params: rpc::Target,
+    },
+    Checkin {
+        v: Version,
+        id: Id,
+        params: rpc::Target,
+    },
+    Fetch {
+        v: Version,
+        id: Id,
+        params: Box<rpc::Fetch>,
+        window: usize,
+        #[serde(rename = "bodyBytes", skip_serializing_if = "Option::is_none")]
+        body_bytes: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+    },
+    Upload {
+        v: Version,
+        id: Id,
+        offset: usize,
+        data: String,
+    },
+    Credit {
+        v: Version,
+        id: Id,
+        n: usize,
+    },
     Init {
         v: Version,
         id: Id,
@@ -112,9 +228,15 @@ pub enum ToHost {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    Unsupported,
+    AccountChanged,
+    InvalidRequest,
+    Proxy,
+    Refused,
+    Interrupted,
     InvalidState,
     LoadFailed,
     ConfigFailed,
@@ -122,9 +244,110 @@ pub enum ErrorCode {
     Internal,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignIn {
+    Expired,
+    Kept,
+    Renewed,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FromHost {
+    Prompt {
+        v: Version,
+        id: Id,
+        question: Option<rpc::login::Question>,
+    },
+    Validated {
+        v: Version,
+        id: Id,
+        valid: bool,
+    },
+    Challenge {
+        v: Version,
+        id: Id,
+        handle: String,
+        method: rpc::login::Method,
+        url: String,
+        opened: bool,
+        paste: bool,
+        expires: u64,
+        instructions: String,
+    },
+    Prepared {
+        v: Version,
+        id: Id,
+        handle: String,
+        account: String,
+    },
+    Saved {
+        v: Version,
+        id: Id,
+        account: String,
+    },
+    Ack {
+        v: Version,
+        id: Id,
+    },
+    Auth {
+        v: Version,
+        provider: String,
+        account: String,
+        binding: String,
+    },
+    SignIn {
+        v: Version,
+        provider: String,
+        account: String,
+        binding: String,
+        said: SignIn,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<rpc::SignInProof>,
+    },
+    Providers {
+        v: Version,
+        id: Id,
+        providers: Vec<rpc::Provider>,
+    },
+    Usage {
+        v: Version,
+        id: Id,
+        reading: Box<rpc::Reading>,
+    },
+    Checkin {
+        v: Version,
+        id: Id,
+        reward: rpc::Reward,
+    },
+    Received {
+        v: Version,
+        id: Id,
+        #[serde(rename = "nextOffset")]
+        next_offset: usize,
+    },
+    Head {
+        v: Version,
+        id: Id,
+        status: u16,
+        headers: BTreeMap<String, String>,
+        #[serde(rename = "signIn", skip_serializing_if = "Option::is_none")]
+        sign_in: Option<SignIn>,
+        #[serde(rename = "shapeRefused", default)]
+        shape_refused: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<rpc::SignInProof>,
+    },
+    Chunk {
+        v: Version,
+        id: Id,
+        data: String,
+    },
+    End {
+        v: Version,
+        id: Id,
+    },
     Initialized {
         v: Version,
         id: Id,

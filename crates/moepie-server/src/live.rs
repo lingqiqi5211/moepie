@@ -9,7 +9,10 @@ use moepie_core::{
     catalog::{self, tariff::PriceBook},
     clock::{Clock, TimeZone, Timestamp},
     gateway_settings::{GatewaySettings, Inputs, Problem, Version},
-    providers::vertex::{CredentialPaths, VertexClient},
+    providers::{
+        ProviderSet,
+        vertex::{CredentialPaths, VertexClient},
+    },
     routes::groups,
 };
 use moepie_gateway::live::{Generation, Live, Subscriptions};
@@ -36,6 +39,13 @@ pub struct Connections {
     pub vertex: VertexClient,
 }
 impl Connections {
+    fn select(proxy: &str, clock: &Arc<dyn Clock>, old: Option<&Frame>) -> Arc<Self> {
+        match old {
+            Some(frame) if frame.generation.settings.proxy == proxy => frame.connections.clone(),
+            _ => Arc::new(Self::new(proxy, clock.clone())),
+        }
+    }
+
     fn new(proxy: &str, clock: Arc<dyn Clock>) -> Self {
         let clients = Arc::new(Clients::new(proxy));
         let vertex = VertexClient::new(clients.clone(), CredentialPaths::from_environment())
@@ -52,6 +62,7 @@ pub struct Frame {
     local_views: LocalViews,
     pub(crate) claude_virtual: bool,
     pub(crate) codex_virtual: bool,
+    pub(crate) plugins: crate::plugins::View,
     account_problem: Option<Discovery>,
     account_deadline: Option<Timestamp>,
     account_changes: Option<tokio::sync::watch::Receiver<()>>,
@@ -81,6 +92,18 @@ impl Frame {
         eprintln!("gateway: subscription {message}");
     }
 
+    fn accounts_changed(&self, now: Timestamp) -> bool {
+        self.account_deadline.is_some_and(|at| now >= at)
+            || self
+                .account_changes
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().unwrap_or(true))
+            || self
+                .accounts
+                .as_ref()
+                .is_some_and(|a| a.disk_changed().unwrap_or(true))
+    }
+
     pub(crate) fn same_inputs(&self, other: &Self) -> bool {
         self.version.same_contents(&other.version)
     }
@@ -102,6 +125,7 @@ pub struct Runtime {
     // Set only by the in-crate assembly tests, never loaded from settings.
     pub(crate) codex_fixture: Option<std::net::SocketAddrV4>,
     zone: TimeZone,
+    pub(crate) plugins: crate::plugins::Directory,
     slot: RwLock<Arc<Frame>>,
     published: tokio::sync::watch::Sender<()>,
 }
@@ -161,6 +185,7 @@ impl Runtime {
         codex: Option<Codex>,
         claude: Option<Arc<crate::signin::claude::Login>>,
     ) -> Result<Self, Problem> {
+        let plugins = crate::plugins::Directory::default();
         for _ in 0..4 {
             let now = clock.now();
             let inputs = Inputs::read(root, now)?;
@@ -168,7 +193,14 @@ impl Runtime {
                 claude: discover_claude(&inputs, claude.as_deref(), now, None),
                 codex: discover(&inputs, codex.as_ref(), root, now),
             };
-            let frame = assemble(inputs, now, &zone, (root, &clock, view), None)?;
+            let sources = Sources {
+                root,
+                clock: &clock,
+                local: view,
+                reuse_local: false,
+                plugins: &plugins,
+            };
+            let frame = assemble(inputs, now, &zone, sources, None)?;
             if frame.version.unchanged(clock.now())? {
                 frame.report_accounts(None);
                 return Ok(Self {
@@ -178,6 +210,7 @@ impl Runtime {
                     codex_fixture: None,
                     clock,
                     zone,
+                    plugins,
                     slot: RwLock::new(Arc::new(frame)),
                     published: tokio::sync::watch::channel(()).0,
                 });
@@ -212,16 +245,11 @@ impl Runtime {
             let now = self.clock.now();
             // A local edit publishes the new file digest immediately. The group
             // snapshot still belongs to the previous membership until reassembly.
-            let accounts_changed = old.account_deadline.is_some_and(|at| now >= at)
-                || old
-                    .account_changes
-                    .as_ref()
-                    .is_some_and(|rx| rx.has_changed().unwrap_or(true))
-                || old
-                    .accounts
-                    .as_ref()
-                    .is_some_and(|a| a.disk_changed().unwrap_or(true));
-            if !forced && !accounts_changed && old.version.unchanged(now)? {
+            // A directory notification can coincide with a credential edit.
+            // Check both before deciding to preserve the local subscription scope.
+            let relisted = old.plugins.changed();
+            let accounts_changed = old.accounts_changed(now);
+            if !forced && !relisted && !accounts_changed && old.version.unchanged(now)? {
                 return Ok(false);
             }
             let data = Inputs::read(&self.root, now)?;
@@ -234,17 +262,19 @@ impl Runtime {
                 ),
                 codex: discover(&data, self.codex.as_ref(), &self.root, now),
             };
-            let changed = accounts_changed
+            let local_changed = accounts_changed
                 || !old.version.same_contents(&data.version)
                 || old.local_views != view;
+            let changed = local_changed || relisted;
             let frame = if changed {
-                assemble(
-                    data,
-                    now,
-                    &self.zone,
-                    (&self.root, &self.clock, view),
-                    Some(&old),
-                )?
+                let sources = Sources {
+                    root: &self.root,
+                    clock: &self.clock,
+                    local: view,
+                    reuse_local: !local_changed,
+                    plugins: &self.plugins,
+                };
+                assemble(data, now, &self.zone, sources, Some(&old))?
             } else {
                 Frame {
                     version: data.version,
@@ -253,6 +283,7 @@ impl Runtime {
                     local_views: old.local_views.clone(),
                     claude_virtual: old.claude_virtual,
                     codex_virtual: old.codex_virtual,
+                    plugins: old.plugins.clone(),
                     account_problem: old.account_problem,
                     account_deadline: old.account_deadline,
                     account_changes: old.account_changes.clone(),
@@ -265,7 +296,13 @@ impl Runtime {
                     metadata_problem: data.sources.problem.is_some(),
                 }
             };
-            if !frame.version.unchanged(self.clock.now())? {
+            // Discovery can block on a keychain. An account edit in that gap
+            // must be assembled with its own local routing inputs.
+            let checked = self.clock.now();
+            if frame.plugins.changed()
+                || !frame.version.unchanged(checked)?
+                || (relisted && !local_changed && old.accounts_changed(checked))
+            {
                 continue;
             }
             let next = Arc::new(frame);
@@ -333,6 +370,7 @@ fn discover(
 
 fn group_accounts(
     inputs: &mut groups::Inputs,
+    local_inputs: &Arc<ProviderSet>,
     accounts: Option<&Library>,
 ) -> (
     std::collections::HashSet<String>,
@@ -343,7 +381,7 @@ fn group_accounts(
     let mut signed_in = std::collections::HashSet::new();
     let mut deadline = None;
     let problem = accounts.and_then(|library| {
-        let Ok(snapshot) = library.snapshot(&providers, inputs.now) else {
+        let Ok(snapshot) = library.snapshot(local_inputs, inputs.now) else {
             return Some(Discovery::Unavailable);
         };
         deadline = snapshot.next_change;
@@ -369,30 +407,87 @@ fn group_accounts(
     (signed_in, deadline, problem)
 }
 
+struct Sources<'a> {
+    root: &'a Path,
+    clock: &'a Arc<dyn Clock>,
+    local: LocalViews,
+    reuse_local: bool,
+    plugins: &'a crate::plugins::Directory,
+}
+
+impl Sources<'_> {
+    fn accounts(
+        &self,
+        providers: &ProviderSet,
+        now: Timestamp,
+        old: Option<&Frame>,
+    ) -> Option<Arc<Library>> {
+        let mut views: Vec<Arc<dyn moepie_core::accounts::Source>> = Vec::new();
+        if let Some(view) = &self.local.codex {
+            views.push(view.clone());
+        }
+        if let Some(view) = &self.local.claude {
+            views.push(view.clone());
+        }
+        Library::with_views(
+            self.root,
+            self.clock.clone(),
+            providers,
+            now,
+            (old.and_then(|frame| frame.accounts.as_deref()), &views),
+        )
+        .map(Arc::new)
+    }
+}
+
 fn assemble(
-    data: Inputs,
+    mut data: Inputs,
     now: Timestamp,
     zone: &TimeZone,
-    (root, clock, local_views): (&Path, &Arc<dyn Clock>, LocalViews),
+    sources: Sources<'_>,
     old: Option<&Frame>,
 ) -> Result<Frame, Problem> {
-    let settings = data.settings;
-    let prefs = &settings.preferences;
-    let mut providers = data.providers;
-    let claude_virtual = providers.get(claude::ID).is_none()
+    let configured = data.providers.clone();
+    let local_views = &sources.local;
+    // Bind local sources after discovering virtual providers, but before the
+    // plugin directory adds its own pools. Only disk settings drive relisting.
+    let claude_virtual = configured.get(claude::ID).is_none()
         && local_views.claude.as_ref().is_some_and(|v| v.present());
     if claude_virtual {
-        Arc::make_mut(&mut providers)
+        Arc::make_mut(&mut data.providers)
             .providers
             .push(claude::provider());
     }
-    let codex_virtual = providers.get(codex::ID).is_none()
+    let codex_virtual = configured.get(codex::ID).is_none()
         && local_views.codex.as_ref().is_some_and(|v| v.present());
     if codex_virtual {
-        Arc::make_mut(&mut providers)
+        Arc::make_mut(&mut data.providers)
             .providers
             .push(codex::provider());
     }
+    // Reuse the library and its projection key together. A plugin catalog
+    // refresh must neither read a new login file under an old key nor evict
+    // the checked snapshot while a model request is in flight.
+    let (local_inputs, accounts) = match old.filter(|_| sources.reuse_local) {
+        Some(frame) => (
+            frame.generation.local_inputs.clone(),
+            frame.accounts.clone(),
+        ),
+        None => (
+            data.providers.clone(),
+            sources.accounts(&data.providers, now, old),
+        ),
+    };
+    let connections = Connections::select(&data.settings.proxy, sources.clock, old);
+    let plugins = sources.plugins.project(
+        &mut data,
+        configured,
+        (sources.root, sources.clock, now),
+        &connections.clients,
+    );
+    let settings = data.settings;
+    let prefs = &settings.preferences;
+    let providers = data.providers;
     let (catalog, db) = catalog::Snapshot::build_shared(
         &providers,
         prefs,
@@ -417,37 +512,18 @@ fn assemble(
         now,
         defaults: settings.group_defaults(),
     };
-    let mut views: Vec<Arc<dyn moepie_core::accounts::Source>> = Vec::new();
-    if let Some(view) = &local_views.codex {
-        views.push(view.clone());
-    }
-    if let Some(view) = &local_views.claude {
-        views.push(view.clone());
-    }
-    let accounts = Library::with_views(
-        root,
-        clock.clone(),
-        &providers,
-        now,
-        (old.and_then(|frame| frame.accounts.as_deref()), &views),
-    )
-    .map(Arc::new);
-    let (signed_in, account_deadline, account_problem) =
-        group_accounts(&mut inputs, accounts.as_deref());
+    let (mut signed_in, mut account_deadline, account_problem) =
+        group_accounts(&mut inputs, &local_inputs, accounts.as_deref());
+    plugins.groups(&mut signed_in, &mut account_deadline);
     let groups = Arc::new(groups::Snapshot::build_with_accounts(
         inputs,
         data.groups,
         &signed_in,
     ));
-    let connections = match old {
-        Some(frame) if frame.generation.settings.proxy == settings.proxy => {
-            frame.connections.clone()
-        }
-        _ => Arc::new(Connections::new(&settings.proxy, clock.clone())),
-    };
     let serial = old.map_or(1, |f| f.generation.serial + 1);
     let generation = Arc::new(Generation {
         serial,
+        local_inputs,
         settings,
         providers,
         catalog,
@@ -456,9 +532,10 @@ fn assemble(
     });
     Ok(Frame {
         generation,
-        local_views,
+        local_views: sources.local,
         claude_virtual,
         codex_virtual,
+        plugins,
         account_problem,
         account_deadline,
         account_changes: accounts.as_ref().map(|store| store.subscribe()),

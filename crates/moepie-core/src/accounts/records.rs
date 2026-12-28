@@ -253,6 +253,42 @@ impl Row {
     }
 }
 
+fn replace_raw(original: &[u8], old: &RawValue, new: &RawValue) -> Result<Vec<u8>, Error> {
+    let data = original.strip_prefix(b"\xef\xbb\xbf").unwrap_or(original);
+    let rows: Vec<&RawValue> = serde_json::from_slice(data).map_err(|_| Error::InvalidData)?;
+    let raw = rows
+        .into_iter()
+        .find(|row| row.get() == old.get())
+        .ok_or(Error::Conflict)?;
+    // Borrowed RawValues locate the exact array element, even if the same
+    // JSON also appears inside an unrelated opaque field.
+    let start = raw.get().as_ptr() as usize - original.as_ptr() as usize;
+    let mut bytes = original[..start].to_vec();
+    bytes.extend_from_slice(new.get().as_bytes());
+    bytes.extend_from_slice(&original[start + raw.get().len()..]);
+    Ok(bytes)
+}
+
+fn append_raw(original: Option<&[u8]>, new: &RawValue, empty: bool) -> Result<Vec<u8>, Error> {
+    if let Some(old) = original
+        && let Some(end) = old.iter().rposition(|b| !b.is_ascii_whitespace())
+        && old[end] == b']'
+    {
+        let mut bytes = old[..end].to_vec();
+        if !empty {
+            bytes.push(b',');
+        }
+        bytes.extend_from_slice(b"\n  ");
+        bytes.extend_from_slice(new.get().as_bytes());
+        bytes.push(b'\n');
+        bytes.extend_from_slice(&old[end..]);
+        return Ok(bytes);
+    }
+    let mut bytes = serde_json::to_vec_pretty(&[new]).map_err(|_| Error::InvalidData)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 fn set_state(fields: &mut Fields, state: LoginState) -> Result<(), Error> {
     put(fields, "on", state.on)?;
     put(fields, "paused", state.paused)?;
@@ -305,7 +341,80 @@ pub(super) fn project(
     Ok(logins)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PluginLapse<'a> {
+    pub agent: &'a str,
+    pub home: &'a str,
+    pub id: &'a str,
+    pub user: &'a str,
+    pub nonce: bool,
+    pub expired: bool,
+}
+
+impl PluginLapse<'_> {
+    fn matches(&self, row: &Row) -> bool {
+        row.data.agent == self.agent
+            && row.data.home == self.home
+            && (!self.nonce || row.data.id == self.id)
+    }
+}
+
 impl Records {
+    pub(super) fn plugin_lapse(
+        &mut self,
+        original: Option<&[u8]>,
+        target: PluginLapse<'_>,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let mut matches = self
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| target.matches(row));
+        if let Some((index, row)) = matches.next() {
+            let id = row.id();
+            if matches.next().is_some()
+                || !valid_identifier(&id)
+                || row.data.user.trim().is_empty()
+                || self.index(target.agent, &id)? != index
+            {
+                return Err(Error::Conflict);
+            }
+            let row = &mut self.0[index];
+            if target.expired != row.data.lapsed.is_empty() {
+                return Ok(None);
+            }
+            let old = row.raw.clone();
+            row.patch(|fields| {
+                if target.expired {
+                    put(fields, "lapsed", "Sign in again")?;
+                } else {
+                    fields.remove("lapsed");
+                }
+                Ok(())
+            })?;
+            return replace_raw(original.ok_or(Error::Conflict)?, &old, &row.raw).map(Some);
+        }
+        if !target.expired {
+            return Ok(None);
+        }
+        // A conflicting ID in a different home cannot become a second pin.
+        if !valid_identifier(target.id)
+            || target.user.trim().is_empty()
+            || self
+                .0
+                .iter()
+                .any(|r| r.agent() == target.agent && r.id().eq_ignore_ascii_case(target.id))
+        {
+            return Err(Error::Conflict);
+        }
+        let row = to_raw_value(&serde_json::json!({
+            "agent": target.agent, "home": target.home, "id": target.id,
+            "user": target.user, "on": true, "lapsed": "Sign in again",
+        }))
+        .map_err(|_| Error::InvalidData)?;
+        append_raw(original, &row, self.0.is_empty()).map(Some)
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         let raw: Option<Vec<Box<RawValue>>> =
@@ -389,19 +498,7 @@ impl Records {
         old: &SavedLogin,
     ) -> Result<Vec<u8>, Error> {
         let i = self.index(agent, &old.login.key.id)?;
-        let data = original.strip_prefix(b"\xef\xbb\xbf").unwrap_or(original);
-        let rows: Vec<&RawValue> = serde_json::from_slice(data).map_err(|_| Error::InvalidData)?;
-        let raw = rows
-            .into_iter()
-            .find(|row| row.get() == old.record.get())
-            .ok_or(Error::Conflict)?;
-        // Borrowed RawValues point into the input slice, including when the
-        // same JSON also appears inside an unrelated opaque field.
-        let start = raw.get().as_ptr() as usize - original.as_ptr() as usize;
-        let mut bytes = original[..start].to_vec();
-        bytes.extend_from_slice(self.0[i].raw.get().as_bytes());
-        bytes.extend_from_slice(&original[start + raw.get().len()..]);
-        Ok(bytes)
+        replace_raw(original, &old.record, &self.0[i].raw)
     }
 
     pub fn index(&self, agent: &str, id: &str) -> Result<usize, Error> {

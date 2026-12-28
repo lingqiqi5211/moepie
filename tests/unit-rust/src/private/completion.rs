@@ -103,6 +103,23 @@ fn non_streaming_chat_does_not_charge_an_isolated_line_in_broken_json() {
 }
 
 #[tokio::test]
+async fn native_chat_keeps_deferred_usage_once_across_fragments() {
+    let raw = r#"{"model":"m","choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"magpie_cache_unknown":true,"magpie_deferred":{"prompt_tokens":1148,"completion_tokens":50,"cached_tokens":1100}}}"#;
+    for input in [
+        raw.to_owned(),
+        format!("data: {raw}\n\ndata: {raw}\n\ndata: [DONE]\n\n"),
+    ] {
+        for width in [1, input.len()] {
+            let u = relay(input.clone(), width).await;
+            assert_eq!((u.input, u.output), (Some(0), Some(0)));
+            assert!(u.cache_not_counted());
+            let d = u.deferred.unwrap();
+            assert_eq!((d.input, d.output, d.cache_read), (1148, 50, 1100));
+        }
+    }
+}
+
+#[tokio::test]
 async fn chat_usage_survives_adjacent_data_lines() {
     let data = r#"{"model":"m","choices":[],"usage":{"prompt_tokens":13,"completion_tokens":17}}"#;
     for sep in ["\n", "\r\n", "\n\n"] {

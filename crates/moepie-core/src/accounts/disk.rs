@@ -32,18 +32,7 @@ impl Disk {
     }
 
     pub fn disabled(&self) -> Result<bool, Error> {
-        if std::env::var_os("MAGPIE_NO_ACCOUNTS").is_some_and(|v| {
-            !matches!(
-                v.to_string_lossy().trim().to_ascii_lowercase().as_str(),
-                "" | "0" | "false"
-            )
-        }) {
-            return Ok(true);
-        }
-        crate::migrate::account_discovery_off(&self.root).map_err(|e| match e {
-            crate::migrate::Error::Config(_) => Error::InvalidData,
-            _ => Error::Read,
-        })
+        super::discovery_disabled(&self.root)
     }
 
     pub fn lock(&self) -> Result<FileLock, Error> {

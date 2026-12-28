@@ -45,6 +45,39 @@ pub fn protection_unavailable(message: &str) -> bool {
 pub fn revoked_sign_in(status: u16, body: &[u8]) -> bool {
     status == 401 && words::REVOKED_WORDS.is_match(&String::from_utf8_lossy(body))
 }
+/// Plugin-only exception for a vendor returning 401 for an unavailable model.
+/// Inspect the caller's existing error prefix. The outage classifier uses a
+/// different 32 KiB limit and applies extra diagnostics rules.
+#[doc(hidden)]
+pub fn plugin_model_only_401(status: u16, body: &[u8]) -> bool {
+    static SIGN_IN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        words::compile(r"(?i)token|api(?u:.)?key|credential|sign(?u:.)?in|log(?u:.)?in|expired|session|令牌|密钥|登录|过期")
+            .expect("plugin sign-in words")
+    });
+    if status != 401 || body.is_empty() {
+        return false;
+    }
+    fn append(value: &serde_json::Value, words: &mut String) {
+        match value {
+            serde_json::Value::String(s) => {
+                words.push('\n');
+                words.push_str(s);
+            }
+            serde_json::Value::Object(o) => o.values().for_each(|v| append(v, words)),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| append(v, words)),
+            _ => {}
+        }
+    }
+    let head = &body[..body.len().min(64 << 10)];
+    let mut text = String::from_utf8_lossy(head);
+    if text.contains("\\u")
+        && let Ok(json) = serde_json::from_slice(head)
+    {
+        append(&json, text.to_mut());
+    }
+    words::MODEL_UNSERVED.is_match(&text) && !SIGN_IN.is_match(&text)
+}
+
 #[doc(hidden)]
 pub fn error_message(value: &serde_json::Value) -> Option<&str> {
     wire::said(value)

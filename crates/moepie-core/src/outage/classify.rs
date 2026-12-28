@@ -396,7 +396,7 @@ fn reason(
     if base != Other {
         return base;
     }
-    if retired || missing(t, b) {
+    if retired || missing(t, b) || (t.plugin && plugin_model_only_401(code, reply.body)) {
         return Unserved;
     }
     if matches!(code, 400 | 413 | 422 | 500 | 502..=504)
@@ -409,11 +409,10 @@ fn reason(
         return Overflow;
     }
     if matches!(code, 400 | 422)
-        && (!header(reply.headers, "x-magpie-shape-told").is_empty()
-            || (shape(s) || CUSTOM_TOOL_REFUSAL.is_match(s))
-                && !QUOTA_WORDS.is_match(s)
-                && !CREDIT_WORDS.is_match(s)
-                && !MODEL_UNSERVED.is_match(s))
+        && (shape(s) || CUSTOM_TOOL_REFUSAL.is_match(s))
+        && !QUOTA_WORDS.is_match(s)
+        && !CREDIT_WORDS.is_match(s)
+        && !MODEL_UNSERVED.is_match(s)
     {
         return Shape;
     }

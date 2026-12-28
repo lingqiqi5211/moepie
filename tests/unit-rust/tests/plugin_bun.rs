@@ -59,6 +59,7 @@ fn host(s: &TestSandbox, bad: &str, log: Logger, limits: Limits) -> Host {
             provider_options: Default::default(),
             serial: false,
             heavy_mb: 512,
+            gateway: None,
         },
     )
 }

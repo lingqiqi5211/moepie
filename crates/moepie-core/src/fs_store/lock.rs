@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions, TryLockError},
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     thread,
@@ -149,6 +149,55 @@ impl Drop for FileLock {
         for path in &self.paths {
             writers.remove(path);
         }
+    }
+}
+
+/// Coordinates with the plugin host's existing exclusive-create lock.
+/// A busy marker belongs to its writer and is left untouched.
+pub(crate) struct ExclusiveMarker {
+    path: PathBuf,
+    owner: String,
+}
+
+impl ExclusiveMarker {
+    pub fn try_take(path: PathBuf) -> io::Result<Self> {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).map_err(io::Error::other)?;
+        let owner = format!("{:032x}", u128::from_le_bytes(random));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path)?;
+        if let Err(error) = file.write_all(owner.as_bytes()) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
+        Ok(Self { path, owner })
+    }
+}
+
+impl Drop for ExclusiveMarker {
+    fn drop(&mut self) {
+        let remove_owned = || -> io::Result<()> {
+            if fs::read_to_string(&self.path)? == self.owner {
+                fs::remove_file(&self.path)?;
+            }
+            Ok(())
+        };
+        #[cfg(windows)]
+        {
+            for _ in 0..5 {
+                match remove_owned() {
+                    Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    _ => return,
+                }
+            }
+        }
+        let _ = remove_owned();
     }
 }
 

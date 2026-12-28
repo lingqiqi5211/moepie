@@ -19,6 +19,7 @@ fn init(specs: &[&str]) -> Init {
         provider_options: Default::default(),
         serial: false,
         heavy_mb: 512,
+        gateway: None,
     }
 }
 fn host(s: &TestSandbox, mode: &'static str, specs: &[&str]) -> Host {

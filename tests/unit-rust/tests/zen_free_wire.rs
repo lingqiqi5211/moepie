@@ -327,6 +327,7 @@ impl Rig {
         let frame = Arc::new(Frame::new(
             Arc::new(Generation {
                 serial: 1,
+                local_inputs: providers.clone(),
                 providers,
                 catalog,
                 groups,

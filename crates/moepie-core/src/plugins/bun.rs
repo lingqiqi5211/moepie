@@ -1,9 +1,12 @@
 //! Verified, file-backed Bun releases. Only a complete executable is published.
+mod api;
 mod cache;
+mod release;
 use super::environment::Environment;
 use crate::fs_store::{self, Access, AppendFile};
 use cache::prune;
 pub(super) use cache::{directory, pin};
+use release::Site;
 use reqwest::Client;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -31,12 +34,20 @@ static DOWNLOAD: Semaphore = Semaphore::const_new(1);
 #[serde(rename_all = "camelCase")]
 pub struct Sources {
     pub release: String,
+    #[serde(default)]
+    pub release_assets: String,
     pub mirror: String,
+    #[serde(default)]
+    pub mirror_assets: String,
     pub npm: String,
     pub npm_mirror: String,
     pub dist: String,
     pub repositories: BTreeMap<String, String>,
+    pub market: String,
+    pub market_mirror: String,
+    pub npm_downloads: String,
     pub github_api: String,
+    pub github_raw: String,
     pub checksums: BTreeMap<String, String>,
 }
 pub static SOURCES: LazyLock<Sources> = LazyLock::new(|| {
@@ -84,16 +95,30 @@ pub struct Runtime {
     pub client: Client,
     pub sources: Sources,
     pub mirror: bool,
+    github: api::Tokens,
 }
 
 impl Runtime {
     pub fn new(env: Environment, client: Client) -> Self {
+        Self::with_sources(env, client, SOURCES.clone())
+    }
+
+    /// The caller supplies the outbound client with redirects disabled. A
+    /// source changed later must never receive the initial API's credentials.
+    pub fn with_sources(env: Environment, client: Client, sources: Sources) -> Self {
         Self {
             env,
             client,
-            sources: SOURCES.clone(),
+            github: api::Tokens::for_source(&sources.github_api),
+            sources,
             mirror: false,
         }
+    }
+    pub(super) async fn downloads(&self) -> io::Result<crate::migrate::PluginDownloads> {
+        let root = self.env.root.clone();
+        tokio::task::spawn_blocking(move || crate::migrate::PluginDownloads::read(&root))
+            .await
+            .map_err(io::Error::other)?
     }
     pub fn platform(&self, os: &str, arch: &str, system: &Path) -> (PathBuf, Option<String>) {
         let root = self.env.cache.join("bun");
@@ -214,11 +239,13 @@ impl Runtime {
         let (root, target) =
             self.platform(std::env::consts::OS, std::env::consts::ARCH, Path::new("/"));
         let name = target.ok_or_else(|| io::Error::other("unsupported Bun platform"))?;
+        let mirror = self.downloads().await?.mirror || self.mirror;
         let expected = if v == VERSION {
             self.sources.checksums.get(&name).cloned()
         } else {
-            let url = format!("{}/bun-v{v}/SHASUMS256.txt", self.sources.release);
-            let bytes = self.bytes(&url, 1 << 20).await?;
+            let suffix = format!("/bun-v{v}/SHASUMS256.txt");
+            let response = self.release_response(Site::Official, &suffix).await?;
+            let bytes = Self::bounded(response, 1 << 20).await?;
             String::from_utf8_lossy(&bytes).lines().find_map(|l| {
                 let mut words = l.split_whitespace();
                 let sum = words.next()?;
@@ -229,19 +256,14 @@ impl Runtime {
         let dir = root.join(v);
         fs::create_dir_all(&dir)?;
         let suffix = format!("/bun-v{v}/{name}.zip");
-        let zip = if self.mirror && !self.sources.mirror.is_empty() {
-            self.download(&format!("{}{suffix}", self.sources.mirror), &dir)
-                .await
-                .ok()
+        let zip = if mirror && !self.sources.mirror.is_empty() {
+            self.download(Site::Mirror, &suffix, &dir).await.ok()
         } else {
             None
         };
         let (zip, sum) = match zip {
             Some(file) => file,
-            None => {
-                self.download(&format!("{}{suffix}", self.sources.release), &dir)
-                    .await?
-            }
+            None => self.download(Site::Official, &suffix, &dir).await?,
         };
         if sum != expected {
             return Err(io::Error::other("Bun checksum mismatch"));
@@ -260,7 +282,10 @@ impl Runtime {
             .map_err(|e| io::Error::other(e.without_url()))
     }
     pub(super) async fn bytes(&self, url: &str, max: usize) -> io::Result<Vec<u8>> {
-        let mut res = self.response(url).await?;
+        let res = self.response(url).await?;
+        Self::bounded(res, max).await
+    }
+    pub(super) async fn bounded(mut res: reqwest::Response, max: usize) -> io::Result<Vec<u8>> {
         let mut bytes = vec![];
         while let Some(chunk) = res
             .chunk()
@@ -274,8 +299,8 @@ impl Runtime {
         }
         Ok(bytes)
     }
-    async fn download(&self, url: &str, dir: &Path) -> io::Result<(Temp, String)> {
-        let mut res = self.response(url).await?;
+    async fn download(&self, site: Site, suffix: &str, dir: &Path) -> io::Result<(Temp, String)> {
+        let mut res = self.release_response(site, suffix).await?;
         let (tmp, mut file) = Temp::create(dir)?;
         let mut sha = Sha256::new();
         let mut size = 0;
@@ -330,6 +355,31 @@ impl Runtime {
         Ok(())
     }
 
+    /// Scheduled checks need a managed executable already on disk. Unlike
+    /// `ready`, this neither downloads nor migrates an older cache filename.
+    pub fn upgrade_eligible(&self) -> bool {
+        if self.env.get("MAGPIE_BUN").is_some() {
+            return false;
+        }
+        let root = self.root();
+        let state = read_state(&root);
+        let available = |v: &str| {
+            let dir = root.join(v);
+            match fs::symlink_metadata(dir.join(EXE)) {
+                Ok(file) => file.is_file() && file.len() > 0,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    fs::symlink_metadata(dir.join(EXE.trim_start_matches("magpie-")))
+                        .is_ok_and(|file| file.is_file() && file.len() > 0)
+                }
+                Err(_) => false,
+            }
+        };
+        state["current"]
+            .as_str()
+            .is_some_and(|v| usable(&state, v) && available(v))
+            || available(VERSION)
+    }
+
     /// A running host stays on its current executable until its owner reloads it.
     pub async fn check_upgrade(&self, now: jiff::Timestamp) -> io::Result<Option<String>> {
         if self.env.get("MAGPIE_BUN").is_some() {
@@ -339,7 +389,7 @@ impl Runtime {
             "{}/repos/oven-sh/bun/releases/latest",
             self.sources.github_api
         );
-        let bytes = self.bytes(&url, 4 << 20).await?;
+        let bytes = self.github_bytes(&url, 4 << 20).await?;
         #[derive(Deserialize)]
         struct Release {
             tag_name: String,

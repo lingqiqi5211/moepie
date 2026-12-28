@@ -194,7 +194,11 @@ impl GatewayServer {
             }
         };
         let listener = server.handle();
-        let (applied, changes) = watch::channel(listener.address().ok_or(Problem::Stopping));
+        let bound = listener.address().ok_or(Problem::Stopping);
+        if let (Some((runtime, _)), Ok(at)) = (&live, &bound) {
+            runtime.plugins.bound(place.local_address(at.port()));
+        }
+        let (applied, changes) = watch::channel(bound);
         let control = Control {
             listener,
             keys,

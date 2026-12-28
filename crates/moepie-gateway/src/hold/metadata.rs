@@ -106,6 +106,7 @@ fn project(fields: Fields<'_>, shape: Shape) -> Value {
                 serde_json::from_str(raw).unwrap_or_default()
             }
             (Outer | Reply, "usage" | "usageMetadata") => object(raw, Counters),
+            (Counters, "magpie_cache_unknown") if raw == "true" => Value::Bool(true),
             (Counters, _) if raw.starts_with('{') => object(raw, Breakdown),
             (Counters | Breakdown, _) => {
                 // Leave counter names and accounting semantics to UsageAccumulator.

@@ -139,16 +139,20 @@ mod dist;
 mod git_cache;
 mod git_user;
 mod install;
+pub mod market;
 mod npm_version;
 mod registry;
 mod updates;
+mod wait;
 pub use registry::{Listing, Registry, resolve};
 pub use updates::{Updated, Updates, Waiting};
+pub use wait::UpdateWait;
 
+#[derive(Clone)]
 pub struct Store {
     pub registry: Option<String>,
     pub runtime: Runtime,
-    list: StateFile<List>,
+    list: Arc<StateFile<List>>,
     dir: PathBuf,
 }
 impl Store {
@@ -156,7 +160,10 @@ impl Store {
         let root = &runtime.env.root;
         Self {
             registry: None,
-            list: StateFile::new(root.join("plugins.json"), Arc::new(SystemClock)),
+            list: Arc::new(StateFile::new(
+                root.join("plugins.json"),
+                Arc::new(SystemClock),
+            )),
             dir: root.join("plugins"),
             runtime,
         }
@@ -232,6 +239,7 @@ impl Store {
             provider_options,
             serial: false,
             heavy_mb: heavy_bound(limit),
+            gateway: None,
         })
     }
     pub async fn host(&self, init: Init, log: Logger) -> io::Result<Host> {
