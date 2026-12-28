@@ -246,6 +246,15 @@ impl Request {
         Ok(())
     }
 
+    fn stop_full(mut self, protocol: Protocol) -> Response {
+        let (status, message) = crate::body::Error::Full.detail();
+        self.provider = None;
+        self.stop(
+            crate::failure(status, message, protocol),
+            trace::Failure::Http,
+        )
+    }
+
     async fn attempts(
         mut self,
         ask: Ask<'_>,
@@ -320,14 +329,7 @@ impl Request {
                     local.get_or_insert(reply);
                     continue;
                 }
-                ResultOf::Full => {
-                    let (status, message) = crate::body::Error::Full.detail();
-                    self.provider = None;
-                    return self.stop(
-                        crate::failure(status, message, ask.protocol),
-                        trace::Failure::Http,
-                    );
-                }
+                ResultOf::Full => return self.stop_full(ask.protocol),
                 ResultOf::Looped => {
                     return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
                 }
