@@ -25,5 +25,7 @@ pub mod tls;
 pub mod wsl;
 
 pub use gateway::Running;
+#[doc(hidden)]
+pub use moepie_gateway::claude_bridge::claude_tool_child;
 pub use openapi::{openapi, openapi_json};
 pub use serve::{DEFAULT_ADDR, healthcheck, local_addr, serve};

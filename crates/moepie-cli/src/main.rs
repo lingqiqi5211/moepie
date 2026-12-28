@@ -19,6 +19,13 @@ fn main() -> ExitCode {
             Err(error) => finish(Err(error)),
         };
     }
+    if let Some(result) = moepie_server::claude_tool_child(&args) {
+        return if result.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if let Some(accepted) = moepie_core::accounts::claude::browser(&args) {
         return if accepted {
             ExitCode::SUCCESS
