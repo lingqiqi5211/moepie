@@ -32,7 +32,21 @@ function blocks(value: unknown): ObjectMap[] {
   return Array.isArray(value) ? value.map(object) : [];
 }
 
-async function part(b: ObjectMap, signal: AbortSignal) {
+const imageLimit = 20 << 20;
+type Images = { remaining: number };
+
+export class ImageInputError extends Error {}
+
+function inlineImage(data: unknown, mimeType: string, images: Images, start = 0) {
+  if (typeof data !== "string" || mimeType.length > 128) throw new ImageInputError("Invalid Pi inline image");
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  const bytes = Math.max(0, Math.floor((data.length - start) * 3 / 4) - padding);
+  if (bytes > images.remaining) throw new ImageInputError("Pi inline images exceed 20 MiB");
+  images.remaining -= bytes;
+  return { type: "image", data: start ? data.slice(start) : data, mimeType };
+}
+
+function part(b: ObjectMap, images: Images) {
   const s = object(b.source);
   if (b.type === "text") return { type: "text", text: text(b.text) };
   if (b.type === "document") {
@@ -40,16 +54,16 @@ async function part(b: ObjectMap, signal: AbortSignal) {
     if (s.type === "content") return { type: "text", text: blocks(s.content).map(x => text(x.text)).join("\n") };
   }
   if (b.type !== "image") return;
-  if (s.type === "base64") return { type: "image", data: s.data, mimeType: text(s.media_type, "image/png") };
+  if (s.type === "base64") return inlineImage(s.data, text(s.media_type, "image/png"), images);
   if (s.type !== "url") return;
-  const source = text(s.url), inline = /^data:([^;,]+);base64,(.*)$/s.exec(source);
-  if (inline) return { type: "image", data: inline[2], mimeType: inline[1] };
-  const url = new URL(source);
-  if (!/^https?:$/.test(url.protocol) || url.username || url.password) throw new TypeError();
-  const image = await fetch(url, { signal });
-  if (!image.ok) { await image.body?.cancel(); throw new TypeError(); }
-  return { type: "image", data: Buffer.from(await image.arrayBuffer()).toString("base64"),
-    mimeType: image.headers.get("content-type")?.split(";")[0] || "image/png" };
+  const source = text(s.url);
+  // The ordinary plugin transport is for configured upstreams. User images
+  // need the gateway's separate URL policy, so Pi accepts inline data here.
+  if (!source.startsWith("data:")) throw new ImageInputError("Pi requires inline image data");
+  const comma = source.indexOf(",");
+  const mime = comma > 0 && comma <= 140 ? /^data:([^;,]+);base64$/.exec(source.slice(0, comma)) : null;
+  if (!mime) throw new ImageInputError("Invalid Pi inline image");
+  return inlineImage(source, mime[1]!, images, comma + 1);
 }
 
 function assistant(parts: ObjectMap[], model: Model, names: Map<string,string>, past: History) {
@@ -72,6 +86,7 @@ function assistant(parts: ObjectMap[], model: Model, names: Map<string,string>, 
 
 export async function contextOf(body: ObjectMap, model: Model, past: History, signal: AbortSignal) {
   const timestamp = Date.now(), names = new Map<string,string>(), messages: ObjectMap[] = [];
+  const images = { remaining: imageLimit };
   const systemPrompt = blocks(body.system).map(b => text(b.text)).filter(Boolean).join("\n\n");
   for (const m of blocks(body.messages)) {
     signal.throwIfAborted();
@@ -88,14 +103,14 @@ export async function contextOf(body: ObjectMap, model: Model, past: History, si
     };
     for (const b of parts) {
       if (b.type !== "tool_result") {
-        const item = await part(b, signal);
+        const item = part(b, images);
         if (item) user.push(item);
         continue;
       }
       flush();
       const content = [];
       for (const x of blocks(b.content)) {
-        const item = await part(x, signal);
+        const item = part(x, images);
         if (item) content.push(item);
       }
       messages.push({ role: "toolResult", toolCallId: b.tool_use_id, toolName: names.get(text(b.tool_use_id)) || "tool",

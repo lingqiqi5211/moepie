@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { piSeat, Refusal } from "./accounts.ts";
 import type { Hooks } from "./context.ts";
 import { answer, failure, type Event, type Vendor } from "./pi-answer.ts";
-import { contextOf, history, optionsOf, type Model, type Thinking } from "./pi-input.ts";
+import { contextOf, history, ImageInputError, optionsOf, type Model, type Thinking } from "./pi-input.ts";
 import { object, text, type ObjectMap } from "./projection.ts";
 
 export type OAuth = {
@@ -112,7 +112,8 @@ async function request({ id, runtime, ai }: Provider, binding: string, init: Req
   const seat = selected.getStore()?.seat;
   const out = { model: model.id, stream: body.stream !== false, signal, past, vendor: undefined as Vendor | undefined, release: seat?.close };
   let context: ObjectMap;
-  try { context = await contextOf(body, model, past, signal); } catch { return failure(400); }
+  try { context = await contextOf(body, model, past, signal); }
+  catch (error) { return failure(400, undefined, error instanceof ImageInputError ? error.message : undefined); }
   signal.throwIfAborted();
   const options = { ...optionsOf(body, model, ai), signal, onResponse: (r: Vendor) => { out.vendor = r; } };
   // Pulling later events runs on the IPC reader's async chain. Re-enter
