@@ -3,7 +3,7 @@ use super::{
     host::Catalog,
     models::{self, Window},
 };
-use crate::{Gateway, live::Frame, plan::Readings};
+use crate::{Gateway, live::Frame, own::accounts::Item, plan::Readings};
 use serde_json::Value;
 
 pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog) -> Vec<Value> {
@@ -38,25 +38,34 @@ pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog
     let now = g.services().clock.now();
     crate::own::wire::catalog::with_inventory(f, now, |inv| {
         let serves = |provider: &str, model: &str| {
+            let plugin = f.plugins.as_ref().is_some_and(|p| p.owns(provider));
+            if plugin && data.unavailable_accounts.contains(provider) {
+                return false;
+            }
             let Some(rows) = data.accounts.get(provider) else {
                 // The signed-in snapshot can outlive the last login.
-                return !generation
-                    .providers
-                    .get(provider)
-                    .is_some_and(|p| p.account_only)
+                return !plugin
+                    && !generation
+                        .providers
+                        .get(provider)
+                        .is_some_and(|p| p.account_only)
                     && restricted.is_none_or(|who| inv.serves(who, provider, model));
             };
-            let Some(who) = restricted else {
+            if !plugin && restricted.is_none() {
                 return true;
-            };
+            }
             let original = inv
                 .groups
                 .lookup(&format!("{provider}/{model}"))
                 .map_or(model, |entry| entry.original.as_str());
             rows.iter().any(|a| {
                 a.current(now.as_millisecond())
-                    && who.allows_account(provider, &a.id)
-                    && a.permits(model, original)
+                    && restricted.is_none_or(|who| who.allows_account(provider, &a.id))
+                    && if plugin {
+                        Item::Login(a).serves(model, original)
+                    } else {
+                        a.permits(model, original)
+                    }
             })
         };
         inv.groups

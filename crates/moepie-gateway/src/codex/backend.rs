@@ -270,19 +270,8 @@ pub(crate) fn response(b: Buffered) -> Response {
     r.body(Body::from(b.body)).unwrap()
 }
 async fn readings(g: &Gateway, f: &Frame) -> Option<Readings> {
-    let Some(host) = &g.services().accounts else {
-        return match &f.subscriptions {
-            Some(s) => s.read(&f.generation, g.services().clock.now()),
-            None => Some(Default::default()),
-        };
-    };
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        host.readings(&f.generation, g.services().clock.now()),
-    )
-    .await
-    .ok()
-    .flatten()
+    f.account_readings(g.services().accounts.as_deref(), g.services().clock.now())
+        .await
 }
 fn catalog(g: &Gateway, headers: &HeaderMap, query: &str) -> super::host::Catalog {
     let scope = g.identity.as_deref().map_or("", |id| id.key_id.as_str());

@@ -22,6 +22,9 @@ use std::{
 };
 use tokio::time::{Instant, timeout};
 
+#[path = "codex_listing.rs"]
+mod codex_listing;
+
 #[derive(Default)]
 struct Native(AtomicUsize);
 impl Network for Native {
@@ -126,6 +129,12 @@ async fn frame(
     p.endpoints.chat = Some("https://ordinary.example/v1".into());
     p.add_key("only-for-tests", None).unwrap();
     config.providers.providers.push(p);
+    let mut fixture = ProviderSettings::new("fixture");
+    fixture.account_only = true;
+    fixture.accounts =
+        serde_json::from_value(json!({"accountNames":{"left":"Left seat","right":"Right seat"}}))
+            .unwrap();
+    config.providers.providers.push(fixture);
     let mut g = Arc::try_unwrap(Frame::explicit(config).generation)
         .ok()
         .unwrap();
