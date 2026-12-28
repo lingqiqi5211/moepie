@@ -11,7 +11,7 @@ use moepie_core::{
 };
 use moepie_unit_tests::ManualClock;
 use serde_json::json;
-use std::sync::Arc;
+use std::{fs, sync::Arc};
 
 #[test]
 fn switching_uses_extra_usage_until_reset_while_gateway_keeps_numeric_windows() {
@@ -228,12 +228,78 @@ async fn reply_limits_follow_the_verified_isolated_credential_refresh() {
     assert_eq!(after.sampled, before.sampled);
 }
 
+async fn rejects_uuid_upgrade_without_the_saved_plans_org(plan: &str) {
+    let (tmp, h) = setup();
+    let root = tmp.path();
+    let primary = root.join("logins.json");
+    let backup = root.join("logins.json.bak");
+    let mut a = legacy_row();
+    a["plan"] = plan.into();
+    a["profile"]
+        .as_object_mut()
+        .unwrap()
+        .remove("organizationUuid");
+    a["auth"]["claudeAiOauth"]
+        .as_object_mut()
+        .unwrap()
+        .remove("subscriptionType");
+    let rows = json!([a, row("b")]);
+    let primary_before = serde_json::to_vec(&rows).unwrap();
+    let backup_before = serde_json::to_vec_pretty(&rows).unwrap();
+    fs::write(&primary, &primary_before).unwrap();
+    fs::write(&backup, &backup_before).unwrap();
+
+    let key = key("a");
+    let run = h.prepare_run(&key, Purpose::Reply).await.unwrap();
+    assert!(!run.active());
+    let profile = run.directory().join(".claude.json");
+    let original_profile = get(&profile);
+    let mut upgraded = original_profile.clone();
+    upgraded["oauthAccount"]["accountUuid"] = row("a")["profile"]["accountUuid"].clone();
+    put(&profile, &upgraded);
+    assert_eq!(
+        run.finish(false).await,
+        Err(moepie_core::accounts::Error::InvalidData)
+    );
+    let unchanged = (
+        fs::read(&primary).unwrap() == primary_before,
+        fs::read(&backup).unwrap() == backup_before,
+    );
+    assert_eq!(
+        unchanged,
+        (true, true),
+        "{plan}: primary and backup bytes must both remain unchanged"
+    );
+
+    put(&profile, &original_profile);
+    h.switch(&key).await.unwrap();
+    assert_eq!(get(root.join("home/.credentials.json")), a["auth"]);
+    assert_eq!(get(&primary)[0]["profile"], a["profile"]);
+    assert_eq!(get(&primary)[0]["plan"], plan);
+}
+
+#[tokio::test]
+async fn legacy_team_uuid_upgrade_requires_an_organization_before_saving() {
+    rejects_uuid_upgrade_without_the_saved_plans_org("team").await;
+}
+
+#[tokio::test]
+async fn legacy_enterprise_uuid_upgrade_requires_an_organization_before_saving() {
+    rejects_uuid_upgrade_without_the_saved_plans_org("enterprise").await;
+}
+
 #[tokio::test]
 async fn isolated_uuid_upgrade_requires_the_same_credential_and_preserves_readings() {
     for (reply, rotated) in [(true, false), (false, false), (true, true)] {
         let (tmp, h) = setup();
         let path = tmp.path().join("logins.json");
-        let a = legacy_row();
+        let mut a = legacy_row();
+        if !reply {
+            a["auth"]["claudeAiOauth"]
+                .as_object_mut()
+                .unwrap()
+                .remove("subscriptionType");
+        }
         put(&path, &json!([a, row("b")]));
         let key = key("a");
         let upgrade = |dir: &std::path::Path| {
@@ -281,6 +347,7 @@ async fn isolated_uuid_upgrade_requires_the_same_credential_and_preserves_readin
         };
         assert_eq!(get(&path)[0]["profile"], row("a")["profile"]);
         assert_eq!(get(&path)[0]["auth"], a["auth"]);
+        assert_eq!(get(&path)[0]["plan"], a["plan"]);
         assert_eq!(get(&path)[1], row("b"));
         let kept = h.kept(&key).unwrap();
         assert_eq!(kept.windows, reading.windows);

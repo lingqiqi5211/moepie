@@ -97,13 +97,15 @@ impl Claude {
             return Ok((self.visible(&row.login.key)?, false));
         }
         let new = version(&auth)?;
-        let plan = field(&auth["claudeAiOauth"], "subscriptionType")?;
-        if upgraded || old != new || !plan.is_empty() && plan != row.login.plan {
+        let reported_plan = field(&auth["claudeAiOauth"], "subscriptionType")?;
+        let plan = (!reported_plan.is_empty()).then_some(reported_plan);
+        if upgraded || old != new || plan.is_some_and(|plan| plan != row.login.plan) {
             let mut patch = json!({"auth":auth});
             if upgraded {
                 patch["profile"] =
                     state.profile.as_ref().ok_or(Error::InvalidData)?["oauthAccount"].clone();
-                identity(&json!({"profile":patch["profile"], "auth":auth, "plan":plan}))?;
+                let effective_plan = plan.unwrap_or(&row.login.plan);
+                identity(&json!({"profile":patch["profile"], "auth":auth, "plan":effective_plan}))?;
             }
             if old != new {
                 patch["renewed"] = self.clock.now().to_string().into();
@@ -113,7 +115,7 @@ impl Claude {
                     patch["heldCredential"] = new.clone().into();
                 }
             }
-            if !plan.is_empty() {
+            if let Some(plan) = plan {
                 patch["plan"] = plan.into();
             }
             self.save(Some(row), &patch)?;
