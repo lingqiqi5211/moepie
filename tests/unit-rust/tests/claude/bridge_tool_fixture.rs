@@ -145,7 +145,12 @@ pub(super) async fn roundtrip(print: bool, programs: impl FnOnce(&Path) -> Cli) 
             (status.as_u16(), reply)
         }
     };
-    let original = json!({"role":"user","content":INPUT});
+    let user_text = if print {
+        INPUT.to_owned()
+    } else {
+        format!("{INPUT} TEST-PAINT")
+    };
+    let original = json!({"role":"user","content":user_text});
     let start = json!([original]);
     let (a, b) = tokio::join!(send("A", start.clone()), send("B", start.clone()));
     for (status, body) in [&a, &b] {
@@ -155,6 +160,9 @@ pub(super) async fn roundtrip(print: bool, programs: impl FnOnce(&Path) -> Cli) 
         assert_eq!(body["usage"]["input_tokens"], 7, "{body}");
     }
     assert_ne!(a.1["content"][0]["id"], b.1["content"][0]["id"]);
+    if !print {
+        painted_while_parked(root).await;
+    }
     let continuation = |reply: &Value, answer: &str| {
         json!([original, {"role":"assistant","content":reply["content"]},
             {"role":"user","content":[{"type":"tool_result","tool_use_id":reply["content"][0]["id"],"content":answer}]}])
@@ -249,6 +257,49 @@ pub(super) fn workspaces(root: &Path) -> usize {
         .count()
 }
 
+async fn painted_while_parked(root: &Path) {
+    let active: Vec<PathBuf> = fs::read_dir(root.join("v2"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("claude-reply-")
+        })
+        .collect();
+    assert_eq!(active.len(), 2);
+    for work in &active {
+        fs::write(work.join("synthetic-paint"), b"start").unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !active
+            .iter()
+            .all(|work| work.join("synthetic-painted").is_file())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("PTY output must drain while both tool calls are parked");
+}
+
+fn paint() -> std::thread::JoinHandle<()> {
+    std::thread::spawn(|| {
+        let trigger = Path::new("synthetic-paint");
+        while !trigger.is_file() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let row = [b'x'; 4096];
+        let mut output = io::stderr().lock();
+        for _ in 0..128 {
+            output.write_all(&row).unwrap();
+        }
+        output.flush().unwrap();
+        fs::write("synthetic-painted", b"done").unwrap();
+    })
+}
+
 pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
     assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
     let mut tool = Helper::start(mcp);
@@ -257,11 +308,13 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
     let full_name = format!("mcp__tools__{alias}");
     assert_eq!(allowed, full_name);
     let mut terminal = session.map(|_| terminal_input());
+    let mut painter = None;
     let mut output: Box<dyn Write> = if let Some(session) = session {
         show_prompt();
         let prompt = paste(terminal.as_mut().unwrap());
         assert!(prompt.contains(INPUT));
         exit_on_signal(&prompt);
+        painter = prompt.contains("TEST-PAINT").then(paint);
         let (cwd, path) = transcript_path(session);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut transcript = fs::File::create(path).unwrap();
@@ -308,6 +361,9 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         json!({"name":alias,"arguments":tool_input,"_meta":{"claudecode/toolUseId":"toolu_fake"}}),
     );
     assert_eq!(response["result"]["isError"], false, "{response}");
+    if let Some(painter) = painter {
+        painter.join().unwrap();
+    }
     let answer = response["result"]["content"][0]["text"].as_str().unwrap();
     writeln!(
         output,

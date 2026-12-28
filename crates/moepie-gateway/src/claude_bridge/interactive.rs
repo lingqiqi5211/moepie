@@ -8,8 +8,9 @@ use super::{
 use moepie_protocol::ir::{Content, Request, Role};
 use std::{io, path::Path, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{self as async_io, AsyncReadExt, AsyncWriteExt},
     process::{ChildStdin, ChildStdout},
+    sync::oneshot,
     time::{Instant, MissedTickBehavior, interval, timeout_at},
 };
 
@@ -51,49 +52,72 @@ impl Turn {
         exchange: &mut Exchange<'_>,
     ) -> Result<Vec<u8>, Fault> {
         let ready_by = exchange.call.deadline.min(Instant::now() + PROMPT_WAIT);
-        timeout_at(ready_by, async {
-            ready(&mut stdin, &mut stdout, &self.work_name).await?;
-            if let Some(tools) = &mut exchange.tools {
-                tools
-                    .ready()
-                    .await
-                    .map_err(|_| unavailable("Claude Code did not list the tools for this run"))?;
+        timeout_at(ready_by, ready(&mut stdin, &mut stdout, &self.work_name))
+            .await
+            .map_err(|_| {
+                unavailable("Claude Code did not show its interactive prompt before the deadline")
+            })??;
+        // After startup the rendered screen is no longer an input source, but
+        // the terminal must keep draining while the client executes tools.
+        let (closed, terminal) = oneshot::channel();
+        let drain = async {
+            async_io::copy(&mut stdout, &mut async_io::sink()).await?;
+            let _ = closed.send(());
+            Ok::<_, io::Error>(())
+        };
+        let reply = self.poll_reply(stdin, terminal, exchange, ready_by);
+        tokio::pin!(reply);
+        tokio::select! {
+            result = &mut reply => result,
+            result = drain => {
+                result?;
+                reply.await
             }
-            Ok::<_, Fault>(())
-        })
-        .await
-        .map_err(|_| {
-            unavailable("Claude Code did not show its interactive prompt before the deadline")
-        })??;
+        }
+    }
+
+    async fn poll_reply(
+        &mut self,
+        mut stdin: ChildStdin,
+        mut terminal: oneshot::Receiver<()>,
+        exchange: &mut Exchange<'_>,
+        ready_by: Instant,
+    ) -> Result<Vec<u8>, Fault> {
+        if let Some(tools) = &mut exchange.tools {
+            timeout_at(ready_by, tools.ready())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or_else(|| unavailable("Claude Code did not list the tools for this run"))?;
+        }
         let paste = format!("\x1b[200~{}\x1b[201~\r", self.text);
         stdin.write_all(paste.as_bytes()).await?;
         let mut reply = Reply::new(exchange.call.model.clone(), false);
         let mut limits = super::limits::Limits::default();
         limits.begin(0);
         let mut sequence = 0;
-        let mut bytes = [0; 8192];
         let mut ticks = interval(POLL_TRANSCRIPT);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut closed = false;
         loop {
-            tokio::select! {
-                read = stdout.read(&mut bytes) => {
-                    if read? == 0 {
-                        // Read any last structured rows already flushed by the
-                        // CLI before reporting that the terminal closed.
-                        while let Some(result) = self.flush(&mut reply, exchange, (&mut limits, &mut sequence)).await? {
-                            match result {
-                                Output::Waiting => continue,
-                                other => return terminal_result(other),
-                            }
-                        }
-                        return Err(unavailable("Claude Code closed its terminal before finishing the reply"));
-                    }
+            if !closed {
+                tokio::select! {
+                    _ = &mut terminal => closed = true,
+                    _ = ticks.tick() => {},
                 }
-                _ = ticks.tick() => {
-                    if let Some(result) = self.flush(&mut reply, exchange, (&mut limits, &mut sequence)).await? && !matches!(result, Output::Waiting) {
-                        return terminal_result(result);
-                    }
+            }
+            match self
+                .flush(&mut reply, exchange, (&mut limits, &mut sequence))
+                .await?
+            {
+                Some(Output::Waiting) => {}
+                Some(result) => return terminal_result(result),
+                None if closed => {
+                    return Err(unavailable(
+                        "Claude Code closed its terminal before finishing the reply",
+                    ));
                 }
+                None => {}
             }
         }
     }
