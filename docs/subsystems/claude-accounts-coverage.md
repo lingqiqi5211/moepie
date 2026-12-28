@@ -11,7 +11,10 @@ Discovery reads the home login outside the account writer lock. `View::logins`
 projects saved rows without calling the CLI or opening files. An existing
 provider definition takes precedence over virtual discovery. A missing provider
 can be added through the local CLI. Its definition stays pending until the
-sign-in attempt claims the save.
+sign-in attempt claims the save. Discovery tracks the credential last confirmed
+in the home directory. On sign-out it lapses that saved credential if it still
+matches. A legacy row can gain an account UUID when the credential, email and
+organization all match.
 
 `Registry::builtins` registers Claude for sign-in only. Claude Code owns OAuth
 and token rotation. `Challenge::External` connects its child process to the
@@ -19,7 +22,9 @@ and token rotation. `Challenge::External` connects its child process to the
 launch. The child gets a private configuration directory. The browser helper
 accepts one URL in that directory. It never opens the URL. A pasted address
 must match the redirect and state of the current attempt. Only the code and
-state go to the child's standard input. Keep both out of diagnostics.
+state go to the child's standard input. Keep both out of diagnostics. A printed
+challenge needs an explicit state. The short printed URL used by Claude Code
+2.1.341 and later cannot start the paste flow by itself.
 
 After a successful commit, activation checks the original snapshot again.
 If the user changed it, the saved account remains connected and the host
@@ -40,16 +45,21 @@ reports the activation warning. A setup token is eligible only for replies.
    a confirmed loss of sign-in. A changed owner or credential can invalidate
    the result.
 
-`Claude::switch` blocks new runs for the destination, signals `handovers()`
-and waits up to 90 seconds for running children. It checks the isolated login,
+`Claude::switch` closes admission to the home and destination directories,
+signals `handovers()` for the destination and waits for both sets of run marks.
+Each drain keeps its 90-second limit. It checks the isolated login,
 then takes the home refresh lock, the lock beside the resolved directory and
-the profile lock in order. It saves the outgoing login before installing the
-destination. `Claude::forget` must switch away before removing the active seat.
-If that fails, it leaves the seat in place. Before publishing the home
-profile, the handover reads the credential back and checks the value, storage
-backend and ownership of the locks. If a concurrent edit blocks the profile
-write, it restores the previous credential only while the installed value is
-still current on the same backend and it still owns the locks.
+the profile lock in order. The first save records the outgoing login and clears
+its `held` flag. The next save marks the destination as `held` after installation.
+Discovery can confirm the home login again if either step is interrupted.
+`Claude::forget` must switch away before removing the active seat. If that
+fails, it leaves the seat in place. Forgetting a seat removes its credentials
+and `oauthAccount` from the isolated directory and preserves unrelated settings.
+Before publishing the home profile, the handover reads the credential back and
+checks the value, storage backend and ownership of the locks. If a concurrent
+edit blocks the profile write, it restores the previous credential only while
+the installed value is still current on the same backend and it still owns the
+locks.
 
 The `accounts add claude` command uses the sign-in host. F2 owns the common
 switch and remove commands and can call the typed methods on `Claude`.
@@ -61,13 +71,23 @@ lowercase keys, take precedence. Temporary bridge addresses stay in the child.
 
 ## Usage
 
-`moepie_server::signin::claude::read_usage(runtime, key, zone)` performs one
-`claude -p /usage` read. The caller owns scheduling and history. Keep
+F1 calls `moepie_server::signin::claude::read_usage(runtime, key, zone)` for one
+`claude -p /usage` read. F1 owns scheduling and history. Keep
 `Reading::sampled` when reusing a reading. `Claude::kept` checks the saved
 identity. `Claude::invalidate` clears the entry and supersedes in-flight reads.
 A newer observation can supersede a CLI read even on a fixed clock. A denied
-read clears the cached value. Use `Reading::elapsed` to age the windows before
-converting them with `Reading::allowance`.
+read clears the cached value. Use `Reading::elapsed` to age windows for
+presentation. `Reading::allowance(now)` provides numeric windows for gateway
+routing and filters the textual `Extra usage` window, as in `routing.go`.
+
+F2 can use `Reading::switch_used_past(share, now)` and
+`Reading::switch_room_left(share, now, cap)` on the original F1 reading. These
+match the account-wide conditions of `usedPast` and `roomLeft` in
+`codex_switch.go`. They skip model-specific and expired windows. Both count
+`Extra usage` as 100% while its reset is pending or unknown. `switch_room_left`
+returns percentage points below `share` or a lower positive cap for that
+window. The F2 caller owns eligibility, sampling freshness and the switch
+policy.
 
 ## Test map
 
@@ -82,8 +102,9 @@ warm-up scheduling and the shared history service require separate checks.
 | `ClaudeConfigDirKeychainItem`, `ClaudeLoginKeychainWriteFailureKeepsLoginsFile` | The target root checks NFC service names. `accounts` checks missing, denied, hex and failed writes through fake `security`, and checks the post-write readback, conditional rollback, sign-out, read denial and lock replacement. |
 | `ClaudeSignInByPaste`, `ClaudeSignInByPastedAddress`, `ClaudeSignInGoesThroughItsProxy` | `login` covers the browser handoff, printed codes, callback rejection, cancellation before claim and reauthentication. In the reauthentication test, the canceled route sees one loopback request for login. The next route sees two, for login and status. `accounts` checks destination and state. |
 | `ClaudeSignInBridgesASOCKSProxy` | `proxy` exercises the child bridge against a loopback SOCKS peer. |
-| `ClaudeSwitchWaitsForAnotherMagpiesRun` | `concurrent` coordinates two processes through pipes and checks the installed credential. |
+| `ClaudeSwitchWaitsForAnotherMagpiesRun` | `concurrent` checks the outgoing home run and both switch and removal. It also coordinates two processes through pipes and checks the installed credential. |
 | `ClaudeSwitchWaitsForClaudeCodesRefresh`, `ClaudeSwitchStaleAndHeldLocks` | `refresh` checks lock order, backup bytes, timeout, retry and stale takeover. `locking` replaces a lock during a keychain read. `tests/unit-rust/src/private/claude_locks.rs` checks lease identity and release. |
 | `ClaudeSwitchOnlyServesNothingAndStillSwitches`, `logins.go` removal paths | `runtime` checks switch-only mode and explicit definitions. `removal` checks fallback order, failed switches and rediscovery. |
 | `ClaudeSwitchTakesTheAccountsProxy`, `ClaudeAccountProxyEditedByTheUserStays`, `ClaudeAccountProxyLeavesABrokenSettings` | `proxy_env` checks ownership, JSONC preservation, logout and failure. |
+| `routedAllowance`, `usedPast`, `roomLeft` | `readings` checks 10% and 40% ordinary windows, a 100% window, expiry, and a lone overage notice against both calling paths. |
 | `ParseClaudeUsage`, `ClaudeResetTime*`, `ClaudeUsageOfAnotherAccountNotKept`, `ClaudeUsageGoesThroughTheSignedInAccountsProxy` | `usage` checks dates, time zones, scopes and overages. `readings` checks delayed results, denial, original sample time and isolated execution. The usage child sends one request through the selected account proxy. The other account and provider route receives zero. |
