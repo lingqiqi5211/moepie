@@ -129,6 +129,17 @@ beside the item remain subject to the usual exit checks. The fake `security`
 item twice, covers removal followed by refused reads, and checks the directory
 scan and a concurrent bookmark edit.
 
+A bookmark can still name an empty `auto` home after the account moved. When
+switching, signing in or renewing changes that bookmark, the operation checks
+the current row and temporarily keeps that one former directory in its local
+comparison. The directory must have been discovered through the bookmark and
+had a confirmed missing item. The recheck uses the current directory scan and
+checks the old directory's storage again. An unchanged local store allows a
+refused switch to restore the previous on/off state and deadline. The
+`stale_home` tests cover this path and verify fallback preservation when an
+outside change adds a directory or item, moves or duplicates the bookmark, or
+leaves the bookmark missing or unreadable.
+
 ## Legacy workspace collisions
 
 In 0.1.17 `writeLogins` assigns IDs before the reader adds workspace suffixes.
