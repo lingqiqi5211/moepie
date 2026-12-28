@@ -1,23 +1,57 @@
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ui } from "./pi-ui.ts";
 import type { Thinking } from "./pi-input.ts";
 import { credentials, hooks, type Runtime } from "./pi-provider.ts";
-import { object, strings, type ObjectMap } from "./projection.ts";
+import { object, strings, text, type ObjectMap } from "./projection.ts";
 
 const agent = "@earendil-works/pi-coding-agent";
 const legacy = "@mariozechner/pi-coding-agent";
+
+// These release manifests and credential operations were verified upstream.
+// Discovery imports entries and runs their initialization before our hooks.
+const incompatible = new Map([
+  ["pi-zcode@0.1.4", { entries: ["src/index.ts", "index.ts"], capability: "requires a shared Pi auth.json" }],
+  ["@rahularya01/pi-cursor@1.4.39", { entries: ["dist/index.js", "src/index.ts"], capability: "uses shared Pi auth.json and system credentials" }],
+]);
+function checkPackage(pkg: ObjectMap, entry?: string) {
+  const release = `${text(pkg.name)}@${text(pkg.version)}`;
+  const known = incompatible.get(release);
+  if (known && (!entry || known.entries.includes(entry))) {
+    throw new Error(`${release} ${known.capability}. This host cannot isolate its accounts. Saved sign-ins were kept.`);
+  }
+}
+
+export function checkPiEntry(target: string) {
+  let file = resolve(target);
+  try { file = realpathSync(file); } catch { /* Let the loader resolve missing or extensionless paths. */ }
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    const manifest = join(dir, "package.json");
+    if (existsSync(manifest)) {
+      let pkg: ObjectMap;
+      try { pkg = object(JSON.parse(readFileSync(manifest, "utf8"))); }
+      catch { return; } // A loose script does not need a package manifest.
+      const entry = relative(dir, file).replaceAll("\\", "/");
+      checkPackage(pkg, process.platform === "win32" ? entry.toLowerCase() : entry);
+      return;
+    }
+    if (dir === dirname(dir)) return;
+  }
+}
+
 export function isPi(target: string) {
   const stat = statSync(target, { throwIfNoEntry: false });
   if (!stat) return false;
   if (!stat.isDirectory()) {
+    checkPiEntry(target);
     if (!/\.[cm]?[jt]sx?$/.test(target)) return false;
     return /["']@(?:earendil-works|mariozechner)\/pi-coding-agent["']/.test(readFileSync(target, "utf8"));
   }
   const file = join(target, "package.json");
   if (!existsSync(file)) return existsSync(join(target, "extensions")) && !["index.js", "index.ts"].some(x => existsSync(join(target, x)));
   const pkg = object(JSON.parse(readFileSync(file, "utf8")));
+  checkPackage(pkg);
   const deps = { ...object(pkg.peerDependencies), ...object(pkg.dependencies) };
   return !!(pkg.pi && typeof pkg.pi === "object") || strings(pkg.keywords).includes("pi-package") || agent in deps || legacy in deps;
 }
@@ -90,9 +124,25 @@ function installed(name: string, dirs: string[]) {
   throw new Error("Pi runtime unavailable");
 }
 
-export async function loadPi(target: string, directory: string) {
+const homes = new Map<string, string>();
+function agentHome(directory: string) {
   const home = resolve(directory, "pi");
+  const current = homes.get(home);
+  if (current) return current;
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  // Keep legacy mirrors outside the runtime's agent directory, so a direct
+  // reader cannot receive the first account while serving a different one.
+  const isolated = lstatSync(join(home, "auth.json"), { throwIfNoEntry: false });
+  const selected = isolated ? mkdtempSync(join(home, "runtime-")) : home;
+  homes.set(home, selected);
+  if (isolated) {
+    process.once("exit", () => { try { rmSync(selected, { recursive: true, force: true }); } catch { /* host exit */ } });
+  }
+  return selected;
+}
+
+export async function loadPi(target: string, directory: string) {
+  const home = agentHome(directory);
   process.env.PI_CODING_AGENT_DIR = home;
   const cwd = join(home, "none");
   const dirs = [statSync(target).isDirectory() ? target : dirname(target), join(directory, "plugins")];

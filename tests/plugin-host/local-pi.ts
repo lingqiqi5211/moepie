@@ -5,6 +5,8 @@ import type { Sandbox } from "./hosts.ts";
 // Local runtime double. Exercise the installed-module boundary in a real Bun
 // process, without loading a user's Pi installation or downloading a package.
 const runtime = `
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 export const createEventBus = () => ({});
 export async function discoverAndLoadExtensions([file], cwd, agentDir) {
@@ -35,6 +37,7 @@ export class ExtensionRunner {
 export class ModelRuntime {
   static async create({credentials, modelsPath, allowModelNetwork, refreshOnCreate}) {
     if(modelsPath || allowModelNetwork || refreshOnCreate || (await credentials.list()).length)throw Error('bad setup');
+    if(existsSync(join(process.env.PI_CODING_AGENT_DIR,'auth.json')))throw Error('unexpected shared credentials');
     const m = new ModelRuntime();m.credentials=credentials;return m;
   }
   providers = new Map();

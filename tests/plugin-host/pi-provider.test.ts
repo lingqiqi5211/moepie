@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isPi, loadPi } from "../../plugin-host/src/pi-loader.ts";
 import type { Form, LoginRequest, Provider } from "../../plugin-host/src/wire.ts";
 import { Sandbox } from "./hosts.ts";
@@ -90,7 +90,7 @@ test("Pi OAuth adds two independent slots and can sign out one after reopening",
   const host = await box.host();
   let id = 1;
   const send = (msg: LoginRequest) => host.send({ v: "1", id: ++id, ...msg });
-  const slots = [];
+  const slots: string[] = [];
   for (const team of ["blue", "yellow"]) {
     const params: Form = { provider: "localpi", account: "", binding: "", index: 0, inputs: {}, proxy: "direct",
       attempt: `pi-${host.pid}-${Date.now()}-${crypto.randomUUID().replaceAll("-", "")}` };
@@ -143,6 +143,64 @@ test("Pi OAuth adds two independent slots and can sign out one after reopening",
   expect(existsSync(join(box.dir, "pi", "auth.json"))).toBe(false);
   reopened.send({ v: "1", method: "shutdown", id: 6 });
   await reopened.stopped();
+});
+
+test("known shared-file releases are refused before import, including explicit entries", async () => {
+  await using box = new Sandbox();
+  const initial = { ...original, zcode: key("zcode"), cursor: key("cursor"), "cursor#second": key("cursor-other") };
+  box.save(initial);
+  const home = join(box.dir, "pi");
+  const mirror = join(home, "auth.json");
+  mkdirSync(home);
+  writeFileSync(mirror, "synthetic legacy mirror");
+  localPi(box);
+
+  const marker = join(box.dir, "unexpected-import");
+  const expected = new Map<string, string>();
+  for (const { name, version, main, capability } of [
+    { name: "pi-zcode", version: "0.1.4", main: "src/index.ts", capability: "requires a shared Pi auth.json" },
+    { name: "@rahularya01/pi-cursor", version: "1.4.39", main: "dist/index.js", capability: "uses shared Pi auth.json and system credentials" },
+  ]) {
+    const dir = join(box.dir, "blocked", name);
+    const entry = join(dir, main);
+    mkdirSync(dirname(entry), { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version, main, pi: { extensions: [main] } }));
+    writeFileSync(entry, `await Bun.write(${JSON.stringify(marker)}, "ran"); export default () => ({});`);
+    const targets = [[`${name} package`, dir], [`${name} entry`, entry], [`${name} entry directory`, dirname(entry)]] as [string, string][];
+    if (process.platform === "win32") targets.push([`${name} uppercase entry`, join(dir, main.toUpperCase())]);
+    for (const [label, target] of targets) {
+      box.register(label, target);
+      expected.set(label, `${name}@${version} ${capability}. This host cannot isolate its accounts. Saved sign-ins were kept.`);
+    }
+    if (name === "pi-zcode") {
+      const loose = join(dir, "loose.ts");
+      writeFileSync(loose, "export default () => ({ auth: { provider: 'loose' } });");
+      box.register("loose file beside the package", loose);
+    }
+  }
+
+  const other = join(box.dir, "other");
+  mkdirSync(other);
+  writeFileSync(join(other, "package.json"), JSON.stringify({ name: "pi-zcode", version: "0.1.5", main: "index.ts", pi: {} }));
+  const compatible = join(other, "index.ts");
+  writeFileSync(compatible, `import { createEventBus } from "@earendil-works/pi-coding-agent";
+    export default pi => { createEventBus(); pi.registerProvider("compatible", { models: [] }); };`);
+  box.register("a different release", compatible);
+
+  const host = await box.host(undefined, false, [...expected.keys()]);
+  const started = host.seen.find(frame => frame.type === "initialized")!;
+  expect(started.plugins.filter(p => !p.ok).map(p => p.reason)).toEqual([...expected.values()]);
+  const all = await providers(host, 2);
+  expect(all.map(p => p.id)).toEqual(["localpi", "native", "loose", "compatible"]);
+  expect(all[0]!.accounts.map(row => row.key)).toEqual(["localpi", "localpi#two"]);
+  expect(existsSync(marker)).toBe(false);
+  // The usable Pi fixture renews its first slot. The held releases keep
+  // every slot and the legacy mirror stays outside the runtime.
+  expect(box.read()).toEqual({ ...initial, localpi: { ...original.localpi, access: "fixture-private-fresh", expires: 4102444800000 } });
+  expect(box.read(".bak")).toEqual(initial);
+  expect(readFileSync(mirror, "utf8")).toBe("synthetic legacy mirror");
+  host.send({ v: "1", method: "shutdown", id: 3 });
+  await host.stopped();
 });
 
 test("Pi detection recognizes package forms and missing runtime never installs", async () => {

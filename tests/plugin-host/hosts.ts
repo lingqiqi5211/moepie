@@ -82,13 +82,14 @@ export class Sandbox {
   plugin(spec: string, source?: string) {
     const target = resolve(source ? this.dir : import.meta.dir, `${spec}.ts`);
     if (source) writeFileSync(target, source);
-    this.plugins.push({ spec, target });
+    this.register(spec, target);
   }
-  async host(timeout = 9000, publicOnly = false) {
+  register(spec: string, target: string) { this.plugins.push({ spec, target }); }
+  async host(timeout = 9000, publicOnly = false, failed: string[] = []) {
     const h = new Host(this.dir, this.plugins, timeout, publicOnly);
     this.children.push(h);
     const started = await h.until("initialized");
-    expect(started.plugins.every(p => p.ok)).toBe(true);
+    expect(started.plugins.filter(p => !p.ok).map(p => p.spec)).toEqual(failed);
     return h;
   }
   async [Symbol.asyncDispose]() {
