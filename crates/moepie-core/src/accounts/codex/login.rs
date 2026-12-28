@@ -127,7 +127,7 @@ impl Pending {
             storage::mark(&self.root, storage::REMOVED, &old.path, None)
                 .map_err(|_| Error::Recovery)?;
             self.local
-                .finish_write(written, &self.before, now, || Ok(()))
+                .finish_write(written, (&self.root, &self.before), now, || Ok(()))
                 .map_err(|_| Error::Recovery)?;
         }
         backup.clear()?;

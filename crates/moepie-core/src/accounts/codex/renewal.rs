@@ -205,13 +205,22 @@ impl Checkout {
             .map_err(|_| Error::Recovery)?;
         // A spent refresh token must never be restored. A later bookmark
         // failure leaves the current local generation and a private copy.
-        fresh
-            .saved(ID)
-            .and_then(|h| h.renew(&current, &auth, Some(&next.plan), now))
-            .map_err(|_| Error::Recovery)?;
+        let retiring_home = written.as_ref().and_then(|w| w.retiring_home(&self.before));
+        match retiring_home {
+            Some(home) => fresh.renew_codex_home(&current, (&auth, Some(&next.plan)), home, now),
+            None => fresh
+                .saved(ID)
+                .and_then(|h| h.renew(&current, &auth, Some(&next.plan), now)),
+        }
+        .map_err(|_| Error::Recovery)?;
         if let Some(written) = written {
             local
-                .finish_write(written, &self.before, now, || Ok(()))
+                .finish_write(
+                    written,
+                    (fresh.sign_in_root(), &self.before),
+                    now,
+                    || Ok(()),
+                )
                 .map_err(|_| Error::Recovery)?;
         }
         backup.clear()

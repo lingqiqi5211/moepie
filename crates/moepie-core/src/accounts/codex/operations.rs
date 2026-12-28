@@ -283,7 +283,7 @@ impl Codex {
                 return Err(error);
             }
         };
-        self.finish_write(written, before, now, || {
+        self.finish_write(written, (root, before), now, || {
             let Some((saved, _)) = &rollback else {
                 return Ok(());
             };

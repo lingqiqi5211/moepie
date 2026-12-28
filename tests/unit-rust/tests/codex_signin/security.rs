@@ -1,6 +1,8 @@
 use super::*;
 #[path = "security/review.rs"]
 mod review;
+#[path = "security/secondary_auto.rs"]
+mod secondary_auto;
 use moepie_core::{
     accounts::{Source, codex::Auth},
     secrets::Security,

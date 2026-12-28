@@ -58,23 +58,15 @@ impl View {
 impl Codex {
     pub fn discover(&self, root: &Path, now: Timestamp) -> Option<Arc<View>> {
         Self::allowed(root).ok()?;
-        let mut view = match self.capture(root, now, false) {
+        let bookmarks = storage::Bookmarks::load(root);
+        let mut view = match self.capture_homes(root, &bookmarks, now, false) {
             Ok(data) => View::capture(&data),
             Err(_) => View {
                 unknown: true,
                 ..View::default()
             },
         };
-        let disk = super::super::disk::Disk::new(root, Arc::new(crate::clock::SystemClock));
-        if let Ok(file) = disk.load() {
-            view.bookmarks = file
-                .rows
-                .0
-                .iter()
-                .filter(|r| r.agent() == ID && r.visible())
-                .filter_map(|r| r.saved(ID).ok())
-                .any(|r| Record::read(&r).and_then(|r| r.auth()).is_ok());
-        }
+        view.bookmarks = bookmarks.present;
         Some(Arc::new(view))
     }
 }

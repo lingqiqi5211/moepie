@@ -1,9 +1,9 @@
 //! Blocking boundary for a Codex home. Never run this from Source::logins.
-use super::*;
-use crate::{logins::Secret, secrets::Error as KeyError};
+use super::{super::disk::Disk, *};
+use crate::{clock::SystemClock, logins::Secret, secrets::Error as KeyError};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     sync::Mutex,
 };
@@ -38,6 +38,12 @@ pub(super) struct Capture {
 pub(super) struct Written {
     entry: Entry,
     superseded: Option<Vec<u8>>,
+}
+impl Written {
+    pub(super) fn retiring_home(&self, before: &Capture) -> Option<&Path> {
+        (self.superseded.is_some() && self.entry.path != before.entries[0].path)
+            .then_some(self.entry.path.as_path())
+    }
 }
 impl Entry {
     pub fn auth(&self) -> Result<Option<Auth>, Error> {
@@ -144,6 +150,11 @@ struct Config {
 #[derive(serde::Deserialize, Default)]
 struct Features {
     secret_auth_storage: Option<bool>,
+}
+impl Config {
+    fn secret_auth_storage(&self) -> bool {
+        self.features.secret_auth_storage.unwrap_or(cfg!(windows))
+    }
 }
 fn parse(config: Option<&[u8]>) -> Result<Config, Error> {
     let Some(bytes) = config else {
@@ -321,18 +332,91 @@ impl Cache {
         }
     }
 }
+#[derive(Default)]
+pub(super) struct Bookmarks {
+    pub(super) present: bool,
+    homes: HashSet<PathBuf>,
+}
+impl Bookmarks {
+    pub(super) fn load(root: &Path) -> Self {
+        let mut bookmarks = Self::default();
+        let Ok(file) = Disk::new(root, Arc::new(SystemClock)).load() else {
+            return bookmarks;
+        };
+        for row in file.rows.0.iter().filter(|row| row.agent() == ID) {
+            let Ok(record) = row
+                .saved(ID)
+                .map_err(Error::from)
+                .and_then(|r| Record::read(&r))
+            else {
+                continue;
+            };
+            if record.auth().is_err() {
+                continue;
+            }
+            bookmarks.present |= row.visible();
+            if file.damaged.is_none()
+                && !record.access_only.unwrap_or(false)
+                && let Some(path) = record.home.map(PathBuf::from).filter(|p| p.is_absolute())
+            {
+                bookmarks.homes.insert(path);
+            }
+        }
+        bookmarks
+    }
+}
+
+struct Home {
+    path: PathBuf,
+    auto_config: Option<Vec<u8>>,
+}
+impl Home {
+    fn standard(dir: &Path) -> Result<Self, Error> {
+        Ok(Self {
+            path: canonical(dir)?,
+            auto_config: None,
+        })
+    }
+
+    fn supplemental(dir: &Path, bookmarks: &Bookmarks, removed: &Items) -> Option<Self> {
+        if bookmarks.homes.is_empty() && removed.is_empty() || !dir.is_dir() {
+            return None;
+        }
+        // Only compare the canonical path obtained from the existing scan.
+        let path = canonical(dir).ok()?;
+        if !bookmarks.homes.contains(&path)
+            && !removed.get(&path).is_some_and(|digest| {
+                digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+            })
+        {
+            return None;
+        }
+        let config = read(&path.join("config.toml")).ok()??;
+        let settings = parse(Some(&config)).ok()?;
+        (settings.cli_auth_credentials_store.as_deref() == Some("auto")
+            && !settings.secret_auth_storage())
+        .then_some(Self {
+            path,
+            auto_config: Some(config),
+        })
+    }
+}
+
 impl Codex {
-    fn homes(&self) -> Result<Vec<PathBuf>, Error> {
-        let mut paths = vec![canonical(&self.main)?];
-        let mut add = |dir: &Path| -> Result<(), Error> {
-            let real = canonical(dir)?;
-            if !paths.contains(&real) {
+    fn homes(&self, bookmarks: &Bookmarks, removed: &Items) -> Result<Vec<Home>, Error> {
+        let mut paths = vec![Home::standard(&self.main)?];
+        let mut add = |home: Home| -> Result<(), Error> {
+            if !paths.iter().any(|known| known.path == home.path) {
                 if paths.len() >= MAX_HOMES {
                     return Err(Error::Unavailable);
                 }
-                paths.push(real)
+                paths.push(home);
             }
             Ok(())
+        };
+        let supplemental = |dir: &Path| {
+            self.security.as_ref()?;
+            Home::supplemental(dir, bookmarks, removed)
         };
         let mut roots = vec![self.home.as_path()];
         if let Some(p) = self.main.parent()
@@ -352,12 +436,17 @@ impl Codex {
                     continue;
                 }
                 if is_home(&dir) {
-                    add(&dir)?
-                } else {
-                    for sub in directories(&dir)? {
-                        if is_home(&sub) {
-                            add(&sub)?
-                        }
+                    add(Home::standard(&dir)?)?;
+                    continue;
+                }
+                if let Some(home) = supplemental(&dir) {
+                    add(home)?;
+                }
+                for sub in directories(&dir)? {
+                    if is_home(&sub) {
+                        add(Home::standard(&sub)?)?;
+                    } else if let Some(home) = supplemental(&sub) {
+                        add(home)?;
                     }
                 }
             }
@@ -365,18 +454,29 @@ impl Codex {
         Ok(paths)
     }
     fn read_entry(&self, path: PathBuf, now: Timestamp, fresh: bool) -> Result<Entry, Error> {
-        let config = read(&path.join("config.toml"))?;
+        self.read_home(
+            Home {
+                path,
+                auto_config: None,
+            },
+            now,
+            fresh,
+        )
+    }
+
+    fn read_home(&self, home: Home, now: Timestamp, fresh: bool) -> Result<Entry, Error> {
+        let Home { path, auto_config } = home;
+        let config = match auto_config {
+            Some(bytes) => Some(bytes),
+            None => read(&path.join("config.toml"))?,
+        };
         let file = || read(&path.join("auth.json"));
         let settings = parse(config.as_deref());
         let mode = settings
             .as_ref()
             .map(|s| s.cli_auth_credentials_store.as_deref().unwrap_or("file"))
             .unwrap_or("invalid");
-        let secret = settings
-            .as_ref()
-            .ok()
-            .and_then(|s| s.features.secret_auth_storage)
-            .unwrap_or(cfg!(windows));
+        let secret = settings.as_ref().is_ok_and(|s| s.secret_auth_storage());
         let (target, bytes) = match mode {
             "" | "file" => (Target::File, file()?),
             "ephemeral" => (Target::Memory, None),
@@ -489,15 +589,31 @@ impl Codex {
         fresh: bool,
     ) -> Result<Capture, Error> {
         Self::allowed(root)?;
+        let bookmarks = match &self.security {
+            Some(_) => Bookmarks::load(root),
+            None => Bookmarks::default(),
+        };
+        self.capture_homes(root, &bookmarks, now, fresh)
+    }
+
+    pub(super) fn capture_homes(
+        &self,
+        root: &Path,
+        bookmarks: &Bookmarks,
+        now: Timestamp,
+        fresh: bool,
+    ) -> Result<Capture, Error> {
+        let removed = markers(root, REMOVED)?;
+        let gone = markers(root, GONE)?;
         let entries = self
-            .homes()?
+            .homes(bookmarks, &removed)?
             .into_iter()
-            .map(|dir| self.read_entry(dir, now, fresh))
+            .map(|home| self.read_home(home, now, fresh))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Capture {
             entries,
-            removed: markers(root, REMOVED)?,
-            gone: markers(root, GONE)?,
+            removed,
+            gone,
         })
     }
     pub(super) fn replace(
@@ -569,19 +685,23 @@ impl Codex {
     pub(super) fn finish_write(
         &self,
         written: Written,
-        before: &Capture,
+        (root, before): (&Path, &Capture),
         now: Timestamp,
         confirm_commit: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let Some(superseded) = written.superseded else {
             return Ok(());
         };
+        Self::allowed(root)?;
+        let bookmarks = Bookmarks::load(root);
         let entry = written.entry;
         let file = entry.path.join("auth.json");
         if canonical(&entry.path)? != entry.path
+            || entry.path != before.entries[0].path && !bookmarks.homes.contains(&entry.path)
             || self
-                .homes()?
+                .homes(&bookmarks, &markers(root, REMOVED)?)?
                 .iter()
+                .map(|home| &home.path)
                 .ne(before.entries.iter().map(|old| &old.path))
             || !entry.unchanged(&self.read_entry(entry.path.clone(), now, true)?)
         {

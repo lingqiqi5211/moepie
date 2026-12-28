@@ -4,7 +4,10 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::value::to_raw_value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
 type Fields = BTreeMap<String, Box<RawValue>>;
 
@@ -179,14 +182,17 @@ impl Row {
 
     pub(super) fn renew(
         &mut self,
-        auth: &RawValue,
-        plan: Option<&str>,
+        (auth, plan): (&RawValue, Option<&str>),
+        home: Option<&Path>,
         now: Timestamp,
     ) -> Result<(), Error> {
         self.patch(|fields| {
             put(fields, "auth", auth)?;
             if let Some(plan) = plan.filter(|p| !p.is_empty()) {
                 put(fields, "plan", plan)?;
+            }
+            if let Some(home) = home {
+                put(fields, "home", home)?;
             }
             put(fields, "renewed", now.to_string())?;
             fields.remove("lapsed");
@@ -259,6 +265,45 @@ fn set_state(fields: &mut Fields, state: LoginState) -> Result<(), Error> {
 
 #[derive(Default)]
 pub(super) struct Records(pub Vec<Row>);
+
+pub(super) fn source_rows(rows: &Records, source: &dyn Source) -> Result<Vec<SavedLogin>, Error> {
+    rows.0
+        .iter()
+        .filter(|row| row.agent() == source.agent())
+        .map(|row| row.saved(source.provider()))
+        .collect()
+}
+
+pub(super) fn valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && !value.contains(['/', '@', '#'])
+        && !value.contains(char::is_whitespace)
+        && !value.contains(char::is_control)
+}
+
+pub(super) fn project(
+    rows: &Records,
+    source: &dyn Source,
+    now: Timestamp,
+) -> Result<Vec<Login>, Error> {
+    if !valid_identifier(source.provider()) {
+        return Err(Error::InvalidData);
+    }
+    let saved = source_rows(rows, source)?;
+    let logins = source.logins(&saved, now)?;
+    let mut ids = HashSet::new();
+    for login in &logins {
+        if login.key.provider != source.provider()
+            || login.agent != source.agent()
+            || !valid_identifier(&login.key.id)
+            || login.user.trim().is_empty()
+            || !ids.insert(login.key.id.to_lowercase())
+        {
+            return Err(Error::InvalidData);
+        }
+    }
+    Ok(logins)
+}
 
 impl Records {
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
