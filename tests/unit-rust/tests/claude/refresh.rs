@@ -10,7 +10,7 @@ use serde_json::json;
 use std::{
     fs,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -54,31 +54,29 @@ async fn refresh_under_each_cli_lock_is_saved_before_handover() {
         original.discover().await.unwrap();
         let path = root.join("logins.json");
         let before = fs::read(&path).unwrap();
-        let saved_before_install = Arc::new(Mutex::new(None));
+        // The clock also runs when lock guards are dropped. Record the first
+        // save here and check it after the switch, outside the cleanup path.
+        let saved_before_install = Arc::new(OnceLock::new());
         let observe = saved_before_install.clone();
         let old = before.clone();
         let inspect_root = root.to_owned();
         let host = observed_host(root, move || {
-            let mut first = observe.lock().unwrap();
-            if first.is_some() {
+            if observe.get().is_some() {
                 return;
             }
-            let primary = fs::read(inspect_root.join("logins.json")).unwrap();
-            if primary != old {
-                assert_eq!(
-                    get(inspect_root.join("home/.claude.json"))["oauthAccount"],
-                    row("a")["profile"]
-                );
-                assert_ne!(
-                    get(inspect_root.join("home/.credentials.json")),
-                    row("b")["auth"]
-                );
-                assert_eq!(fs::read(inspect_root.join("logins.json.bak")).unwrap(), old);
-                let staged = get(inspect_root.join("logins.json"));
-                assert_eq!(staged[0]["held"], false);
-                assert_ne!(staged[1]["held"], true);
-                *first = Some(primary);
+            let read = |name: &str| fs::read(inspect_root.join(name));
+            let primary = read("logins.json");
+            if primary.as_ref().is_ok_and(|bytes| bytes == &old) {
+                return;
             }
+            observe.get_or_init(|| {
+                (
+                    primary,
+                    read("logins.json.bak"),
+                    read("home/.claude.json"),
+                    read("home/.credentials.json"),
+                )
+            });
         });
         let lock = root.join(name);
         fs::create_dir(&lock).unwrap();
@@ -95,12 +93,20 @@ async fn refresh_under_each_cli_lock_is_saved_before_handover() {
         put(root.join("home/.credentials.json"), &rotated);
         fs::remove_dir(lock).unwrap();
         switch.await.unwrap();
-        let staged = saved_before_install.lock().unwrap().take().unwrap();
+        let (primary, backup, profile, auth) = saved_before_install.get().unwrap();
+        let primary = primary.as_ref().unwrap();
+        let parse = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&staged).unwrap()[0]["auth"],
-            rotated
+            parse(profile.as_ref().unwrap())["oauthAccount"],
+            row("a")["profile"]
         );
-        assert_eq!(fs::read(root.join("logins.json.bak")).unwrap(), staged);
+        assert_ne!(parse(auth.as_ref().unwrap()), row("b")["auth"]);
+        assert_eq!(backup.as_ref().unwrap(), &before);
+        let staged = parse(primary);
+        assert_eq!(staged[0]["held"], false);
+        assert_ne!(staged[1]["held"], true);
+        assert_eq!(staged[0]["auth"], rotated);
+        assert_eq!(&fs::read(root.join("logins.json.bak")).unwrap(), primary);
         assert_eq!(get(&path)[0]["auth"], rotated);
         assert_eq!(get(&path)[1]["held"], true);
         assert_eq!(get(root.join("home/.credentials.json")), row("b")["auth"]);
