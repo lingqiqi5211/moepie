@@ -25,6 +25,8 @@ use std::{
 };
 use tokio::time::Instant;
 
+mod claude;
+
 impl Network for Clients {
     fn oidc_proxy(&self, url: &reqwest::Url) -> Result<Option<reqwest::Url>, NetworkError> {
         self.proxy(url, None, &[])
@@ -128,10 +130,25 @@ impl Running {
         accounts: Option<Arc<dyn moepie_gateway::live::Accounts>>,
         start: impl FnOnce(Arc<Runtime>) -> crate::refresh::Workers,
     ) -> io::Result<Self> {
+        Self::with_claude_host(runtime, sockets, accounts, None, start).await
+    }
+
+    #[doc(hidden)]
+    pub async fn with_claude_host(
+        runtime: Arc<Runtime>,
+        sockets: Sockets,
+        accounts: Option<Arc<dyn moepie_gateway::live::Accounts>>,
+        claude_host: Option<Arc<dyn moepie_gateway::claude_bridge::Host>>,
+        start: impl FnOnce(Arc<Runtime>) -> crate::refresh::Workers,
+    ) -> io::Result<Self> {
         let dir = runtime.root.join("v2");
         let signatures = Arc::new(Signatures::new(&dir));
         let cache = Mutex::new(None::<Arc<Frame>>);
         let source = runtime.clone();
+        let child_loopback = claude_host
+            .as_ref()
+            .and(runtime.claude.as_ref())
+            .map(|login| login.child_loopback());
         let pin = move || {
             let active = source.pin();
             let mut cache = cache.lock().unwrap();
@@ -148,6 +165,18 @@ impl Running {
                 .accounts
                 .as_ref()
                 .map(|store| Arc::new(moepie_gateway::live::Subscriptions::new(store.clone())));
+            if let Some(loopback) = child_loopback
+                && let Some(provider) = active
+                    .generation
+                    .providers
+                    .get(moepie_core::accounts::claude::ID)
+            {
+                frame.claude_proxy = Some(Arc::new(claude::PinnedProxy {
+                    clients: active.connections.clients.clone(),
+                    provider: provider.clone(),
+                    loopback,
+                }));
+            }
             frame.signatures = Some(signatures.clone());
             let frame = Arc::new(frame);
             *cache = Some(frame.clone());
@@ -156,6 +185,7 @@ impl Running {
         let client = builder()?;
         let mut services = Services::open(&dir, pin(), runtime.clock.clone()).await?;
         services.accounts = accounts;
+        services.claude = claude_host;
         services.transport = Some(Arc::new(Transport::new(
             runtime.pin().connections.clients.clone(),
         )));
@@ -186,6 +216,9 @@ impl Running {
             hosts.shutdown().await;
         }
         let services = self.gateway.services();
+        if let Some(host) = &services.claude {
+            host.shutdown().await;
+        }
         finish(
             async {
                 if let Some(pool) = &services.transport {

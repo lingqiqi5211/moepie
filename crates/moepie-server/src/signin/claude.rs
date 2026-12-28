@@ -60,6 +60,12 @@ pub(crate) struct Login {
     library: Arc<Library>,
 }
 
+impl Login {
+    pub(crate) fn child_loopback(&self) -> bool {
+        self.cli.loopback
+    }
+}
+
 pub(super) fn register(registry: &mut super::Registry, runtime: &crate::live::Runtime) {
     if let Some(login) = &runtime.claude {
         registry.register(claude::ID, login.clone(), None);

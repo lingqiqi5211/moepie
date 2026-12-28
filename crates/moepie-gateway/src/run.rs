@@ -2,6 +2,7 @@
 mod account;
 pub(crate) mod billing;
 mod checkpoint;
+mod claude;
 mod compact;
 mod direct;
 pub(crate) mod offline;

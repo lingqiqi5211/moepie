@@ -11,6 +11,7 @@ use std::time::Duration;
 // The builder already owns the selected URL, fresh headers and client.
 pub(super) enum Backend {
     Account(crate::codex::dispatch::Attempt),
+    Claude(crate::claude_bridge::Attempt),
     Http(reqwest::RequestBuilder, crate::vendor::Transport),
 }
 #[derive(Debug)]
@@ -155,6 +156,7 @@ impl Backend {
     pub fn url(&self) -> reqwest::Url {
         let builder = match self {
             Self::Account(a) => return a.url().clone(),
+            Self::Claude(_) => return crate::claude_bridge::endpoint(),
             Self::Http(builder, _) => builder,
         };
         builder
@@ -186,7 +188,7 @@ impl Backend {
         let req;
         let headers = match self {
             Self::Account(crate::codex::dispatch::Attempt::Http(r)) => r.headers(),
-            Self::Account(_) => return vec![],
+            Self::Account(_) | Self::Claude(_) => return vec![],
             Self::Http(request, _) => {
                 req = request
                     .try_clone()
@@ -227,6 +229,7 @@ impl Backend {
         let (g, dispatch) = context;
         let (builder, transport) = match self {
             Self::Account(a) => return a.send(g, dispatch, body, betas).await,
+            Self::Claude(a) => return a.send(dispatch, body).await,
             Self::Http(builder, transport) => (builder, transport),
         };
         let mut request = builder.try_clone().expect("buffered");

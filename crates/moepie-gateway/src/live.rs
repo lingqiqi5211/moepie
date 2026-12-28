@@ -82,6 +82,8 @@ pub struct Frame {
     pub generation: Arc<Generation>,
     pub directory: Directory,
     pub network: Option<Arc<dyn Network>>,
+    #[doc(hidden)]
+    pub claude_proxy: Option<Arc<dyn crate::claude_bridge::Proxy>>,
     pub subscriptions: Option<Arc<Subscriptions>>,
     pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
 }
@@ -111,6 +113,7 @@ impl Frame {
             directory: Directory::new(&generation),
             generation,
             network,
+            claude_proxy: None,
             subscriptions: None,
             signatures: None,
         }
@@ -161,6 +164,13 @@ impl Frame {
         frame.signatures = config.signatures;
         frame
     }
+}
+
+pub(crate) fn claude_switch_only(provider: &ProviderSettings) -> bool {
+    provider
+        .accounts
+        .get("switchOnly")
+        .is_some_and(|v| v.get().trim() == "true")
 }
 
 /// One projection per pinned provider generation. Host readings (quota, busy
@@ -225,13 +235,7 @@ impl Subscriptions {
     /// alone. Only Antigravity has per-login modes.
     pub fn effective_mode(p: &ProviderSettings, row: &Subscription) -> Mode {
         match (p.id.as_str(), row.login.agent.as_str()) {
-            ("claude", "claude")
-                if p.accounts
-                    .get("switchOnly")
-                    .is_some_and(|v| v.get().trim() == "true") =>
-            {
-                Mode::Switch
-            }
+            ("claude", "claude") if claude_switch_only(p) => Mode::Switch,
             ("antigravity", "antigravity") => row.mode,
             _ => Mode::Proxy,
         }

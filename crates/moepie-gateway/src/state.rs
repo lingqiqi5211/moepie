@@ -166,6 +166,8 @@ enum Tables {
 pub struct Services {
     pub clock: Arc<dyn Clock>,
     pub accounts: Option<Arc<dyn Accounts>>,
+    #[doc(hidden)]
+    pub claude: Option<Arc<dyn crate::claude_bridge::Host>>,
     pub affinity: Affinity,
     /// The host supplies one upstream socket pool per listening gateway.
     pub transport: Option<Arc<crate::codex::Transport>>,
@@ -178,6 +180,7 @@ impl Services {
         Self {
             clock,
             accounts: None,
+            claude: None,
             affinity: Default::default(),
             transport: None,
             root: None,
@@ -213,6 +216,7 @@ impl Services {
         Ok(Self {
             clock,
             accounts: None,
+            claude: None,
             affinity: Affinity::open(root.join("affinity.json"), now.as_millisecond()).await,
             transport: None,
             root: Some(root.to_owned()),

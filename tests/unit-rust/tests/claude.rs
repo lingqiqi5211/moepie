@@ -1,6 +1,9 @@
 use moepie_core::accounts::claude::{account_dir, directory_service};
 #[path = "claude/accounts.rs"]
 mod accounts;
+#[cfg(unix)]
+#[path = "claude/bridge.rs"]
+mod bridge;
 #[path = "claude/concurrent.rs"]
 mod concurrent;
 #[path = "claude/legacy.rs"]

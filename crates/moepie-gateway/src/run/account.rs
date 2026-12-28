@@ -71,6 +71,9 @@ impl Request {
         if self.relaying() {
             return Some(Provider::account(&c.provider, None));
         }
+        if let Some(provider) = self.claude_provider(c) {
+            return Some(provider);
+        }
         let host = self.g.services().accounts.as_ref()?;
         if let Some(provider) = host.provider(c) {
             return Some(provider);
@@ -257,6 +260,9 @@ impl Request {
         };
         if self.relaying() {
             return self.relay_attempt(model, c, &local, pending);
+        }
+        if let Some(attempt) = self.claude_attempt(c, &model.upstream, ask.stream) {
+            return self.prepare_claude(model, &local, c, pending, attempt);
         }
         if !adapter(&model.provider) {
             return prepare::prepare(&self.g, model, &local, pending, self.wire_options(c));
