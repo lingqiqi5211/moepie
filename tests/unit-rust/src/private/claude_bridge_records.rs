@@ -28,6 +28,47 @@ async fn cli_records_are_read_individually_and_diagnostics_do_not_contain_child_
 }
 
 #[test]
+fn restricted_cli_accounts_are_classified_without_forwarding_private_diagnostics() {
+    for (status, diagnostic) in [
+        (400, "This organization has been disabled"),
+        (403, "This organization has been disabled"),
+        (
+            403,
+            "Your account can't receive replies from Claude right now",
+        ),
+        (
+            403,
+            "Your account can’t receive replies from Claude right now",
+        ),
+        (
+            403,
+            "Your account cannot receive responses from Claude right now",
+        ),
+    ] {
+        let diagnostic = format!("{diagnostic}. synthetic-private-detail");
+        let failure = Failure::new(Some(status), [&diagnostic].into_iter());
+        assert_eq!(failure.status.as_u16(), 403, "{diagnostic}");
+        assert_eq!(
+            failure.message,
+            "This organization has been disabled for Claude Code"
+        );
+    }
+    for (status, diagnostic) in [
+        (400, "Invalid arguments. synthetic-private-detail"),
+        (400, "Your account can't receive replies from Claude"),
+        (502, "This organization has been disabled"),
+        (503, "Your account cannot receive responses from Claude"),
+    ] {
+        let failure = Failure::new(Some(status), [diagnostic].into_iter());
+        assert_eq!(failure.status.as_u16(), status);
+        assert_eq!(
+            failure.message,
+            "Claude Code reported a model request failure"
+        );
+    }
+}
+
+#[test]
 fn cli_windows_keep_reported_usage_without_inventing_missing_samples() {
     let Record::RateLimitEvent { rate_limit_info } = serde_json::from_value(json!({
         "type":"rate_limit_event", "rate_limit_info":{

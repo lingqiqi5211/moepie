@@ -73,19 +73,11 @@ impl Failure {
                     Status::UNAUTHORIZED,
                     "Claude Code is no longer signed in; sign in again in magpie",
                 ))
-            } else if [
-                "this organization has been disabled",
-                "account is on hold",
-                "organization has disabled claude subscription access",
-                "oauth authentication is currently not allowed for this organization",
-            ]
-            .iter()
-            .any(|hint| lower.contains(hint))
-            {
-                Some((
-                    Status::FORBIDDEN,
-                    "This organization has been disabled for Claude Code",
-                ))
+            } else if restricted(explicit, &lower) {
+                return Self {
+                    status: Status::FORBIDDEN,
+                    message: "This organization has been disabled for Claude Code",
+                };
             } else if [
                 "usage limit",
                 "quota reached",
@@ -114,6 +106,31 @@ impl Failure {
             message: "Claude Code reported a model request failure",
         }
     }
+}
+
+fn restricted(status: Option<axum::http::StatusCode>, diagnostic: &str) -> bool {
+    use axum::http::StatusCode as Status;
+    if matches!(status, None | Some(Status::BAD_REQUEST | Status::FORBIDDEN))
+        && diagnostic.contains("this organization has been disabled")
+    {
+        return true;
+    }
+    if !matches!(status, None | Some(Status::FORBIDDEN)) {
+        return false;
+    }
+    let diagnostic = diagnostic.replace('’', "'");
+    [
+        "account is on hold and can't use claude",
+        "account is on hold and cannot use claude",
+        "organization has disabled claude subscription access",
+        "oauth authentication is currently not allowed for this organization",
+        "account can't receive replies from claude",
+        "account can't receive responses from claude",
+        "account cannot receive replies from claude",
+        "account cannot receive responses from claude",
+    ]
+    .iter()
+    .any(|hint| diagnostic.contains(hint))
 }
 
 pub(super) async fn next(
