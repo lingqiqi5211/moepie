@@ -110,6 +110,50 @@ async fn admission_is_shared_with_retired_streams_and_waiting_never_spends_an_rp
 }
 
 #[tokio::test]
+async fn ordinary_calls_use_idle_slots_and_streams_retain_their_upload_reservation() {
+    let sandbox = TestSandbox::new();
+    let host = peer(&sandbox);
+    let snapshot = Arc::new(host.get().await.unwrap());
+    let room = Room::for_memory(0);
+    let mut ordinary = Vec::new();
+    for _ in 0..rpc::MAX_CALLS {
+        let mut call = Box::pin(snapshot.providers(deadline()));
+        assert!(poll!(&mut call).is_pending());
+        ordinary.push(call);
+    }
+    assert_eq!(host.active_calls(), (rpc::MAX_CALLS, 0));
+    assert!(matches!(
+        snapshot
+            .fetch(request("/stall"), &[], charge(&room), deadline())
+            .await,
+        Err(rpc::Error::Host(Failure::Busy))
+    ));
+    drop(ordinary.pop().unwrap());
+    let payload = b"synthetic request body";
+    let response = snapshot
+        .fetch(request("/stall"), payload, charge(&room), deadline())
+        .await
+        .unwrap();
+    assert_eq!(host.active_calls(), (rpc::MAX_CALLS, 1));
+    let used_after_head = room.usage().1;
+    assert!(used_after_head > payload.len());
+    for call in ordinary {
+        assert!(call.await.unwrap().is_empty());
+    }
+    assert_eq!(room.usage().1, used_after_head);
+    drop(response);
+    timeout(Duration::from_secs(5), async {
+        while room.usage().1 != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(host.active_calls(), (0, 0));
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn retirement_deadline_cancels_live_calls_but_keeps_the_replacement_usable() {
     let sandbox = TestSandbox::new();
     let host = peer(&sandbox);
