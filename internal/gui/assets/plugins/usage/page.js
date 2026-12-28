@@ -6455,6 +6455,17 @@ function rgExtractMeta(q) {
   const expired = /past|已过|已過|過去|vergangen|ended|已结束|已結束|終了|beendet/i.test(fullReset);
   return { resetShort, inlineReset, paceText, routedText, holdsText, etaText, fullReset, expired };
 }
+// each meter says whether its window is used faster than an even pace:
+// slower or on it, a window well used isn't a warning (rgItem)
+const quotaWindowsDrawn = quotaWindows;
+quotaWindows = function (sub) {
+  const box = quotaWindowsDrawn(sub);
+  if (!sub.history) [...box.querySelectorAll(":scope > .quota")].forEach((q, i) => {
+    const pace = quotaPace(sub.windows[i]);
+    if (pace) q.dataset.pace = pace.over ? "over" : "ok";
+  });
+  return box;
+};
 function rgItem(q) {
   const track = q.querySelector(".quota-track");
   const fill = track?.querySelector("i");
