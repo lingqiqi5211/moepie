@@ -288,9 +288,12 @@ impl Projection {
         let channels = channels(providers, &inventory);
         let accounts = accounts(&channels, root, clock, providers, now);
         if inventory.providers.iter().any(|p| !p.accounts.is_empty())
-            && accounts
-                .as_ref()
-                .is_none_or(|snapshot| snapshot.discovery != accounts::Discovery::Enabled)
+            && accounts.as_ref().is_none_or(|snapshot| {
+                !matches!(
+                    snapshot.discovery,
+                    accounts::Discovery::Enabled | accounts::Discovery::Recovered
+                )
+            })
         {
             return Err(rpc::Error::Operation(super::ErrorCode::AccountChanged));
         }

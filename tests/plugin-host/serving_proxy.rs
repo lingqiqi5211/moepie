@@ -187,6 +187,112 @@ async fn first_plugin_listing_uses_each_seat_route_and_discards_an_old_proxy_ans
     service.close().await;
 }
 
+#[tokio::test]
+async fn recovered_logins_keep_plugin_routes_and_grants_without_enabling_writes() {
+    let sandbox = TestSandbox::new();
+    let direct = Relay::start("unexpected-direct", false).await;
+    let alpha = Relay::start("recovered-alpha", false).await;
+    let beta = Relay::start("recovered-beta", false).await;
+    let origin = direct.url.replace("127.0.0.1", "0.0.0.0");
+    fs::write(sandbox.path("fixture.ts"), r#"
+        const origin = 'FIXTURE_ORIGIN';
+        export default () => ({
+          provider:{id:'example-local', async models() {
+            return {[await fetch(origin + '/list').then(r=>r.text())]:{}};
+          }},
+          auth:{provider:'example-local',methods:[{type:'api'}], loader(){return {baseURL:origin};}},
+        });
+    "#.replace("FIXTURE_ORIGIN", &origin)).unwrap();
+    install(&sandbox, 1, false);
+    let auth = json!({
+        "example-local":{"type":"api","accountId":"alpha","key":"synthetic-alpha"},
+        "example-local#beta":{"type":"api","accountId":"beta","key":"synthetic-beta"}
+    })
+    .to_string();
+    fs::write(sandbox.path("plugin-auth.json"), &auth).unwrap();
+    let backup = json!([
+        {"id":"saved-alpha","agent":"plugin:example-local","user":"saved alpha","home":"example-local","on":true},
+        {"id":"saved-beta","agent":"plugin:example-local","user":"saved beta","home":"example-local#beta","on":true}
+    ]).to_string();
+    fs::write(sandbox.path("logins.json"), b"{damaged").unwrap();
+    fs::write(sandbox.path("logins.json.bak"), &backup).unwrap();
+    Inputs::initialize(
+        sandbox.home(),
+        GatewaySettings {
+            proxy: "direct".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut channel = ProviderSettings::new("example-local");
+    channel.account_only = true;
+    channel.accounts = serde_json::from_value(
+        json!({"accountProxies":{"saved alpha":alpha.url,"saved beta":beta.url}}),
+    )
+    .unwrap();
+    ProviderFile::open(&sandbox.path("v2/providers.json"))
+        .unwrap()
+        .insert(channel)
+        .unwrap();
+    let keys = KeyStore::create(&sandbox.path("v2").join(access::FILE_NAME)).unwrap();
+    let key = keys.add("client", NewKey::Generated).unwrap();
+    let limited = keys.add("alpha", NewKey::Generated).unwrap();
+    let grant = access::Accounts::resolve(
+        &["example-local/saved-alpha".into()],
+        &[AccountRef {
+            provider: "example-local",
+            id: "saved-alpha",
+            label: "saved alpha",
+        }],
+    )
+    .unwrap();
+    keyed::edit(&keys, &limited, Edit::Accounts(grant), SystemClock.now());
+    let service = Service::open(&sandbox, key.secret().to_owned()).await;
+    for (route, name) in [(&alpha, "recovered-alpha"), (&beta, "recovered-beta")] {
+        timeout(Duration::from_secs(15), route.state.listing.notified())
+            .await
+            .unwrap_or_else(|_| panic!("recovered listing did not reach {name} proxy"));
+        wait_for_fixture_model(&service, name).await;
+        assert_eq!(service.ask(name).await.status(), 200);
+        assert!(route.saw("/chat/completions"));
+    }
+    let alpha_seat = seat(&service, "example-local", "saved alpha").await;
+    assert_eq!(alpha_seat.id, "saved-alpha");
+    assert_eq!(
+        seat(&service, "example-local", "saved beta").await.id,
+        "saved-beta"
+    );
+    service
+        .verify_restricted_models(limited.secret(), "recovered-alpha", &["recovered-beta"])
+        .await;
+    let revision = provider_revision(&service);
+    assert!(
+        service
+            .runtime
+            .plugin_sign_out(alpha_seat, &revision)
+            .await
+            .is_err()
+    );
+    assert!(
+        service
+            .runtime
+            .plugin_login(PluginLoginTarget::New("example-local".into()), &revision, 0)
+            .await
+            .is_err()
+    );
+    assert!(direct.state.paths.lock().unwrap().is_empty());
+    assert_eq!(fs::read(sandbox.path("logins.json")).unwrap(), b"{damaged");
+    assert_eq!(
+        fs::read_to_string(sandbox.path("logins.json.bak")).unwrap(),
+        backup
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.path("plugin-auth.json")).unwrap(),
+        auth
+    );
+    service.close().await;
+}
+
 async fn wait_for_fixture_model(service: &Service, stage: &str) {
     let model = format!("example-local/{stage}");
     timeout(Duration::from_secs(15), async {
