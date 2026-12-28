@@ -9,4 +9,4 @@ mod runs;
 mod turns;
 
 pub(crate) use host::Attempt;
-pub use host::{ChildProxy, Host, Invocation, Proxy, StartError, endpoint};
+pub use host::{ChildProxy, Host, Invocation, Mode, Proxy, StartError, endpoint};

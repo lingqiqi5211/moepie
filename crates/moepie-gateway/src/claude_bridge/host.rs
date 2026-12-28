@@ -27,9 +27,27 @@ pub trait ChildProxy: Send + Sync {
     fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
 }
 
+/// Model-request mode from the pinned gateway settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    Interactive,
+    Print,
+}
+
+impl Mode {
+    pub(crate) fn configured(print: bool) -> Self {
+        if print {
+            Self::Print
+        } else {
+            Self::Interactive
+        }
+    }
+}
+
 /// A request from the normal admitted attempt loop. The host keeps its
 /// cleanup worker alive when either the header wait or the body is dropped.
 pub struct Invocation {
+    pub mode: Mode,
     pub account: AccountKey,
     pub user: String,
     pub model: String,
@@ -43,6 +61,8 @@ pub struct Invocation {
 #[derive(Debug)]
 pub enum StartError {
     Unavailable,
+    /// A fixed diagnostic for the selected interactive mode.
+    InteractiveUnavailable(&'static str),
     Proxy,
     Transport,
 }
@@ -58,6 +78,7 @@ pub trait Host: Send + Sync {
 
 pub(crate) struct Attempt {
     pub host: Arc<dyn Host>,
+    pub mode: Mode,
     pub account: AccountKey,
     pub user: String,
     pub model: String,
@@ -92,6 +113,7 @@ impl Attempt {
         tokio::time::timeout_at(
             dispatch.deadline,
             self.host.start(Invocation {
+                mode: self.mode,
                 account: self.account.clone(),
                 user: self.user.clone(),
                 model: self.model.clone(),
@@ -106,6 +128,7 @@ impl Attempt {
         .map_err(|_| SendError::Timeout)?
         .map_err(|error| match error {
             StartError::Unavailable => SendError::Blocked,
+            StartError::InteractiveUnavailable(why) => SendError::ClaudeInteractiveUnavailable(why),
             StartError::Proxy => SendError::Proxy,
             StartError::Transport => SendError::Transport,
         })

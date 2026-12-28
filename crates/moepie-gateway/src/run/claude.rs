@@ -10,7 +10,14 @@ use moepie_core::{
     accounts::{AccountKey, claude::ID},
     providers::{Model, Provider},
 };
-use moepie_protocol::{quirks::Rules, request, textcalls::Names};
+use moepie_protocol::{
+    ir::{Content, Part},
+    quirks::Rules,
+    request,
+    textcalls::Names,
+};
+
+const CLIENT_CACHE: &str = "x-magpie-cache-marks";
 
 impl Request {
     fn claude_host(&self, c: &Candidate) -> Option<&Arc<dyn claude_bridge::Host>> {
@@ -50,6 +57,7 @@ impl Request {
         let proxy = self.frame.claude_proxy.as_ref()?;
         Some(Attempt {
             host: host.clone(),
+            mode: claude_bridge::Mode::configured(self.frame.generation.settings.claude_print_mode),
             account: AccountKey {
                 provider: ID.into(),
                 id: id.clone(),
@@ -71,6 +79,15 @@ impl Request {
         attempt: Attempt,
     ) -> Result<Prepared<'a>, Box<Response>> {
         let dest = Protocol::Messages;
+        if attempt.mode == claude_bridge::Mode::Interactive
+            && let Some(why) = interactive_requirement(&self.ir, ask)
+        {
+            return Err(Box::new(crate::failure(
+                StatusCode::BAD_REQUEST,
+                why,
+                ask.protocol,
+            )));
+        }
         let opts = self.wire_options(c);
         let bad = || {
             Box::new(crate::failure(
@@ -114,4 +131,47 @@ impl Request {
             },
         })
     }
+}
+
+fn interactive_requirement(ir: &ir::Request, ask: &Ask<'_>) -> Option<&'static str> {
+    let parts = ir
+        .instructions
+        .iter()
+        .chain(ir.turns.iter().flat_map(|turn| &turn.parts));
+    if parts.clone().any(|part| part_matches(part, &|part| {
+        matches!(&part.content, Content::Image { url, .. } if !url.starts_with("data:"))
+    })) {
+        return Some("Claude Code interactive mode cannot use images supplied by URL");
+    }
+    if ir.format.is_some() {
+        return Some("Claude Code interactive mode cannot enforce this structured output format");
+    }
+    if ask.protocol == Protocol::Messages
+        && ask.headers.get(CLIENT_CACHE).is_some_and(|v| v == "client")
+        && (parts
+            .clone()
+            .any(|part| part_matches(part, &|part| part.cache.is_some()))
+            || ir.tools.iter().any(|tool| tool.cache.is_some())
+            || has_top_level_cache(ask.body))
+    {
+        return Some(
+            "Claude Code interactive mode cannot preserve the requested client cache marks",
+        );
+    }
+    None
+}
+
+fn part_matches(part: &Part, check: &impl Fn(&Part) -> bool) -> bool {
+    check(part)
+        || matches!(&part.content, Content::Result { parts, .. }
+            if parts.iter().any(|part| part_matches(part, check)))
+}
+
+fn has_top_level_cache(body: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Fields<'a> {
+        #[serde(borrow)]
+        cache_control: Option<&'a serde_json::value::RawValue>,
+    }
+    serde_json::from_slice::<Fields<'_>>(body).is_ok_and(|v| v.cache_control.is_some())
 }

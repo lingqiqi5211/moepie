@@ -21,6 +21,7 @@ pub(super) enum SendError {
     Transport,
     Connect,
     Proxy,
+    ClaudeInteractiveUnavailable(&'static str),
     Refusal(StatusCode, Box<ErrorDetail>, Option<HeaderValue>),
 }
 pub(super) struct Dispatch<'a> {

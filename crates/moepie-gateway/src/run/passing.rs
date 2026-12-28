@@ -69,6 +69,7 @@ pub(super) enum ResultOf<'a> {
         Protocol,
     ),
     Failed(Box<Failure>),
+    Terminal(Box<Failure>),
     Looped,
     Skip(Response),
 }
@@ -212,6 +213,9 @@ impl Request {
                 .comments
                 .wait(ask.protocol, self.started, true, send)
                 .await;
+            if let Err(error @ crate::send::SendError::ClaudeInteractiveUnavailable(_)) = up {
+                return ResultOf::Terminal(Box::new(Failure::transport(error, ask.protocol)));
+            }
             let mut f = match self
                 .accept(up, rules, alive, (&model.provider, ask.protocol))
                 .await

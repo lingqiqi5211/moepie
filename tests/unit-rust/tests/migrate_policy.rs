@@ -123,6 +123,37 @@ fn missing_directories_and_guard_aliases_fail_closed() {
 }
 
 #[test]
+fn claude_print_mode_requires_the_explicit_legacy_switch() {
+    for (mut old, print) in [
+        (json!({}), false),
+        (
+            json!({"claudePrintMode":false,"claudeTUIOnly":false}),
+            false,
+        ),
+        (json!({"claudePrintMode":false,"claudeTUIOnly":true}), false),
+        (json!({"claudePrintMode":true}), true),
+        (json!({"claudePrintMode":true,"claudeTUIOnly":true}), true),
+        (json!({"claudePrintMode":null}), false),
+    ] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        old["noLoopGuard"] = json!(true);
+        old["claudeRunsMost"] = json!(3);
+        let raw = old.to_string();
+        let settings = root.join("settings.json");
+        fs::write(&settings, &raw).unwrap();
+        standard(&Control::default(), &env)
+            .import_legacy(false)
+            .unwrap();
+        let gateway = json(root.join("v2/gateway.json"));
+        assert_eq!(gateway["settings"]["claudePrintMode"], print, "{old}");
+        assert!(gateway["settings"].get("claudeTUIOnly").is_none());
+        assert_eq!(gateway["settings"]["noLoopGuard"], true);
+        assert_eq!(fs::read(settings).unwrap(), raw.as_bytes());
+    }
+}
+
+#[test]
 fn all_catalog_preferences_and_private_settings_keep_their_boundaries() {
     let (_tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();
