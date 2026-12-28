@@ -79,6 +79,10 @@ impl Frame {
         eprintln!("gateway: subscription {message}");
     }
 
+    pub(crate) fn same_inputs(&self, other: &Self) -> bool {
+        self.version.same_contents(&other.version)
+    }
+
     pub fn deadline(&self) -> Option<Timestamp> {
         self.version
             .deadline()

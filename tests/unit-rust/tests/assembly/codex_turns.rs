@@ -42,6 +42,7 @@ const MODELS: &str = "/backend-api/codex/models";
 const MODEL: &str = "gpt-5.4";
 const MAIL: &str = "a@example.invalid";
 const SECOND_USER: &str = "a@example.invalid · ws-two";
+const EXPIRED_ACCESS: &str = "x.eyJleHAiOjF9.x";
 const TEAM: &str = "x.eyJlbWFpbCI6ImFAZXhhbXBsZS5pbnZhbGlkIiwiaHR0cHM6Ly9hcGkub3BlbmFpLmNvbS9hdXRoIjp7ImNoYXRncHRfcGxhbl90eXBlIjoidGVhbSJ9fQ.x";
 const CAPPED: &str = concat!(
     "event: codex.rate_limits\n",
@@ -58,13 +59,42 @@ struct Calls {
     posts: Mutex<Vec<(axum::http::HeaderMap, Bytes)>>,
     usage: Mutex<Vec<(String, String)>>,
     usage_rejection: Mutex<Option<(StatusCode, &'static str)>>,
+    second_usage_outage: AtomicBool,
+    pause_usage: Mutex<Option<RequestPause>>,
     oauth: Mutex<Vec<Value>>,
     oauth_error: Mutex<Option<(StatusCode, &'static str)>>,
+    pause_oauth: Mutex<Option<RequestPause>>,
     models: Mutex<Vec<(String, String)>>,
     empty_models: Mutex<bool>,
     hold_turn: AtomicBool,
     reject_second: Mutex<Option<&'static str>>,
     api: Mutex<Vec<(axum::http::HeaderMap, Bytes)>>,
+}
+
+struct RequestPause {
+    entered: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
+}
+
+impl RequestPause {
+    fn arm(slot: &Mutex<Option<Self>>) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, ready) = oneshot::channel();
+        let (resume, wait) = oneshot::channel();
+        let prior = slot.lock().unwrap().replace(Self {
+            entered,
+            resume: wait,
+        });
+        assert!(prior.is_none());
+        (ready, resume)
+    }
+
+    async fn wait(slot: &Mutex<Option<Self>>) {
+        let pause = slot.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.entered.send(()).unwrap();
+            pause.resume.await.unwrap();
+        }
+    }
 }
 
 struct OpenStream(Option<Bytes>);
@@ -88,10 +118,12 @@ enum Expiry {
     Turn,
     TurnRevoked,
     Usage,
+    Proactive,
 }
 
 struct Vendor {
     addr: SocketAddrV4,
+    expiry: Expiry,
     calls: Arc<Calls>,
     task: JoinHandle<io::Result<()>>,
 }
@@ -140,9 +172,15 @@ impl Vendor {
                 let token = headers["authorization"].to_str().unwrap().to_owned();
                 let seat = headers["chatgpt-account-id"].to_str().unwrap().to_owned();
                 quotas.usage.lock().unwrap().push((seat.clone(), token.clone()));
+                if token == "Bearer stale-one" {
+                    RequestPause::wait(&quotas.pause_usage).await;
+                }
                 let failure = *quotas.usage_rejection.lock().unwrap();
                 if seat == "ws-one" && let Some((status, code)) = failure {
                     return (status, Json(json!({"error":{"code":code}}))).into_response();
+                }
+                if seat == "ws-two" && quotas.second_usage_outage.load(Ordering::Relaxed) {
+                    return StatusCode::BAD_GATEWAY.into_response();
                 }
                 if matches!(expiry, Expiry::Usage) && token == "Bearer stale-one" {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"token_expired"}}))).into_response();
@@ -176,13 +214,23 @@ impl Vendor {
             }))
             .route("/oauth/token", post(move |Json(body): Json<Value>| async move {
                 oauth.oauth.lock().unwrap().push(body);
+                RequestPause::wait(&oauth.pause_oauth).await;
                 if let Some((status, code)) = *oauth.oauth_error.lock().unwrap() {
                     return (status, Json(json!({"error":code}))).into_response();
                 }
                 Json(json!({"access_token":"fresh-one","refresh_token":"fresh-rotate-one"})).into_response()
             }));
         let task = tokio::spawn(axum::serve(socket, routes).into_future());
-        Self { addr, calls, task }
+        Self {
+            addr,
+            expiry,
+            calls,
+            task,
+        }
+    }
+
+    fn pause_oauth(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        RequestPause::arm(&self.calls.pause_oauth)
     }
 }
 impl Drop for Vendor {
@@ -201,6 +249,10 @@ struct Rig {
 }
 impl Rig {
     async fn start(vendor: &Vendor, cap: bool) -> Self {
+        Self::with_caps(vendor, [if cap { 80 } else { 0 }, 0]).await
+    }
+
+    async fn with_caps(vendor: &Vendor, caps: [u8; 2]) -> Self {
         let home = TestSandbox::create();
         Inputs::initialize(
             home.home(),
@@ -215,10 +267,10 @@ impl Rig {
         p.models.push(MODEL.into());
         p.routing
             .insert("routing".into(), to_raw_value("order").unwrap());
-        if cap {
+        if caps != [0, 0] {
             p.billing.insert(
                 "accountCaps".into(),
-                to_raw_value(&json!({ (MAIL): 80 })).unwrap(),
+                to_raw_value(&json!({ (MAIL): caps[0], (SECOND_USER): caps[1] })).unwrap(),
             );
         }
         ProviderFile::open(&home.path("v2/providers.json"))
@@ -230,7 +282,13 @@ impl Rig {
                 "id_token":TEAM,"account_id":workspace,"access_token":token,"refresh_token":format!("rotate-{token}")
             }})
         };
-        let one = auth("ws-one", "stale-one");
+        let one = auth(
+            "ws-one",
+            match vendor.expiry {
+                Expiry::Proactive => EXPIRED_ACCESS,
+                _ => "stale-one",
+            },
+        );
         fs::create_dir(home.path(".codex")).unwrap();
         fs::write(home.path(".codex/auth.json"), one.to_string()).unwrap();
         fs::write(home.path("logins.json"), json!([
@@ -300,6 +358,20 @@ impl Rig {
                 SystemClock.now(),
             )
             .unwrap()
+    }
+
+    fn replace_home_credential(&self, workspace: &str) {
+        let home = self.home.path(".codex/auth.json");
+        let logins = self.home.path("logins.json");
+        let mut auth: Value = serde_json::from_slice(&fs::read(&home).unwrap()).unwrap();
+        auth["tokens"]["account_id"] = workspace.into();
+        auth["tokens"]["access_token"] = "replacement-one".into();
+        auth["tokens"]["refresh_token"] = "replacement-rotate-one".into();
+        let mut saved: Value = serde_json::from_slice(&fs::read(&logins).unwrap()).unwrap();
+        saved[0]["auth"] = auth.clone();
+        fs::write(home, auth.to_string()).unwrap();
+        fs::write(logins, saved.to_string()).unwrap();
+        self.runtime.reload().unwrap();
     }
 
     async fn turn(
@@ -470,6 +542,213 @@ async fn capped_seat_usage_get_recovers_once_and_changes_the_next_route() {
     }
     let rows = rig.ledger().await;
     assert_eq!(rows.len(), 2);
+}
+
+#[tokio::test]
+async fn renewed_usage_over_cap_keeps_the_first_turn_off_that_seat() {
+    let vendor = Vendor::start(Expiry::Usage, 91).await;
+    let rig = Rig::start(&vendor, true).await;
+    let response = rig.turn(&rig.key(None), None, false).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["choices"][0]["message"]["content"],
+        "ok"
+    );
+    assert_eq!(
+        *vendor.calls.usage.lock().unwrap(),
+        [
+            ("ws-one".into(), "Bearer stale-one".into()),
+            ("ws-one".into(), "Bearer fresh-one".into()),
+        ]
+    );
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    {
+        let posts = vendor.calls.posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
+        assert_eq!(posts[0].0["authorization"], "Bearer second");
+    }
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].provider_account.as_str(), rows[0].tries),
+        (SECOND_USER, 1)
+    );
+}
+
+#[tokio::test]
+async fn proactively_renewed_usage_applies_the_cap_to_the_first_turn() {
+    let vendor = Vendor::start(Expiry::Proactive, 91).await;
+    let rig = Rig::start(&vendor, true).await;
+    let auth = codex::Auth::parse(&fs::read(rig.home.path(".codex/auth.json")).unwrap()).unwrap();
+    assert!(
+        auth.expires
+            .is_some_and(|expires| expires <= SystemClock.now())
+    );
+    let started = std::time::Instant::now();
+    let response = rig.turn(&rig.key(None), None, false).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    {
+        let oauth = vendor.calls.oauth.lock().unwrap();
+        assert_eq!(oauth.len(), 1, "turn took {:?}", started.elapsed());
+        assert_eq!(oauth[0]["refresh_reason"], "proactive_expiry");
+    }
+    assert_eq!(
+        *vendor.calls.usage.lock().unwrap(),
+        [("ws-one".into(), "Bearer fresh-one".into())],
+        "turn took {:?}",
+        started.elapsed()
+    );
+    {
+        let posts = vendor.calls.posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
+    }
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].provider_account.as_str(), rows[0].tries),
+        (SECOND_USER, 1)
+    );
+}
+
+#[tokio::test]
+async fn renewing_one_seat_does_not_drop_the_other_seats_cap() {
+    let vendor = Vendor::start(Expiry::Usage, 91).await;
+    let rig = Rig::with_caps(&vendor, [80, 10]).await;
+    let response = rig.turn(&rig.key(None), None, false).await;
+    let status = response.status();
+    let _ = response.bytes().await.unwrap();
+    let mut usage = vendor.calls.usage.lock().unwrap().clone();
+    usage.sort();
+    assert_eq!(
+        usage,
+        [
+            ("ws-one".into(), "Bearer fresh-one".into()),
+            ("ws-one".into(), "Bearer stale-one".into()),
+            ("ws-two".into(), "Bearer second".into()),
+        ]
+    );
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert!(vendor.calls.posts.lock().unwrap().is_empty());
+    assert_eq!(status, 429);
+    rig.ledger().await;
+}
+
+#[tokio::test]
+async fn renewing_one_seat_preserves_the_other_seats_cached_cap_during_an_outage() {
+    let vendor = Vendor::start(Expiry::Usage, 91).await;
+    let rig = Rig::with_caps(&vendor, [80, 10]).await;
+    let local = rig.home.path(".codex/auth.json");
+    let records = rig.home.path("logins.json");
+    let local_bytes = fs::read(&local).unwrap();
+    let saved_bytes = fs::read(&records).unwrap();
+    let saved: Value = serde_json::from_slice(&saved_bytes).unwrap();
+    fs::remove_file(&local).unwrap();
+    fs::write(&records, json!([saved[1]]).to_string()).unwrap();
+    rig.runtime.reload().unwrap();
+
+    let key = rig.key(None);
+    let response = rig.turn(&key, None, false).await;
+    assert_eq!(response.status(), 429);
+    let _ = response.bytes().await.unwrap();
+    assert_eq!(
+        *vendor.calls.usage.lock().unwrap(),
+        [("ws-two".into(), "Bearer second".into())]
+    );
+    assert!(vendor.calls.posts.lock().unwrap().is_empty());
+
+    fs::write(&local, local_bytes).unwrap();
+    fs::write(&records, saved_bytes).unwrap();
+    rig.runtime.reload().unwrap();
+    vendor
+        .calls
+        .second_usage_outage
+        .store(true, Ordering::Relaxed);
+    let response = rig.turn(&key, None, false).await;
+    assert_eq!(response.status(), 429);
+    let _ = response.bytes().await.unwrap();
+    let mut usage = vendor.calls.usage.lock().unwrap().clone();
+    usage.sort();
+    assert_eq!(
+        usage,
+        [
+            ("ws-one".into(), "Bearer fresh-one".into()),
+            ("ws-one".into(), "Bearer stale-one".into()),
+            ("ws-two".into(), "Bearer second".into()),
+            ("ws-two".into(), "Bearer second".into()),
+        ]
+    );
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert!(vendor.calls.posts.lock().unwrap().is_empty());
+    rig.ledger().await;
+}
+
+#[tokio::test]
+async fn usage_recovery_does_not_cross_a_proxy_change() {
+    for during_oauth in [false, true] {
+        let vendor = Vendor::start(Expiry::Usage, 91).await;
+        let rig = Rig::start(&vendor, true).await;
+        let key = rig.key(None);
+        let (entered, resume) = if during_oauth {
+            vendor.pause_oauth()
+        } else {
+            RequestPause::arm(&vendor.calls.pause_usage)
+        };
+        let (response, ()) = tokio::join!(rig.turn(&key, None, false), async {
+            timeout(Duration::from_secs(3), entered)
+                .await
+                .unwrap()
+                .unwrap();
+            let settings =
+                moepie_core::gateway_settings::GatewayFile::open(rig.home.home()).unwrap();
+            let previous = settings.snapshot();
+            let mut changed = previous.settings.clone();
+            changed.proxy = "direct".into();
+            settings.replace(&previous.revision(), changed).unwrap();
+            rig.runtime.reload().unwrap();
+            resume.send(()).unwrap();
+        });
+        assert_eq!(response.status(), 503, "during OAuth: {during_oauth}");
+        let _ = response.bytes().await.unwrap();
+        assert_eq!(
+            *vendor.calls.usage.lock().unwrap(),
+            [("ws-one".into(), "Bearer stale-one".into())]
+        );
+        assert_eq!(
+            vendor.calls.oauth.lock().unwrap().len(),
+            usize::from(during_oauth)
+        );
+        assert!(vendor.calls.posts.lock().unwrap().is_empty());
+        rig.ledger().await;
+    }
+}
+
+#[tokio::test]
+async fn usage_turn_never_signs_a_replacement_workspace_under_the_pinned_seat_id() {
+    let vendor = Vendor::start(Expiry::Usage, 91).await;
+    let rig = Rig::start(&vendor, true).await;
+    let key = rig.key(Some("one"));
+    let (entered, resume) = vendor.pause_oauth();
+    let (response, ()) = tokio::join!(rig.turn(&key, None, false), async {
+        timeout(Duration::from_secs(3), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        rig.replace_home_credential("ws-replacement");
+        resume.send(()).unwrap();
+    });
+    assert!(!response.status().is_success());
+    let _ = response.bytes().await.unwrap();
+    assert_eq!(
+        *vendor.calls.usage.lock().unwrap(),
+        [("ws-one".into(), "Bearer stale-one".into())]
+    );
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert!(vendor.calls.models.lock().unwrap().is_empty());
+    assert!(vendor.calls.posts.lock().unwrap().is_empty());
+    rig.ledger().await;
 }
 
 #[tokio::test]

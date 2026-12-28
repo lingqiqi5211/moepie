@@ -4,7 +4,10 @@ mod quota;
 
 use crate::{
     live::Runtime,
-    signin::{Network, Renewals, codex::Reason},
+    signin::{
+        Network, Renewals,
+        codex::{Reason, RoutePolicy},
+    },
 };
 use moepie_core::{
     accounts::{
@@ -61,12 +64,23 @@ impl Host {
             provider: ID.into(),
             id: id.clone(),
         };
+        let snapshot = frame
+            .subscriptions
+            .as_ref()
+            .ok_or(Error::Storage)?
+            .snapshot(&frame.generation, self.runtime.clock.now())?;
+        let seat = snapshot
+            .codex_credentials
+            .get(&key)
+            .ok_or(Error::Conflict)?;
         let ask = Authorized {
             generation: frame.generation.clone(),
+            policy: Arc::new(RoutePolicy::new(&frame.generation, &candidate.provider)),
             key,
             user: user.clone(),
+            seat: seat.observed.seat.clone(),
+            access_only: seat.access_only,
             model: Some(candidate.row.member.model.clone()),
-            revision: candidate.provider.revision(),
             test_off,
         };
         let mut actual = self.ready(&ask).await?;
@@ -117,8 +131,9 @@ impl Host {
     async fn checkout(&self, ask: &Authorized) -> Result<Ready, Error> {
         let ask = ask.clone();
         let rt = self.runtime.clone();
+        let scope = (ask.policy.clone(), ask.user.clone());
         let ready = blocking(move || ask.checkout(&rt)).await?;
-        self.quotas.confirm(&ready.checkout);
+        self.quotas.confirm(&ready.checkout, scope);
         Ok(ready)
     }
 
@@ -130,7 +145,12 @@ impl Host {
     ) -> Result<Ready, Error> {
         let next = self
             .renewals
-            .renew_for(ask.key.clone(), prior.observed.clone(), reason)
+            .renew_for_admission(
+                ask.key.clone(),
+                prior.observed.clone(),
+                reason,
+                (ask.policy.clone(), ask.user.clone()),
+            )
             .await?;
         let fresh = self.checkout(ask).await?;
         if fresh.checkout.access_only || fresh.checkout.observed != next.observed {
@@ -190,7 +210,8 @@ impl Host {
             if current.access_only || current.auth.observed()? != checkout.observed {
                 return Err(Error::Conflict);
             }
-            current.refused(local, db, now)
+            current.refused(local, db, now)?;
+            Ok(())
         })
         .await
     }
@@ -304,10 +325,12 @@ impl Ready {
 #[derive(Clone)]
 struct Authorized {
     generation: Arc<Generation>,
+    policy: Arc<RoutePolicy>,
     key: AccountKey,
     user: String,
+    seat: String,
+    access_only: bool,
     model: Option<String>,
-    revision: String,
     test_off: bool,
 }
 impl Authorized {
@@ -322,8 +345,7 @@ impl Authorized {
         let provider = g.providers.get(ID).ok_or(Error::Conflict)?;
         if !frame.skipped.is_empty()
             || !codex::eligible(&g.providers)
-            || provider.revision() != self.revision
-            || self.generation.settings.proxy != g.settings.proxy
+            || !self.policy.matches(g, provider)
             || g.settings
                 .provider_off_until
                 .get(ID)
@@ -375,13 +397,24 @@ impl Authorized {
         }
         let local = rt.codex.as_ref().ok_or(Error::Unavailable)?;
         let login = local.checkout(db, &self.key, now)?;
-        if login.user != row.login.user || !Arc::ptr_eq(&frame.generation, &rt.pin().generation) {
+        let observed = login.auth.observed()?;
+        if login.user != row.login.user
+            || observed.seat != self.seat
+            || login.access_only != self.access_only
+            || snapshot
+                .codex_credentials
+                .get(&self.key)
+                .is_none_or(|scope| {
+                    scope.observed != observed || scope.access_only != login.access_only
+                })
+            || !Arc::ptr_eq(&frame.generation, &rt.pin().generation)
+        {
             return Err(Error::Conflict);
         }
         let route = Route::choose(provider, Some(&login.user), None)?;
         let checkout = Checkout {
             key: self.key.clone(),
-            observed: login.auth.observed()?,
+            observed,
             access_only: login.access_only,
             proxy: route.choice().map(str::to_owned),
             snapshot: Arc::downgrade(&snapshot),

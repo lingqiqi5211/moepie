@@ -1,9 +1,31 @@
 use super::*;
+use crate::signin::renew::Request;
 use moepie_core::{
     accounts::{Discovery, Store},
     fs_store::FileLock,
-    logins::Observed,
+    providers::ProviderSettings,
 };
+use moepie_gateway::live::Generation;
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct RoutePolicy {
+    revision: String,
+    proxy: String,
+}
+impl RoutePolicy {
+    pub(crate) fn new(g: &Generation, provider: &ProviderSettings) -> Self {
+        Self {
+            revision: provider.revision(),
+            proxy: g.settings.proxy.clone(),
+        }
+    }
+
+    pub(crate) fn matches(&self, g: &Generation, provider: &ProviderSettings) -> bool {
+        self.proxy == g.settings.proxy && self.revision == provider.revision()
+    }
+}
+
+pub(crate) type RouteScope = (Arc<RoutePolicy>, String);
 
 #[derive(Clone, Copy)]
 pub enum Reason {
@@ -66,14 +88,28 @@ impl ChatGpt {
         &self,
         rt: Arc<Runtime>,
         guard: FileLock,
-        (key, observed): (AccountKey, Observed),
-        reason: Reason,
+        request: Request,
     ) -> Result<Arc<Credential>, Error> {
+        let Request {
+            target: (key, observed),
+            reason,
+            scope,
+        } = request;
         let runtime = rt.clone();
         let local = self.local.clone();
         let (guard, frame, db, old) = blocking(move || {
             let (frame, db) = pin(&runtime)?;
+            if let Some((policy, _)) = &scope {
+                let g = &frame.generation;
+                let provider = g.providers.get(ID).ok_or(Error::Conflict)?;
+                if !policy.matches(g, provider) {
+                    return Err(Error::Conflict);
+                }
+            }
             let old = local.rotation(&db, &key, runtime.clock.now())?;
+            if scope.is_some_and(|(_, user)| old.user != user) {
+                return Err(Error::Conflict);
+            }
             Ok((guard, frame, db, old))
         })
         .await?;

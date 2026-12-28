@@ -117,6 +117,9 @@ pub struct Snapshot {
     /// Registered providers with no trustworthy projection. Excludes signed-out pools.
     pub unavailable: Arc<std::collections::HashSet<String>>,
     pub next_change: Option<Timestamp>,
+    /// Opaque credential identity for the Codex signer and usage cache.
+    #[doc(hidden)]
+    pub codex_credentials: Arc<HashMap<AccountKey, codex::Observation>>,
 }
 
 /// Set one field. Clear a name with an empty string, a weight with 0 or 1,
@@ -191,6 +194,10 @@ pub trait Source: Send + Sync {
     fn provider(&self) -> &str;
     fn agent(&self) -> &str;
     fn logins(&self, saved: &[SavedLogin], now: Timestamp) -> Result<Vec<Login>, Error>;
+    #[doc(hidden)]
+    fn codex_credentials(&self, _saved: &[SavedLogin]) -> HashMap<AccountKey, codex::Observation> {
+        HashMap::new()
+    }
 }
 
 /// Private side of the adapter boundary. The complete legacy record is also

@@ -7,6 +7,7 @@ fn snapshot() -> Arc<Snapshot> {
         accounts: Default::default(),
         unavailable: Arc::default(),
         next_change: None,
+        codex_credentials: Arc::default(),
     })
 }
 
@@ -25,6 +26,15 @@ fn checkout(snapshot: &Arc<Snapshot>, checked_at: Instant, seat: &str, token: &[
     }
 }
 
+fn confirm(cache: &Cache, checkout: &Checkout) {
+    let frame = Frame::explicit(Default::default());
+    let policy = Arc::new(RoutePolicy::new(
+        &frame.generation,
+        &moepie_core::accounts::codex::provider(),
+    ));
+    cache.confirm(checkout, (policy, checkout.key.id.clone()));
+}
+
 fn limit(used: f64) -> Limit {
     Limit {
         span: Duration::from_secs(18_000),
@@ -40,7 +50,7 @@ fn refresh_is_scoped_to_snapshot_seat_and_credential() {
     let home = snapshot();
     let one = checkout(&home, start, "one", b"synthetic-before");
     assert!(cache.claim(&one.key, &one.snapshot).is_some());
-    cache.confirm(&one);
+    confirm(&cache, &one);
     assert!(cache.claim(&one.key, &one.snapshot).is_none());
 
     let second = checkout(&home, start, "two", b"synthetic-before");
@@ -51,7 +61,7 @@ fn refresh_is_scoped_to_snapshot_seat_and_credential() {
         "one",
         b"synthetic-next",
     );
-    cache.confirm(&replacement);
+    confirm(&cache, &replacement);
     assert!(cache.claim(&one.key, &one.snapshot).is_some());
     assert!(cache.claim(&one.key, &one.snapshot).is_none());
 
@@ -63,7 +73,7 @@ fn refresh_is_scoped_to_snapshot_seat_and_credential() {
         b"synthetic-next",
     );
     assert!(cache.claim(&moved.key, &moved.snapshot).is_some());
-    cache.confirm(&moved);
+    confirm(&cache, &moved);
     assert!(cache.claim(&moved.key, &moved.snapshot).is_none());
 }
 
@@ -77,11 +87,11 @@ fn later_checkout_and_send_time_win_over_late_samples() {
     let next = checkout(&home, at(2), "one", b"synthetic-next");
     let restored = checkout(&home, at(3), "one", b"synthetic-original");
     let concurrent = checkout(&home, at(4), "one", b"synthetic-original");
-    cache.confirm(&old);
-    cache.confirm(&next);
-    cache.confirm(&restored);
-    cache.confirm(&concurrent);
-    cache.confirm(&old);
+    confirm(&cache, &old);
+    confirm(&cache, &next);
+    confirm(&cache, &restored);
+    confirm(&cache, &concurrent);
+    confirm(&cache, &old);
     cache.note(
         &restored,
         at(7),
@@ -115,13 +125,13 @@ fn replaced_snapshot_cannot_be_reinstated_by_an_old_checkout() {
         "one",
         b"synthetic-same",
     );
-    cache.confirm(&old);
-    cache.confirm(&current);
+    confirm(&cache, &old);
+    confirm(&cache, &current);
     cache.attempted(&current, Instant::now());
     cache.note(&current, Instant::now(), vec![limit(17.)], Sample::Reply);
     assert!(cache.claim(&old.key, &old.snapshot).is_some());
     assert!(cache.claim(&current.key, &current.snapshot).is_none());
-    cache.confirm(&old);
+    confirm(&cache, &old);
     cache.note(&old, Instant::now(), vec![limit(99.)], Sample::Reply);
     let state = cache.lock();
     let row = &state.entries[&current.key];

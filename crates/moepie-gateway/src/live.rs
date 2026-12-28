@@ -181,8 +181,16 @@ impl Subscriptions {
         }
     }
 
+    pub fn snapshot(
+        &self,
+        generation: &Generation,
+        now: Timestamp,
+    ) -> Result<Arc<Snapshot>, moepie_core::accounts::Error> {
+        self.store.snapshot(&generation.providers, now)
+    }
+
     pub fn read(&self, generation: &Generation, now: Timestamp) -> Option<Readings> {
-        let Ok(snapshot) = self.store.snapshot(&generation.providers, now) else {
+        let Ok(snapshot) = self.snapshot(generation, now) else {
             let mut readings = Readings::default();
             for p in &generation.providers.providers {
                 if p.account_only {
@@ -192,6 +200,10 @@ impl Subscriptions {
             }
             return Some(readings);
         };
+        Some(self.read_snapshot(generation, snapshot))
+    }
+
+    pub fn read_snapshot(&self, generation: &Generation, snapshot: Arc<Snapshot>) -> Readings {
         let mut cached = self
             .cached
             .lock()
@@ -203,13 +215,13 @@ impl Subscriptions {
             let rows = Self::project(&snapshot, generation);
             *cached = Some((snapshot, rows));
         }
-        let (snapshot, rows) = cached.as_ref()?;
-        Some(Readings {
+        let (snapshot, rows) = cached.as_ref().expect("snapshot projected above");
+        Readings {
             accounts: rows.accounts.clone(),
             unavailable_accounts: snapshot.unavailable.clone(),
             caps: rows.caps.clone(),
             ..Default::default()
-        })
+        }
     }
 
     /// Keep a signed-in channel in automatic groups while excluding it from
@@ -245,7 +257,7 @@ impl Subscriptions {
         row.login.enabled() && Self::effective_mode(p, row) != Mode::Switch
     }
 
-    fn project(snapshot: &Snapshot, generation: &Generation) -> Readings {
+    pub fn project(snapshot: &Snapshot, generation: &Generation) -> Readings {
         let mut out = Readings::default();
         for (provider, rows) in &snapshot.accounts {
             let pool = out.accounts.entry(provider.clone()).or_default();

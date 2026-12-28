@@ -3,14 +3,19 @@
 #[path = "../../../../../tests/unit-rust/tests/assembly/codex_quota_cache.rs"]
 mod tests;
 
-use super::{Authorized, Checkout, Host, Ready, Reason, expired_reply};
+use super::{Authorized, Checkout, Host, Ready, Reason, RoutePolicy, expired_reply};
+use crate::signin::codex::RouteScope;
 use moepie_core::{
-    accounts::{AccountKey, Snapshot, Store, codex::ID},
+    accounts::{AccountKey, Discovery, Snapshot, Store, codex::ID},
     allowance::{Allowance, Limit},
     clock::Timestamp,
     logins::{Error, Observed},
 };
-use moepie_gateway::{codex::limits, live::Frame, plan::Readings};
+use moepie_gateway::{
+    codex::limits,
+    live::{Frame, Subscriptions},
+    plan::Readings,
+};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, Weak},
@@ -50,6 +55,8 @@ struct Credential {
     checked_at: Instant,
     observed: Observed,
     access_only: bool,
+    policy: Arc<RoutePolicy>,
+    user: String,
 }
 impl Credential {
     fn matches(&self, checkout: &Checkout) -> bool {
@@ -103,20 +110,23 @@ impl Cache {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) fn confirm(&self, checkout: &Checkout) {
+    pub(super) fn confirm(&self, checkout: &Checkout, (policy, user): RouteScope) {
         let mut state = self.lock();
         let row = state.entry(&checkout.key, &checkout.snapshot, Instant::now());
         if let Some(before) = &mut row.credential {
             if before.checked_at > checkout.checked_at {
                 return;
             }
-            if row.snapshot.ptr_eq(&checkout.snapshot) && before.matches(checkout) {
-                before.checked_at = checkout.checked_at;
-                return;
+            if before.matches(checkout) && before.policy == policy && before.user == user {
+                if row.snapshot.ptr_eq(&checkout.snapshot) {
+                    before.checked_at = checkout.checked_at;
+                    return;
+                }
+            } else {
+                row.windows.clear();
+                row.plan = None;
+                row.tried = None;
             }
-            row.windows.clear();
-            row.plan = None;
-            row.tried = None;
         }
         if !row.snapshot.ptr_eq(&checkout.snapshot) {
             row.tried = row
@@ -131,6 +141,8 @@ impl Cache {
             checked_at: checkout.checked_at,
             observed: checkout.observed.clone(),
             access_only: checkout.access_only,
+            policy,
+            user,
         });
     }
 
@@ -209,9 +221,14 @@ impl Cache {
         entry.tried = Some(entry.tried.map_or(sent, |last| last.max(sent)));
     }
 
-    fn project(&self, readings: &mut Readings, snapshot: &Arc<Snapshot>, now: Timestamp) {
+    fn project(
+        &self,
+        readings: &mut Readings,
+        snapshot: &Snapshot,
+        policy: &RoutePolicy,
+        now: Timestamp,
+    ) {
         let state = self.lock();
-        let snapshot = Arc::downgrade(snapshot);
         let tick = Instant::now();
         if let Some(pool) = readings.accounts.get_mut(ID) {
             for row in pool {
@@ -219,11 +236,17 @@ impl Cache {
                     provider: ID.to_owned(),
                     id: row.id.clone(),
                 };
-                let Some(entry) = state
-                    .entries
-                    .get(&key)
-                    .filter(|entry| entry.snapshot.ptr_eq(&snapshot))
-                else {
+                let Some(current) = snapshot.codex_credentials.get(&key) else {
+                    continue;
+                };
+                let Some(entry) = state.entries.get(&key).filter(|entry| {
+                    entry.credential.as_ref().is_some_and(|credential| {
+                        credential.observed == current.observed
+                            && credential.access_only == current.access_only
+                            && credential.user == row.user
+                            && credential.policy.as_ref() == policy
+                    })
+                }) else {
                     continue;
                 };
                 if let Some((_, plan)) = &entry.plan {
@@ -261,31 +284,42 @@ impl Drop for Flight {
 }
 
 impl Host {
-    pub(super) fn snapshot(&self, frame: &Frame, now: Timestamp) -> Option<Arc<Snapshot>> {
-        let running = self.runtime.pin();
-        if !Arc::ptr_eq(&frame.generation, &running.generation) {
-            return None;
-        }
-        running
-            .accounts
-            .as_ref()?
-            .snapshot(&frame.generation.providers, now)
-            .ok()
-    }
-
     pub(super) async fn read_frame(&self, frame: &Frame, now: Timestamp) -> Option<Readings> {
-        let mut readings = frame.subscription_readings(now)?;
-        let Some(snapshot) = self.snapshot(frame, now) else {
-            return Some(readings);
+        let Some(provider) = frame
+            .generation
+            .providers
+            .get(ID)
+            .filter(|p| p.account_only)
+        else {
+            return frame.subscription_readings(now);
         };
-        let Some(provider) = frame.generation.providers.get(ID) else {
-            return Some(readings);
+        let initial = self.runtime.pin();
+        let Some(subscriptions) = &frame.subscriptions else {
+            return frame.subscription_readings(now);
         };
+        let Ok(snapshot) = subscriptions.snapshot(&frame.generation, now) else {
+            return frame.subscription_readings(now);
+        };
+        let mut readings = subscriptions.read_snapshot(&frame.generation, snapshot.clone());
+        if !matches!(
+            snapshot.discovery,
+            Discovery::Enabled | Discovery::Recovered
+        ) || snapshot.unavailable.contains(ID)
+        {
+            return Some(readings);
+        }
+        if !Arc::ptr_eq(&frame.generation, &initial.generation) {
+            return Some(without_codex(readings));
+        }
+        let policy = Arc::new(RoutePolicy::new(&frame.generation, provider));
         let mut tasks = JoinSet::new();
         if let Some(rows) = snapshot.accounts.get(ID) {
             for row in rows.iter().filter(|row| {
                 row.login.enabled() && (row.caps.percent != 0 || !row.caps.windows.is_empty())
             }) {
+                let Some(seat) = snapshot.codex_credentials.get(&row.login.key) else {
+                    continue;
+                };
                 let Some(flight) = self
                     .quotas
                     .claim(&row.login.key, &Arc::downgrade(&snapshot))
@@ -295,9 +329,11 @@ impl Host {
                 let host = self.clone();
                 let ask = Authorized {
                     generation: frame.generation.clone(),
+                    policy: policy.clone(),
                     key: row.login.key.clone(),
                     user: row.login.user.clone(),
-                    revision: provider.revision(),
+                    seat: seat.observed.seat.clone(),
+                    access_only: seat.access_only,
                     model: None,
                     test_off: false,
                 };
@@ -314,12 +350,24 @@ impl Host {
         })
         .await;
         drop(tasks);
-        if self
-            .snapshot(frame, now)
-            .is_some_and(|active| Arc::ptr_eq(&active, &snapshot))
-        {
-            self.quotas.project(&mut readings, &snapshot, now);
+        let active = self.runtime.pin();
+        let now = self.runtime.clock.now();
+        let current = active
+            .accounts
+            .as_ref()
+            .and_then(|db| db.snapshot(&active.generation.providers, now).ok());
+        let Some(current) = current.filter(|current| {
+            initial.same_inputs(&active)
+                && snapshot.discovery == current.discovery
+                && matches!(current.discovery, Discovery::Enabled | Discovery::Recovered)
+                && !current.unavailable.contains(ID)
+        }) else {
+            return Some(without_codex(readings));
+        };
+        if !Arc::ptr_eq(&snapshot, &current) {
+            update_pool(&mut readings, &snapshot, &current, &active.generation);
         }
+        self.quotas.project(&mut readings, &current, &policy, now);
         Some(readings)
     }
 
@@ -357,6 +405,53 @@ impl Host {
         );
         Ok(())
     }
+}
+
+fn update_pool(
+    readings: &mut Readings,
+    pinned: &Snapshot,
+    current: &Snapshot,
+    generation: &super::Generation,
+) {
+    let active = Subscriptions::project(current, generation);
+    let seats: HashMap<_, _> = active
+        .accounts
+        .get(ID)
+        .into_iter()
+        .flatten()
+        .map(|row| (&row.id, row))
+        .collect();
+    // Keep pinned membership, order and route facts. The matching workspace
+    // can only become less available while this request is waiting.
+    if let Some(rows) = readings.accounts.get_mut(ID) {
+        rows.retain_mut(|row| {
+            let Some(fresh) = seats.get(&row.id) else {
+                return false;
+            };
+            let key = AccountKey {
+                provider: ID.into(),
+                id: row.id.clone(),
+            };
+            row.disabled |= fresh.disabled;
+            row.test_off &= fresh.test_off;
+            row.expires_ms = row.expires_ms.into_iter().chain(fresh.expires_ms).min();
+            row.user == fresh.user
+                && row.models == fresh.models
+                && pinned
+                    .codex_credentials
+                    .get(&key)
+                    .zip(current.codex_credentials.get(&key))
+                    .is_some_and(|(old, new)| {
+                        old.observed.seat == new.observed.seat && old.access_only == new.access_only
+                    })
+        });
+    }
+}
+
+fn without_codex(mut readings: Readings) -> Readings {
+    readings.accounts.insert(ID.into(), Vec::new());
+    Arc::make_mut(&mut readings.unavailable_accounts).insert(ID.into());
+    readings
 }
 
 fn rejected(reply: &(u16, Vec<u8>)) -> bool {

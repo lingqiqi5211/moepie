@@ -14,6 +14,7 @@ use moepie_core::{
 };
 use moepie_protocol::vendor::CODEX_ISSUER;
 pub use refresh::Reason;
+pub(crate) use refresh::{RoutePolicy, RouteScope};
 use serde_json::{Value, json};
 use std::net::{Ipv4Addr, SocketAddr};
 

@@ -51,6 +51,7 @@ struct Facts {
     discovery: Discovery,
     digest: Option<[u8; 32]>,
     pools: HashMap<String, Vec<Login>>,
+    codex_credentials: Arc<HashMap<AccountKey, codex::Observation>>,
 }
 
 // A backup can disappear and return with identical bytes. Invalidate private
@@ -182,6 +183,7 @@ impl Library {
             discovery,
             digest: None,
             pools: HashMap::new(),
+            codex_credentials: Arc::default(),
         };
         match self.disk.disabled() {
             Ok(true) => return empty(Discovery::Disabled),
@@ -321,6 +323,7 @@ impl Library {
                 discovery: Discovery::Disabled,
                 digest: None,
                 pools: HashMap::new(),
+                codex_credentials: Arc::default(),
             });
             return Err(Error::DiscoveryOff);
         }
@@ -335,9 +338,14 @@ impl Library {
         discovery: Discovery,
     ) -> Result<Facts, Error> {
         let mut pools = HashMap::new();
+        let mut credentials = HashMap::new();
         for source in &self.sources {
             match project(rows, source.as_ref(), now) {
                 Ok(logins) => {
+                    if source.provider() == codex::ID {
+                        credentials =
+                            source.codex_credentials(&source_rows(rows, source.as_ref())?);
+                    }
                     pools.insert(source.provider().to_owned(), logins);
                 }
                 Err(_) if self.gateway => continue,
@@ -348,6 +356,7 @@ impl Library {
             discovery,
             digest: fingerprint(bytes),
             pools,
+            codex_credentials: Arc::new(credentials),
         })
     }
 
@@ -597,6 +606,7 @@ impl Store for Library {
             unavailable: Arc::new(unavailable),
             accounts,
             next_change,
+            codex_credentials: state.facts.codex_credentials.clone(),
         });
         state.cached = Some((providers.clone(), now, snapshot.clone()));
         Ok(snapshot)

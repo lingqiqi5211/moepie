@@ -8,6 +8,7 @@ fn fixture() -> (Arc<Cache>, Checkout, Arc<Snapshot>) {
         accounts: Default::default(),
         unavailable: Arc::default(),
         next_change: None,
+        codex_credentials: Arc::default(),
     });
     let checkout = Checkout {
         key: AccountKey {
