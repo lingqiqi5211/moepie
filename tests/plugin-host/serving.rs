@@ -52,7 +52,10 @@ struct Service {
     runtime: Arc<Runtime>,
 }
 impl Service {
-    fn initialize(s: &TestSandbox, configure: impl FnOnce(&mut ProviderSettings)) -> String {
+    fn initialize(s: &TestSandbox) -> String {
+        Self::initialize_with(s, |_| {})
+    }
+    fn initialize_with(s: &TestSandbox, configure: impl FnOnce(&mut ProviderSettings)) -> String {
         Inputs::initialize(
             s.home(),
             GatewaySettings {
@@ -82,7 +85,7 @@ impl Service {
         Self::start_with(s, |_| {}).await
     }
     async fn start_with(s: &TestSandbox, configure: impl FnOnce(&mut ProviderSettings)) -> Self {
-        Self::open(s, Self::initialize(s, configure)).await
+        Self::open(s, Self::initialize_with(s, configure)).await
     }
     async fn open(s: &TestSandbox, token: String) -> Self {
         let runtime = Runtime::open(s.home(), Arc::new(SystemClock)).unwrap();

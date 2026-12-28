@@ -125,7 +125,7 @@ async fn check_catalogs(service: &Service, token: &str, allowed: &[&str], denied
 #[tokio::test]
 async fn local_seats_survive_plugin_publication_and_restricted_listings() {
     let s = TestSandbox::new();
-    let token = Service::initialize(&s, |_| {});
+    let token = Service::initialize(&s);
     let runtime = local_runtime(&s);
     let before = fs::read(s.path("logins.json")).unwrap();
     let definitions = fs::read(s.path("v2/providers.json")).unwrap();
