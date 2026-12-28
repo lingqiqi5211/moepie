@@ -43,18 +43,62 @@ fn limit(used: f64) -> Limit {
     }
 }
 
+fn claim(cache: &Arc<Cache>, who: &Checkout) -> Option<Flight> {
+    cache.claim(&who.key, &who.snapshot, &who.observed)
+}
+
+#[tokio::test]
+async fn closing_usage_waits_for_all_workers_and_refuses_new_claims() {
+    let cache = Arc::new(Cache::default());
+    let home = snapshot();
+    let seat = |id| checkout(&home, Instant::now(), id, b"synthetic-before");
+    let first = claim(&cache, &seat("one")).unwrap();
+    let second = claim(&cache, &seat("two")).unwrap();
+    let mut caller = first.done.subscribe();
+    let mut drain = std::pin::pin!(cache.drain());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(drain.as_mut().poll(&mut cx).is_pending());
+    assert!(claim(&cache, &seat("three")).is_none());
+    drop(first);
+    assert!(caller.changed().await.is_err());
+    assert!(drain.as_mut().poll(&mut cx).is_pending());
+    drop(second);
+    assert!(drain.as_mut().poll(&mut cx).is_ready());
+    assert!(cache.lock().flights.is_empty());
+    assert!(claim(&cache, &seat("four")).is_none());
+}
+
+#[test]
+fn in_flight_usage_follows_credentials_across_publications() {
+    let cache = Arc::new(Cache::default());
+    let home = snapshot();
+    let next = snapshot();
+    let old = checkout(&home, Instant::now(), "one", b"synthetic-before");
+    let same = checkout(&next, Instant::now(), "one", b"synthetic-before");
+    let new = checkout(&next, Instant::now(), "one", b"synthetic-after");
+    let first = claim(&cache, &old).unwrap();
+    assert!(claim(&cache, &same).is_none());
+    let second = claim(&cache, &new).unwrap();
+    assert_eq!(first.attempted(&new, Instant::now()), Err(Error::Busy));
+    drop(first);
+    assert_eq!(cache.lock().flights.len(), 1);
+    second.attempted(&new, Instant::now()).unwrap();
+    drop(second);
+    assert!(cache.lock().flights.is_empty());
+}
+
 #[test]
 fn refresh_is_scoped_to_snapshot_seat_and_credential() {
     let cache = Arc::new(Cache::default());
     let start = Instant::now() - Duration::from_secs(1);
     let home = snapshot();
     let one = checkout(&home, start, "one", b"synthetic-before");
-    assert!(cache.claim(&one.key, &one.snapshot).is_some());
+    assert!(claim(&cache, &one).is_some());
     confirm(&cache, &one);
-    assert!(cache.claim(&one.key, &one.snapshot).is_none());
+    assert!(claim(&cache, &one).is_none());
 
     let second = checkout(&home, start, "two", b"synthetic-before");
-    assert!(cache.claim(&second.key, &second.snapshot).is_some());
+    assert!(claim(&cache, &second).is_some());
     let replacement = checkout(
         &home,
         start + Duration::from_millis(1),
@@ -62,8 +106,8 @@ fn refresh_is_scoped_to_snapshot_seat_and_credential() {
         b"synthetic-next",
     );
     confirm(&cache, &replacement);
-    assert!(cache.claim(&one.key, &one.snapshot).is_some());
-    assert!(cache.claim(&one.key, &one.snapshot).is_none());
+    assert!(claim(&cache, &replacement).is_some());
+    assert!(claim(&cache, &replacement).is_none());
 
     let new_home = snapshot();
     let moved = checkout(
@@ -72,9 +116,9 @@ fn refresh_is_scoped_to_snapshot_seat_and_credential() {
         "one",
         b"synthetic-next",
     );
-    assert!(cache.claim(&moved.key, &moved.snapshot).is_some());
+    assert!(claim(&cache, &moved).is_some());
     confirm(&cache, &moved);
-    assert!(cache.claim(&moved.key, &moved.snapshot).is_none());
+    assert!(claim(&cache, &moved).is_none());
 }
 
 #[test]
@@ -127,10 +171,12 @@ fn replaced_snapshot_cannot_be_reinstated_by_an_old_checkout() {
     );
     confirm(&cache, &old);
     confirm(&cache, &current);
-    cache.attempted(&current, Instant::now());
+    let flight = claim(&cache, &current).unwrap();
+    flight.attempted(&current, Instant::now()).unwrap();
+    drop(flight);
     cache.note(&current, Instant::now(), vec![limit(17.)], Sample::Reply);
-    assert!(cache.claim(&old.key, &old.snapshot).is_some());
-    assert!(cache.claim(&current.key, &current.snapshot).is_none());
+    assert!(claim(&cache, &old).is_some());
+    assert!(claim(&cache, &current).is_none());
     confirm(&cache, &old);
     cache.note(&old, Instant::now(), vec![limit(99.)], Sample::Reply);
     let state = cache.lock();

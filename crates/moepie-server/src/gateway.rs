@@ -110,6 +110,7 @@ pub struct Running {
     pub gateway: Gateway,
     pub sign_in: Option<crate::signin::Hosts>,
     workers: Option<crate::refresh::Workers>,
+    codex: Option<Arc<codex::Host>>,
 }
 impl Running {
     pub(crate) fn from_catalog(config: GatewayConfig, sockets: Sockets) -> io::Result<Self> {
@@ -117,6 +118,7 @@ impl Running {
             gateway: explicit(config, sockets)?,
             sign_in: None,
             workers: None,
+            codex: None,
         })
     }
     pub async fn open(runtime: Arc<Runtime>, sockets: Sockets) -> io::Result<Self> {
@@ -158,11 +160,15 @@ impl Running {
         let client = builder()?;
         let mut services = Services::open(&dir, pin(), runtime.clock.clone()).await?;
         let sign_in = crate::signin::Hosts::new(runtime.clone());
+        let codex = runtime
+            .codex
+            .as_ref()
+            .filter(|_| accounts.is_none())
+            .map(|_| Arc::new(codex::Host::new(runtime.clone(), sign_in.renewals.clone())));
         services.accounts = accounts.or_else(|| {
-            runtime.codex.as_ref().map(|_| {
-                Arc::new(codex::Host::new(runtime.clone(), sign_in.renewals.clone()))
-                    as Arc<dyn moepie_gateway::live::Accounts>
-            })
+            codex
+                .clone()
+                .map(|host| host as Arc<dyn moepie_gateway::live::Accounts>)
         });
         services.transport = Some(Arc::new(Transport::new(
             runtime.pin().connections.clients.clone(),
@@ -180,6 +186,7 @@ impl Running {
             gateway,
             sign_in: Some(sign_in),
             workers: Some(workers),
+            codex,
         })
     }
     pub(crate) fn prune(&mut self, keys: moepie_core::access::KeyStore) {
@@ -189,6 +196,9 @@ impl Running {
     }
     /// Call after stopping admission and draining HTTP bodies and sockets.
     pub async fn shutdown(self) -> io::Result<()> {
+        if let Some(host) = self.codex {
+            host.drain_usage().await;
+        }
         if let Some(hosts) = self.sign_in {
             hosts.shutdown().await;
         }

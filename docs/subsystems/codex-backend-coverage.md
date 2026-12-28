@@ -71,6 +71,22 @@ failure may retain the last list within the same authorized scope.
 | R4, visible catalogs | Both catalog URLs supply the bundled instructions for an API-key-only gateway. The seat-template test warms the private cache and checks that both catalogs emit only the generic prompt. The directory suite retains the 1 MiB size limit, the omitted-row count, and the later small row. |
 | R5, local home rejection | Permanent OAuth refusal and a second rejected usage GET publish the local rejection immediately. The following turn reaches the alternate seat with one attempt. A delayed OAuth refusal after replacement leaves the new credential usable. Separate quota loopbacks replace either the access token or the refresh token while the second GET is pending. Each checks that the home stays unmarked and a pinned turn still uses that seat with one ledger attempt. |
 
+### Slow quota recovery
+
+A turn waits up to four seconds for initial quota reads. The listener owns up
+to four background reads. Each has a 20-second network budget that includes
+renewal and one recheck. A rejected credential stays out of routing while its
+recovery is pending. A second rejection is published even if the requesting
+turn has already finished. Shutdown stops new reads and waits for the existing
+ones before stopping the sign-in workers.
+
+`slow_quota_renewal_survives_routing_and_finishes_before_shutdown` pauses OAuth
+past the routing wait and pauses the second GET across another turn. Both
+ledger rows belong to the alternate seat with one attempt each.
+`quota_recheck_keeps_one_get_when_another_seat_changes` changes another
+login mid-read. The cache tests check coalescing by account and credential,
+release of a read after checkout changes, and shutdown with two active reads.
+
 ## Account adapter regressions and integration
 
 | Review | Test and contract |

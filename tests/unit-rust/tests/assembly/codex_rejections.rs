@@ -135,8 +135,7 @@ async fn revoked_turn_with_temporary_oauth_failure_recovers_on_the_next_refresh(
     );
 }
 
-fn assert_home_rejection_is_published(rig: &Rig) {
-    assert!(rig.home.path("codex-signin-gone.json").is_file());
+fn home_seat_enabled(rig: &Rig) -> bool {
     let frame = rig.runtime.pin();
     let snapshot = frame
         .accounts
@@ -149,11 +148,13 @@ fn assert_home_rejection_is_published(rig: &Rig) {
         rows.iter()
             .any(|row| row.login.key.id == "two" && row.login.enabled())
     );
-    assert!(
-        !rows
-            .iter()
-            .any(|row| row.login.key.id == "one" && row.login.enabled())
-    );
+    rows.iter()
+        .any(|row| row.login.key.id == "one" && row.login.enabled())
+}
+
+fn assert_home_rejection_is_published(rig: &Rig) {
+    assert!(rig.home.path("codex-signin-gone.json").is_file());
+    assert!(!home_seat_enabled(rig));
 }
 
 #[tokio::test]
@@ -249,8 +250,25 @@ async fn revoked_usage_rechecks_once_and_excludes_the_rejected_credential() {
         Some((StatusCode::UNAUTHORIZED, "token_revoked"));
     let rig = Rig::start(&vendor, true).await;
     let key = rig.key(None);
+    let mut publications = rig.runtime.publications();
     let response = rig.turn(&key, None, false).await;
     assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    // Dispatch can finish before the background recheck. The alternate
+    // seat must already be serving, even before publication completes.
+    {
+        let posts = vendor.calls.posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
+    }
+    timeout(Duration::from_secs(20), async {
+        while home_seat_enabled(&rig) {
+            publications.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the recheck must publish the refusal without a poll or another turn");
+    assert_home_rejection_is_published(&rig);
     assert_eq!(
         *vendor.calls.usage.lock().unwrap(),
         [
@@ -259,12 +277,6 @@ async fn revoked_usage_rechecks_once_and_excludes_the_rejected_credential() {
         ]
     );
     assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
-    {
-        let calls = vendor.calls.posts.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0["chatgpt-account-id"], "ws-two");
-    }
-    assert_home_rejection_is_published(&rig);
     let response = rig.turn(&key, None, false).await;
     assert_eq!(response.status(), 200);
     let _ = response.bytes().await.unwrap();
@@ -274,6 +286,113 @@ async fn revoked_usage_rechecks_once_and_excludes_the_rejected_credential() {
         assert_eq!(calls[1].0["chatgpt-account-id"], "ws-two");
     }
     let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.provider_account == SECOND_USER && row.tries == 1)
+    );
+}
+
+#[tokio::test]
+async fn slow_quota_renewal_survives_routing_and_finishes_before_shutdown() {
+    let vendor = Vendor::start(Expiry::None, 76).await;
+    *vendor.calls.usage_rejection.lock().unwrap() =
+        Some((StatusCode::UNAUTHORIZED, "token_revoked"));
+    let rig = Rig::start(&vendor, true).await;
+    let key = rig.key(None);
+    let (entered, resume) = vendor.pause_oauth();
+    // Hold the renewal until the first turn is fully delivered. No timer
+    // guesses when the foreground wait has elapsed.
+    let (response, started) = tokio::join!(
+        rig.turn(&key, None, false),
+        timeout(Duration::from_secs(10), entered),
+    );
+    started.unwrap().unwrap();
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    let (checking, answer) = RequestPause::arm(&vendor.calls.pause_usage);
+    resume.send(()).unwrap();
+    timeout(Duration::from_secs(10), checking)
+        .await
+        .unwrap()
+        .unwrap();
+    // The credential rotated but its second GET has not returned. Neither
+    // the old nor the renewed bearer may carry a turn during recovery.
+    assert!(home_seat_enabled(&rig));
+    let next = rig.turn(&key, None, false).await;
+    assert_eq!(next.status(), 200);
+    let _ = next.bytes().await.unwrap();
+    assert!(!rig.home.path("codex-signin-gone.json").exists());
+    answer.send(()).unwrap();
+    let rows = rig.ledger().await;
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert_eq!(
+        *vendor.calls.usage.lock().unwrap(),
+        [
+            ("ws-one".into(), "Bearer stale-one".into()),
+            ("ws-one".into(), "Bearer fresh-one".into())
+        ]
+    );
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.provider_account == SECOND_USER && row.tries == 1)
+    );
+    let posts = vendor.calls.posts.lock().unwrap();
+    assert_eq!(posts.len(), 2);
+    assert!(
+        posts
+            .iter()
+            .all(|(headers, _)| headers["chatgpt-account-id"] == "ws-two")
+    );
+}
+
+#[tokio::test]
+async fn quota_recheck_keeps_one_get_when_another_seat_changes() {
+    let vendor = Vendor::start(Expiry::Usage, 91).await;
+    let rig = Rig::start(&vendor, true).await;
+    let key = rig.key(None);
+    let (entered, resume) = vendor.pause_oauth();
+    let (first, concurrent) = tokio::join!(rig.turn(&key, None, false), async {
+        timeout(Duration::from_secs(10), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        let (entered, resume_usage) = RequestPause::arm(&vendor.calls.pause_usage);
+        resume.send(()).unwrap();
+        timeout(Duration::from_secs(10), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        // A separate login was edited while the renewed seat's GET was on the wire.
+        let path = rig.home.path("logins.json");
+        let mut rows: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let other = rows
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["id"] == "two")
+            .unwrap();
+        other["weight"] = json!(2);
+        fs::write(path, rows.to_string()).unwrap();
+        rig.runtime.reload().unwrap();
+        let reply = rig.turn(&key, None, false).await;
+        resume_usage.send(()).unwrap();
+        reply
+    });
+    for reply in [first, concurrent] {
+        assert_eq!(reply.status(), 200);
+        let _ = reply.bytes().await.unwrap();
+    }
+    let rows = rig.ledger().await;
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert_eq!(
+        *vendor.calls.usage.lock().unwrap(),
+        [
+            ("ws-one".into(), "Bearer stale-one".into()),
+            ("ws-one".into(), "Bearer fresh-one".into())
+        ]
+    );
     assert_eq!(rows.len(), 2);
     assert!(
         rows.iter()

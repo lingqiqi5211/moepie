@@ -21,13 +21,18 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
-use tokio::{task::JoinSet, time::Instant};
+use tokio::{
+    sync::watch,
+    time::{Instant, timeout_at},
+};
 
 const REFRESH: Duration = Duration::from_secs(60);
 const UNKNOWN_RESET_TTL: Duration = Duration::from_secs(15 * 60);
 const SEATS: usize = 256;
 const WINDOWS: usize = 16;
 const IN_FLIGHT: usize = 4;
+const ROUTING_WAIT: Duration = Duration::from_secs(4);
+const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) enum Sample {
     Reply,
@@ -39,7 +44,19 @@ pub(super) struct Cache(Mutex<State>);
 #[derive(Default)]
 struct State {
     entries: HashMap<AccountKey, Entry>,
-    flights: usize,
+    flights: Vec<Pending>,
+    closed: bool,
+}
+struct Pending {
+    done: watch::Receiver<()>,
+    key: AccountKey,
+    observed: Observed,
+    recovering: bool,
+}
+impl Pending {
+    fn matches(&self, key: &AccountKey, observed: &Observed) -> bool {
+        self.key == *key && self.observed == *observed
+    }
 }
 struct Entry {
     snapshot: Weak<Snapshot>,
@@ -146,10 +163,19 @@ impl Cache {
         });
     }
 
-    fn claim(self: &Arc<Self>, key: &AccountKey, snapshot: &Weak<Snapshot>) -> Option<Flight> {
+    fn claim(
+        self: &Arc<Self>,
+        key: &AccountKey,
+        snapshot: &Weak<Snapshot>,
+        observed: &Observed,
+    ) -> Option<Flight> {
         let now = Instant::now();
         let mut state = self.lock();
-        if state.flights >= IN_FLIGHT {
+        // Another seat can publish a new snapshot while this GET is in flight.
+        if state.closed
+            || state.flights.len() >= IN_FLIGHT
+            || state.flights.iter().any(|p| p.matches(key, observed))
+        {
             return None;
         }
         let row = state.entry(key, snapshot, now);
@@ -169,8 +195,17 @@ impl Cache {
             }
             row.pending = Some((snapshot.clone(), now));
         }
-        state.flights += 1;
-        Some(Flight(self.clone()))
+        let (done, waiting) = watch::channel(());
+        state.flights.push(Pending {
+            done: waiting,
+            key: key.clone(),
+            observed: observed.clone(),
+            recovering: false,
+        });
+        Some(Flight {
+            cache: self.clone(),
+            done,
+        })
     }
 
     pub(super) fn note(
@@ -209,16 +244,13 @@ impl Cache {
         }
     }
 
-    fn attempted(&self, checkout: &Checkout, sent: Instant) {
-        let mut state = self.lock();
-        let Some(entry) = state
-            .entries
-            .get_mut(&checkout.key)
-            .filter(|e| e.accepts(checkout))
-        else {
-            return;
+    async fn drain(&self) {
+        let reads = {
+            let mut state = self.lock();
+            state.closed = true;
+            state.flights.iter().map(|item| item.done.clone()).collect()
         };
-        entry.tried = Some(entry.tried.map_or(sent, |last| last.max(sent)));
+        finish(reads).await;
     }
 
     fn project(
@@ -239,6 +271,17 @@ impl Cache {
                 let Some(current) = snapshot.codex_credentials.get(&key) else {
                     continue;
                 };
+                // The first GET already rejected this credential. While the
+                // recovery is unresolved, let another seat take the turn.
+                if state
+                    .flights
+                    .iter()
+                    .any(|p| p.recovering && p.matches(&key, &current.observed))
+                {
+                    row.disabled = true;
+                    row.test_off = false;
+                    continue;
+                }
                 let Some(entry) = state.entries.get(&key).filter(|entry| {
                     entry.credential.as_ref().is_some_and(|credential| {
                         credential.observed == current.observed
@@ -276,14 +319,75 @@ impl Cache {
         }
     }
 }
-struct Flight(Arc<Cache>);
+// The worker owns the only sender. A dropped routing future releases
+// its receiver without cancelling a recheck or its local publication.
+struct Flight {
+    cache: Arc<Cache>,
+    done: watch::Sender<()>,
+}
+impl Flight {
+    fn attempted(&self, checkout: &Checkout, sent: Instant) -> Result<(), Error> {
+        let waiting = self.done.subscribe();
+        let mut state = self.cache.lock();
+        // Checkout or renewal may have changed the token since claim. Another
+        // request that already started probing that token owns its sample.
+        if state
+            .flights
+            .iter()
+            .any(|p| !p.done.same_channel(&waiting) && p.matches(&checkout.key, &checkout.observed))
+        {
+            return Err(Error::Busy);
+        }
+        let pending = state
+            .flights
+            .iter_mut()
+            .find(|p| p.done.same_channel(&waiting))
+            .ok_or(Error::Unavailable)?;
+        pending.observed = checkout.observed.clone();
+        if let Some(entry) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|e| e.accepts(checkout))
+        {
+            entry.tried = Some(entry.tried.map_or(sent, |last| last.max(sent)));
+        }
+        Ok(())
+    }
+
+    fn recovering(&self) {
+        let waiting = self.done.subscribe();
+        if let Some(item) = self
+            .cache
+            .lock()
+            .flights
+            .iter_mut()
+            .find(|p| p.done.same_channel(&waiting))
+        {
+            item.recovering = true;
+        }
+    }
+}
 impl Drop for Flight {
     fn drop(&mut self) {
-        self.0.lock().flights -= 1;
+        let waiting = self.done.subscribe();
+        self.cache
+            .lock()
+            .flights
+            .retain(|item| !item.done.same_channel(&waiting));
+    }
+}
+
+async fn finish(reads: Vec<watch::Receiver<()>>) {
+    for mut read in reads {
+        let _ = read.changed().await;
     }
 }
 
 impl Host {
+    pub(in crate::gateway) async fn drain_usage(&self) {
+        self.quotas.drain().await;
+    }
+
     pub(super) async fn read_frame(&self, frame: &Frame, now: Timestamp) -> Option<Readings> {
         let Some(provider) = frame
             .generation
@@ -312,7 +416,7 @@ impl Host {
             return Some(without_codex(readings));
         }
         let policy = Arc::new(RoutePolicy::new(&frame.generation, provider));
-        let mut tasks = JoinSet::new();
+        let mut reads = Vec::new();
         if let Some(rows) = snapshot.accounts.get(ID) {
             for row in rows.iter().filter(|row| {
                 row.login.enabled() && (row.caps.percent != 0 || !row.caps.windows.is_empty())
@@ -320,9 +424,9 @@ impl Host {
                 let Some(seat) = snapshot.codex_credentials.get(&row.login.key) else {
                     continue;
                 };
-                let Some(flight) = self
-                    .quotas
-                    .claim(&row.login.key, &Arc::downgrade(&snapshot))
+                let Some(flight) =
+                    self.quotas
+                        .claim(&row.login.key, &Arc::downgrade(&snapshot), &seat.observed)
                 else {
                     continue;
                 };
@@ -337,19 +441,15 @@ impl Host {
                     model: None,
                     test_off: false,
                 };
-                tasks.spawn(async move {
-                    let _flight = flight;
-                    let _ = host.read_usage(&ask).await;
+                reads.push(flight.done.subscribe());
+                tokio::spawn(async move {
+                    let _ = host.read_usage(&ask, &flight).await;
                 });
             }
         }
         // A slow GET never stalls unrelated lanes or replaces known readings
         // with an outage. The frame's caller still has its own overall budget.
-        let _ = tokio::time::timeout(Duration::from_secs(4), async {
-            while tasks.join_next().await.is_some() {}
-        })
-        .await;
-        drop(tasks);
+        let _ = tokio::time::timeout(ROUTING_WAIT, finish(reads)).await;
         let active = self.runtime.pin();
         let now = self.runtime.clock.now();
         let current = active
@@ -371,22 +471,31 @@ impl Host {
         Some(readings)
     }
 
-    async fn read_usage(&self, ask: &Authorized) -> Result<(), Error> {
-        let mut ready = self.ready(ask).await?;
+    async fn read_usage(&self, ask: &Authorized, flight: &Flight) -> Result<(), Error> {
+        // Bound the network work separately from the caller's wait. Never
+        // abandon a blocking rejection write after starting it.
+        let deadline = Instant::now() + USAGE_TIMEOUT;
+        let mut ready = timeout_at(deadline, self.ready(ask))
+            .await
+            .map_err(|_| Error::Timeout)??;
         let mut sent = Instant::now();
-        self.quotas.attempted(&ready.checkout, sent);
-        let mut observed = usage(&ready).await?;
+        flight.attempted(&ready.checkout, sent)?;
+        let mut observed = usage(&ready, deadline).await?;
         if rejected(&observed) {
+            flight.recovering();
             if ready.checkout.access_only {
                 self.mark_access_only(&ready.checkout).await?;
                 return Err(Error::Refused);
             }
-            ready = self
-                .renew(ask, &ready.checkout, Reason::Unauthorized)
-                .await?;
+            ready = timeout_at(
+                deadline,
+                self.renew(ask, &ready.checkout, Reason::Unauthorized),
+            )
+            .await
+            .map_err(|_| Error::Timeout)??;
             sent = Instant::now();
-            self.quotas.attempted(&ready.checkout, sent);
-            observed = usage(&ready).await?;
+            flight.attempted(&ready.checkout, sent)?;
+            observed = usage(&ready, deadline).await?;
             if rejected(&observed) {
                 self.mark_renewed(ready).await?;
                 return Err(Error::Refused);
@@ -459,10 +568,10 @@ fn rejected(reply: &(u16, Vec<u8>)) -> bool {
         && (expired_reply(&reply.1) || moepie_core::outage::revoked_sign_in(reply.0, &reply.1))
 }
 
-async fn usage(ready: &Ready) -> Result<(u16, Vec<u8>), Error> {
+async fn usage(ready: &Ready, deadline: Instant) -> Result<(u16, Vec<u8>), Error> {
     let base = moepie_protocol::vendor::CODEX_BASE.trim_end_matches("/codex");
-    ready
-        .network
-        .send(ready.get(&format!("{base}/wham/usage"))?)
+    let request = ready.get(&format!("{base}/wham/usage"))?;
+    timeout_at(deadline, ready.network.send(request))
         .await
+        .map_err(|_| Error::Timeout)?
 }
