@@ -101,7 +101,9 @@ Bun 1.5.0 cannot dial SOCKS5 or SOCKS5h. The gateway translates both to an authe
 
 As in the gateway's other outbound requests, the SOCKS peer resolves domain names. For inherited routes, literal LAN addresses, `.local`, and the configured exceptions still bypass the proxy. A LAN service with an ordinary DNS name can require an explicit exception. The 0.1.17 plugin host also tried a local DNS lookup for these names. `direct` and loopback retain their usual priority.
 
-`tests/plugin-host/serving_socks.rs` runs Bun against local SOCKS peers. It checks the selected account and global proxy during listing and chat, the login callback, a streaming reply across reload, and cleanup with a pinned catalog. It also distinguishes a rejected SOCKS handshake from a vendor's HTTP 502. The TLS case stops at the ClientHello through CONNECT. Package management and plugin subprocesses have separate environments.
+`tests/plugin-host/serving_socks.rs` runs Bun against local SOCKS peers. It checks the selected account and global proxy during listing and chat, the login callback, a streaming reply across reload, and cleanup with a pinned catalog. It also distinguishes a rejected SOCKS handshake from a vendor's HTTP 502. The TLS case stops at the ClientHello through CONNECT.
+
+`tests/plugin-host/children.test.ts` checks actual Bun and Node-compatible child launches during concurrent listings. A child inherits the active seat's proxy or the two global scheme settings and bypass list. A plugin's own child proxy wins. Explicit direct routing adds no proxy. The host copies the environment per spawn, including `NODE_USE_ENV_PROXY` for clients that support it. Child programs decide how to interpret the variables. The host process and package manager keep their own environments.
 
 ### Private login implementation and legacy differences
 

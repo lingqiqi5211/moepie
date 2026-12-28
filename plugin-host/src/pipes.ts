@@ -16,13 +16,16 @@ export function send(frame: FromHost): Promise<void> {
   return new Promise((done) => stdout(line + "\n", (error) => error ? process.exit(1) : done()));
 }
 
-function childOptions(value: Record<string, unknown> = {}) {
+type ChildEnvironment = (source: object) => Record<string, unknown>;
+function childOptions(environment: ChildEnvironment, value: Record<string, unknown> = {}) {
   const options = { ...value };
+  const env = environment((options.env as object) ?? process.env);
+  options.env = env;
   if (!options.cwd) {
     const cwd = resolve("plugin-work");
     mkdirSync(cwd, { recursive: true });
     options.cwd = cwd;
-    options.env = { ...((options.env as object) ?? process.env), PWD: cwd };
+    env.PWD = cwd;
   }
   const owns = (v: unknown, fd: number) => v === "inherit" || v === fd || v === (fd ? process.stdout : process.stdin);
   if (Array.isArray(options.stdio)) {
@@ -80,7 +83,7 @@ export function drainLogs(): Promise<void> {
 const privateHook = new AsyncLocalStorage<boolean>();
 export function confidential<T>(fn: () => T) { return privateHook.run(true, fn); }
 
-export function protectPipes() {
+export function protectPipes(environment: ChildEnvironment) {
   const log = (...args: unknown[]) => {
     if (privateHook.getStore()) return;
     // A structured value may be a request, an account or the plugin's entire environment.
@@ -92,7 +95,7 @@ export function protectPipes() {
   for (const name of ["spawn", "spawnSync"] as const) {
     const run = Bun[name];
     Object.assign(Bun, { [name]: (a: Record<string, unknown> | string[], b?: Record<string, unknown>) =>
-      Reflect.apply(run, Bun, Array.isArray(a) ? [a, childOptions(b)] : [childOptions(a)]) });
+      Reflect.apply(run, Bun, Array.isArray(a) ? [a, childOptions(environment, b)] : [childOptions(environment, a)]) });
   }
 }
 

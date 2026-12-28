@@ -3,10 +3,10 @@ import { Calls } from "./calls.ts";
 import { Renewals, watchMemory } from "./lifetime.ts";
 import { Loader } from "./loader.ts";
 import { confidential, drainLogs, protectPipes, readFrames, send } from "./pipes.ts";
-import { routedFetch } from "./route.ts";
+import { childEnvironment, routedFetch } from "./route.ts";
 import type { ToHost } from "./wire.ts";
 
-protectPipes();
+protectPipes(childEnvironment);
 globalThis.fetch = routedFetch(globalThis.fetch);
 let loader: Loader | undefined;
 let ready = false;

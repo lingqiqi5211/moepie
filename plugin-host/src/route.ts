@@ -85,6 +85,33 @@ function bypass(name: string, url: URL, { bypass, system }: ProxyPolicy) {
 
 const socks = (proxy: string) => /^socks5h?:/i.test(proxy);
 
+// Apply the same selected route to one child. A plugin's own proxy wins, even
+// on a direct seat. Never switch Bun's process-wide proxy between requests.
+export function childEnvironment(source: object): Record<string, unknown> {
+  const env: Record<string, unknown> = { ...source };
+  const scope = current.getStore();
+  if (!scope || scope.choice === "direct") return env;
+  const keys = Object.keys(env);
+  if (keys.some(k => /^(?:http|https|all)_proxy$/i.test(k) && env[k])) return env;
+  const present = new Set(keys.map(k => k.toUpperCase()));
+  const set = (key: string, value: string) => {
+    if (!value || present.has(key)) return;
+    env[key] = value;
+    if (process.platform !== "win32" && key !== "NODE_USE_ENV_PROXY") env[key.toLowerCase()] = value;
+  };
+  const inherit = (raw = "") => {
+    const via = scope.choice || address(raw);
+    if (socks(via)) throw new Refusal("proxy");
+    return via === "direct" ? "" : via;
+  };
+  const http = inherit(scope.global?.http), https = inherit(scope.global?.https);
+  set("HTTP_PROXY", http);
+  set("HTTPS_PROXY", https);
+  if (!scope.choice && scope.global) set("NO_PROXY", scope.global.bypass.join(","));
+  if (http || https) set("NODE_USE_ENV_PROXY", "1");
+  return env;
+}
+
 async function proxyFor(url: URL, { choice, global }: NonNullable<ReturnType<typeof current.getStore>>) {
   const name = hostName(url.hostname);
   if (choice === "direct" || local(name)) return "";
