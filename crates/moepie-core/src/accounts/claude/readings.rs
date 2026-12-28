@@ -1,5 +1,6 @@
 //! No scheduler. Each read has an owner and a sequence, so a reply or a
 //! handover during a slow CLI call supersedes that call, even on a fixed clock.
+use super::super::{Discovery, SavedLogin, Snapshot};
 use super::{
     AccountKey, Claude, Purpose, Run,
     identity::{identity, lapsed, record},
@@ -11,7 +12,7 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -107,12 +108,69 @@ impl Limit<'_> {
     }
 }
 
+/// Captured from the exact login records used to build an account snapshot.
+/// A stable slot ID alone cannot distinguish a replacement organization.
+#[derive(Default, PartialEq)]
+pub struct Owners(HashMap<AccountKey, String>);
+
+impl Owners {
+    pub(in crate::accounts) fn new(rows: &[SavedLogin]) -> Self {
+        Self(
+            rows.iter()
+                .filter(|row| !row.hidden)
+                .filter_map(|row| {
+                    let data = record(row).ok()?;
+                    if lapsed(&data) {
+                        return None;
+                    }
+                    Some((row.login.key.clone(), identity(&data).ok()?))
+                })
+                .collect(),
+        )
+    }
+}
+
+/// Read-only access to live samples. No access to the login store or the CLI.
+pub struct Usage(Arc<Cache>);
+
+impl Usage {
+    pub fn readings(&self, snapshot: &Snapshot) -> Vec<(AccountKey, Reading)> {
+        let Some(rows) = snapshot.accounts.get(super::ID) else {
+            return Vec::new();
+        };
+        if !matches!(
+            snapshot.discovery,
+            Discovery::Enabled | Discovery::Recovered
+        ) {
+            return Vec::new();
+        }
+        let entries = self.0.entries();
+        rows.iter()
+            .filter_map(|row| {
+                let key = &row.login.key;
+                let owner = snapshot.claude_owners.0.get(key)?;
+                let reading = entries.get(key)?.for_owner(owner)?;
+                Some((key.clone(), reading))
+            })
+            .collect()
+    }
+}
+
 struct Entry {
     owner: String,
     generation: u64,
     reading: Option<Reading>,
     heard: Option<Timestamp>,
 }
+impl Entry {
+    fn for_owner(&self, owner: &str) -> Option<Reading> {
+        if self.owner != owner {
+            return None;
+        }
+        self.reading.clone()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Cache(Mutex<HashMap<AccountKey, Entry>>);
 impl Cache {
@@ -138,6 +196,11 @@ impl Cache {
 }
 
 impl Claude {
+    #[doc(hidden)]
+    pub fn cached_usage(&self) -> Usage {
+        Usage(self.cache.clone())
+    }
+
     pub fn invalidate(&self, key: &AccountKey) {
         if let Some(entry) = self.cache.entries().get_mut(key) {
             entry.generation += 1;
@@ -152,12 +215,7 @@ impl Claude {
             return None;
         }
         let owner = identity(&data).ok()?;
-        self.cache
-            .entries()
-            .get(key)
-            .filter(|e| e.owner == owner)?
-            .reading
-            .clone()
+        self.cache.entries().get(key)?.for_owner(&owner)
     }
 
     pub async fn read_usage<F, Fut>(

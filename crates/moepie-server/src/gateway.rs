@@ -148,10 +148,10 @@ impl Running {
                 active.generation.clone(),
                 Some(active.connections.clients.clone()),
             );
-            frame.subscriptions = active
-                .accounts
-                .as_ref()
-                .map(|store| Arc::new(moepie_gateway::live::Subscriptions::new(store.clone())));
+            frame.subscriptions = active.accounts.as_ref().map(|store| {
+                let usage = source.claude_accounts().map(|host| host.cached_usage());
+                Arc::new(moepie_gateway::live::Subscriptions::new(store.clone()).with_claude(usage))
+            });
             frame.signatures = Some(signatures.clone());
             let frame = Arc::new(frame);
             *cache = Some(frame.clone());

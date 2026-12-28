@@ -109,6 +109,15 @@ the owner only while their observation is still current. A denied read clears
 the cached value. Use `Reading::elapsed` to age windows for presentation. `Reading::allowance(now)` provides numeric windows for gateway
 routing and filters the textual `Extra usage` window, as in `routing.go`.
 
+The gateway pairs each visible Claude login with its account and organization
+when it builds the subscription snapshot. For each turn it reads the latest
+matching sample from memory, including when ChatGPT supplies the other account
+readings. This lookup does not launch the CLI or open the login file. A token
+rotation can keep a reading for the same verified owner. Replacing the account
+or organization in the same slot cannot transfer the old reading. Hidden or
+lapsed logins, disabled discovery and stale snapshots contribute no Claude
+samples. A validated backup may supply the owner at cold start.
+
 F2 can use `Reading::switch_used_past(share, now)` and
 `Reading::switch_room_left(share, now, cap)` on the original F1 reading. These
 match the account-wide conditions of `usedPast` and `roomLeft` in
@@ -140,4 +149,5 @@ warm-up scheduling and the shared history service require separate checks.
 | `ClaudeSwitchOnlyServesNothingAndStillSwitches`, `logins.go` removal paths | `runtime` checks switch-only mode, explicit definitions, startup with discovery disabled or no home, and reads with a read-only config parent on Unix. `removal` checks fallback order, failed switches and rediscovery. |
 | `ClaudeSwitchTakesTheAccountsProxy`, `ClaudeAccountProxyEditedByTheUserStays`, `ClaudeAccountProxyLeavesABrokenSettings` | `proxy_env` checks ownership, JSONC preservation, logout and failure. |
 | `routedAllowance`, `usedPast`, `roomLeft` | `readings` checks 10% and 40% ordinary windows, a 100% window, expiry, and a lone overage notice against both calling paths. |
+| Claude limits during routing | `routing` sends loopback Messages requests with and without the ChatGPT account host. It checks the Sonnet and shared caps, reset times and identity changes. Snapshot tests cover token rotation, replacement, hidden and lapsed rows, invalidation, disabled discovery and backup recovery. |
 | `ParseClaudeUsage`, `ClaudeResetTime*`, `ClaudeUsageOfAnotherAccountNotKept`, `ClaudeUsageGoesThroughTheSignedInAccountsProxy` | `usage` checks dates, time zones, scopes and overages. `readings` checks delayed results, denial, original sample time, isolated execution and byte-for-byte preservation of both files when a legacy UUID upgrade or known account's subscription refresh is invalid. The usage child sends one request through the selected account proxy. The other account and provider route receives zero. |

@@ -122,6 +122,9 @@ pub struct Snapshot {
     /// Opaque credential identity for the Codex signer and usage cache.
     #[doc(hidden)]
     pub codex_credentials: Arc<HashMap<AccountKey, codex::Observation>>,
+    /// Only a matching Claude seat may consume a live usage reading.
+    #[doc(hidden)]
+    pub claude_owners: Arc<claude::Owners>,
 }
 
 /// Set one field. Clear a name with an empty string, a weight with 0 or 1,
