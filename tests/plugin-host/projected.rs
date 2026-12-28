@@ -145,6 +145,42 @@ fn same_default_labels_keep_legacy_and_managed_seats_available() {
     assert!(!s.path("logins.json").exists());
 }
 
+#[test]
+fn managed_primary_disambiguates_a_saved_legacy_default_without_changing_its_identity() {
+    let s = TestSandbox::new();
+    let saved = json!([{"id":"legacy","agent":"plugin:local","home":"local#old","user":"API key","on":true}]).to_string();
+    fs::write(s.path("logins.json"), &saved).unwrap();
+    let mut rows = managed(&"a".repeat(32), "");
+    let slots = &mut Arc::get_mut(&mut rows).unwrap().providers[0].accounts;
+    slots[0].kind = "api".into();
+    slots.push(rpc::Account {
+        key: "local#old".into(),
+        kind: "api".into(),
+        ..Default::default()
+    });
+    let mut p = ProviderSettings::new("local");
+    p.account_only = true;
+    p.accounts = serde_json::from_value(json!({"accountProxies":{"API key":"direct"}})).unwrap();
+    let providers = set(vec![p]);
+    let projection = project(&s, &rows, providers.clone());
+    let snap = projection.accounts().unwrap();
+    assert!(
+        !snap.unavailable.contains("local"),
+        "saved legacy default must not hide a managed primary"
+    );
+    let seats = &snap.accounts["local"];
+    assert_eq!(seats.len(), 2);
+    assert_eq!(seats[0].login.key.id, "legacy");
+    assert_eq!(seats[0].login.user, "API key");
+    assert_eq!(seats[0].label, "API key");
+    assert_eq!(seats[1].login.key.id, "a".repeat(32));
+    assert_eq!(seats[1].label, "API key (aaaaaaaa)");
+    let proxies = projection.proxies(&providers);
+    assert_eq!(proxies["local"]["local#old"], "direct");
+    assert_eq!(proxies["local"]["local"], "");
+    assert_eq!(fs::read_to_string(s.path("logins.json")).unwrap(), saved);
+}
+
 fn managed(seat: &str, name: &str) -> Arc<Published> {
     let mut row = Published::default();
     row.providers.push(rpc::Provider {

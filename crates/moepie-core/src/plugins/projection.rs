@@ -169,10 +169,20 @@ fn accounts(
         // Matching a user, a label or an ID must never point at a different
         // seat. Fail only the ambiguous pool, preserving unrelated accounts.
         let seats = &channels[id];
+        let users: HashSet<_> = pool
+            .iter()
+            .map(|row| row.login.user.trim().to_lowercase())
+            .collect();
         for row in pool.iter_mut() {
             if row.label == row.login.user
-                && let Some(display) = seats.display(&row.login)
+                && let Some(mut display) = seats.display(&row.login)
             {
+                // A saved secondary can own the default name even after the
+                // primary is replaced. Qualify only the generated label, never
+                // a saved selector or an explicit alias. Managed IDs are hex.
+                if users.contains(&display.to_lowercase()) {
+                    display.push_str(&format!(" ({})", &row.login.key.id[..8]));
+                }
                 row.label = display;
             }
         }
