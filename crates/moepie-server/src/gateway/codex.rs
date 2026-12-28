@@ -159,6 +159,14 @@ impl Accounts for Host {
         })
     }
 
+    fn frame_readings<'a>(
+        &'a self,
+        frame: &'a Frame,
+        now: Timestamp,
+    ) -> Work<'a, Option<Readings>> {
+        Box::pin(async move { frame.subscription_readings(now) })
+    }
+
     fn sign<'a>(
         &'a self,
         frame: &'a Frame,

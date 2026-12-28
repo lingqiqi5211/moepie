@@ -95,12 +95,15 @@ impl Frame {
         if let Some(source) = source {
             return tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                source.readings(&self.generation, now),
+                source.frame_readings(self, now),
             )
             .await
             .ok()
             .flatten();
         }
+        self.subscription_readings(now)
+    }
+    pub fn subscription_readings(&self, now: Timestamp) -> Option<Readings> {
         match &self.subscriptions {
             Some(s) => s.read(&self.generation, now),
             None => Some(Readings::default()),

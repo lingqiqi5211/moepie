@@ -278,7 +278,7 @@ async fn readings(g: &Gateway, f: &Frame) -> Option<Readings> {
     };
     tokio::time::timeout(
         Duration::from_secs(5),
-        host.readings(&f.generation, g.services().clock.now()),
+        host.frame_readings(f, g.services().clock.now()),
     )
     .await
     .ok()
