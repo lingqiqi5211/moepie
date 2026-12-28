@@ -1,7 +1,14 @@
 use super::*;
 use crate::{hold::Failed, send::SendError};
 use axum::{body::Bytes, http::HeaderMap};
-use moepie_core::providers::Provider;
+use moepie_core::{
+    plugins::{SignIn, rpc::Advice},
+    providers::Provider,
+};
+
+#[cfg(test)]
+#[path = "../../../../tests/plugin-host/advice.rs"]
+mod tests;
 
 pub(super) struct FailureContext<'a> {
     pub order: &'a mut Order,
@@ -24,6 +31,7 @@ pub(super) struct Failure {
     pub named: Option<u16>,
     pub alternate: bool,
     pub account_refused: bool,
+    pub plugin_decided: bool,
     pub repeat: bool,
     pub rested: bool,
     pub busy: bool,
@@ -45,11 +53,28 @@ impl Failure {
             named: None,
             alternate: false,
             account_refused: false,
+            plugin_decided: false,
             repeat: false,
             rested: false,
             busy: false,
             ready_after: Duration::ZERO,
         }
+    }
+    pub(super) fn apply_plugin_advice(&mut self, advice: Advice, status: u16) {
+        let reason = match status {
+            400 | 422 if advice.shape_refused => Reason::Shape,
+            401 => match advice.outcome(status, &self.body) {
+                Some(SignIn::Expired) => Reason::Auth,
+                _ if outage::plugin_model_only_401(status, &self.body) => Reason::Unserved,
+                _ => Reason::Other,
+            },
+            _ => return,
+        };
+        // This is a decision about one attempt. Skip same-lane repair and
+        // generic backoff, leaving the recorded status and usage intact.
+        self.reason = reason;
+        self.retryable = true;
+        self.plugin_decided = true;
     }
     pub fn quota(&self) -> bool {
         matches!(self.reason, Reason::Credit | Reason::Quota)
@@ -110,6 +135,7 @@ pub(super) fn target(c: &Candidate, vendor: Vendor) -> outage::Target<'_> {
         Credential::Account { agent, user, .. } => {
             t.agent = agent;
             t.user = user;
+            t.plugin = agent.starts_with("plugin:");
         }
         _ => (),
     }

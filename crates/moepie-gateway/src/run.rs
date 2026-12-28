@@ -186,10 +186,23 @@ impl Request {
             }
             Err(err) => Failure::transport(err, protocol),
             Ok(r) if r.status().is_redirection() => Failure::redirect(protocol),
-            Ok(r) => match hold::hold(r, rules, alive).await {
-                Held::Ready(pass) => return Ok(pass),
-                Held::Failed(f) => self.failure(*f, provider, protocol),
-            },
+            Ok(r) => {
+                let status = r.status().as_u16();
+                let advice = r
+                    .extensions()
+                    .get::<moepie_core::plugins::rpc::Advice>()
+                    .copied();
+                match hold::hold(r, rules, alive).await {
+                    Held::Ready(pass) => return Ok(pass),
+                    Held::Failed(f) => {
+                        let mut failure = self.failure(*f, provider, protocol);
+                        if let Some(advice) = advice {
+                            failure.apply_plugin_advice(advice, status);
+                        }
+                        failure
+                    }
+                }
+            }
         }))
     }
     fn start_order(&self, ask: &Ask<'_>, alive: &mut hold::KeepAlive) -> Order {

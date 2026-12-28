@@ -36,6 +36,14 @@ export default function fixture({ magpie }: Input, { id, version }: { id: string
             return Response.json({ input_tokens: 85231 });
           }
           if (url !== `${baseURL}/chat/completions`) throw new Error("incorrect endpoint");
+          const messages = JSON.stringify(body.messages);
+          if (label === "left" && messages.includes("fixture-shape-")) {
+            const status = messages.includes("fixture-shape-422") ? 422 : 400;
+            return Response.json({error:{message:"fixture declined"}}, {status, headers:{"x-magpie-shape-refused":"1"}});
+          }
+          if (label === "left" && messages.includes("fixture-sign-in-kept")) {
+            return Response.json({error:{code:"invalid_api_key",message:"fixture declined"}}, {status:401, headers:{"x-magpie-sign-in":"kept"}});
+          }
           const content = `${id}-${label}-${version}`;
           const usage = { prompt_tokens: 7, completion_tokens: 2, magpie_deferred: { prompt_tokens: 3, completion_tokens: 1 } };
           if (!body.stream) return Response.json({ model: body.model, usage,

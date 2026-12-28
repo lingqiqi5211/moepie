@@ -231,7 +231,7 @@ impl Request {
                         vendor,
                     }));
                 }
-                Err(f) if self.plan.test_off => return ResultOf::Failed(f),
+                Err(f) if self.plan.test_off || f.plugin_decided => return ResultOf::Failed(f),
                 Err(f) if c.provider.is_remote() && f.status == 508 => {
                     self.failed(&f, false);
                     return ResultOf::Looped;

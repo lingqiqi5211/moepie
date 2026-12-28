@@ -168,6 +168,7 @@ async fn frame(
     let groups = serde_json::from_value(json!({"groups":[
         {"id":"mixed","routing":"order","members":["fixture/left","ordinary/m"]},
         {"id":"paid","routing":"order","members":["ordinary/m","fixture/right"]},
+        {"id":"plugin-advice","routing":"order","members":["fixture/left","fixture/right"]},
         {"id":"estimate-only","routing":"order","members":["kiro-plugin/estimate","counter/words"]}
     ]}))
     .unwrap();
@@ -301,6 +302,43 @@ fn load(snapshot: &Snapshot, id: &str, name: &str) -> Option<f64> {
         .fresh(Instant::now())
         .find(|(p, _, k, _)| *p == id && *k == name)
         .map(|(_, _, _, v)| v)
+}
+
+#[tokio::test]
+async fn trusted_plugin_advice_switches_to_a_compatible_seat_without_forwarding_hints() {
+    let r = Rig::new().await;
+    let ask = |model: &str, content: &str| {
+        r.post(model, false).json(&json!({
+            "model":model, "messages":[{"role":"user", "content":content}]
+        }))
+    };
+    for content in [
+        "fixture-shape-400",
+        "fixture-shape-422",
+        "fixture-sign-in-kept",
+    ] {
+        assert_eq!(
+            answer(ask("group/plugin-advice", content)).await,
+            "fixture-right-1"
+        );
+    }
+    let last = ask("fixture/left", "fixture-shape-400")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(last.status(), 400);
+    for key in [
+        "x-magpie-shape-refused",
+        "x-magpie-shape-told",
+        "x-magpie-sign-in",
+    ] {
+        assert!(!last.headers().contains_key(key));
+    }
+    assert_eq!(
+        answer(ask("fixture/left", "normal")).await,
+        "fixture-left-1"
+    );
+    r.close().await;
 }
 
 #[tokio::test]

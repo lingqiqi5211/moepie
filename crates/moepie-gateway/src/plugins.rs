@@ -222,6 +222,7 @@ impl Attempt {
 }
 
 fn response(reply: rpc::Response) -> Result<reqwest::Response, SendError> {
+    let reply_advice = reply.advice;
     let mut out = axum::http::Response::builder().status(reply.status);
     for (name, value) in reply.headers {
         if !matches!(
@@ -240,5 +241,7 @@ fn response(reply: rpc::Response) -> Result<reqwest::Response, SendError> {
     let reply = out
         .body(reqwest::Body::wrap_stream(stream))
         .map_err(|_| SendError::Transport)?;
-    Ok(silence_limit(reply.into()))
+    let mut response = silence_limit(reply.into());
+    response.extensions_mut().insert(reply_advice);
+    Ok(response)
 }
