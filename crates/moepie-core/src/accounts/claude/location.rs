@@ -244,21 +244,32 @@ impl Location {
         locks.check()?;
         self.set(before, Some(installed)).await?;
         locks.check()?;
+        // A successful write can already have been superseded by the CLI.
+        if !self.matches_install(before, installed, locks).await? {
+            return Err(Error::Conflict);
+        }
         let outcome = match read(&self.profile) {
             Ok(current) if current == before.profile => write(&self.profile, Some(&profile)),
             Ok(_) => Err(Error::Conflict),
             Err(error) => Err(error),
         };
-        if outcome.is_err() {
-            // The user may have changed both files. Roll back only the
-            // credential we installed, on the same backend and lease.
-            let (auth, keychain) = self.credentials().await?;
-            locks.check()?;
-            if keychain == before.keychain && auth.as_ref() == Some(installed) {
-                self.set(before, before.auth.as_ref()).await?;
-            }
+        // The user may have changed both files. Roll back only the
+        // credential we installed, on the same backend and lease.
+        if outcome.is_err() && self.matches_install(before, installed, locks).await? {
+            self.set(before, before.auth.as_ref()).await?;
         }
         outcome
+    }
+
+    async fn matches_install(
+        &self,
+        before: &Snapshot,
+        installed: &Value,
+        locks: &super::locks::Locks,
+    ) -> Result<bool, Error> {
+        let (auth, keychain) = self.credentials().await?;
+        locks.check()?;
+        Ok(keychain == before.keychain && auth.as_ref() == Some(installed))
     }
 
     async fn set(&self, before: &Snapshot, value: Option<&Value>) -> Result<(), Error> {

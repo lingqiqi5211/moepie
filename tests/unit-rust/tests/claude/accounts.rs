@@ -266,33 +266,88 @@ esac"#,
 #[cfg(unix)]
 #[tokio::test]
 async fn profile_edit_during_keychain_write_rolls_back_only_our_credential() {
-    for user_replaces_credential in [false, true] {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Change {
+        Profile,
+        ProfileAndCredential,
+        Credential,
+        SignOut,
+        DifferentBackend,
+        ReadDenied,
+        ReplaceLock,
+        ProfileWithoutOldCredential,
+    }
+    use Change::*;
+    for change in [
+        Profile,
+        ProfileAndCredential,
+        Credential,
+        SignOut,
+        DifferentBackend,
+        ReadDenied,
+        ReplaceLock,
+        ProfileWithoutOldCredential,
+    ] {
         let (tmp, _) = setup();
         let root = tmp.path();
-        let keychain = root.join(directory_service(root.join("home").to_str().unwrap()));
+        let home = root.join("home");
+        let profile = home.join(".claude.json");
+        let keychain = root.join(directory_service(home.to_str().unwrap()));
         let original = row("a")["auth"].to_string();
-        fs::write(&keychain, &original).unwrap();
+        let target = row("b")["auth"].to_string();
+        if change != ProfileWithoutOldCredential {
+            fs::write(&keychain, &original).unwrap();
+        }
         put(
-            root.join("home/.claude.json"),
+            &profile,
             &json!({"oauthAccount":row("a")["profile"],"model":"before"}),
         );
+        let original_profile = fs::read_to_string(&profile).unwrap();
         let edited = format!(
             "{{ \"oauthAccount\": {}, \"model\": \"user edit\" }}\n",
             row("a")["profile"],
         );
-        fs::write(root.join("next-profile"), &edited).unwrap();
+        let edits_profile = matches!(
+            change,
+            Profile | ProfileAndCredential | ProfileWithoutOldCredential
+        );
+        if edits_profile {
+            fs::write(root.join("next-profile"), &edited).unwrap();
+        }
         let mut renewed = row("a")["auth"].clone();
         renewed["claudeAiOauth"]["accessToken"] = "synthetic-user-rotation".into();
-        if user_replaces_credential {
+        renewed["claudeAiOauth"]["expiresAt"] = 400.into();
+        let rotates = matches!(change, ProfileAndCredential | Credential);
+        if rotates {
             fs::write(root.join("next-credential"), renewed.to_string()).unwrap();
         }
+        match change {
+            SignOut => fs::write(root.join("sign-out-after-write"), []).unwrap(),
+            DifferentBackend => fs::write(root.join("replace-backend-after-write"), []).unwrap(),
+            ReadDenied => fs::write(root.join("deny-after-write"), []).unwrap(),
+            ReplaceLock => fs::write(root.join("replace-lock-after-write"), []).unwrap(),
+            _ => (),
+        }
+        let isolated = account_dir(root, "me@example.invalid · b");
+        fs::create_dir_all(&isolated).unwrap();
+        fs::write(isolated.join(".credentials.json"), &target).unwrap();
+        let before = fs::read(root.join("logins.json")).unwrap();
         let fake = executable(
             root,
             "security",
             r#"
 root=${0%/*}
 case "$1" in
- find-generic-password) [ -f "$root/$3" ] || exit 44; cat "$root/$3";;
+ find-generic-password)
+    if [ -f "$root/deny-read" ]; then exit 36; fi
+    if [ -f "$root/replace-lock-on-read" ]; then
+        rm "$root/replace-lock-on-read"
+        lock="$root/home/.claude.json.lock"
+        mv "$lock" "$root/retired-lock"
+        mkdir "$lock"
+    fi
+    [ -f "$root/$3" ] || exit 44
+    cat "$root/$3";;
  add-generic-password)
     printf '%s' "$8" > "$root/$3"
     if [ -f "$root/next-profile" ]; then
@@ -300,25 +355,76 @@ case "$1" in
     fi
     if [ -f "$root/next-credential" ]; then
         mv "$root/next-credential" "$root/$3"
+    fi
+    if [ -f "$root/sign-out-after-write" ]; then
+        rm "$root/$3"
+    fi
+    if [ -f "$root/replace-backend-after-write" ]; then
+        mv "$root/$3" "$root/home/.credentials.json"
+    fi
+    if [ -f "$root/deny-after-write" ]; then
+        mv "$root/deny-after-write" "$root/deny-read"
+    fi
+    if [ -f "$root/replace-lock-after-write" ]; then
+        mv "$root/replace-lock-after-write" "$root/replace-lock-on-read"
     fi;;
  delete-generic-password) [ -f "$root/$3" ] || exit 44; rm "$root/$3";;
  *) exit 8;;
 esac"#,
         );
         let h = host(root, Some(Security::new(fake, "synthetic")));
-        assert_eq!(h.switch(&key("b")).await, Err(Error::Conflict));
-        assert_eq!(
-            fs::read_to_string(root.join("home/.claude.json")).unwrap(),
-            edited
-        );
-        let expected = if user_replaces_credential {
-            renewed.to_string()
-        } else {
-            original
+        let expected_error = match change {
+            ReadDenied => Error::Read,
+            ReplaceLock => Error::Lock,
+            _ => Error::Conflict,
         };
-        assert_eq!(fs::read_to_string(keychain).unwrap(), expected);
-        let run = h.prepare_run(&key("b"), Purpose::Usage).await.unwrap();
-        assert!(!run.active());
-        run.finish(false).await.unwrap();
+        assert_eq!(h.switch(&key("b")).await, Err(expected_error), "{change:?}");
+        let expected_profile = if edits_profile {
+            edited
+        } else {
+            original_profile
+        };
+        assert_eq!(
+            fs::read_to_string(&profile).unwrap(),
+            expected_profile,
+            "{change:?}"
+        );
+        match change {
+            Profile => assert_eq!(fs::read_to_string(&keychain).unwrap(), original),
+            ProfileAndCredential | Credential => {
+                assert_eq!(fs::read_to_string(&keychain).unwrap(), renewed.to_string());
+            }
+            SignOut | DifferentBackend | ProfileWithoutOldCredential => assert!(!keychain.exists()),
+            ReadDenied | ReplaceLock => assert_eq!(fs::read_to_string(&keychain).unwrap(), target),
+        }
+        if change == DifferentBackend {
+            assert_eq!(
+                fs::read_to_string(home.join(".credentials.json")).unwrap(),
+                target
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(isolated.join(".credentials.json")).unwrap(),
+            target
+        );
+        assert_eq!(fs::read(root.join("logins.json")).unwrap(), before);
+        assert_eq!(root.join("retired-lock").exists(), change == ReplaceLock);
+        assert_eq!(
+            home.join(".claude.json.lock").exists(),
+            change == ReplaceLock
+        );
+        assert!(!home.join(".oauth_refresh.lock").exists());
+        assert!(!root.join("home.lock").exists());
+        if rotates {
+            h.discover().await.unwrap();
+            assert_eq!(saved(root, "a")["auth"], renewed);
+            assert_eq!(saved(root, "b")["auth"], row("b")["auth"]);
+        }
+        if matches!(change, Profile | ProfileAndCredential | Credential) {
+            let run = h.prepare_run(&key("b"), Purpose::Usage).await.unwrap();
+            assert!(!run.active());
+            assert_eq!(run.directory(), isolated);
+            run.finish(false).await.unwrap();
+        }
     }
 }
