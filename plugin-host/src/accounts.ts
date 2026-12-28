@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { authFile, changeAuth, editAuth, editAuthWhenReady, readAuth } from "./auth.ts";
+import { authFile, changeAuth, editAuthWhenReady, readAuth } from "./auth.ts";
 import type { Renewals } from "./lifetime.ts";
 import { send } from "./pipes.ts";
 import { object, text } from "./projection.ts";
@@ -28,7 +28,9 @@ export function identity(value: unknown) {
     accountId: [row.key, row.access, row.refresh].includes(name) ? "" : name.slice(0, 200) };
 }
 
-type Scope = { key: string; seen: string; readonly?: boolean; signal?: AbortSignal; lifetime?: Renewals; owner?: Accounts };
+type Scope = { key: string; seen: string; readonly?: boolean; signal?: AbortSignal; lifetime?: Renewals; owner?: Accounts;
+  authWrites?: Promise<void>;
+};
 type Binding = { seen: string; id: string };
 const scope = new AsyncLocalStorage<Scope>();
 
@@ -70,11 +72,11 @@ export function piSeat(id: string) {
           // A rotation already dispatched may finish after cancellation. The
           // revision check in change still protects a new login or removal.
           if (active.seen !== seen) throw new Refusal("account_changed");
-          if (next !== undefined) scope.run(active, () => owner.change(id, next));
+          if (next !== undefined) await scope.run(active, () => owner.change(id, next, seen));
         } finally { unlock(); }
       } finally { await saved(); }
     },
-    remove() { checked(); scope.run(active, () => owner.change(id)); },
+    async remove() { checked(); await scope.run(active, () => owner.change(id)); },
   };
 }
 
@@ -120,22 +122,33 @@ export class Accounts {
     void send({ v: "1", type: "auth", provider: provider(key), account: key, binding });
   }
 
-  change(id: string, body?: object) {
+  async change(id: string, body?: object, renewalSeen?: string) {
     const active = scope.getStore();
     if (!active) return changeAuth(id, body);
-    const { key, seen } = active;
+    const { key } = active;
     if (active.readonly || (id !== key && id !== provider(key))) throw new Refusal("account_changed");
     const copy = body && JSON.parse(JSON.stringify(body));
     if (body && (!copy || typeof copy !== "object")) throw new Refusal("invalid_request");
-    const next = editAuth(all => {
-      const prior = own(all, key);
-      if (revision(prior) !== seen) return { result: undefined };
-      const stored = copy && seatBody(copy, prior);
-      return { id: key, body: stored, result: revision(stored) };
-    });
-    if (!next) throw new Refusal("account_changed");
-    active.seen = next;
-    if (seen !== next) this.changed(key, next);
+    const saved = renewalSeen === undefined ? this.lifetime.begin() : undefined;
+    const priorWrite = active.authWrites, currentWrite = Promise.withResolvers<void>();
+    active.authWrites = currentWrite.promise;
+    try {
+      await priorWrite;
+      const next = await editAuthWhenReady(() => undefined, all => {
+        const prior = own(all, key);
+        const seen = active.seen;
+        if ((renewalSeen !== undefined && renewalSeen !== seen) || revision(prior) !== seen) return { result: undefined };
+        const stored = copy && seatBody(copy, prior);
+        return { id: key, body: stored, result: { seen, next: revision(stored) } };
+      });
+      if (!next) throw new Refusal("account_changed");
+      active.seen = next.next;
+      if (next.seen !== next.next) this.changed(key, next.next);
+    } finally {
+      if (active.authWrites === currentWrite.promise) delete active.authWrites;
+      currentWrite.resolve();
+      await saved?.();
+    }
   }
 
   async select(key: string, hook: Refresh, signal: AbortSignal, expected?: string) {

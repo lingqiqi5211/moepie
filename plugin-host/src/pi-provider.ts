@@ -45,7 +45,7 @@ async function read(id: string) {
 }
 export const credentials = {
   read,
-  async delete(id: string) { own(id).remove(); },
+  async delete(id: string) { await own(id).remove(); },
   async modify(id: string, decide: (c: ObjectMap) => Promise<ObjectMap | undefined>) {
     let result: ObjectMap | undefined;
     await own(id).modify(async prior => {

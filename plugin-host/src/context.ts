@@ -94,12 +94,12 @@ export class Context {
         set: async (opts?: Args) => {
           const id = opts?.path?.id ?? opts?.id ?? opts?.providerID;
           const body = opts?.body ?? opts?.auth;
-          if (typeof id === "string" && body && typeof body === "object") change(id, body);
+          if (typeof id === "string" && body && typeof body === "object") await change(id, body);
           return { data: true };
         },
         remove: async (opts?: Args) => {
           const id = opts?.path?.id ?? opts?.id;
-          if (typeof id === "string") change(id);
+          if (typeof id === "string") await change(id);
           return { data: true };
         },
       },
