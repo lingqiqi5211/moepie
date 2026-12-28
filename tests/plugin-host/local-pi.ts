@@ -5,7 +5,7 @@ import type { Sandbox } from "./hosts.ts";
 // Local runtime double. Exercise the installed-module boundary in a real Bun
 // process, without loading a user's Pi installation or downloading a package.
 const runtime = `
-import { existsSync } from 'node:fs';
+import { existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 export const createEventBus = () => ({});
@@ -80,7 +80,8 @@ export class ModelRuntime {
         for(const op of [()=>this.credentials.read(id),()=>this.credentials.list(),()=>this.credentials.modify(id,()=>one),()=>this.credentials.delete(id)]){
           try{await op()}catch{attempts++}
         }
-        await Bun.write('late',String(attempts));
+        await Bun.write('late.tmp',String(attempts));
+        renameSync('late.tmp','late');
       },40);
     }
     for(const op of [()=>this.credentials.modify('foreign',()=>one),()=>this.credentials.delete('foreign')]) {
