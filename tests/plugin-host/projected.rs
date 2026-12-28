@@ -402,6 +402,136 @@ fn only_public_keyless_methods_can_supply_a_seat_when_discovery_is_disabled() {
     assert!(pool(&publication, &p).is_empty());
 }
 
+const LAPSE_SEAT: &str = "8cb3c9ff4493fce42a03059d76765698";
+
+async fn lapse_listing(s: &TestSandbox, said: &str) -> (Host, Arc<Published>) {
+    let host = host(s);
+    let init = init(s);
+    fs::write(
+        &init.plugins[0].target,
+        format!(
+            r#"export default () => ({{ auth: {{ provider: 'local' }},
+          provider: {{ id: 'local', models() {{ throw {{ signIn: '{said}' }}; }} }},
+        }});"#
+        ),
+    )
+    .unwrap();
+    let root = s.path("data");
+    fs::write(
+        root.join("plugin-auth.json"),
+        r#"{"local":{"type":"api","key":"fixture-private-saved","__moepieSeat":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}}"#,
+    )
+    .unwrap();
+    let mut listed = Listed::new(&root, &init);
+    host.reload(init).await.unwrap();
+    assert!(listed.start(&host, Default::default(), Some(deadline())));
+    let published = listed.finish().await.unwrap();
+    assert_eq!(published.providers[0].accounts[0].seat, LAPSE_SEAT);
+    (host, published)
+}
+
+async fn next_sign_in(published: &Published) -> Option<rpc::SignInNotice> {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(pending) = published.take_sign_in().into_iter().next() {
+                break pending;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .ok()
+}
+
+#[tokio::test]
+async fn plugin_sign_in_retries_only_after_the_synthetic_auth_marker_is_released() {
+    let s = TestSandbox::new();
+    let (host, published) = lapse_listing(&s, "renewed").await;
+    let root = s.path("data");
+    let logins = root.join("logins.json");
+    let marker = root.join("plugin-auth.json.lock");
+    let original = json!([{"id":LAPSE_SEAT,"agent":"plugin:local","home":"local",
+        "user":"example", "on":true, "lapsed":"Sign in again", "future":[1,2]}]);
+    fs::write(&logins, original.to_string()).unwrap();
+    fs::write(&marker, "synthetic active writer").unwrap();
+    let [notice]: [_; 1] = published.take_sign_in().try_into().ok().unwrap();
+    assert!(
+        published
+            .note_sign_in(&root, Arc::new(SystemClock), &notice)
+            .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap(),
+        "synthetic active writer"
+    );
+    assert_eq!(fs::read_to_string(&logins).unwrap(), original.to_string());
+    fs::remove_file(&marker).unwrap();
+
+    let wrote = next_sign_in(&published).await.map(|retried| {
+        assert_eq!(retried.binding(), notice.binding());
+        published.note_sign_in(&root, Arc::new(SystemClock), &retried)
+    });
+    host.shutdown().await.unwrap();
+    assert_eq!(
+        wrote.expect("the busy write discarded the notice"),
+        Ok(true)
+    );
+    let mut expected = original;
+    expected[0].as_object_mut().unwrap().remove("lapsed");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(logins).unwrap()).unwrap(),
+        expected
+    );
+}
+
+#[tokio::test]
+async fn plugin_sign_in_retry_rechecks_the_auth_version_even_with_the_same_bytes() {
+    let s = TestSandbox::new();
+    let (host, published) = lapse_listing(&s, "expired").await;
+    let root = s.path("data");
+    let auth = root.join("plugin-auth.json");
+    let marker = root.join("plugin-auth.json.lock");
+    let original = fs::read(&auth).unwrap();
+    fs::write(&marker, "synthetic active writer").unwrap();
+    let [notice]: [_; 1] = published.take_sign_in().try_into().ok().unwrap();
+    assert_eq!(
+        published.note_sign_in(&root, Arc::new(SystemClock), &notice),
+        Err(moepie_core::accounts::Error::Conflict)
+    );
+    let file = fs::OpenOptions::new().write(true).open(&auth).unwrap();
+    let before = file.metadata().unwrap().modified().unwrap();
+    file.set_modified(before + Duration::from_secs(2)).unwrap();
+    drop(file);
+    assert_eq!(fs::read(&auth).unwrap(), original);
+    fs::remove_file(marker).unwrap();
+    let retried = next_sign_in(&published).await.unwrap();
+    assert_eq!(
+        published.note_sign_in(&root, Arc::new(SystemClock), &retried),
+        Err(moepie_core::accounts::Error::Conflict)
+    );
+    assert!(!root.join("logins.json").exists());
+    assert!(!root.join("logins.json.bak").exists());
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn plugin_sign_in_cannot_insert_a_pin_owned_by_an_unlisted_home() {
+    let s = TestSandbox::new();
+    let (host, published) = lapse_listing(&s, "expired").await;
+    let root = s.path("data");
+    let logins = root.join("logins.json");
+    let original = json!([{"id":LAPSE_SEAT.to_ascii_uppercase(),"agent":"plugin:local",
+        "home":"local#absent","user":"other", "on":true,"future":[1,2]}])
+    .to_string();
+    fs::write(&logins, &original).unwrap();
+    let [notice]: [_; 1] = published.take_sign_in().try_into().ok().unwrap();
+    let result = published.note_sign_in(&root, Arc::new(SystemClock), &notice);
+    host.shutdown().await.unwrap();
+    assert_eq!(result, Err(moepie_core::accounts::Error::Conflict));
+    assert_eq!(fs::read_to_string(&logins).unwrap(), original);
+    assert!(!root.join("logins.json.bak").exists());
+}
+
 #[tokio::test]
 async fn home_is_exact_and_saved_order_and_limits_survive_real_publication() {
     let s = TestSandbox::new();

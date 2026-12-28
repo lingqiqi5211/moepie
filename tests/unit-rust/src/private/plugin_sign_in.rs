@@ -33,6 +33,47 @@ fn plugin_sign_in_discards_usage_started_before_definitive_request_evidence() {
 }
 
 #[test]
+fn plugin_sign_in_retry_waits_and_keeps_its_original_deadline() {
+    let mut pending = Notices::default();
+    let now = Instant::now();
+    let old = notice("bound", 1, SignIn::Expired);
+    assert!(pending.note(old.clone()));
+    assert_eq!(pending.take_at(|_| true, now).len(), 1);
+    pending.retry(&old, "bound", now);
+    assert!(pending.take_at(|_| true, now).is_empty());
+    let later = now + Duration::from_secs(2);
+    assert_eq!(pending.take_at(|_| true, later).len(), 1);
+    pending.retry(&old, "bound", later);
+    assert!(
+        pending
+            .take_at(|_| true, now + Duration::from_secs(3))
+            .is_empty()
+    );
+}
+
+#[test]
+fn plugin_sign_in_retry_yields_to_newer_evidence_and_bindings() {
+    let mut pending = Notices::default();
+    let now = Instant::now();
+    let old = notice("before", 1, SignIn::Expired);
+    assert!(pending.note(old.clone()));
+    assert_eq!(pending.take_at(|_| true, now).len(), 1);
+    pending.retry(&old, "before", now);
+    assert!(pending.note(notice("before", 2, SignIn::Renewed)));
+    pending.retry(&old, "before", now);
+    let [new]: [_; 1] = pending.take_at(|_| true, now).try_into().ok().unwrap();
+    assert_eq!(new.said, SignIn::Renewed);
+    pending.retry(&new, "before", now);
+    pending.bind(&new.provider, &new.account, "after");
+    pending.retry(&new, "before", now);
+    assert!(
+        pending
+            .take_at(|_| true, now + Duration::from_secs(1))
+            .is_empty()
+    );
+}
+
+#[test]
 fn plugin_sign_in_new_refresh_binding_supersedes_old_notices_before_relisting() {
     let mut pending = Notices::default();
     let old = notice("before", 1, SignIn::Expired);

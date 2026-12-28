@@ -310,7 +310,10 @@ impl Worker {
             let runtime = &self.runtime;
             let routing = self.routing.as_ref();
             tokio::select! {
-                _ = beat.tick() => self.poll().await,
+                _ = beat.tick() => {
+                    self.poll().await;
+                    if self.apply_lapses().await { self.publish(); }
+                },
                 Some(()) = installed.recv() => {
                     self.reload_requested = true;
                     self.poll().await;

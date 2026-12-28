@@ -342,10 +342,11 @@ impl Records {
             return Ok(None);
         }
         // A conflicting ID in a different home cannot become a second pin.
-        if self
-            .0
-            .iter()
-            .any(|r| r.agent() == target.agent && r.id() == target.id)
+        if !valid_plugin_pin(target.id, target.user)
+            || self
+                .0
+                .iter()
+                .any(|r| r.agent() == target.agent && r.id().eq_ignore_ascii_case(target.id))
         {
             return Err(Error::Conflict);
         }
