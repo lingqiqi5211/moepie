@@ -137,7 +137,7 @@ impl Store {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let exe = self.runtime.ready().await?;
-        let reg = self.registry_for(name)?;
+        let reg = self.package_registry(name).await?;
         let base = reg.bun_default.as_deref();
         let mut result = self.command(&exe, "add", spec, base).await;
         if reg.mirror
@@ -236,7 +236,7 @@ impl Store {
                         &exe,
                         "remove",
                         &name,
-                        self.registry_for(&name)?.bun_default.as_deref(),
+                        self.package_registry(&name).await?.bun_default.as_deref(),
                     )
                     .await;
             }
@@ -278,7 +278,7 @@ impl Store {
                 &self.runtime.ready().await?,
                 "remove",
                 &name,
-                self.registry_for(&name)?.bun_default.as_deref(),
+                self.package_registry(&name).await?.bun_default.as_deref(),
             )
             .await?;
         }

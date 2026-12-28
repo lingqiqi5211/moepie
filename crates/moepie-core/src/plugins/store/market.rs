@@ -207,6 +207,7 @@ impl Market {
 }
 
 async fn fetch(rt: &Runtime) -> Option<Arc<[Plugin]>> {
+    let mirror_enabled = rt.downloads().await.ok()?.mirror || rt.mirror;
     let end = Instant::now() + READ;
     let get = async |url: &str| {
         let bytes = timeout_at(end, rt.bytes(url, MAX_LIST)).await.ok()?.ok()?;
@@ -214,7 +215,7 @@ async fn fetch(rt: &Runtime) -> Option<Arc<[Plugin]>> {
     };
     let url = source(rt);
     let (rows, bytes) =
-        if rt.mirror && url == rt.sources.market && !rt.sources.market_mirror.is_empty() {
+        if mirror_enabled && url == rt.sources.market && !rt.sources.market_mirror.is_empty() {
             let direct = get(url);
             let mirror = get(&rt.sources.market_mirror);
             tokio::pin!(direct, mirror);

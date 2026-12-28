@@ -107,7 +107,7 @@ pub(super) async fn json(request: reqwest::RequestBuilder, max: usize) -> io::Re
 }
 
 pub(super) async fn npm(store: &Store, name: &str, suffix: &str, max: usize) -> io::Result<Value> {
-    let registry = store.registry_for(name)?;
+    let registry = store.package_registry(name).await?;
     let rt = &store.runtime;
     let get = async |base: &str, token: Option<&str>| {
         let mut req = rt.client.get(format!("{base}/{suffix}"));

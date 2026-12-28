@@ -63,14 +63,23 @@ impl Runtime {
         if self.github.source.as_ref() != self.sources.github_api {
             return None;
         }
-        self.github.refused(self.github.settings.as_deref()?)
+        let saved = crate::migrate::PluginDownloads::read(&self.env.root).ok()?;
+        self.github
+            .refused(self.configured_token(saved.github.as_deref())?)
     }
 
-    fn api_token(&self) -> Option<&str> {
+    fn configured_token<'a>(&'a self, saved: Option<&'a str>) -> Option<&'a str> {
+        self.github
+            .settings
+            .as_deref()
+            .or_else(|| saved.map(str::trim).filter(|s| !s.is_empty()))
+    }
+
+    fn api_token<'a>(&'a self, saved: Option<&'a str>) -> Option<&'a str> {
         if self.github.source.as_ref() != self.sources.github_api {
             return None;
         }
-        if let Some(value) = self.github.settings.as_deref() {
+        if let Some(value) = self.configured_token(saved) {
             return self.github.refused(value).is_none().then_some(value);
         }
         ["GITHUB_TOKEN", "GH_TOKEN"]
@@ -96,7 +105,8 @@ impl Runtime {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let mut token = self.api_token();
+        let settings = self.downloads().await?;
+        let mut token = self.api_token(settings.github.as_deref());
         loop {
             let mut req = self
                 .client

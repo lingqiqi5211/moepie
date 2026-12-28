@@ -148,7 +148,7 @@ impl Store {
         if !valid_name(name) {
             return None;
         }
-        let registry = self.registry_for(name).ok()?;
+        let registry = self.package_registry(name).await.ok()?;
         let mut versions = vec![];
         let mut bases = vec![&registry.base];
         if registry.mirror {
@@ -266,7 +266,7 @@ impl Store {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let exe = self.runtime.ready().await?;
-        let registry = self.registry_for(&name)?;
+        let registry = self.package_registry(&name).await?;
         let mut expected = item.latest.clone();
         for attempt in 0..2 {
             // Repeating `add` keeps the locked SHA even when the branch moves.

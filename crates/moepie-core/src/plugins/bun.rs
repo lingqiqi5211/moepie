@@ -114,6 +114,12 @@ impl Runtime {
             mirror: false,
         }
     }
+    pub(super) async fn downloads(&self) -> io::Result<crate::migrate::PluginDownloads> {
+        let root = self.env.root.clone();
+        tokio::task::spawn_blocking(move || crate::migrate::PluginDownloads::read(&root))
+            .await
+            .map_err(io::Error::other)?
+    }
     pub fn platform(&self, os: &str, arch: &str, system: &Path) -> (PathBuf, Option<String>) {
         let root = self.env.cache.join("bun");
         // The same static binary and cache volume can move between Debian and Alpine.
@@ -233,6 +239,7 @@ impl Runtime {
         let (root, target) =
             self.platform(std::env::consts::OS, std::env::consts::ARCH, Path::new("/"));
         let name = target.ok_or_else(|| io::Error::other("unsupported Bun platform"))?;
+        let mirror = self.downloads().await?.mirror || self.mirror;
         let expected = if v == VERSION {
             self.sources.checksums.get(&name).cloned()
         } else {
@@ -249,7 +256,7 @@ impl Runtime {
         let dir = root.join(v);
         fs::create_dir_all(&dir)?;
         let suffix = format!("/bun-v{v}/{name}.zip");
-        let zip = if self.mirror && !self.sources.mirror.is_empty() {
+        let zip = if mirror && !self.sources.mirror.is_empty() {
             self.download(Site::Mirror, &suffix, &dir).await.ok()
         } else {
             None

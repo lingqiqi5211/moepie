@@ -29,10 +29,24 @@ impl Environment {
             })
             .map(|(_, v)| v.as_os_str())
     }
+    // These inputs configure the downloader. None are ambient inputs to a
+    // plugin, Git, or an executable probe. The installer sets a clean URL.
+    pub(super) fn download_variable(key: &OsStr) -> bool {
+        [
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "BUN_CONFIG_REGISTRY",
+            "NPM_CONFIG_REGISTRY",
+        ]
+        .iter()
+        .any(|name| key.eq_ignore_ascii_case(OsStr::new(name)))
+    }
     pub fn command(&self, exe: &Path, dir: &Path) -> ChildCommand {
         let mut cmd = ChildCommand::new(exe).current_dir(dir).env_clear();
         for (key, value) in &self.vars {
-            cmd = cmd.env(key, value);
+            if !Self::download_variable(key) {
+                cmd = cmd.env(key, value);
+            }
         }
         // Bun >=1.4.2 reads Windows machine and user stores, macOS trust
         // settings, or OpenSSL's bundle and certificate directory itself.
@@ -71,11 +85,7 @@ impl Environment {
     }
     pub fn launch(&self, exe: PathBuf, log: Logger) -> io::Result<Launch> {
         let mut env = self.clone();
-        env.vars.retain(|(key, _)| {
-            !["GITHUB_TOKEN", "GH_TOKEN"]
-                .iter()
-                .any(|name| key.eq_ignore_ascii_case(OsStr::new(name)))
-        });
+        env.vars.retain(|(key, _)| !Self::download_variable(key));
         let public_only = crate::accounts::discovery_disabled(&env.root).unwrap_or(true);
         let directory = env.cache.join("plugin-host/v1");
         fs::create_dir_all(&env.root)?;

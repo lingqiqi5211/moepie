@@ -207,6 +207,29 @@ snapshot. Structured console arguments are withheld because they can contain
 entire credentials or requests. Pattern-based filtering cannot recognize
 arbitrary secrets that a trusted plugin deliberately prints as unlabeled text.
 
+## Download settings
+
+Each uncached runtime download, market fetch, registry lookup and GitHub API
+request reads the current installation preferences from `settings.json`.
+The migration reader validates the complete file and can recover a damaged
+primary from a valid backup. Removing the primary restores defaults. When
+neither copy is usable, the operation fails or the market keeps its last
+list. An already installed runtime remains available.
+
+For the default npm registry, an explicit installer override takes priority,
+followed by `npmRegistry`, `BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY`,
+`npm_config_registry`, the registry files, `chinaMirror` and the official
+registry. Scoped packages retain their configured registries. The installer
+uses the process environment supplied at startup. It does not launch a login
+shell to discover additional variables.
+
+The GitHub API uses the explicit runtime token or `githubToken` before
+`GITHUB_TOKEN` and `GH_TOKEN`. A rejected token gets an anonymous retry.
+The host removes these variables and the registry overrides before starting
+children. The installer sets the selected registry URL for Bun. The local
+servers in `tests/plugin-host/download_settings.rs` and `download.rs` check
+changes between calls, credential boundaries and recovery.
+
 ## Offline checks
 
 Run `cargo test --locked -p moepie-unit-tests --test plugin_host --test plugin_bun`

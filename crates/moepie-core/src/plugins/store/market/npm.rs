@@ -284,7 +284,7 @@ async fn search(store: &Store, text: &str, pi: bool) -> io::Result<Vec<Hit>> {
     let rt = &store.runtime;
     let doc = match super::package_data::npm(store, "", &suffix, 4 << 20).await {
         Ok(doc) => doc,
-        Err(_) if store.registry_for("")?.base != rt.sources.npm => {
+        Err(_) if store.package_registry("").await?.base != rt.sources.npm => {
             json(
                 rt.client.get(format!("{}/{suffix}", rt.sources.npm)),
                 4 << 20,

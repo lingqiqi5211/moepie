@@ -148,10 +148,11 @@ pub use registry::{Listing, Registry, resolve};
 pub use updates::{Updated, Updates, Waiting};
 pub use wait::UpdateWait;
 
+#[derive(Clone)]
 pub struct Store {
     pub registry: Option<String>,
     pub runtime: Runtime,
-    list: StateFile<List>,
+    list: Arc<StateFile<List>>,
     dir: PathBuf,
 }
 impl Store {
@@ -159,7 +160,10 @@ impl Store {
         let root = &runtime.env.root;
         Self {
             registry: None,
-            list: StateFile::new(root.join("plugins.json"), Arc::new(SystemClock)),
+            list: Arc::new(StateFile::new(
+                root.join("plugins.json"),
+                Arc::new(SystemClock),
+            )),
             dir: root.join("plugins"),
             runtime,
         }

@@ -94,10 +94,25 @@ pub struct Registry {
     pub base: String,
     pub mirror: bool,
     pub(super) token: Option<String>,
-    // Only an explicit application override or a mirror changes Bun's default.
+    // Only the selected installer override or a mirror changes Bun's default.
     pub(super) bun_default: Option<String>,
 }
 impl Registry {
+    // Unix can supply both npm spellings. Preserve Bun's order even when a
+    // higher-priority value is invalid. The CLI captures these exact names.
+    fn environment(env: &crate::plugins::environment::Environment) -> Option<String> {
+        [
+            "BUN_CONFIG_REGISTRY",
+            "NPM_CONFIG_REGISTRY",
+            "npm_config_registry",
+        ]
+        .into_iter()
+        .find_map(|key| {
+            let (_, value) = env.vars.iter().rev().find(|(name, _)| name == key)?;
+            Self::clean(value.to_str()?).ok()
+        })
+    }
+
     pub fn clean(address: &str) -> io::Result<String> {
         let u = Url::parse(address.trim()).map_err(|_| io::ErrorKind::InvalidInput)?;
         if !matches!(u.scheme(), "http" | "https")
@@ -114,18 +129,16 @@ impl Registry {
 }
 
 impl Store {
-    pub fn registry_for(&self, package: &str) -> io::Result<Registry> {
+    pub(super) async fn package_registry(&self, package: &str) -> io::Result<Registry> {
+        let store = self.clone();
+        let package = package.to_owned();
+        tokio::task::spawn_blocking(move || store.registry_for(&package))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    fn registry_files(&self) -> Vec<PathBuf> {
         let env = &self.runtime.env;
-        let mut base = self
-            .registry
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(Registry::clean)
-            .transpose()?;
-        let configured = base.clone();
-        for key in ["BUN_CONFIG_REGISTRY", "NPM_CONFIG_REGISTRY"] {
-            base = base.or_else(|| Registry::clean(env.get(key)?.to_str()?).ok());
-        }
         let mut paths = vec![self.dir.join("bunfig.toml"), self.dir.join(".npmrc")];
         if let Some(root) = env
             .get("XDG_CONFIG_HOME")
@@ -141,9 +154,27 @@ impl Store {
         {
             paths.extend([home.join(".bunfig.toml"), home.join(".npmrc")]);
         }
+        paths
+    }
+
+    pub fn registry_for(&self, package: &str) -> io::Result<Registry> {
+        let env = &self.runtime.env;
+        let saved = crate::migrate::PluginDownloads::read(&env.root)?;
+        let use_mirror = self.runtime.mirror || saved.mirror;
+        let configured = self
+            .registry
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(saved.registry.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .map(Registry::clean)
+            .transpose()?
+            .or_else(|| Registry::environment(env));
+        // Restore only the selected URL to Bun, leaving scoped lookups intact.
+        let mut base = configured.clone();
         let mut scoped = None;
         let mut tokens = vec![];
-        for path in paths {
+        for path in self.registry_files() {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
@@ -161,12 +192,16 @@ impl Store {
                 };
                 let key = key.trim();
                 let value = value.trim().trim_matches(['\'', '"']);
-                let value =
-                    if let Some(var) = value.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
-                        env.get(var).and_then(|s| s.to_str()).unwrap_or_default()
-                    } else {
-                        value
-                    };
+                let value = if let Some(var) =
+                    value.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
+                {
+                    if crate::plugins::environment::Environment::download_variable(var.as_ref()) {
+                        continue;
+                    }
+                    env.get(var).and_then(|s| s.to_str()).unwrap_or_default()
+                } else {
+                    value
+                };
                 if key == "registry" {
                     base = base.or_else(|| Registry::clean(value).ok());
                 } else if key.starts_with('@')
@@ -184,10 +219,10 @@ impl Store {
             }
         }
         let bun_default = configured.or_else(|| {
-            (base.is_none() && self.runtime.mirror).then(|| self.runtime.sources.npm_mirror.clone())
+            (base.is_none() && use_mirror).then(|| self.runtime.sources.npm_mirror.clone())
         });
         let base = scoped.or(base);
-        let mirror = base.is_none() && self.runtime.mirror;
+        let mirror = base.is_none() && use_mirror;
         let base = base.unwrap_or_else(|| {
             if mirror {
                 self.runtime.sources.npm_mirror.clone()

@@ -111,6 +111,13 @@ fn run(cmd: Command) -> io::Result<()> {
                 "XDG_DATA_HOME",
                 "XDG_STATE_HOME",
                 "MAGPIE_BUN",
+                // Only the downloader sees these. Environment::command strips
+                // them before creating any child process.
+                "GITHUB_TOKEN",
+                "GH_TOKEN",
+                "npm_config_registry",
+                "NPM_CONFIG_REGISTRY",
+                "BUN_CONFIG_REGISTRY",
                 "SSL_CERT_FILE",
                 "SSL_CERT_DIR",
                 "NODE_EXTRA_CA_CERTS",

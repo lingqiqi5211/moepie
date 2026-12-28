@@ -68,6 +68,37 @@ pub(crate) fn account_discovery_off(root: &Path) -> Result<bool> {
     }
 }
 
+/// Local installation preferences stay out of the gateway's published settings.
+/// Select one complete legacy generation, just as for account discovery.
+#[derive(Default, serde::Deserialize)]
+#[serde(try_from = "provider::Object")]
+pub(crate) struct PluginDownloads {
+    pub mirror: bool,
+    pub registry: Option<String>,
+    pub github: Option<String>,
+}
+
+impl TryFrom<provider::Object> for PluginDownloads {
+    type Error = Error;
+
+    fn try_from(doc: provider::Object) -> Result<Self> {
+        let invalid = |_| Error::Config("settings.json");
+        let downloads = Self {
+            mirror: doc.get("chinaMirror").map_err(invalid)?.unwrap_or_default(),
+            registry: doc.get("npmRegistry").map_err(invalid)?,
+            github: doc.get("githubToken").map_err(invalid)?,
+        };
+        policy::Settings::try_from(doc)?;
+        Ok(downloads)
+    }
+}
+
+impl PluginDownloads {
+    pub fn read(root: &Path) -> std::io::Result<Self> {
+        provider::read(root, "settings.json", &mut Vec::new()).map_err(std::io::Error::other)
+    }
+}
+
 #[derive(Clone)]
 pub struct Environment {
     pub home: PathBuf,

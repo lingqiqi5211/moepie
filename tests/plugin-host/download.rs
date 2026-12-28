@@ -130,6 +130,72 @@ async fn missing_current_downloads_the_release_again() {
 }
 
 #[tokio::test]
+async fn download_settings_select_a_mirror_for_an_uncached_runtime_only() {
+    use axum::{Router, extract::Request};
+    let s = TestSandbox::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert!(![3425, 3430].contains(&addr.port()));
+    let mut rt = Runtime::new(
+        Environment {
+            root: s.path("data"),
+            cache: s.path("cache"),
+            vars: s.environment(),
+        },
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap(),
+    );
+    let target = bun::target(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        rt.root().ends_with("musl"),
+    )
+    .unwrap();
+    let bytes = zip(&target, b"fixture");
+    let checksum = digest(&SHA256, &bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    rt.sources.checksums.insert(target.clone(), checksum);
+    rt.sources.mirror = format!("http://{addr}/mirror");
+    rt.sources.release = format!("http://{addr}/release");
+    let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().fallback(move |req: Request| {
+        tx.send((
+            req.uri().path().to_owned(),
+            req.headers().contains_key("authorization"),
+        ))
+        .unwrap();
+        let body = bytes.clone();
+        async move { body }
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    fs::create_dir_all(&rt.env.root).unwrap();
+    let path = rt.env.root.join("settings.json");
+    fs::write(
+        &path,
+        r#"{"chinaMirror":true,"githubToken":"fixture-only"}"#,
+    )
+    .unwrap();
+    let installed = rt.ensure().await.unwrap();
+    assert_eq!(
+        calls.try_recv().unwrap(),
+        (format!("/mirror/bun-v{}/{target}.zip", bun::VERSION), false)
+    );
+    fs::write(&path, "{").unwrap();
+    assert_eq!(rt.ensure().await.unwrap(), installed);
+    fs::remove_file(installed).unwrap();
+    assert!(rt.ensure().await.is_err());
+    assert!(calls.try_recv().is_err());
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
 async fn interrupted_or_corrupt_release_never_publishes_and_retry_uses_mirror() {
     let s = TestSandbox::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

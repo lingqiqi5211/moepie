@@ -1,3 +1,5 @@
+#[path = "../../plugin-host/download_settings.rs"]
+mod download_settings;
 #[path = "../../plugin-host/github.rs"]
 mod github;
 #[path = "../../plugin-host/github_token.rs"]
