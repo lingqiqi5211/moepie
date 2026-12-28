@@ -1,7 +1,7 @@
 //! Backend paths go through the same caller, body intake and generation as a
 //! Responses turn. A socket keeps just the entry point, never a pinned frame.
 use super::{
-    compact::{self, Buffered},
+    compact::Buffered,
     dispatch, frames,
     routes::{self, Decision, Endpoint, Refusal},
     seals::Requirements,
@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
-use moepie_protocol::{Protocol, quirks::codex::InputMode};
+use moepie_protocol::Protocol;
 use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -202,18 +202,26 @@ async fn upstream_request(
     }
     let req = upstream::relay(relay, bytes.to_vec(), None)
         .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Codex request"))?;
+    execute(g, frame, req, Duration::from_secs(60))
+        .await
+        .map_err(|_| error(StatusCode::BAD_GATEWAY, "cannot reach Codex"))
+}
+pub(super) async fn execute(
+    g: &Gateway,
+    frame: &Frame,
+    req: upstream::Prepared,
+    timeout: Duration,
+) -> Result<reqwest::Response, crate::send::SendError> {
     let dispatch = Dispatch {
         peer: None,
         health: &g.listener.health,
         network: frame.network.as_deref(),
         proxy: proxy(frame),
         tls: Default::default(),
-        deadline: tokio::time::Instant::now() + Duration::from_secs(60),
+        deadline: tokio::time::Instant::now() + timeout,
         permit: None,
     };
-    dispatch::send(g, &dispatch, req)
-        .await
-        .map_err(|_| error(StatusCode::BAD_GATEWAY, "cannot reach Codex"))
+    dispatch::send(g, &dispatch, req).await
 }
 async fn relay(
     g: &Gateway,
@@ -313,14 +321,11 @@ async fn models_reply(g: &Gateway, mut headers: HeaderMap, uri: &Uri) -> Respons
             query,
             headers: &headers,
         };
-        match upstream_request(g, &f, relay, Bytes::new()).await {
-            Ok(r) => compact::collect(r, InputMode::Own).await.ok(),
-            Err(_) => None,
-        }
+        super::model_cache::read(g, &f, relay).await
     };
     response(
         cfg.options
-            .reply_with(native, cfg.cached, &visible, |slug| {
+            .reply_with(native.as_deref(), cfg.cached, &visible, |slug| {
                 !f.generation.groups.model_disabled("codex", slug)
             }),
     )

@@ -8,6 +8,7 @@ pub mod host;
 pub(crate) mod images;
 pub mod limits;
 mod listing;
+mod model_cache;
 pub mod models;
 mod pool;
 pub mod routes;
@@ -70,12 +71,14 @@ pub(super) type Policy<'a> = (&'a dyn Outbound, &'a str);
 pub struct Transport {
     outbound: Arc<dyn Outbound>,
     pool: Arc<pool::Pool>,
+    models: Arc<model_cache::Cache>,
 }
 impl Transport {
     pub fn new(outbound: Arc<dyn Outbound>) -> Self {
         Self {
             outbound,
             pool: Arc::default(),
+            models: Arc::default(),
         }
     }
     pub fn idle(&self) -> usize {

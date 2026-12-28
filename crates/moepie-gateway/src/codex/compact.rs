@@ -70,11 +70,18 @@ pub enum Error {
     NoCheckpoint,
 }
 
-pub async fn collect(mut r: reqwest::Response, mode: InputMode) -> Result<Buffered, Error> {
+pub async fn collect(r: reqwest::Response, mode: InputMode) -> Result<Buffered, Error> {
     let limit = match mode {
         InputMode::Summary => SUMMARY_LIMIT,
         InputMode::Own | InputMode::Native => NATIVE_LIMIT,
     };
+    collect_bounded(r, limit).await
+}
+
+pub(super) async fn collect_bounded(
+    mut r: reqwest::Response,
+    limit: usize,
+) -> Result<Buffered, Error> {
     let mut body = Vec::new();
     while let Some(chunk) = r.chunk().await.map_err(|_| Error::Read)? {
         if chunk.len() > limit - body.len() {
