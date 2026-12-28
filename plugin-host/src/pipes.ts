@@ -34,6 +34,20 @@ function childOptions(value: Record<string, unknown> = {}) {
   return options;
 }
 
+// Match diagnostic() in plugins/pipes.rs, including its extra code point.
+// Bytes past this prefix never reach the logger. Queuing them can exhaust
+// the shutdown deadline and strand the *next* line in Bun's write buffer.
+const diagnosticBytes = (32 << 10) + 4;
+function consoleText(text: string) {
+  if (text.length <= diagnosticBytes / 3 || Buffer.byteLength(text) <= diagnosticBytes) return text;
+  const prefix = Buffer.alloc(diagnosticBytes);
+  return text.replace(/[^\n]+/g, line => {
+    if (Buffer.byteLength(line) <= diagnosticBytes) return line;
+    const written = prefix.write(line); // Only complete UTF-8 characters fit.
+    return prefix.toString("utf8", 0, written);
+  });
+}
+
 // Bun on Windows writes synchronously to stderr pipes. A full pipe would
 // prevent even the shutdown frame and its timer from running. Serialize
 // asynchronous writes there to preserve the order of console calls.
@@ -65,7 +79,7 @@ export function protectPipes() {
   const log = (...args: unknown[]) => {
     // A structured value may be a request, an account or the plugin's entire environment.
     const safe = args.map((x) => x instanceof Error ? x.message : x && typeof x === "object" ? "[redacted]" : x);
-    writeLog(format(...safe) + "\n");
+    writeLog(consoleText(format(...safe)) + "\n");
   };
   console.log = console.info = console.warn = console.debug = console.error = console.dir = log;
   process.stdout.write = process.stderr.write.bind(process.stderr);

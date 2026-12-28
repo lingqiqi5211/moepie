@@ -316,6 +316,25 @@ async fn oversized_console_lines_are_drained_and_redacted() {
     }
 }
 #[tokio::test]
+async fn raw_stderr_drains_past_the_line_limit() {
+    let s = TestSandbox::new();
+    let lines = Arc::new(Mutex::new(vec![]));
+    let sink = lines.clone();
+    let h = host(
+        &s,
+        r#"export default async () => {
+          await new Promise(done => process.stderr.write('raw account=private ' + 'x'.repeat(4200000) + 'discard\nnext line\n', done));
+          return {};
+        }"#,
+        Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+        Limits::default(),
+    );
+    assert!(h.get().await.unwrap().plugins[1].ok);
+    h.shutdown().await.unwrap();
+    assert_eq!(*lines.lock().unwrap(), ["raw [redacted]", "next line"]);
+}
+
+#[tokio::test]
 async fn shutdown_is_bounded_with_an_unread_stderr_pipe() {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -324,7 +343,8 @@ async fn shutdown_is_bounded_with_an_unread_stderr_pipe() {
     let file = s.path("blocked.ts");
     fs::write(
         &file,
-        "export default ()=>{console.log('x'.repeat(4200000));return {}}",
+        // Keep more than 4 MiB queued even when the host trims each console line.
+        "export default ()=>{console.log('x'.repeat(4200000));for(let i=0;i<128;i++)console.log('y'.repeat(32768));return {}}",
     )
     .unwrap();
     let mut child = (launch.command)()
