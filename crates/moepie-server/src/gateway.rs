@@ -1,5 +1,7 @@
 //! The server pins the connection pool with the routing snapshot. A runtime
 //! directory is explicit. The CLI never discovers the user's data directory.
+mod codex;
+
 use crate::{
     live::Runtime,
     outbound::{Clients, SendError},
@@ -155,12 +157,17 @@ impl Running {
         };
         let client = builder()?;
         let mut services = Services::open(&dir, pin(), runtime.clock.clone()).await?;
-        services.accounts = accounts;
+        let sign_in = crate::signin::Hosts::new(runtime.clone());
+        services.accounts = accounts.or_else(|| {
+            runtime.codex.as_ref().map(|_| {
+                Arc::new(codex::Host::new(runtime.clone(), sign_in.renewals.clone()))
+                    as Arc<dyn moepie_gateway::live::Accounts>
+            })
+        });
         services.transport = Some(Arc::new(Transport::new(
             runtime.pin().connections.clients.clone(),
         )));
         let gateway = Gateway::listen(pin, sockets, client, services);
-        let sign_in = crate::signin::Hosts::new(runtime.clone());
         let mut workers = start(runtime.clone());
         workers.probes(
             runtime.clock.clone(),

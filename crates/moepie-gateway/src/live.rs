@@ -287,6 +287,15 @@ pub trait Accounts: Send + Sync {
         generation: &'a Generation,
         now: Timestamp,
     ) -> BoxFuture<'a, Option<Readings>>;
+    /// Trusted hosts can supplement the subscription projection pinned by the
+    /// listener. Existing injected hosts still control their own readings.
+    fn frame_readings<'a>(
+        &'a self,
+        frame: &'a Frame,
+        now: Timestamp,
+    ) -> BoxFuture<'a, Option<Readings>> {
+        self.readings(&frame.generation, now)
+    }
     /// A known sealed checkpoint restricts retries even across compatible logins.
     /// Resolve this once outside the scheduler lock.
     fn checkpoint(&self, _body: &[u8]) -> bool {
@@ -313,6 +322,27 @@ pub trait Accounts: Send + Sync {
         _now: Timestamp,
     ) -> BoxFuture<'a, Result<crate::codex::host::Login, crate::codex::host::Refresh>> {
         Box::pin(async { Err(crate::codex::host::Refresh::Unavailable) })
+    }
+    fn sign<'a>(
+        &'a self,
+        _frame: &'a Frame,
+        candidate: &'a crate::plan::Candidate,
+        now: Timestamp,
+        _test_off: bool,
+    ) -> BoxFuture<'a, Result<crate::codex::host::Signed, crate::codex::host::Refresh>> {
+        Box::pin(async move {
+            self.login(candidate, now)
+                .await
+                .map(|login| crate::codex::host::Signed { login, codex: None })
+        })
+    }
+    /// Recovery of a rejected attempt only prepares a future request.
+    fn codex_unauthorized<'a>(
+        &'a self,
+        _checkout: &'a crate::codex::host::Checkout,
+        _body: &'a [u8],
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
     }
     fn limits(&self, _key: &str, _limits: Vec<moepie_core::allowance::Limit>) {}
     fn signed_in(&self) -> &str {

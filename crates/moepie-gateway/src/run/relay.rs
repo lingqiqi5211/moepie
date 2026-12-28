@@ -123,7 +123,7 @@ impl Request {
             ask.model,
         );
         let repairs = rules.repairs(ask.protocol, ask.body);
-        let attempt = Attempt::Codex(prepared, "codex@client".into());
+        let attempt = Attempt::Codex(prepared, "codex@client".into(), None);
         Ok(Prepared {
             encoding: crate::prepare::Encoding::account(
                 &self.g,

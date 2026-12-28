@@ -234,6 +234,20 @@ impl Request {
                 }
                 Err(f) => *f,
             };
+            let checkout = match &prepared.backend {
+                crate::send::Backend::Account(attempt) => attempt.checkout(),
+                _ => None,
+            };
+            if f.status == 401
+                && !f.in_band
+                && let Some(checkout) = checkout
+                && let Some(host) = &self.g.services().accounts
+                && host.codex_unauthorized(checkout, &f.body).await
+            {
+                order.reject_account(c);
+                f.reason = Reason::Auth;
+                return ResultOf::Failed(Box::new(f));
+            }
             if !edits.correct(self, &lane, &mut prepared, (order, &mut f)) {
                 visited.push(dest);
                 if f.alternate
@@ -259,7 +273,13 @@ impl Request {
                     if f.reason == Reason::Region
                         && let Some(pool) = &self.frame.network
                     {
-                        pool.retire(&target, wire::proxy(c));
+                        let proxy = match &prepared.backend {
+                            crate::send::Backend::Account(a) => {
+                                a.checkout().map(|a| a.proxy.as_deref())
+                            }
+                            _ => None,
+                        };
+                        pool.retire(&target, proxy.unwrap_or_else(|| wire::proxy(c)));
                     }
                     return ResultOf::Failed(Box::new(f));
                 }

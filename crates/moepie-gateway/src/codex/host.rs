@@ -2,6 +2,20 @@
 //! serialization implementation. Evidence is indexed by authenticated key ID.
 use super::seals::{DigestKey, Writer};
 use crate::session::Session;
+use moepie_core::{accounts::AccountKey, logins::Observed};
+
+/// A configured account's authorization for one exchange.
+pub struct Signed {
+    pub login: Login,
+    pub codex: Option<Box<Checkout>>,
+}
+
+pub struct Checkout {
+    pub key: AccountKey,
+    pub observed: Observed,
+    pub access_only: bool,
+    pub proxy: Option<String>,
+}
 
 pub enum Login {
     ChatGpt {

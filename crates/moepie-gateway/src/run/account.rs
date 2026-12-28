@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     codex::{
         dispatch::Attempt,
-        host::Login,
+        host::{Login, Signed},
         images::Images,
         seals::{self, Requirements, Route},
         upstream,
@@ -225,7 +225,7 @@ impl Request {
     }
     /// A signed lane asks the host again after every new admission. The
     /// host decides whether its cached login is still usable.
-    async fn login(&self, c: &Candidate) -> Result<Login, crate::codex::host::Refresh> {
+    async fn login(&self, c: &Candidate) -> Result<Signed, crate::codex::host::Refresh> {
         use crate::codex::host::Refresh;
         let host = self
             .g
@@ -235,7 +235,7 @@ impl Request {
             .ok_or(Refresh::Unavailable)?;
         tokio::time::timeout_at(
             self.attempt + Duration::from_secs(30),
-            host.login(c, self.now()),
+            host.sign(&self.frame, c, self.now(), self.plan.test_off),
         )
         .await
         .unwrap_or(Err(Refresh::Timeout))
@@ -403,7 +403,7 @@ impl Request {
         m: &Model,
         ask: &Ask<'_>,
         c: &Candidate,
-        login: Login,
+        login: Signed,
     ) -> Result<(Protocol, Tools, Attempt), Box<Response>> {
         let opts = self.wire_options(c);
         let name = &m.upstream;
@@ -424,7 +424,7 @@ impl Request {
             images: &self.g.listener.codex_images,
         };
         if c.provider.is_vertex() && ask.protocol == dest {
-            let Login::Vertex { token } = login else {
+            let Login::Vertex { token } = login.login else {
                 return Err(bad(ask));
             };
             let payload = prepare::native(ask, name, &turn.opts);
@@ -507,7 +507,7 @@ impl Turn<'_> {
             .map(|(_, request)| Attempt::Http(request))
             .map_err(|_| bad(self.ask))
     }
-    async fn sign(&self, login: Login, request: ir::Request) -> Result<Attempt, Box<Response>> {
+    async fn sign(&self, login: Signed, request: ir::Request) -> Result<Attempt, Box<Response>> {
         let (ask, name, c, dest, opts) = (self.ask, self.name, self.c, self.dest, &self.opts);
         let encode = || {
             if ask.protocol == dest && dest == Protocol::Responses {
@@ -520,7 +520,7 @@ impl Turn<'_> {
                 moepie_protocol::request::upstream(&request, dest, name)
             }
         };
-        let signed = match login {
+        let signed = match login.login {
             Login::ChatGpt {
                 id,
                 token,
@@ -544,7 +544,7 @@ impl Turn<'_> {
                     upstream::account(c, &creds, ask.headers, body, &prompt)
                 }
                 .map_err(|_| bad(ask))?;
-                Attempt::Codex(p, c.row.key.clone())
+                Attempt::Codex(p, c.row.key.clone(), login.codex)
             }
             Login::OpenAi { id, token } if upstream::agent(c, &id) == Ok("codex") => {
                 self.openai(&token, encode())?
