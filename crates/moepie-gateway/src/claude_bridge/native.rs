@@ -494,7 +494,7 @@ async fn drive(
         _ = cancel.wait() => Err(Fault::Interrupted),
         result = child_reply(child, source, &mut exchange) => result,
     };
-    child.kill().await?;
+    child.stop_claude(Duration::from_secs(5)).await?;
     result
 }
 

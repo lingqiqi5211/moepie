@@ -269,6 +269,21 @@ impl Child {
         self.kill().await
     }
 
+    /// Let an active Claude process group close its account files before reaping it.
+    #[doc(hidden)]
+    pub async fn stop_claude(&mut self, grace: Duration) -> io::Result<ExitStatus> {
+        #[cfg(unix)]
+        if self.ended.is_none()
+            && self.group.signal(libc::SIGTERM).is_ok()
+            && let Ok(Ok(status)) = timeout(grace, self.wait()).await
+        {
+            return Ok(status);
+        }
+        #[cfg(windows)]
+        let _ = grace;
+        self.kill().await
+    }
+
     /// Kills the command and all it started, and waits until they are gone.
     pub async fn kill(&mut self) -> io::Result<ExitStatus> {
         if self.ended.is_none() {

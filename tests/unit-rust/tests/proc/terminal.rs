@@ -199,7 +199,13 @@ async fn terminal_cancellation_reaps_descendants_even_if_the_wrapper_exited_or_o
         if case == "early" {
             Family::assert_closed(&mut family.lines[0]);
         }
-        timeout(SOON, child.kill()).await.unwrap().unwrap();
+        timeout(
+            SOON,
+            child.stop_claude(std::time::Duration::from_millis(50)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         family.assert_gone();
         assert!(
             !switch.is_finished(),

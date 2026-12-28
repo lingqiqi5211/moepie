@@ -34,6 +34,7 @@ enum Scenario {
     Interactive,
     InteractiveFollowup,
     InteractiveLimit,
+    InteractiveCleanup,
     LoginPrompt,
 }
 
@@ -113,6 +114,11 @@ async fn native_interactive_forks_only_the_new_user_turn() {
 #[tokio::test]
 async fn native_interactive_stores_its_limit_sample_before_returning_the_error() {
     native_requests(Scenario::InteractiveLimit).await;
+}
+
+#[tokio::test]
+async fn native_interactive_gives_the_terminal_child_time_to_remove_its_lock() {
+    native_requests(Scenario::InteractiveCleanup).await;
 }
 
 #[tokio::test]
@@ -283,9 +289,10 @@ async fn native_requests(scenario: Scenario) {
         .unwrap();
     let cut = matches!(scenario, Scenario::PrintCut);
     let requests: &[(bool, RequestTurn)] = match scenario {
-        Scenario::PrintCut | Scenario::PrintAfterFirstDeadline | Scenario::InteractiveLimit => {
-            &[(true, RequestTurn::First)]
-        }
+        Scenario::PrintCut
+        | Scenario::PrintAfterFirstDeadline
+        | Scenario::InteractiveLimit
+        | Scenario::InteractiveCleanup => &[(true, RequestTurn::First)],
         Scenario::PrintBoundary(boundary) => &[
             (false, RequestTurn::First),
             (true, RequestTurn::Boundary(boundary)),
@@ -380,6 +387,13 @@ async fn native_requests(scenario: Scenario) {
         tokio::time::timeout(WAIT, server).await.unwrap().unwrap();
     }
     assert!(!root.join("print-was-launched").exists());
+    if matches!(scenario, Scenario::InteractiveCleanup) {
+        assert_eq!(
+            fs::read(root.join("synthetic-cleanup")).unwrap(),
+            b"cleaned\n"
+        );
+        assert!(!root.join("synthetic-oauth-refresh.lock").exists());
+    }
     let reading = accounts.kept(&AccountKey {
         provider: "claude".into(),
         id: "a".into(),
@@ -539,6 +553,11 @@ exec {exe} --exact bridge_native::pty_helper --nocapture
     );
     let marker = literal(&root.join("print-was-launched"));
     let limit = u8::from(matches!(scenario, Scenario::InteractiveLimit));
+    let cleanup = if matches!(scenario, Scenario::InteractiveCleanup) {
+        format!("export SYNTHETIC_D2_CLEANUP={}\n", literal(root))
+    } else {
+        String::new()
+    };
     let blocked = if matches!(scenario, Scenario::LoginPrompt) {
         "1"
     } else {
@@ -561,7 +580,7 @@ while [ "$#" -gt 0 ]; do
 done
 export SYNTHETIC_D2_BLOCKED={blocked}
 export SYNTHETIC_D2_LIMIT={limit}
-exec {exe} --exact bridge_native::fake_interactive --nocapture
+{cleanup}exec {exe} --exact bridge_native::fake_interactive --nocapture
 "#
         ),
     );
@@ -606,6 +625,20 @@ fn fake_interactive() {
         let _ = io::stdin().read(&mut [0]);
         return;
     }
+    let cleanup = env::var_os("SYNTHETIC_D2_CLEANUP").map(|root| {
+        let root = PathBuf::from(root);
+        let lock = root.join("synthetic-oauth-refresh.lock");
+        fs::write(&lock, b"synthetic").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let signal = {
+            let _entered = runtime.enter();
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap()
+        };
+        (root, lock, runtime, signal)
+    });
     print!("\x1b[2J\x1b[H────────\r\n❯\r\n────────\r\n");
     io::stdout().flush().unwrap();
     let mut stdin = io::stdin().lock();
@@ -676,6 +709,12 @@ fn fake_interactive() {
         json!({"type":"system","subtype":"turn_duration","cwd":cwd,"sessionId":session}),
     ] {
         writeln!(transcript, "{row}").unwrap();
+    }
+    if let Some((root, lock, runtime, mut signal)) = cleanup {
+        assert_eq!(runtime.block_on(signal.recv()), Some(()));
+        fs::remove_file(lock).unwrap();
+        fs::write(root.join("synthetic-cleanup"), b"cleaned\n").unwrap();
+        return;
     }
     let _ = stdin.read(&mut [0]);
 }

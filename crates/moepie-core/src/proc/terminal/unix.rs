@@ -46,6 +46,16 @@ pub(super) fn run(program: &OsStr, args: &[OsString]) -> io::Result<u8> {
     }
     drop(controlling);
     drop(pair.slave);
+    // Catch the supervisor's group-wide SIGTERM in the launcher so it keeps
+    // the terminal open until the foreground child exits. Exec restores the
+    // child disposition and the supervisor can still force-kill the group.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()?;
+    let _termination = {
+        let _entered = runtime.enter();
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?
+    };
     let mut child = std::process::Command::new(program)
         .args(args)
         .stdin(slave.try_clone()?)
