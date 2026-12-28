@@ -6,6 +6,7 @@ use std::time::Instant;
 enum AfterMove {
     Retry,
     Expire,
+    ReplacementCrash,
     SameBytes,
     NewCredential,
     NewNotice,
@@ -70,6 +71,25 @@ async fn busy_notice_during_move(action: AfterMove) {
     let auth = s.path("plugin-auth.json");
     match action {
         AfterMove::Retry | AfterMove::Expire => {}
+        AfterMove::ReplacementCrash => {
+            assert_availability(&service, false).await;
+            let host_marker = s.path(&format!("lapse-host-{}", after.port()));
+            let pid = fs::read_to_string(&host_marker).unwrap();
+            assert!(pid.parse::<u32>().is_ok());
+            marker(&s, "http-crash-once", true);
+            assert!(!service.ask("other-1").await.status().is_success());
+            timeout(Duration::from_secs(10), async {
+                while !fs::read_to_string(&host_marker)
+                    .is_ok_and(|next| next != pid && next.parse::<u32>().is_ok())
+                {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the crashed Bun host was not replaced on the same listener");
+            assert!(!s.path("http-crash-once").exists());
+            assert_availability(&service, false).await;
+        }
         AfterMove::NewNotice => {
             wait_for_marker(&s, &format!("list-expired-reached-{}", after.port())).await;
             marker(&s, &new_notice, false);
@@ -164,6 +184,11 @@ async fn busy_renewal_survives_a_listener_move() {
 #[tokio::test]
 async fn busy_expiry_survives_a_listener_move() {
     busy_notice_during_move(AfterMove::Expire).await;
+}
+
+#[tokio::test]
+async fn a_crashed_replacement_does_not_replay_the_old_renewal() {
+    busy_notice_during_move(AfterMove::ReplacementCrash).await;
 }
 
 #[tokio::test]

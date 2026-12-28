@@ -7,26 +7,24 @@ pub(super) struct Lapses {
     file: Stamp,
     settled: BTreeMap<(String, String, String), SignIn>,
     moved: Vec<MovedLapse>,
-    unlisted: Option<Snapshot>,
+    replacement: Option<Snapshot>,
 }
 
 impl Lapses {
     pub fn listener_moved(&mut self, rows: &Published) {
-        rows.carry_sign_in_for_move(&mut self.moved, self.unlisted.take().as_ref());
+        rows.carry_sign_in_for_move(&mut self.moved, self.replacement.take().as_ref());
     }
 
     pub fn replacement_started(&mut self, host: Option<Snapshot>) {
-        if self.has_moved() {
-            self.unlisted = host;
-            if self.unlisted.is_none() {
-                self.cancel_move();
-            }
+        self.replacement = host.filter(|_| self.has_moved());
+        if self.replacement.is_none() {
+            self.moved.clear();
         }
     }
 
     pub fn cancel_move(&mut self) {
         self.moved.clear();
-        self.unlisted = None;
+        self.replacement = None;
     }
 
     pub fn has_moved(&self) -> bool {
@@ -46,16 +44,16 @@ impl Lapses {
     ) -> bool {
         self.moved.retain(|notice| !notice.expired());
         if self.moved.is_empty() {
-            self.unlisted = None;
+            self.replacement = None;
             return false;
         }
         if !rows.answered() || !serving() {
             return false;
         }
         if self
-            .unlisted
-            .take()
-            .is_some_and(|host| !rows.same_lapse_host(&host))
+            .replacement
+            .as_ref()
+            .is_none_or(|host| !rows.same_lapse_host(host))
         {
             self.cancel_move();
             return false;
@@ -79,9 +77,13 @@ impl Lapses {
         })
         .await
         else {
+            self.cancel_move();
             return false;
         };
         self.moved = pending;
+        if self.moved.is_empty() {
+            self.replacement = None;
+        }
         if changed {
             self.relisted();
         }

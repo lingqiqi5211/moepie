@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Credential = { accountId: string; key?: string; access?: string };
@@ -8,7 +8,7 @@ export default function fixture({ directory }: { directory: string }) {
   const baseURL = "https://example.invalid/v1";
   const marked = (name: string) => existsSync(join(directory, name));
   const port = process.env.MAGPIE_ADDR?.split(":").pop();
-  if (port) writeFileSync(join(directory, `lapse-host-${port}`), "1");
+  if (port) writeFileSync(join(directory, `lapse-host-${port}`), String(process.pid));
   return {
     config(config: { provider: Record<string, unknown> }) {
       config.provider[id] = { npm: "@ai-sdk/openai-compatible", api: baseURL };
@@ -50,6 +50,10 @@ export default function fixture({ directory }: { directory: string }) {
         const credential = await get();
         return { baseURL, apiKey: credential.key ?? credential.access, async fetch(_: string, init: RequestInit) {
           const model = JSON.parse(String(init.body)).model;
+          if (credential.accountId === "other" && marked("http-crash-once")) {
+            unlinkSync(join(directory, "http-crash-once"));
+            process.exit(7);
+          }
           if (credential.accountId === "person" && model === "saved-1") {
             writeFileSync(join(directory, "http-saved-reached"), "1");
             if (marked("http-kept")) return Response.json({ error: { message: "invalid_api_key" } },

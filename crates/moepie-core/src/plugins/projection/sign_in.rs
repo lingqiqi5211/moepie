@@ -119,16 +119,16 @@ impl Published {
     pub fn carry_sign_in_for_move(
         &self,
         pending: &mut Vec<MovedLapse>,
-        unlisted: Option<&Snapshot>,
+        replacement: Option<&Snapshot>,
     ) {
         let answered = self.answered();
-        if answered && unlisted.is_some_and(|host| !self.same_lapse_host(host)) {
+        if answered && replacement.is_some_and(|host| !self.same_lapse_host(host)) {
             pending.clear();
         }
         let host = if answered {
             self.lapse_host()
         } else {
-            unlisted
+            replacement
         };
         let binding = answered.then_some(|moved: &MovedLapse| {
             let (_, provider) = self.serving(&moved.provider)?;
