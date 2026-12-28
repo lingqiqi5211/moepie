@@ -14,6 +14,9 @@ mod login;
 mod proxy;
 #[path = "claude/proxy_env.rs"]
 mod proxy_env;
+#[cfg(unix)]
+#[path = "claude/proxy_probe.rs"]
+mod proxy_probe;
 #[path = "claude/readings.rs"]
 mod readings;
 #[path = "claude/refresh.rs"]

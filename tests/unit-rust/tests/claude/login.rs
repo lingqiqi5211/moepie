@@ -1,4 +1,7 @@
-use super::accounts::{executable, get, key, put};
+use super::{
+    accounts::{executable, get, key, put},
+    proxy_probe,
+};
 use moepie_core::{
     accounts::claude::{self, Cli},
     clock::SystemClock,
@@ -52,7 +55,9 @@ exec '{}' --exact login::opener"#,
 [ "$PWD" = "$CLAUDE_CONFIG_DIR" ] || exit 6
 [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_BASE_URL:-}${ANTHROPIC_API_KEY:-}${ALL_PROXY:-}" ] || exit 7
 if [ MODE = routed ]; then
-  [ "$HTTPS_PROXY" = 'http://127.0.0.1:PORT/' ] && [ "$http_proxy" = "$HTTPS_PROXY" ] || exit 7
+  IFS= read -r expected < "${0%/*}/expected-proxy" || exit 7
+  [ "$HTTPS_PROXY" = "$expected" ] && [ "$http_proxy" = "$HTTPS_PROXY" ] || exit 7
+  PROBE_COMMAND || exit 7
 else
   [ -z "${HTTPS_PROXY:-}${https_proxy:-}" ] || exit 7
 fi
@@ -72,7 +77,10 @@ IFS= read -r reply
 if [ MODE = refused ]; then echo synthetic-sensitive-message >&2; exit 2; fi
 printf '%s\n' '{"claudeAiOauth":{"accessToken":"synthetic-a","refreshToken":"synthetic-r","subscriptionType":"pro"}}' > .credentials.json
 printf '%s\n' '{"oauthAccount":{"accountUuid":"synthetic-uuid","emailAddress":"test@example.invalid","organizationUuid":"personal"}}' > .claude.json
-"#.replace("MODE",mode).replace(":PORT/",&format!(":{port}/"));
+"#
+    .replace("MODE", mode)
+    .replace(":PORT/", &format!(":{port}/"))
+    .replace("PROBE_COMMAND", &proxy_probe::command());
     let binary = if mode == "missing" {
         root.join("missing")
     } else {
@@ -222,11 +230,12 @@ async fn canceled_after_cli_success_cannot_commit_a_pending_provider() {
 
 #[tokio::test]
 async fn reauth_uses_the_selected_proxy_and_saves_it_only_on_success() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let callback = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rejected_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let accepted_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let (host, mut scope) = fixture(root, addr.port(), "routed");
+    let (host, mut scope) = fixture(root, callback.local_addr().unwrap().port(), "routed");
     scope.target = key("original");
     let mut saved = super::accounts::row("a");
     saved["id"] = "original".into();
@@ -237,28 +246,47 @@ async fn reauth_uses_the_selected_proxy_and_saves_it_only_on_success() {
     let before = fs::read(&path).unwrap();
     let provider = ProviderFile::open(&path).unwrap();
     let revision = provider.snapshot().get("claude").unwrap().revision();
-    let url = format!("http://{addr}");
-    for cancel in [true, false] {
+    let mut canceled = None;
+    for (proxy, cancel) in [(&rejected_proxy, true), (&accepted_proxy, false)] {
+        let url = format!("http://{}", proxy.local_addr().unwrap());
+        fs::write(root.join("expected-proxy"), format!("{url}/\n")).unwrap();
         let input = LoginInput {
             method: LoginMethod::Browser,
             proxy: Some(LoginProxy::Custom { url: url.clone() }),
         };
-        let start = host
-            .start(scope.clone(), revision.clone(), input)
-            .await
-            .unwrap();
+        let (start, ()) = tokio::join!(
+            host.start(scope.clone(), revision.clone(), input),
+            proxy_probe::respond(proxy),
+        );
+        let start = start.unwrap();
         assert_eq!(start.proxy_label, "custom");
         let id = &start.login_id;
         assert_eq!(fs::read(&path).unwrap(), before);
         if cancel {
-            host.cancel(&scope, id).unwrap();
+            assert!(matches!(
+                host.cancel(&scope, id).unwrap().state,
+                LoginState::Canceled
+            ));
+            canceled = Some(id.clone());
         } else {
+            let old_id = canceled.as_deref().unwrap();
+            assert_ne!(id, old_id);
+            assert!(
+                host.submit(&scope, old_id, "sample#only-this-attempt")
+                    .is_err()
+            );
             host.submit(&scope, id, "sample#only-this-attempt").unwrap();
         }
-        host.wait_done(&scope, id).await.unwrap();
         if cancel {
+            host.wait_done(&scope, id).await.unwrap();
             assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(
+                get(root.join("logins.json"))[0]["auth"],
+                super::accounts::row("a")["auth"]
+            );
         } else {
+            let (done, ()) = tokio::join!(host.wait_done(&scope, id), proxy_probe::respond(proxy));
+            done.unwrap();
             let done = host.status(&scope, id).unwrap();
             assert!(matches!(done.state, LoginState::Connected));
             assert_eq!(done.account_id, "original");
@@ -269,7 +297,9 @@ async fn reauth_uses_the_selected_proxy_and_saves_it_only_on_success() {
         }
     }
     assert!(!root.join("home/.credentials.json").exists());
-    assert!(futures_util::poll!(Box::pin(listener.accept())).is_pending());
+    for listener in [&callback, &rejected_proxy, &accepted_proxy] {
+        assert!(futures_util::poll!(Box::pin(listener.accept())).is_pending());
+    }
     host.shutdown().await;
 }
 

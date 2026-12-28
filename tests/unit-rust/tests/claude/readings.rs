@@ -116,7 +116,7 @@ async fn newer_limits_win_and_denial_does_not_serve_a_cached_value() {
 #[cfg(unix)]
 #[tokio::test]
 async fn isolated_usage_reads_through_the_accounts_proxy_and_cleans_up() {
-    use super::accounts::executable;
+    use super::{accounts::executable, proxy_probe};
     use moepie_core::{
         accounts::claude::{self, Cli},
         gateway_settings::{GatewaySettings, Inputs},
@@ -124,29 +124,40 @@ async fn isolated_usage_reads_through_the_accounts_proxy_and_cleans_up() {
     };
     use moepie_server::{live::Runtime, signin::claude::read_usage};
     use serde_json::value::to_raw_value;
+    use tokio::net::TcpListener;
     let (tmp, _) = setup();
     let root = tmp.path();
     Inputs::initialize(root, GatewaySettings::default()).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let selected = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = selected.local_addr().unwrap();
+    let other_proxy = format!("http://{}", other.local_addr().unwrap());
     let mut provider = claude::provider();
-    provider.proxy = Some("direct".into());
+    provider.proxy = Some(other_proxy.clone());
     provider.accounts.insert(
         "accountProxies".into(),
-        to_raw_value(&json!({"me@example.invalid":format!("http://{addr}")})).unwrap(),
+        to_raw_value(&json!({
+            "me@example.invalid": format!("http://{addr}"),
+            "me@example.invalid · b": other_proxy,
+        }))
+        .unwrap(),
     );
     ProviderFile::open(&root.join("v2/providers.json"))
         .unwrap()
         .insert(provider)
         .unwrap();
-    let exe=executable(root,"fake-usage",&r#"
+    let script = r#"
 [ "$1" = -p ] && [ "$2" = /usage ] && [ "$3" = --output-format ] && [ "$4" = json ] || exit 2
 [ "$PWD" != "$CLAUDE_CONFIG_DIR" ] && [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] || exit 3
 [ -z "${ANTHROPIC_API_KEY:-}${CLAUDE_CODE_OAUTH_TOKEN:-}${BROWSER:-}${ALL_PROXY:-}" ] || exit 4
 [ "$HTTPS_PROXY" = http://PROXY_ADDR/ ] && [ "$HTTP_PROXY" = "$HTTPS_PROXY" ] || exit 5
 [ "$DISABLE_TELEMETRY" = 1 ] && [ "$ENABLE_CLAUDEAI_MCP_SERVERS" = 0 ] || exit 6
+PROBE_COMMAND || exit 7
 printf '%s\n' '{"type":"result","result":"Current week (all models): 24% used · resets Jan 3 at 8pm (UTC)"}'
-"#.replace("PROXY_ADDR",&addr.to_string()));
+"#
+    .replace("PROXY_ADDR", &addr.to_string())
+    .replace("PROBE_COMMAND", &proxy_probe::command());
+    let exe = executable(root, "fake-usage", &script);
     let cli = Cli {
         root: root.into(),
         executable: exe,
@@ -158,9 +169,13 @@ printf '%s\n' '{"type":"result","result":"Current week (all models): 24% used ·
     let clock = Arc::new(ManualClock::at("2026-01-01T12:00:00Z"));
     let runtime = Runtime::with_local_accounts(root, clock.clone(), None, home, cli).unwrap();
     let before = std::fs::read(root.join("v2/providers.json")).unwrap();
-    let reading = read_usage(&runtime, &key("a"), &TimeZone::UTC)
-        .await
-        .unwrap();
+    let selected_key = key("a");
+    let zone = TimeZone::UTC;
+    let (reading, ()) = tokio::join!(
+        read_usage(&runtime, &selected_key, &zone),
+        proxy_probe::respond(&selected),
+    );
+    let reading = reading.unwrap();
     assert_eq!(reading.sampled, clock.now());
     assert_eq!(reading.windows[0].used, 24.);
     assert_eq!(reading.windows[0].name, "7 days");
@@ -177,5 +192,10 @@ printf '%s\n' '{"type":"result","result":"Current week (all models): 24% used ·
                 .to_string_lossy()
                 .starts_with("usage-"))
     );
-    assert!(futures_util::poll!(Box::pin(listener.accept())).is_pending());
+    let accounts = runtime.claude_accounts().unwrap();
+    assert_eq!(accounts.kept(&selected_key).unwrap().windows[0].used, 24.);
+    assert!(accounts.kept(&key("b")).is_none());
+    for listener in [&selected, &other] {
+        assert!(futures_util::poll!(Box::pin(listener.accept())).is_pending());
+    }
 }
