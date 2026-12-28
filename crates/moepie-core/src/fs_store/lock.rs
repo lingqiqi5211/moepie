@@ -180,9 +180,24 @@ impl ExclusiveMarker {
 
 impl Drop for ExclusiveMarker {
     fn drop(&mut self) {
-        if fs::read_to_string(&self.path).is_ok_and(|owner| owner == self.owner) {
-            let _ = fs::remove_file(&self.path);
+        let remove_owned = || -> io::Result<()> {
+            if fs::read_to_string(&self.path)? == self.owner {
+                fs::remove_file(&self.path)?;
+            }
+            Ok(())
+        };
+        #[cfg(windows)]
+        {
+            for _ in 0..5 {
+                match remove_owned() {
+                    Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    _ => return,
+                }
+            }
         }
+        let _ = remove_owned();
     }
 }
 

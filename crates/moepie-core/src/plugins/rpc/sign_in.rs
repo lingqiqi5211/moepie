@@ -42,6 +42,12 @@ struct Slot {
     order: Option<NonZeroU64>,
     binding: Option<String>,
     pending: Option<SignInNotice>,
+    retry: Option<Retry>,
+}
+
+struct Retry {
+    after: Instant,
+    until: Instant,
 }
 
 #[derive(Default)]
@@ -90,13 +96,50 @@ impl Notices {
         }
         slot.order = Some(notice.proof.order);
         slot.pending = Some(notice);
+        slot.retry = None;
         true
     }
 
-    pub fn take(&mut self, mut matches: impl FnMut(&SignInNotice) -> bool) -> Vec<SignInNotice> {
+    fn retry(&mut self, notice: &SignInNotice, binding: &str, now: Instant) {
+        if !self.current(notice, binding) {
+            return;
+        }
+        let key = (notice.provider.clone(), notice.account.clone());
+        let Some(slot) = self.0.get_mut(&key) else {
+            return;
+        };
+        let after = now + Duration::from_millis(50);
+        let until = slot
+            .retry
+            .as_ref()
+            .map_or(now + Duration::from_secs(3), |retry| retry.until);
+        if after < until {
+            slot.retry = Some(Retry { after, until });
+            slot.pending = Some(notice.clone());
+        }
+    }
+
+    pub fn take(&mut self, matches: impl FnMut(&SignInNotice) -> bool) -> Vec<SignInNotice> {
+        self.take_at(matches, Instant::now())
+    }
+
+    fn take_at(
+        &mut self,
+        mut matches: impl FnMut(&SignInNotice) -> bool,
+        now: Instant,
+    ) -> Vec<SignInNotice> {
         self.0
             .values_mut()
-            .filter_map(|slot| slot.pending.take_if(|notice| matches(notice)))
+            .filter_map(|slot| {
+                if let Some(retry) = &slot.retry {
+                    if now >= retry.until {
+                        slot.pending = None;
+                    } else if now < retry.after {
+                        return None;
+                    }
+                }
+                slot.pending.take_if(|notice| matches(notice))
+            })
             .collect()
     }
 
@@ -160,6 +203,18 @@ impl Snapshot {
                 .unwrap_or_else(|e| e.into_inner())
                 .take(matches)
         })
+    }
+
+    pub(in crate::plugins) fn retry_sign_in(&self, notice: &SignInNotice, binding: &str) {
+        if let Some((channel, _)) = self.rpc.as_ref()
+            && !channel.retired()
+        {
+            channel
+                .notices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retry(notice, binding, Instant::now());
+        }
     }
 
     pub(in crate::plugins) fn sign_in_current(&self, notice: &SignInNotice, binding: &str) -> bool {

@@ -324,7 +324,10 @@ impl Worker {
             let gateway = self.files.init.gateway.as_deref();
             tokio::select! {
                 _ = address.changed() => self.poll().await,
-                _ = beat.tick() => self.poll().await,
+                _ = beat.tick() => {
+                    self.poll().await;
+                    if self.apply_lapses().await { self.publish(); }
+                },
                 Some(()) = installed.recv() => {
                     self.reload_requested = true;
                     self.poll().await;

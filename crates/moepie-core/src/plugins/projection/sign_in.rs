@@ -2,6 +2,7 @@ use super::*;
 use crate::{accounts::PluginLapse, fs_store::ExclusiveMarker, plugins::SignIn};
 use std::{
     fs::Metadata,
+    io::ErrorKind,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -93,9 +94,18 @@ impl Published {
             nonce: !slot.seat.is_empty(),
             expired: notice.said == SignIn::Expired,
         };
-        Library::note_plugin_lapse(root, clock, lapsed, || {
-            let marker = ExclusiveMarker::try_take(root.join("plugin-auth.json.lock"))
-                .map_err(|_| accounts::Error::Conflict)?;
+        let mut marker = None;
+        let mut busy = false;
+        let result = Library::note_plugin_lapse(root, clock, lapsed, || {
+            marker = Some(
+                match ExclusiveMarker::try_take(root.join("plugin-auth.json.lock")) {
+                    Ok(owned) => owned,
+                    Err(error) => {
+                        busy = error.kind() == ErrorKind::AlreadyExists;
+                        return Err(accounts::Error::Conflict);
+                    }
+                },
+            );
             if !root
                 .join("plugin-auth.json")
                 .metadata()
@@ -104,7 +114,14 @@ impl Published {
             {
                 return Err(accounts::Error::Conflict);
             }
-            Ok(marker)
-        })
+            Ok(())
+        });
+        // Release the marker after the logins lock, including any Windows
+        // retries required to remove our marker.
+        drop(marker);
+        if busy {
+            host.retry_sign_in(notice, &slot.binding);
+        }
+        result
     }
 }

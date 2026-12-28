@@ -176,6 +176,49 @@ async fn plugin_lapse_from_request_survives_reopen_and_is_cleared_by_model_evide
 }
 
 #[tokio::test]
+async fn plugin_lapse_worker_retries_after_a_busy_auth_marker_without_a_new_notice() {
+    let s = TestSandbox::new();
+    start_fixture(&s, true);
+    let service = Service::start(&s).await;
+    assert_availability(&service, true).await;
+    let left = seat(&service, SEAT, "person").await;
+    let token = service.token.clone();
+    service.close().await;
+
+    let logins = s.path("logins.json");
+    let original = json!([{"id":left.id,"agent":"plugin:example-local","home":SEAT,
+        "user":"person","on":true,"lapsed":"Sign in again","future":[1,2]}]);
+    fs::write(&logins, original.to_string()).unwrap();
+    fs::write(s.path("plugin-auth.json.lock"), b"synthetic active writer").unwrap();
+    marker(&s, "list-renewed", true);
+    let service = Service::open(&s, token).await;
+    assert_availability(&service, false).await;
+    assert!(s.path("list-said-reached").is_file());
+    assert_eq!(fs::read_to_string(&logins).unwrap(), original.to_string());
+    assert_eq!(
+        fs::read(s.path("plugin-auth.json.lock")).unwrap(),
+        b"synthetic active writer"
+    );
+    marker(&s, "list-renewed", false);
+    fs::remove_file(s.path("plugin-auth.json.lock")).unwrap();
+    let mut expected = original;
+    expected[0].as_object_mut().unwrap().remove("lapsed");
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let saved: Value = serde_json::from_slice(&fs::read(&logins).unwrap()).unwrap();
+            if saved == expected {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the worker did not retry the existing notice");
+    assert_availability(&service, true).await;
+    service.close().await;
+}
+
+#[tokio::test]
 async fn plugin_lapse_relogin_preserves_the_seat_and_rejects_other_hosts_older_evidence() {
     let s = TestSandbox::new();
     start_fixture(&s, true);
