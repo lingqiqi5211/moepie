@@ -231,9 +231,17 @@ impl<'a> Expansion<'a> {
     }
     fn bundle(&mut self, m: &Member) -> Bundle {
         let p = &self.view.directory.providers[&m.provider];
+        let max_accounts = setting::<Option<usize>>(p, "maxAccounts").unwrap_or_else(|| {
+            self.view
+                .readings
+                .plugin_max_accounts
+                .get(&p.id)
+                .copied()
+                .unwrap_or_default()
+        });
         let mut b = Bundle {
             routing: setting(p, "routing"),
-            max_accounts: setting(p, "maxAccounts"),
+            max_accounts,
             sink: setting::<bool>(p, "sink")
                 || !setting::<bool>(p, "noSink") && self.view.planning.defaults.sink,
             slots: vec![],

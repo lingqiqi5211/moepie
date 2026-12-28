@@ -105,9 +105,13 @@ impl Frame {
         } else {
             Readings::default()
         };
+        readings.plugin_max_accounts.clear();
         if let Some(directory) = &self.plugins {
             let mut plugin = self.plugin_readings();
             for id in directory.providers() {
+                if let Some(max) = directory.max_accounts(id) {
+                    readings.plugin_max_accounts.insert(id.to_owned(), max);
+                }
                 let unavailable = Arc::make_mut(&mut readings.unavailable_accounts);
                 if plugin.unavailable_accounts.contains(id) {
                     unavailable.insert(id.to_owned());

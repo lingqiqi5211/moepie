@@ -19,6 +19,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[path = "serving_limits.rs"]
+mod limits;
 #[path = "serving_pi.rs"]
 mod pi;
 #[path = "serving_proxy.rs"]

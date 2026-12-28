@@ -322,6 +322,14 @@ impl Projection {
         self.accounts.as_ref()
     }
 
+    pub fn max_accounts(&self, id: &str) -> Option<usize> {
+        let seats = self.channels.get(id)?;
+        let (_, provider) = self
+            .publication
+            .serving(&self.publication.providers[seats.index].id)?;
+        (provider.max_accounts != 0).then_some(provider.max_accounts as usize)
+    }
+
     /// A new login may start before this provider has an account. Resolve its
     /// raw name and owner through the same publication as existing bindings.
     pub fn login_provider(&self, id: &str) -> Option<(&Arc<Snapshot>, &rpc::Provider)> {
