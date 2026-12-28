@@ -186,6 +186,13 @@ fn access_only_expiry_is_inclusive_and_never_spends_an_embedded_refresh_token() 
         .import_access_only(&db, raw.as_bytes(), before)
         .unwrap();
     assert!(local.checkout(&db, &id, before).is_ok());
+    let path = h.path("logins.json");
+    let stored = fs::read(&path).unwrap();
+    assert_eq!(
+        local.import_access_only(&db, raw.as_bytes(), at),
+        Err(Error::Expired)
+    );
+    assert_eq!(fs::read(&path).unwrap(), stored);
     assert!(matches!(local.checkout(&db, &id, at), Err(Error::Expired)));
     assert!(matches!(
         local.rotation(&db, &id, before),

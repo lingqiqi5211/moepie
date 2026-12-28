@@ -64,34 +64,51 @@ impl Codex {
         if before.holder(&auth.seat)?.is_some() {
             return Err(Error::Conflict);
         }
+        let access = auth.access();
         for e in &before.entries {
             if let Some(other) = e.auth()?
-                && (other.hash() == auth.hash() || other.access().0 == auth.access().0)
+                && (other.hash() == auth.hash() || other.access().0 == access.0)
             {
                 return Err(Error::Conflict);
             }
         }
         let rows = db.sign_in_rows(ID)?;
         let existing = unique(&rows, &auth.seat)?;
+        let mut duplicate = None;
         for row in &rows {
-            if let Ok(other) = Record::read(row)?.auth()
-                && other.access().0 == auth.access().0
-            {
-                return Err(Error::Conflict);
+            let record = Record::read(row)?;
+            let token = record
+                .auth
+                .as_ref()
+                .and_then(|raw| raw["tokens"]["access_token"].as_str());
+            if token.is_some_and(|token| token.trim().as_bytes() == access.0.as_slice()) {
+                let owner = record.auth().map_err(|_| Error::Conflict)?;
+                if owner.seat != auth.seat || !record.access_only.unwrap_or(false) {
+                    return Err(Error::Conflict);
+                }
+                duplicate = Some(row);
             }
         }
         let user = View::capture(&before).name(&rows, &auth.seat, &auth.user)?;
         legacy::checked(root, &user)?;
+        if self.capture(root, now, true)? != before {
+            return Err(Error::Conflict);
+        }
+        let handle = db.saved(ID)?;
+        if let Some(row) = duplicate {
+            let current = handle.get(&row.login.key)?;
+            if current.record.get() != row.record.get() {
+                return Err(Error::Conflict);
+            }
+            return Ok(current.login.key);
+        }
         let id = existing
             .map(|row| row.login.key.id.clone())
             .unwrap_or_else(|| local_id(&auth.seat));
         let patch = raw(
             json!({"agent":ID,"id":id,"user":user,"auth":auth.raw,"accessOnly":true,"plan":auth.plan,"on":true,"hidden":"","refused":"","home":"","held":false,"lapsed":"","seen":now.to_string()}),
         )?;
-        if self.capture(root, now, true)? != before {
-            return Err(Error::Conflict);
-        }
-        db.saved(ID)?
+        handle
             .save(
                 &[Replacement {
                     previous: existing,
