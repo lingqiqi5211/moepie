@@ -5,12 +5,14 @@ use super::{
 };
 use crate::{failure, output};
 use moepie_core::{
+    accounts::claude,
     catalog::{Fetcher, LiveCache, MetadataCache, RefreshInput},
     providers::{
-        ProviderSet, ProviderSettings as Provider, ProviderStore, client_shapes, probe::Probe,
+        ProviderSet, ProviderSettings as Provider, ProviderStore, client_shapes,
+        probe::{Probe, ResultRow},
     },
 };
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
@@ -164,6 +166,12 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
     }
     let (id, models) = words.split_first().ok_or_else(invalid)?;
     let p = providers::lookup(set, id)?;
+    if p.id == claude::ID && p.account_only && client != "claude-code" {
+        if !client.is_empty() || !claude::eligible(set) {
+            return Err(invalid());
+        }
+        return show_test(p, claude_test(ctx, models)?);
+    }
     let client_headers = if client == "claude-code" {
         if !Probe::claude_relay(p, ctx.now) {
             return Err(failure(
@@ -195,6 +203,26 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
     let rows = runtime()?
         .block_on(async { tokio::time::timeout(wait, probe.test(p, client, models)).await })
         .map_err(|_| failure(1, "Provider test timed out"))?;
+    show_test(p, rows)
+}
+
+fn claude_test(ctx: &Context<'_>, models: &[String]) -> io::Result<Vec<ResultRow>> {
+    let home = ctx
+        .home
+        .ok_or_else(|| failure(1, "Claude Code is unavailable to run the model test"))?;
+    let local = crate::startup::host_claude(ctx.root, home, None)?;
+    runtime()?.block_on(async {
+        let running = moepie_server::Running::for_claude_probe(Arc::new(local)).await?;
+        let rows = tokio::select! {
+            rows = running.gateway.probe_claude(models) => Ok(rows),
+            signal = tokio::signal::ctrl_c() => signal.and(Err(failure(1, "Provider test cancelled"))),
+        };
+        let shutdown = running.shutdown().await;
+        rows.and_then(|rows| shutdown.map(|()| rows))
+    })
+}
+
+fn show_test(p: &Provider, rows: Vec<ResultRow>) -> io::Result<String> {
     if rows.iter().any(|row| row.model.is_empty()) {
         return Err(failure(
             1,
