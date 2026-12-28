@@ -52,8 +52,17 @@ struct ApiErrorParams {
 
 impl Transcript {
     pub(super) fn new(config: &Path, work: &Path) -> io::Result<Self> {
-        let id = session_id()?;
         let real_work = config_path(fs::canonicalize(work)?);
+        Self::with_paths(config, work, &real_work)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn for_guest(config: &Path, work: &Path) -> io::Result<Self> {
+        Self::with_paths(config, work, work)
+    }
+
+    fn with_paths(config: &Path, work: &Path, real_work: &Path) -> io::Result<Self> {
+        let id = session_id()?;
         let project = |path: &Path| {
             let name = path
                 .to_string_lossy()
@@ -65,10 +74,10 @@ impl Transcript {
                 .join(name)
                 .join(format!("{id}.jsonl"))
         };
-        let paths = [project(work), project(&real_work)];
+        let paths = [project(work), project(real_work)];
         Ok(Self {
             id,
-            real_work,
+            real_work: real_work.to_owned(),
             work: work.to_owned(),
             paths,
             opened: None,

@@ -96,7 +96,7 @@ impl Saved {
             .upgrade()
             .is_some_and(|proxy| Arc::ptr_eq(&proxy, &call.proxy))
             && (self.identity)(run)
-            && self.work.unchanged()
+            && self.work.reusable()
             && self.file.unchanged()
     }
 }
@@ -135,6 +135,25 @@ impl Shelf {
     }
 
     pub(super) fn find(&self, call: &Invocation, run: &Run) -> Option<Arc<Saved>> {
+        self.find_at(call, run, |work| work.guest_path().is_none())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn find_guest(
+        &self,
+        call: &Invocation,
+        run: &Run,
+        guest: &super::wsl::Identity,
+    ) -> Option<Arc<Saved>> {
+        self.find_at(call, run, |work| work.matches_guest(guest))
+    }
+
+    fn find_at(
+        &self,
+        call: &Invocation,
+        run: &Run,
+        accepts: impl Fn(&Workspace) -> bool,
+    ) -> Option<Arc<Saved>> {
         let (last, prefix) = call.request.turns.split_last()?;
         if prefix.is_empty() || last.role != Role::User || !eligible(call) {
             return None;
@@ -146,7 +165,9 @@ impl Shelf {
             .unwrap()
             .entries
             .iter()
-            .find(|entry| entry.key == key && entry.due > Instant::now())?
+            .find(|entry| {
+                entry.key == key && entry.due > Instant::now() && accepts(&entry.saved.work)
+            })?
             .saved
             .clone();
         saved.verified(call, run).then_some(saved)

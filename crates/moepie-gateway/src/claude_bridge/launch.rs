@@ -102,12 +102,35 @@ impl Launcher {
             });
         }
         let command = match mode {
-            Mode::Interactive => Tool::with_terminal(&self.cli.opener, program).args([
-                "--permission-mode",
-                "default",
-                "--no-chrome",
-            ]),
-            Mode::Print => Tool::new(program).args([
+            Mode::Interactive => Tool::with_terminal(&self.cli.opener, program),
+            Mode::Print => Tool::new(program),
+        };
+        Ok(self.options(command, work, call))
+    }
+
+    #[cfg(windows)]
+    pub(super) async fn guest(&self) -> io::Result<Option<super::wsl::Guest>> {
+        if self.cli.executable != Path::new("claude") || self.program().is_some() {
+            return Ok(None);
+        }
+        super::wsl::Guest::discover(&self.cli.root, &self.cli.opener).await
+    }
+
+    #[cfg(windows)]
+    pub(super) fn guest_command(
+        &self,
+        program: &Path,
+        work: &Workspace,
+        call: &Invocation,
+    ) -> Tool {
+        self.options(Tool::new(program), work, call)
+    }
+
+    fn options(&self, command: Tool, work: &Workspace, call: &Invocation) -> Tool {
+        let mode = call.mode;
+        let command = match mode {
+            Mode::Interactive => command.args(["--permission-mode", "default", "--no-chrome"]),
+            Mode::Print => command.args([
                 "-p",
                 "--output-format",
                 "stream-json",
@@ -151,7 +174,7 @@ impl Launcher {
         if let (Mode::Print, Some(schema)) = (mode, &call.request.format) {
             command = command.args(["--json-schema", &schema["schema"].to_string()]);
         }
-        Ok(command)
+        command
     }
 }
 
@@ -159,6 +182,10 @@ pub(super) struct Workspace {
     path: PathBuf,
     real: PathBuf,
     pin: Option<fs::File>,
+    #[cfg(windows)]
+    guest: std::sync::OnceLock<(super::wsl::Identity, PathBuf)>,
+    #[cfg(windows)]
+    preserve: std::sync::atomic::AtomicBool,
 }
 
 impl Workspace {
@@ -172,6 +199,10 @@ impl Workspace {
             path,
             real,
             pin: Some(pin),
+            #[cfg(windows)]
+            guest: Default::default(),
+            #[cfg(windows)]
+            preserve: Default::default(),
         })
     }
 
@@ -181,6 +212,42 @@ impl Workspace {
 
     pub(super) fn real_path(&self) -> &Path {
         &self.real
+    }
+
+    #[cfg(windows)]
+    pub(super) fn bind_guest(&self, identity: &super::wsl::Identity, path: &Path) -> bool {
+        let (existing, actual) = self
+            .guest
+            .get_or_init(|| (identity.clone(), path.to_owned()));
+        existing == identity && actual == path
+    }
+
+    #[cfg(windows)]
+    pub(super) fn matches_guest(&self, identity: &super::wsl::Identity) -> bool {
+        self.guest
+            .get()
+            .is_some_and(|(existing, _)| existing == identity)
+    }
+
+    pub(super) fn guest_path(&self) -> Option<&Path> {
+        #[cfg(windows)]
+        return self.guest.get().map(|(_, path)| path.as_path());
+        #[cfg(not(windows))]
+        None
+    }
+
+    #[cfg(windows)]
+    pub(super) fn guest_owns_workspace(&self, owns: bool) {
+        self.preserve
+            .store(owns, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn reusable(&self) -> bool {
+        #[cfg(windows)]
+        if self.preserve.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        self.unchanged()
     }
 
     pub(super) fn unchanged(&self) -> bool {
@@ -193,7 +260,7 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        if !self.unchanged() {
+        if !self.reusable() {
             return;
         }
         #[cfg(windows)]

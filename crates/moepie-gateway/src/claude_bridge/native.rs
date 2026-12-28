@@ -1,5 +1,7 @@
 use super::{
-    ChildProxy, Host, Invocation, Mode, StartError, interactive,
+    ChildProxy, Host, Invocation, Mode, StartError,
+    destination::Destination,
+    interactive,
     launch::{self, Launcher, Workspace},
     limits::{Limits, Sample},
     parked_tools::{Continuation, Parked},
@@ -13,7 +15,7 @@ use super::{
 use axum::{body::Bytes, http};
 use futures_util::{future::BoxFuture, stream};
 use moepie_core::{
-    accounts::claude::{Claude, Cli, Purpose, Run},
+    accounts::claude::{Claude, Cli, Run},
     proc::{Child, Command},
 };
 use serde_json::Value;
@@ -25,11 +27,16 @@ use tokio::{
     task::JoinHandle,
 };
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/claude_bridge_wsl.rs"]
+mod wsl_tests;
+
 const BUFFERED_FRAMES: usize = 8;
 const RUN_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 pub(super) type Pipe = mpsc::Sender<Result<Chunk, Fault>>;
 type Reader = mpsc::Receiver<Result<Chunk, Fault>>;
+type SelectDestination = BoxFuture<'static, Result<Destination, Fault>>;
 
 pub(super) enum Chunk {
     Bytes(Bytes),
@@ -95,27 +102,11 @@ impl Host for NativeHost {
     }
 
     fn start(&self, call: Invocation) -> BoxFuture<'_, Result<reqwest::Response, StartError>> {
-        Box::pin(async move {
-            let (send, receive) = mpsc::channel(BUFFERED_FRAMES);
-            let ticket = if tool_round::continuation(&call) {
-                match self.parked.continue_run(&call, send.clone()) {
-                    Continuation::Resumed(ticket) => {
-                        drop(send);
-                        ticket
-                    }
-                    Continuation::Restart(prior) => {
-                        if let Some(mut prior) = prior {
-                            prior.finished().await;
-                        }
-                        self.start_process(call, send).await?
-                    }
-                    Continuation::Rejected => return Ok(rejected(http::StatusCode::BAD_REQUEST)),
-                }
-            } else {
-                self.start_process(call, send).await?
-            };
-            receive_reply(receive, ticket).await
-        })
+        let launcher = self.launcher.clone();
+        Box::pin(self.start_selected(
+            call,
+            Box::pin(async move { Destination::select(&launcher).await }),
+        ))
     }
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
@@ -135,7 +126,38 @@ pub(super) fn default_limit(memory_bytes: Option<u64>) -> Option<usize> {
 }
 
 impl NativeHost {
-    async fn start_process(&self, call: Invocation, mut send: Pipe) -> Result<Ticket, StartError> {
+    async fn start_selected(
+        &self,
+        call: Invocation,
+        select: SelectDestination,
+    ) -> Result<reqwest::Response, StartError> {
+        let (send, receive) = mpsc::channel(BUFFERED_FRAMES);
+        let ticket = if tool_round::continuation(&call) {
+            match self.parked.continue_run(&call, send.clone()) {
+                Continuation::Resumed(ticket) => {
+                    drop(send);
+                    ticket
+                }
+                Continuation::Restart(prior) => {
+                    if let Some(mut prior) = prior {
+                        prior.finished().await;
+                    }
+                    self.start_process(call, send, select).await?
+                }
+                Continuation::Rejected => return Ok(rejected(http::StatusCode::BAD_REQUEST)),
+            }
+        } else {
+            self.start_process(call, send, select).await?
+        };
+        receive_reply(receive, ticket).await
+    }
+
+    async fn start_process(
+        &self,
+        call: Invocation,
+        mut send: Pipe,
+        select: SelectDestination,
+    ) -> Result<Ticket, StartError> {
         let (registration, cancel) = self
             .runs
             .admit(&call.account, call.runs_most, call.deadline)
@@ -153,7 +175,7 @@ impl NativeHost {
         let expires = tokio::time::Instant::now() + RUN_LIMIT;
         Ok(registration.spawn(cancel, expires, |cancel| async move {
             let result = run_attempt(
-                &launcher,
+                (&launcher, select),
                 &accounts,
                 call,
                 &cancel,
@@ -263,7 +285,7 @@ fn rejected_with(status: http::StatusCode, message: &str) -> reqwest::Response {
 }
 
 async fn run_attempt(
-    launcher: &Launcher,
+    target: (&Launcher, SelectDestination),
     accounts: &Claude,
     call: Invocation,
     cancel: &Cancel,
@@ -277,15 +299,21 @@ async fn run_attempt(
             Mode::Print => Fault::Status(http::StatusCode::BAD_REQUEST),
         });
     }
+    let (launcher, select) = target;
+    let mut destination = tokio::select! {
+        biased;
+        _ = cancel.wait() => return Err(Fault::Interrupted),
+        selected = select => selected?,
+    };
     let run = tokio::select! {
         biased;
         _ = cancel.wait() => return Err(Fault::Interrupted),
-        prepared = accounts.prepare_run(&call.account, Purpose::Reply) => prepared.map_err(|_| Fault::Start(StartError::Unavailable))?,
+        prepared = destination.admit(accounts, &call) => prepared.map_err(|_| Fault::Start(StartError::Unavailable))?,
     };
     cancel.located(run.active());
     let outcome = if run.user() == call.user {
         run_verified(
-            launcher,
+            (launcher, &mut destination),
             Exchange {
                 call: &call,
                 run: &run,
@@ -324,7 +352,7 @@ pub(super) struct Exchange<'a> {
 }
 
 async fn run_verified(
-    launcher: &Launcher,
+    destination: (&Launcher, &mut Destination),
     exchange: Exchange<'_>,
     parked: &Arc<Parked>,
     shelf: &Arc<Shelf>,
@@ -334,37 +362,35 @@ async fn run_verified(
         _ = exchange.cancel.wait() => return Err(Fault::Interrupted),
         resolved = exchange.call.proxy.resolve(exchange.run) => resolved.map_err(|_| Fault::Start(StartError::Proxy))?,
     };
-    let result = run_child(launcher, exchange, parked, shelf, &*proxy).await;
+    let result = run_child(destination, exchange, parked, shelf, &*proxy).await;
     proxy.close().await;
     result
 }
 
 async fn run_child(
-    launcher: &Launcher,
+    target: (&Launcher, &mut Destination),
     exchange: Exchange<'_>,
     parked: &Arc<Parked>,
     shelf: &Arc<Shelf>,
     proxy: &dyn ChildProxy,
 ) -> Result<Finished, Fault> {
-    let Exchange {
-        call,
-        run,
-        cancel,
-        send,
-        ..
-    } = exchange;
+    let call = exchange.call;
+    let run = exchange.run;
+    let cancel = exchange.cancel;
+    let (launcher, destination) = target;
     let track = sessions::eligible(call);
     let epoch = shelf.epoch();
     let prior = if tool_round::continuation(call) {
         None
     } else {
-        shelf.find(call, run)
+        destination.prior(shelf, call, run)
     };
     let work = match &prior {
         Some(prior) => prior.work.clone(),
         None => Arc::new(launcher.workspace()?),
     };
-    let command = launcher.command(&work, call).map_err(Fault::Start)?;
+    let command = destination.command(launcher, &work, &exchange).await?;
+    let send = exchange.send;
     let (mut source, command) = Source::prepare(call, run, &work, prior.as_deref(), command)?;
     let mut tools = if launch::has_tools(&call.request) {
         Some(Tools::open(&call.request, parked.clone()).await?)
@@ -372,36 +398,28 @@ async fn run_child(
         None
     };
     let command = match &tools {
-        Some(tools) => tools.configure(command, launcher.helper()),
+        Some(tools) => tools.configure(command, destination.helper(launcher)),
         None => command.args(["--mcp-config", "{}"]),
     };
     let mut evidence = track.then(|| Evidence::new(call));
     let result = if cancel.reason().is_some() {
         Err(Fault::Interrupted)
     } else {
-        match proxy.apply(run.apply(command)).spawn() {
-            Ok(mut child) => {
-                drive(
-                    &mut child,
-                    &mut source,
-                    Exchange {
-                        call,
-                        run,
-                        cancel,
-                        send,
-                        tools: tools.as_mut(),
-                        evidence: evidence.as_mut(),
-                    },
-                )
-                .await
-            }
-            Err(_) if call.mode == Mode::Interactive => {
-                Err(Fault::Start(StartError::InteractiveUnavailable(
-                    "could not start Claude Code in a pseudo-terminal",
-                )))
-            }
-            Err(error) => Err(error.into()),
-        }
+        destination
+            .drive(
+                proxy.apply(run.apply(command)),
+                &work,
+                &mut source,
+                Exchange {
+                    call,
+                    run,
+                    cancel,
+                    send,
+                    tools: tools.as_mut(),
+                    evidence: evidence.as_mut(),
+                },
+            )
+            .await
     };
     if let Some(tools) = tools {
         tools.close().await;
@@ -431,7 +449,7 @@ async fn run_child(
     result.map(|bytes| (bytes, saved))
 }
 
-enum Source {
+pub(super) enum Source {
     Interactive(Box<interactive::Turn>),
     Print {
         input: Vec<u8>,
@@ -448,7 +466,17 @@ impl Source {
         mut command: Command,
     ) -> Result<(Self, Command), Fault> {
         let transcript = if call.mode == Mode::Interactive || sessions::eligible(call) {
-            let mut transcript = Transcript::new(run.directory(), work.path())?;
+            #[cfg(windows)]
+            let guest = work
+                .guest_path()
+                .map(|path| Transcript::for_guest(run.directory(), path))
+                .transpose()?;
+            #[cfg(not(windows))]
+            let guest: Option<Transcript> = None;
+            let mut transcript = match guest {
+                Some(guest) => guest,
+                None => Transcript::new(run.directory(), work.path())?,
+            };
             command = command.args(["--session-id", transcript.id()]);
             if let Some(prior) = prior {
                 transcript.fork(&prior.file);
@@ -496,26 +524,26 @@ impl Source {
     }
 }
 
-async fn drive(
+pub(super) async fn drive_reply(
     child: &mut Child,
     source: &mut Source,
-    mut exchange: Exchange<'_>,
+    exchange: &mut Exchange<'_>,
+    guest: bool,
 ) -> Result<Vec<u8>, Fault> {
     // The worker owns the child and transcript even when a client cancels.
     let cancel = exchange.cancel;
-    let result = tokio::select! {
+    tokio::select! {
         biased;
         _ = cancel.wait() => Err(Fault::Interrupted),
-        result = child_reply(child, source, &mut exchange) => result,
-    };
-    child.stop_claude(Duration::from_secs(5)).await?;
-    result
+        result = child_reply(child, source, exchange, guest) => result,
+    }
 }
 
 async fn child_reply(
     child: &mut Child,
     source: &mut Source,
     exchange: &mut Exchange<'_>,
+    guest: bool,
 ) -> Result<Vec<u8>, Fault> {
     let stdin = child.stdin.take().ok_or(Fault::Interrupted)?;
     let stdout = child.stdout.take().ok_or(Fault::Interrupted)?;
@@ -536,30 +564,82 @@ async fn child_reply(
             }
         }
         Source::Print { input, .. } => {
-            let reply = print(stdin, stdout, std::mem::take(input), exchange);
-            let (bytes, status) = tokio::try_join!(reply, async { Ok(child.wait().await?) })?;
-            status.success().then_some(bytes).ok_or(Fault::Interrupted)
+            print(
+                child,
+                (stdin, stdout),
+                std::mem::take(input),
+                exchange,
+                guest,
+            )
+            .await
         }
     }
 }
 
 async fn print(
-    mut stdin: ChildStdin,
-    stdout: ChildStdout,
+    child: &mut Child,
+    pipes: (ChildStdin, ChildStdout),
     input: Vec<u8>,
     exchange: &mut Exchange<'_>,
+    guest: bool,
 ) -> Result<Vec<u8>, Fault> {
+    let tools = exchange.tools.is_some();
+    let (mut stdin, stdout) = pipes;
     let mut reader = BufReader::new(stdout);
-    let keep_stdin = exchange.tools.is_some();
-    let write = async move {
-        stdin.write_all(&input).await?;
-        Ok::<_, Fault>(keep_stdin.then_some(stdin))
+    let waiting = child.wait();
+    tokio::pin!(waiting);
+    let (result, status, mut ownership) = {
+        let write = async move {
+            stdin.write_all(&input).await?;
+            Ok::<_, Fault>((guest || tools).then_some(stdin))
+        };
+        let read = print_reply(&mut reader, exchange);
+        let reply = async { tokio::try_join!(read, write) };
+        tokio::pin!(reply);
+        tokio::select! {
+            reply = &mut reply => {
+                let (result, ownership) = reply?;
+                (result, None, ownership)
+            }
+            status = &mut waiting => {
+                let (result, ownership) = reply.await?;
+                (result, Some(status?), ownership)
+            }
+        }
     };
-    let read = print_reply(&mut reader, exchange);
-    let (stdin, result) = tokio::try_join!(write, read)?;
-    drop(stdin);
-    tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
-    Ok(result)
+    let finish = async {
+        if guest && tools && status.is_none() {
+            let input = ownership.as_mut().ok_or(Fault::Interrupted)?;
+            if let Err(error) = input
+                .write_all(&[moepie_core::proc::wsl_wire::PRINT_FINISHED])
+                .await
+                && error.kind() != io::ErrorKind::BrokenPipe
+            {
+                return Err(error.into());
+            }
+        } else if !guest {
+            drop(ownership.take());
+        }
+        let drain =
+            async { Ok::<_, Fault>(tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?) };
+        let status = async {
+            Ok::<_, Fault>(match status {
+                Some(status) => status,
+                None => waiting.await?,
+            })
+        };
+        let (_, status) = tokio::try_join!(drain, status)?;
+        status.success().then_some(result).ok_or(Fault::Interrupted)
+    };
+    let result = if guest {
+        tokio::time::timeout(Duration::from_secs(10), finish)
+            .await
+            .map_err(|_| Fault::Interrupted)?
+    } else {
+        finish.await
+    };
+    drop(ownership);
+    result
 }
 
 async fn print_reply(

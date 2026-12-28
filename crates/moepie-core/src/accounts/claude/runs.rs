@@ -16,6 +16,12 @@ pub enum Purpose {
     Reply,
 }
 
+#[derive(Clone, Copy)]
+enum Placement<'a> {
+    Native,
+    ManagedFiles(&'a str),
+}
+
 /// Keep this guard until after the CLI (including descendants) has stopped.
 /// The explicit finish also synchronizes a refresh on a failed request.
 pub struct Run {
@@ -27,6 +33,7 @@ pub struct Run {
     dir: Location,
     pub(super) setup: Option<String>,
     active: bool,
+    guest: Option<String>,
     pub(super) mark: locks::Mark,
     pub(super) observed: Mutex<Option<u64>>,
 }
@@ -203,13 +210,47 @@ impl Claude {
     }
 
     pub async fn prepare_run(&self, key: &AccountKey, purpose: Purpose) -> Result<Run, Error> {
-        // Take the home gate before any saved-directory gate. Keep it until a
-        // run using the home is visible to a handover in another process.
+        self.prepare_run_in(key, purpose, Placement::Native).await
+    }
+
+    /// Admit a guest reply from Magpie's saved account files. A guest may not
+    /// open the local home login or fall back to system credential storage.
+    #[doc(hidden)]
+    pub async fn prepare_guest_reply(&self, key: &AccountKey, nonce: &str) -> Result<Run, Error> {
+        self.prepare_run_in(key, Purpose::Reply, Placement::ManagedFiles(nonce))
+            .await
+    }
+
+    async fn prepare_run_in(
+        &self,
+        key: &AccountKey,
+        purpose: Purpose,
+        placement: Placement<'_>,
+    ) -> Result<Run, Error> {
+        // A native run takes the home gate first, before any saved-directory
+        // gate. A guest uses only the saved directory and its run mark.
         let first = self.visible(key)?;
-        let home_gate = locks::gate(&self.home.dir).await?;
-        let isolated = self.directory(&first)?;
+        let (home_gate, isolated) = match placement {
+            Placement::Native => (
+                Some(locks::gate(&self.home.dir).await?),
+                self.directory(&first)?,
+            ),
+            Placement::ManagedFiles(_) => (
+                None,
+                Location::isolated(
+                    &super::account_dir(self.library.sign_in_root(), &first.login.user),
+                    None,
+                )?,
+            ),
+        };
         let gate = locks::gate(&isolated.dir).await?;
-        home_gate.check()?;
+        gate.admit_guest_state().await?;
+        if matches!(placement, Placement::ManagedFiles(_)) {
+            gate.drain().await?;
+        }
+        if let Some(home_gate) = &home_gate {
+            home_gate.check()?;
+        }
         let row = self.visible(key)?;
         let mut data = record(&row)?;
         if row.login.user != first.login.user {
@@ -224,7 +265,7 @@ impl Claude {
             }
             dir.clear_admitted(&gate).await?;
             location::write(&dir.profile, Some(&json!({"hasCompletedOnboarding":true})))?;
-        } else {
+        } else if let Some(home_gate) = &home_gate {
             let home = self.home.snapshot().await?;
             home_gate.check()?;
             if let Some(current) = home.current()?
@@ -248,8 +289,22 @@ impl Claude {
             } else {
                 data = self.seed(&row, &dir, &gate).await?;
             }
+        } else {
+            data = self.seed(&row, &dir, &gate).await?;
         }
-        let mark = if active { &home_gate } else { &gate }.mark().await?;
+        let mark = home_gate
+            .as_ref()
+            .filter(|_| active)
+            .unwrap_or(&gate)
+            .mark()
+            .await?;
+        let guest = match placement {
+            Placement::ManagedFiles(nonce) => {
+                gate.reserve_guest(nonce)?;
+                Some(nonce.to_owned())
+            }
+            Placement::Native => None,
+        };
         Ok(Run {
             host: self.clone(),
             key: key.clone(),
@@ -259,6 +314,7 @@ impl Claude {
             dir,
             setup,
             active,
+            guest,
             mark,
             observed: Mutex::new(None),
         })
@@ -324,12 +380,36 @@ impl Run {
         cmd
     }
 
+    /// Record the ownership transfer before the host sends a guest launch.
+    #[doc(hidden)]
+    pub fn arm_guest(&self) -> Result<(), Error> {
+        let nonce = self.guest.as_deref().ok_or(Error::Lock)?;
+        self.mark.arm_guest(nonce)
+    }
+
     pub async fn finish(self, rejected: bool) -> Result<(), Error> {
-        self.finish_with_owner(rejected).await.map(|_| ())
+        let reclaim = self
+            .guest
+            .as_deref()
+            .is_some_and(|nonce| self.mark.guest_can_finish(nonce).is_ok())
+            .then(|| self.dir.dir.clone());
+        let result = self.finish_with_owner(rejected).await.map(|_| ());
+        if let Some(dir) = reclaim {
+            // The run mark has been dropped. If a handover holds this gate,
+            // its own drain will finish reclaiming the same proof.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                locks::gate(&dir).await?.admit_guest_state().await
+            })
+            .await;
+        }
+        result
     }
 
     pub(super) async fn finish_with_owner(self, rejected: bool) -> Result<String, Error> {
         self.mark.check()?;
+        if let Some(nonce) = &self.guest {
+            self.mark.guest_can_finish(nonce)?;
+        }
         let row = self.host.visible(&self.key)?;
         let data = record(&row)?;
         let mut owner = self.owner.clone();

@@ -20,7 +20,12 @@ pub(super) async fn ready(
     workspace: Option<&Workspace>,
 ) -> Result<(), Fault> {
     let actual = workspace.map(|work| config_path(work.real_path().to_path_buf()));
-    let paths: Vec<_> = [workspace.map(Workspace::path), actual.as_deref()]
+    let paths = if let Some(guest) = workspace.and_then(Workspace::guest_path) {
+        [Some(guest), None]
+    } else {
+        [workspace.map(Workspace::path), actual.as_deref()]
+    };
+    let paths: Vec<_> = paths
         .into_iter()
         .flatten()
         .filter_map(|path| path.to_str())
