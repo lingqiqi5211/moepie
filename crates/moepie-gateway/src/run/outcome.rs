@@ -7,7 +7,7 @@ use moepie_core::{
 };
 
 #[cfg(test)]
-#[path = "../../../../tests/plugin-host/advice.rs"]
+#[path = "../../../../tests/unit-rust/src/private/plugin_advice.rs"]
 mod tests;
 
 pub(super) struct FailureContext<'a> {
