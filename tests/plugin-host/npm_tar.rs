@@ -2,11 +2,15 @@ use serde_json::Value;
 use std::io::Write;
 
 pub fn pack(manifest: &Value, source: &str) -> Vec<u8> {
+    pack_files(manifest, "index.js", source)
+}
+
+pub fn pack_files(manifest: &Value, filename: &str, source: &str) -> Vec<u8> {
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     let manifest = manifest.to_string();
     for (name, data) in [
         ("package/package.json", manifest.as_str()),
-        ("package/index.js", source),
+        (&format!("package/{filename}"), source),
     ] {
         let mut header = [0u8; 512];
         header[..name.len()].copy_from_slice(name.as_bytes());
