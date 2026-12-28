@@ -190,8 +190,7 @@ impl Location {
         self.dir.join(".credentials.json")
     }
 
-    pub(super) async fn snapshot(&self) -> Result<Snapshot, Error> {
-        let profile = read(&self.profile)?;
+    async fn credentials(&self) -> Result<(Option<Value>, bool), Error> {
         let item = match &self.keychain {
             Some((s, name)) => s.get(name).await?,
             None => None,
@@ -208,6 +207,12 @@ impl Location {
         {
             version(v)?;
         }
+        Ok((auth, keychain))
+    }
+
+    pub(super) async fn snapshot(&self) -> Result<Snapshot, Error> {
+        let profile = read(&self.profile)?;
+        let (auth, keychain) = self.credentials().await?;
         Ok(Snapshot {
             auth,
             profile,
@@ -234,20 +239,26 @@ impl Location {
         if self.snapshot().await? != *before {
             return Err(Error::Conflict);
         }
-        // A rejected keychain write leaves the profile untouched. Restore the
-        // original credential if the second atomic replacement fails.
+        // A rejected keychain write leaves the profile untouched.
+        let installed = &data["auth"];
         locks.check()?;
-        self.set(before, Some(&data["auth"])).await?;
+        self.set(before, Some(installed)).await?;
         locks.check()?;
-        if read(&self.profile)? != before.profile {
-            return Err(Error::Conflict);
-        }
-        if let Err(e) = write(&self.profile, Some(&profile)) {
+        let outcome = match read(&self.profile) {
+            Ok(current) if current == before.profile => write(&self.profile, Some(&profile)),
+            Ok(_) => Err(Error::Conflict),
+            Err(error) => Err(error),
+        };
+        if outcome.is_err() {
+            // The user may have changed both files. Roll back only the
+            // credential we installed, on the same backend and lease.
+            let (auth, keychain) = self.credentials().await?;
             locks.check()?;
-            self.set(before, before.auth.as_ref()).await?;
-            return Err(e);
+            if keychain == before.keychain && auth.as_ref() == Some(installed) {
+                self.set(before, before.auth.as_ref()).await?;
+            }
         }
-        Ok(())
+        outcome
     }
 
     async fn set(&self, before: &Snapshot, value: Option<&Value>) -> Result<(), Error> {

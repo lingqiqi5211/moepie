@@ -262,3 +262,63 @@ esac"#,
             .any(|s| s == service)
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_edit_during_keychain_write_rolls_back_only_our_credential() {
+    for user_replaces_credential in [false, true] {
+        let (tmp, _) = setup();
+        let root = tmp.path();
+        let keychain = root.join(directory_service(root.join("home").to_str().unwrap()));
+        let original = row("a")["auth"].to_string();
+        fs::write(&keychain, &original).unwrap();
+        put(
+            root.join("home/.claude.json"),
+            &json!({"oauthAccount":row("a")["profile"],"model":"before"}),
+        );
+        let edited = format!(
+            "{{ \"oauthAccount\": {}, \"model\": \"user edit\" }}\n",
+            row("a")["profile"],
+        );
+        fs::write(root.join("next-profile"), &edited).unwrap();
+        let mut renewed = row("a")["auth"].clone();
+        renewed["claudeAiOauth"]["accessToken"] = "synthetic-user-rotation".into();
+        if user_replaces_credential {
+            fs::write(root.join("next-credential"), renewed.to_string()).unwrap();
+        }
+        let fake = executable(
+            root,
+            "security",
+            r#"
+root=${0%/*}
+case "$1" in
+ find-generic-password) [ -f "$root/$3" ] || exit 44; cat "$root/$3";;
+ add-generic-password)
+    printf '%s' "$8" > "$root/$3"
+    if [ -f "$root/next-profile" ]; then
+        mv "$root/next-profile" "$root/home/.claude.json"
+    fi
+    if [ -f "$root/next-credential" ]; then
+        mv "$root/next-credential" "$root/$3"
+    fi;;
+ delete-generic-password) [ -f "$root/$3" ] || exit 44; rm "$root/$3";;
+ *) exit 8;;
+esac"#,
+        );
+        let h = host(root, Some(Security::new(fake, "synthetic")));
+        assert_eq!(h.switch(&key("b")).await, Err(Error::Conflict));
+        assert_eq!(
+            fs::read_to_string(root.join("home/.claude.json")).unwrap(),
+            edited
+        );
+        let expected = if user_replaces_credential {
+            renewed.to_string()
+        } else {
+            original
+        };
+        assert_eq!(fs::read_to_string(keychain).unwrap(), expected);
+        let run = h.prepare_run(&key("b"), Purpose::Usage).await.unwrap();
+        assert!(!run.active());
+        run.finish(false).await.unwrap();
+    }
+}
