@@ -388,7 +388,7 @@ impl Host {
             self.quotas.attempted(&ready.checkout, sent);
             observed = usage(&ready).await?;
             if rejected(&observed) {
-                self.mark_renewed(&ready.checkout).await?;
+                self.mark_renewed(ready).await?;
                 return Err(Error::Refused);
             }
         }

@@ -196,9 +196,9 @@ impl Host {
         .await
     }
 
-    async fn mark_renewed(&self, checkout: &Checkout) -> Result<(), Error> {
+    async fn mark_renewed(&self, ready: Ready) -> Result<(), Error> {
         let rt = self.runtime.clone();
-        let checkout = checkout.clone();
+        let Ready { auth, checkout, .. } = ready;
         blocking(move || {
             let _rotation = rotation_lock(&rt.root, Duration::from_secs(60))?;
             rt.poll().map_err(|_| Error::Storage)?;
@@ -207,7 +207,12 @@ impl Host {
             let db = frame.accounts.as_ref().ok_or(Error::Storage)?;
             let now = rt.clock.now();
             let current = local.checkout(db, &checkout.key, now)?;
-            if current.access_only || current.auth.observed()? != checkout.observed {
+            // A home rejection is recorded against the refresh token. Check
+            // the pair that backed the rejected GET before marking the current one.
+            if current.access_only
+                || current.auth.observed()? != checkout.observed
+                || current.auth.refresh() != auth.refresh()
+            {
                 return Err(Error::Conflict);
             }
             current.refused(local, db, now)?;
