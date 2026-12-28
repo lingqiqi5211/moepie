@@ -36,7 +36,7 @@ func TestOtherSpellings(t *testing.T) {
 // At Vertex AI a Gemini goes as google/x and as x: off by one, off by both.
 func TestDisabledVertexModelBySpelling(t *testing.T) {
 	isolate(t)
-	p := Provider{ID: "gv", Name: "Vertex", Preset: VertexPreset, Key: "k", Models: []string{"gem-1", "gem-2"}}
+	p := Provider{ID: "gv", Name: "Vertex", Preset: VertexPreset, Vertex: &Vertex{Project: "acme-vertex"}, Models: []string{"gem-1", "gem-2"}}
 	if err := Save(p); err != nil {
 		t.Fatal(err)
 	}

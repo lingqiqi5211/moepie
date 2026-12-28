@@ -43,7 +43,8 @@ func (p *Provider) responsesAtChat() string {
 	if p.Account != nil || p.Responses != "" || p.Chat == "" || p.KeyProtocol != "" || p.IsRemoteMagpie() || p.IsPlugin() || strings.ContainsAny(p.Chat, "?#") {
 		return ""
 	}
-	base := p.Base(Chat)
+	// the address as pasted: with a slash after it, or the whole endpoint
+	base := trimBase(strings.TrimSuffix(trimBase(p.Base(Chat)), "/chat/completions"))
 	if !strings.HasSuffix(strings.ToLower(base), "/v1") || !hasHost(trimBase(base[:len(base)-len("/v1")])) {
 		return ""
 	}
