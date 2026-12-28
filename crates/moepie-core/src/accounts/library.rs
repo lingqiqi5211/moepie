@@ -157,6 +157,7 @@ impl Library {
                 p.account_only
                     && p.id != "dimagent"
                     && (p.id != codex::ID || codex::eligible(providers))
+                    && (p.id != claude::ID || claude::eligible(providers))
             })
             .map(|p| -> Arc<dyn Source> {
                 views
@@ -482,7 +483,7 @@ impl Library {
             let source = self.source(&old.login.key.provider)?;
             let original = loaded.bytes.as_deref().ok_or(Error::NotFound)?;
             loaded.rows.encode_rotation(original, source.agent(), old)?
-        } else if target == Some("codex") {
+        } else if matches!(target, Some(codex::ID | claude::ID)) {
             loaded.rows.encode_targeted(loaded.bytes.as_deref())?
         } else {
             loaded.rows.encode(&self.sources, now)?

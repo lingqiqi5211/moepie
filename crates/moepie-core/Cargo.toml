@@ -26,6 +26,7 @@ ring.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
 httpdate.workspace = true
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 jiff.workspace = true
 process-wrap.workspace = true
 regex = { version = "1.13", default-features = false, features = ["std", "perf"] }

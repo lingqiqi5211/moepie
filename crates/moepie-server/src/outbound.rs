@@ -310,7 +310,15 @@ impl Clients {
     }
     /// OIDC owns destination DNS and validates its answers before dialing.
     pub(super) async fn issuer_proxy(&self, url: &Url) -> Result<Option<Url>, FetchError> {
-        self.pending_proxy(url, None)
+        self.child_proxy(url, None).await
+    }
+
+    pub(super) async fn child_proxy(
+        &self,
+        url: &Url,
+        choice: Option<&str>,
+    ) -> Result<Option<Url>, FetchError> {
+        self.pending_proxy(url, choice)
             .await?
             .map(checked_proxy)
             .transpose()

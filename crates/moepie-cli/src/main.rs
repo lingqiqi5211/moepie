@@ -13,6 +13,13 @@ use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let Some(accepted) = moepie_core::accounts::claude::browser(&args) {
+        return if accepted {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     #[cfg(windows)]
     if args == ["--background", autostart::START] || args == ["--login-child", autostart::START] {
         let result = if args[0] == "--background" {

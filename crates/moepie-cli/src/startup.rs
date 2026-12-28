@@ -30,6 +30,36 @@ pub(crate) fn host_codex(
     )))
 }
 
+pub(crate) fn host_claude(
+    root: &std::path::Path,
+    home: &std::path::Path,
+    codex: Option<moepie_core::accounts::codex::Codex>,
+) -> io::Result<Runtime> {
+    use moepie_core::accounts::claude::{Cli, Location};
+    let clock = Arc::new(SystemClock);
+    if std::env::var_os("MOEPIE_TEST_NO_HOST_ACCOUNTS").is_some() {
+        return Runtime::open(root, clock).map_err(io::Error::other);
+    }
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|s| !s.is_empty())
+        .map(std::path::absolute)
+        .transpose()?;
+    #[cfg(target_os = "macos")]
+    let security = Some(moepie_server::signin::claude::system_security());
+    #[cfg(not(target_os = "macos"))]
+    let security = None;
+    let location =
+        Location::home(home, config.as_deref(), security.clone()).map_err(io::Error::other)?;
+    let cli = Cli {
+        root: root.into(),
+        executable: "claude".into(),
+        opener: std::env::current_exe()?,
+        security,
+        loopback: true,
+    };
+    Runtime::with_local_accounts(root, clock, codex, location, cli).map_err(io::Error::other)
+}
+
 pub struct Console;
 impl Progress for Console {
     fn stage(&self, stage: Stage) {
@@ -114,17 +144,15 @@ impl Installation<'_> {
         let lease = job
             .admit(self.paths, &root, data)
             .map_err(io::Error::other)?;
-        let clock = Arc::new(SystemClock);
         let setup = job.begin_setup(&root, data).map_err(io::Error::other)?;
         if setup && !root.join("v2/gateway.json").try_exists()? {
             moepie_core::gateway_settings::Inputs::initialize(&root, GatewaySettings::default())
                 .map_err(io::Error::other)?;
         }
         let runtime = match local {
-            Some(local) => Runtime::with_codex(&root, clock, local),
-            None => Runtime::open(&root, clock),
-        }
-        .map_err(io::Error::other)?;
+            Some(local) => host_claude(&root, &self.paths.home, Some(local))?,
+            None => Runtime::open(&root, Arc::new(SystemClock)).map_err(io::Error::other)?,
+        };
         if setup {
             self.progress
                 .checkpoint("runtime.ready")

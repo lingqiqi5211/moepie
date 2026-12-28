@@ -48,6 +48,8 @@ pub enum Poll {
     Approved(Secret),
 }
 pub enum Challenge {
+    #[doc(hidden)]
+    External(super::claude::External),
     Bound {
         url: String,
         redirect: String,
@@ -135,6 +137,24 @@ struct Pending {
     port: Option<u16>,
     blocked: Option<CallbackBlocked>,
     destination: Option<Arc<Destination>>,
+    external: Option<Arc<super::claude::Paste>>,
+}
+impl Pending {
+    fn validate_display(&self) -> Result<(), Error> {
+        let url = reqwest::Url::parse(&self.url).map_err(|_| Error::Unavailable)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || self.url.chars().any(char::is_control)
+            || self
+                .code
+                .as_ref()
+                .is_some_and(|c| c.chars().any(char::is_control))
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
 }
 struct Attempt {
     scope: Scope,
@@ -157,7 +177,59 @@ struct Work {
     adapter: Arc<dyn Adapter>,
     runtime: Arc<Runtime>,
 }
+impl Work {
+    fn prepare(
+        runtime: Arc<Runtime>,
+        adapter: Arc<dyn Adapter>,
+        target: AccountKey,
+        revision: Option<String>,
+        choice: Option<LoginProxy>,
+    ) -> Result<Self, Error> {
+        runtime.reload().map_err(|_| Error::Storage)?;
+        let frame = runtime.pin();
+        let (ticket, local, activation) = if let Some(codex) = adapter.local_codex() {
+            let (ticket, local) =
+                super::codex::prepare(&runtime, codex, target, revision, choice.map(proxy))?;
+            (ticket, local, None)
+        } else if target.provider == moepie_core::accounts::claude::ID
+            && let Some(claude) = &runtime.claude
+        {
+            let ticket = claude.ticket(
+                &frame,
+                target.clone(),
+                (revision, choice.map(proxy)),
+                runtime.clock.now(),
+            )?;
+            let activation = adapter.prepare_activation(&runtime.root, &target)?;
+            (ticket, None, activation)
+        } else {
+            let library = frame.accounts.clone().ok_or(Error::Storage)?;
+            let revision = match revision {
+                Some(explicit) => explicit,
+                None => frame
+                    .generation
+                    .providers
+                    .get(&target.provider)
+                    .ok_or(Error::Missing)?
+                    .revision(),
+            };
+            let ticket = Ticket::begin(library, target.clone(), revision, choice.map(proxy))?;
+            let activation = adapter.prepare_activation(&runtime.root, &target)?;
+            (ticket, None, activation)
+        };
+        let net = Network::new(frame.connections.clients.clone(), ticket.route());
+        Ok(Self {
+            activation,
+            local,
+            ticket,
+            net,
+            adapter,
+            runtime,
+        })
+    }
+}
 enum Input {
+    External(super::claude::External),
     Browser {
         receive: oneshot::Receiver<Result<String, Error>>,
         verifier: Secret,
@@ -258,56 +330,22 @@ impl SignIns {
             .ok_or(Error::Unavailable)?;
         let runtime = self.runtime.clone();
         let target = scope.target.clone();
-        let work = blocking(move || {
-            runtime.reload().map_err(|_| Error::Storage)?;
-            let frame = runtime.pin();
-            let (ticket, local, activation) = if let Some(codex) = adapter.local_codex() {
-                let (ticket, local) = super::codex::prepare(
-                    &runtime,
-                    codex,
-                    target,
-                    revision,
-                    input.proxy.map(proxy),
-                )?;
-                (ticket, local, None)
-            } else {
-                let library = frame.accounts.clone().ok_or(Error::Storage)?;
-                let revision = match revision {
-                    Some(explicit) => explicit,
-                    None => frame
-                        .generation
-                        .providers
-                        .get(&target.provider)
-                        .ok_or(Error::Missing)?
-                        .revision(),
-                };
-                let ticket =
-                    Ticket::begin(library, target.clone(), revision, input.proxy.map(proxy))?;
-                let activation = adapter.prepare_activation(&runtime.root, &target)?;
-                (ticket, None, activation)
-            };
-            let net = Network::new(frame.connections.clients.clone(), ticket.route());
-            Ok(Work {
-                activation,
-                local,
-                ticket,
-                net,
-                adapter,
-                runtime,
-            })
-        })
-        .await?;
+        let mut work =
+            blocking(move || Work::prepare(runtime, adapter, target, revision, input.proxy))
+                .await?;
         let method = match input.method {
             LoginMethod::Browser => Method::Browser,
             LoginMethod::Device => Method::Device,
         };
         let state = nonce()?;
         let mut closed = self.closed.subscribe();
+        work.net.launch = Some(closed.clone());
         let challenge = tokio::select! {
             biased;
             _ = closed.wait_for(|v| *v) => return Err(Error::Unavailable),
             result = timeout(Duration::from_secs(45), work.adapter.begin(&work.net, method, &state)) => result.map_err(|_| Error::Timeout)??,
         };
+        work.net.launch = None;
         let (pending, source, ttl) = challenge.prepare(method, state, self.bind)?;
         let attempt = Arc::new(Attempt {
             scope,
@@ -383,11 +421,15 @@ impl SignIns {
     pub fn submit(&self, scope: &Scope, id: &str, url: &str) -> Result<AccountLogin, Error> {
         let a = self.get(scope, id)?;
         a.expire();
-        let destination = lock(&a.pending)
+        let (destination, external) = lock(&a.pending)
             .as_ref()
-            .and_then(|p| p.destination.clone())
+            .map(|p| (p.destination.clone(), p.external.clone()))
             .ok_or(Error::Callback)?;
-        destination.accept(url)?;
+        if let Some(paste) = external {
+            paste.accept(url)?;
+        } else {
+            destination.ok_or(Error::Callback)?.accept(url)?;
+        }
         Ok(a.status())
     }
     pub fn cancel(&self, scope: &Scope, id: &str) -> Result<AccountLogin, Error> {
@@ -423,6 +465,9 @@ impl SignIns {
         for a in all {
             let _ = a.done.subscribe().wait_for(|done| *done).await;
         }
+        // Dropping begin releases its reservation before a detached child
+        // finishes cleanup. No new launches can subscribe after this drain.
+        self.closed.closed().await;
     }
 }
 impl From<Method> for LoginMethod {
@@ -460,6 +505,18 @@ impl Challenge {
             other => (other, None),
         };
         let (public, source, ttl) = match challenge {
+            Self::External(flow) if method == Method::Browser => {
+                let public = Pending {
+                    url: flow.paste.link.address.clone(),
+                    code: None,
+                    link_only: false,
+                    port: flow.paste.link.port(),
+                    blocked: None,
+                    destination: None,
+                    external: Some(flow.paste.clone()),
+                };
+                (public, Input::External(flow), BROWSER_TIMEOUT)
+            }
             Self::Device {
                 url,
                 code,
@@ -474,6 +531,7 @@ impl Challenge {
                     port: None,
                     blocked: None,
                     destination: None,
+                    external: None,
                 };
                 (
                     public,
@@ -500,6 +558,7 @@ impl Challenge {
                     port: b.port,
                     blocked: b.blocked,
                     destination: Some(destination.clone()),
+                    external: None,
                 };
                 (
                     public,
@@ -516,18 +575,7 @@ impl Challenge {
         if ttl.is_zero() {
             return Err(Error::Expired);
         }
-        let url = reqwest::Url::parse(&public.url).map_err(|_| Error::Unavailable)?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || public.url.chars().any(char::is_control)
-            || public
-                .code
-                .as_ref()
-                .is_some_and(|c| c.chars().any(char::is_control))
-        {
-            return Err(Error::Unavailable);
-        }
+        public.validate_display()?;
         Ok((public, source, ttl))
     }
 }
@@ -596,8 +644,11 @@ impl Attempt {
                     reply.device_code = p.code.clone();
                     reply.link_only = p.link_only;
                     reply.expires_at = Some(self.expires.to_string());
-                    reply.paste_callback = p.destination.as_ref().is_some_and(|d| d.waiting());
-                    if p.blocked.is_some() || p.destination.as_ref().is_some_and(|d| d.listening())
+                    reply.paste_callback = p.destination.as_ref().is_some_and(|d| d.waiting())
+                        || p.external.as_ref().is_some_and(|d| d.waiting());
+                    if p.external.is_some()
+                        || p.blocked.is_some()
+                        || p.destination.as_ref().is_some_and(|d| d.listening())
                     {
                         reply.callback_port = p.port;
                     }
@@ -625,11 +676,14 @@ impl Attempt {
         self.done.send_replace(true);
     }
     async fn execute(self: Arc<Self>, work: Work, input: Input) -> Result<Receipt, Error> {
-        let connection = tokio::select! {
-            biased;
-            _=self.stop.notified()=>return Err(Error::Canceled),
-            _=sleep_until(self.deadline)=>return Err(Error::Expired),
-            result=work.connect(input)=>result?,
+        let connection = match input {
+            Input::External(flow) => flow.finish(&self.stop, self.deadline).await?,
+            other => tokio::select! {
+                biased;
+                _=self.stop.notified()=>return Err(Error::Canceled),
+                _=sleep_until(self.deadline)=>return Err(Error::Expired),
+                result=work.connect(other)=>result?,
+            },
         };
         lock(&self.pending).take();
         // Never drop a running blocking writer. Cancellation still competes
@@ -663,6 +717,7 @@ impl Attempt {
 impl Work {
     async fn connect(&self, input: Input) -> Result<Connection, Error> {
         let token = match input {
+            Input::External(_) => return Err(Error::Unavailable),
             Input::Browser {
                 mut receive,
                 verifier,

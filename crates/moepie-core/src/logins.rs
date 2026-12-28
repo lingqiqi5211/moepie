@@ -72,6 +72,10 @@ pub enum Error {
     Unavailable,
     #[error("device sign-in unavailable, use browser sign-in")]
     DeviceUnavailable,
+    #[error(
+        "Claude Code only provided a short link without a verifiable state. Run `claude auth login` in a terminal on this machine."
+    )]
+    ClaudeShortLink,
     #[error("account storage changed, private recovery copy retained")]
     Recovery,
     #[error("too many pending operations")]

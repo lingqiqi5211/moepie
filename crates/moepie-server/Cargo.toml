@@ -33,6 +33,9 @@ utoipa.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["resource"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { workspace = true, features = ["user"] }
+
 [target.'cfg(windows)'.dependencies]
 ipconfig.workspace = true
 windows-registry.workspace = true
