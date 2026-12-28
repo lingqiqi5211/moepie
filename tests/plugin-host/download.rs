@@ -7,6 +7,9 @@ use ring::digest::{SHA256, digest};
 use std::{fs, io::Write, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "release_redirects.rs"]
+mod redirects;
+
 fn zip(target: &str, body: &[u8]) -> Vec<u8> {
     let name = format!("{target}/{}", bun::EXE.trim_start_matches("magpie-"));
     let mut encoder =

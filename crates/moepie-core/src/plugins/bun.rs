@@ -1,10 +1,12 @@
 //! Verified, file-backed Bun releases. Only a complete executable is published.
 mod api;
 mod cache;
+mod release;
 use super::environment::Environment;
 use crate::fs_store::{self, Access, AppendFile};
 use cache::prune;
 pub(super) use cache::{directory, pin};
+use release::Site;
 use reqwest::Client;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -32,7 +34,11 @@ static DOWNLOAD: Semaphore = Semaphore::const_new(1);
 #[serde(rename_all = "camelCase")]
 pub struct Sources {
     pub release: String,
+    #[serde(default)]
+    pub release_assets: String,
     pub mirror: String,
+    #[serde(default)]
+    pub mirror_assets: String,
     pub npm: String,
     pub npm_mirror: String,
     pub dist: String,
@@ -230,8 +236,9 @@ impl Runtime {
         let expected = if v == VERSION {
             self.sources.checksums.get(&name).cloned()
         } else {
-            let url = format!("{}/bun-v{v}/SHASUMS256.txt", self.sources.release);
-            let bytes = self.bytes(&url, 1 << 20).await?;
+            let suffix = format!("/bun-v{v}/SHASUMS256.txt");
+            let response = self.release_response(Site::Official, &suffix).await?;
+            let bytes = Self::bounded(response, 1 << 20).await?;
             String::from_utf8_lossy(&bytes).lines().find_map(|l| {
                 let mut words = l.split_whitespace();
                 let sum = words.next()?;
@@ -243,18 +250,13 @@ impl Runtime {
         fs::create_dir_all(&dir)?;
         let suffix = format!("/bun-v{v}/{name}.zip");
         let zip = if self.mirror && !self.sources.mirror.is_empty() {
-            self.download(&format!("{}{suffix}", self.sources.mirror), &dir)
-                .await
-                .ok()
+            self.download(Site::Mirror, &suffix, &dir).await.ok()
         } else {
             None
         };
         let (zip, sum) = match zip {
             Some(file) => file,
-            None => {
-                self.download(&format!("{}{suffix}", self.sources.release), &dir)
-                    .await?
-            }
+            None => self.download(Site::Official, &suffix, &dir).await?,
         };
         if sum != expected {
             return Err(io::Error::other("Bun checksum mismatch"));
@@ -290,8 +292,8 @@ impl Runtime {
         }
         Ok(bytes)
     }
-    async fn download(&self, url: &str, dir: &Path) -> io::Result<(Temp, String)> {
-        let mut res = self.response(url).await?;
+    async fn download(&self, site: Site, suffix: &str, dir: &Path) -> io::Result<(Temp, String)> {
+        let mut res = self.release_response(site, suffix).await?;
         let (tmp, mut file) = Temp::create(dir)?;
         let mut sha = Sha256::new();
         let mut size = 0;

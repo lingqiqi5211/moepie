@@ -1,6 +1,8 @@
 {
   "release": "https://github.com/oven-sh/bun/releases/download",
+  "releaseAssets": "https://release-assets.githubusercontent.com",
   "mirror": "https://registry.npmmirror.com/-/binary/bun",
+  "mirrorAssets": "https://cdn.npmmirror.com",
   "npm": "https://registry.npmjs.org",
   "npmMirror": "https://registry.npmmirror.com",
   "dist": "https://raw.githubusercontent.com/magpie-community/plugins/dist",

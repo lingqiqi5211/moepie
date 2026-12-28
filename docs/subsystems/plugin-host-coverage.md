@@ -145,6 +145,16 @@ when no marketplace list is available. Keep auto-update checks separate
 from serving requests. `Runtime::check_upgrade` considers stable Bun releases
 at least 48 hours old. Callers schedule checks and reload when idle.
 
+Use a client with automatic redirects disabled. `Runtime` follows redirects
+only for unsigned release downloads. Each source can refer to its own origin
+or its configured asset origin on the same scheme. The checksum list for an
+upgrade always starts at the official source. Each download has one 120 s
+budget and at most ten requests, including the initial GET. Only a final
+HTTP 200 can supply bytes. A mirror transport failure allows an official
+retry. A checksum mismatch aborts the installation and preserves the
+previous executable. `tests/plugin-host/release_redirects.rs` exercises
+both origins and these error paths with synthetic archives on loopback.
+
 For npm updates, compare the three release numbers and then each prerelease
 identifier. Ignore build metadata. Skip unknown versions and check the installed
 version again under the installation permit before accepting an update. Explicit
