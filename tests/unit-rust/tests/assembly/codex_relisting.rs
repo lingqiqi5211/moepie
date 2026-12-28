@@ -156,6 +156,55 @@ fn a_saved_seat_edit_during_discovery_cannot_inherit_the_old_routing_identity() 
 }
 
 #[tokio::test]
+async fn a_relist_during_quota_recovery_keeps_the_renewed_limit_and_one_attempt() {
+    let vendor = Vendor::start(Expiry::Usage, 91).await;
+    let rig = Rig::start(&vendor, true).await;
+    let key = rig.key(None);
+    let (renewing, release_renewal) = vendor.pause_oauth();
+    let (reply, ()) = tokio::join!(rig.turn_before_quota_deadline(&key), async {
+        timeout(Duration::from_secs(10), renewing)
+            .await
+            .unwrap()
+            .unwrap();
+        rig.runtime.publish_fixture_plugin("fixture-renewing");
+        let (checking, release_check) = RequestPause::arm(&vendor.calls.pause_usage);
+        release_renewal.send(()).unwrap();
+        timeout(Duration::from_secs(10), checking)
+            .await
+            .unwrap()
+            .unwrap();
+        // The new credential is visible, but its quota is not known yet.
+        let renewed = rig.runtime.pin();
+        rig.runtime.publish_fixture_plugin("fixture-rechecking");
+        assert!(Arc::ptr_eq(
+            &renewed.generation.local_inputs,
+            &rig.runtime.pin().generation.local_inputs,
+        ));
+        release_check.send(()).unwrap();
+    });
+    assert_eq!(reply.status(), 200);
+    assert!(reply.text().await.unwrap().contains("ok"));
+    assert_eq!((rig.first_usage)(), Some(91.));
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].provider_account.as_str(), rows[0].tries),
+        (SECOND_USER, 1)
+    );
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert_eq!(
+        *vendor.calls.usage.lock().unwrap(),
+        [
+            ("ws-one".into(), "Bearer stale-one".into()),
+            ("ws-one".into(), "Bearer fresh-one".into()),
+        ]
+    );
+    let posts = vendor.calls.posts.lock().unwrap();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
+}
+
+#[tokio::test]
 async fn a_plugin_relist_during_a_cold_model_fetch_keeps_the_authorized_turn() {
     let vendor = Vendor::start(Expiry::None, 76).await;
     let rig = Rig::start(&vendor, true).await;
