@@ -355,6 +355,99 @@ async fn isolated_uuid_upgrade_requires_the_same_credential_and_preserves_readin
     }
 }
 
+fn refreshed_subscription(
+    auth: &serde_json::Value,
+    plan: &str,
+    rotated: bool,
+) -> serde_json::Value {
+    let mut refreshed = auth.clone();
+    refreshed["claudeAiOauth"]["subscriptionType"] = plan.into();
+    if rotated {
+        refreshed["claudeAiOauth"]["accessToken"] = "synthetic-plan-refresh".into();
+        refreshed["claudeAiOauth"]["expiresAt"] = 500.into();
+    }
+    refreshed
+}
+
+#[tokio::test]
+async fn subscription_refresh_without_an_organization_keeps_primary_and_backup() {
+    use moepie_core::accounts::Error;
+    let cases = [
+        ("team", false),
+        ("team", true),
+        ("enterprise", false),
+        ("enterprise", true),
+    ];
+    let mut actual = Vec::new();
+    for (plan, rotated) in cases {
+        let (tmp, h) = setup();
+        let primary = tmp.path().join("logins.json");
+        let backup = tmp.path().join("logins.json.bak");
+        let mut a = row("a");
+        a["profile"]
+            .as_object_mut()
+            .unwrap()
+            .remove("organizationUuid");
+        let rows = json!([a, row("b")]);
+        let primary_before = serde_json::to_vec(&rows).unwrap();
+        let backup_before = serde_json::to_vec_pretty(&rows).unwrap();
+        fs::write(&primary, &primary_before).unwrap();
+        fs::write(&backup, &backup_before).unwrap();
+
+        let run = h.prepare_run(&key("a"), Purpose::Reply).await.unwrap();
+        assert!(!run.active());
+        assert_eq!(
+            get(run.directory().join(".claude.json"))["oauthAccount"],
+            a["profile"]
+        );
+        let refreshed = refreshed_subscription(&a["auth"], plan, rotated);
+        put(run.directory().join(".credentials.json"), &refreshed);
+        actual.push((
+            plan,
+            rotated,
+            run.finish(false).await,
+            fs::read(primary).unwrap() == primary_before,
+            fs::read(backup).unwrap() == backup_before,
+        ));
+    }
+    let expected =
+        cases.map(|(plan, rotated)| (plan, rotated, Err(Error::InvalidData), true, true));
+    assert_eq!(
+        actual, expected,
+        "plan, rotated, finish result, primary unchanged, backup unchanged"
+    );
+}
+
+#[tokio::test]
+async fn subscription_refresh_saves_valid_plan_changes() {
+    for (plan, has_org, rotated) in [
+        ("max", false, false),
+        ("team", true, false),
+        ("enterprise", true, true),
+    ] {
+        let (tmp, h) = setup();
+        let path = tmp.path().join("logins.json");
+        let mut a = row("a");
+        if !has_org {
+            a["profile"]
+                .as_object_mut()
+                .unwrap()
+                .remove("organizationUuid");
+        }
+        put(&path, &json!([a, row("b")]));
+        let run = h.prepare_run(&key("a"), Purpose::Reply).await.unwrap();
+        assert!(!run.active());
+        let refreshed = refreshed_subscription(&a["auth"], plan, rotated);
+        put(run.directory().join(".credentials.json"), &refreshed);
+        run.finish(false).await.unwrap();
+        let saved = get(&path);
+        assert_eq!(saved[0]["profile"], a["profile"]);
+        assert_eq!(saved[0]["plan"], plan);
+        assert_eq!(saved[0]["auth"], refreshed);
+        assert_eq!(saved[1], row("b"));
+    }
+}
+
 #[tokio::test]
 async fn cleared_credential_preserves_denial_and_expires_its_cached_reading() {
     for active in [true, false] {

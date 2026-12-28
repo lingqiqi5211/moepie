@@ -104,9 +104,10 @@ impl Claude {
             if upgraded {
                 patch["profile"] =
                     state.profile.as_ref().ok_or(Error::InvalidData)?["oauthAccount"].clone();
-                let effective_plan = plan.unwrap_or(&row.login.plan);
-                identity(&json!({"profile":patch["profile"], "auth":auth, "plan":effective_plan}))?;
             }
+            let profile = patch.get("profile").unwrap_or(&data["profile"]);
+            let effective_plan = plan.unwrap_or(&row.login.plan);
+            identity(&json!({"profile":profile, "auth":auth, "plan":effective_plan}))?;
             if old != new {
                 patch["renewed"] = self.clock.now().to_string().into();
                 patch["lapsed"] = "".into();
