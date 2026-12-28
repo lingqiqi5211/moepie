@@ -19,6 +19,14 @@ registration. A valid local account or saved bookmark can supply an in-memory
 account-only provider. Only a successful explicit addition can insert that
 provider into `v2/providers.json`. The insert checks absence again under lock.
 
+Additional homes are found under the user home or beside the primary, in a
+subdirectory named with the `codex` or `.codex` prefix or one level below it.
+An `auth.json` file or a `sessions` directory establishes a home. Within the
+same scan, a directory with explicit `auto` configuration and system storage
+enabled also qualifies if its canonical path matches a current Codex bookmark
+or a valid removal digest. Backup bookmarks are used for account recovery.
+Discovery still scans children of a parent that qualifies through `auto`.
+
 `Registry::builtins` supplies the CLI and gateway hosts. Use one gateway's
 `Running::sign_in` across reloads. After admission, call `Codex::checkout`
 on a blocking thread with the current library, `AccountKey` and clock. Keep
@@ -107,13 +115,19 @@ operation's recovery copy after a confirmed no-change failure and retain it if
 a store changed or its final state is uncertain.
 
 An `auto` write that replaces a verified file with a keychain item can retire
-that file. Sign-in and renewal wait for the bookmark to commit. Switching saves
-the outgoing credential before writing the new item. Cleanup rechecks the
+that file. Sign-in and renewal wait for the bookmark to commit. For a secondary
+home, the same renewal update records the verified canonical `home` on the
+checked row. This lets a later checkout use the keychain after the file is gone,
+including for a bookmark whose previous `home` was missing or stale. Switching
+saves the outgoing credential before writing the new item. Cleanup rechecks the
 canonical directory, configuration, current item and exact bytes of the file
 observed before the write. A rollback still has the original file available.
 If a file changes before cleanup, preserve it and report the conflict. A
 switch may already have written the new item when this happens. Other files
-beside the item remain subject to the usual exit checks.
+beside the item remain subject to the usual exit checks. The fake `security`
+`secondary_auto` group reopens checkouts after sign-in and renewal, rotates the
+item twice, covers removal followed by refused reads, and checks the directory
+scan and a concurrent bookmark edit.
 
 ## Legacy workspace collisions
 
