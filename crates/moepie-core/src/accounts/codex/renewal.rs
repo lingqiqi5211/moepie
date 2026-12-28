@@ -100,24 +100,33 @@ impl Codex {
         now: Timestamp,
     ) -> Result<Checkout, Error> {
         let mut out = self.checkout(db, key, now)?;
-        if out.access_only || out.auth.refresh().is_none() {
-            return Err(Error::Refused);
-        }
-        out.before.verify_ownership()?;
-        if out.held.is_some_and(|i| !out.before.entries[i].writable()) {
-            return Err(Error::Unavailable);
-        }
+        out.check_rotation()?;
         if out.saved.is_none() {
             self.remember_local(db, key, &out.before, now)?;
             out = self.checkout(db, key, now)?;
+            out.check_rotation()?;
         }
-        if out.saved.is_none() || out.access_only {
+        if out.saved.is_none() {
             return Err(Error::Conflict);
         }
         Ok(out)
     }
 }
 impl Checkout {
+    fn check_rotation(&self) -> Result<(), Error> {
+        if self.access_only || self.auth.refresh().is_none() {
+            return Err(Error::Refused);
+        }
+        self.before.verify_ownership()?;
+        if self
+            .held
+            .is_some_and(|i| !self.before.entries[i].writable())
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+
     fn validate(
         &self,
         local: &Codex,
