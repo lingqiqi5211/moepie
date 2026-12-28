@@ -140,7 +140,7 @@ pub(super) async fn roundtrip(print: bool, programs: impl FnOnce(&Path) -> Cli) 
             let reply = if status.is_success() {
                 decode_reply(&body)
             } else {
-                serde_json::from_str(&body).unwrap_or_else(|_| Value::String(body))
+                serde_json::from_str(&body).unwrap_or(Value::String(body))
             };
             (status.as_u16(), reply)
         }
