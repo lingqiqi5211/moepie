@@ -74,7 +74,7 @@ fn plugin_sign_in_retry_yields_to_newer_evidence_and_bindings() {
 }
 
 #[test]
-fn listener_move_freezes_only_admitted_retries_at_the_original_deadline() {
+fn listener_move_freezes_admitted_notices_and_keeps_existing_deadlines() {
     let mut pending = Notices::default();
     let now = Instant::now();
     let old = notice("bound", 1, SignIn::Expired);
@@ -87,18 +87,13 @@ fn listener_move_freezes_only_admitted_retries_at_the_original_deadline() {
     assert!(!pending.current(&old, "bound"));
     assert!(!pending.note(notice("bound", 2, SignIn::Renewed)));
 
-    for discard in ["untried", "expired", "rebound", "superseded"] {
+    for discard in ["expired", "rebound", "not-admitted"] {
         let mut pending = Notices::default();
         assert!(pending.note(old.clone()));
-        if discard != "untried" {
-            assert_eq!(pending.take_at(|_| true, now).len(), 1);
-            pending.retry(&old, "bound", now);
-        }
+        assert_eq!(pending.take_at(|_| true, now).len(), 1);
+        pending.retry(&old, "bound", now);
         if discard == "rebound" {
             pending.bind(&old.provider, &old.account, "new-binding");
-        }
-        if discard == "superseded" {
-            assert!(pending.note(notice("bound", 2, SignIn::Renewed)));
         }
         let cutover = if discard == "expired" {
             now + Duration::from_secs(3)
@@ -108,14 +103,29 @@ fn listener_move_freezes_only_admitted_retries_at_the_original_deadline() {
         assert!(
             pending
                 .take_for_move(cutover, |n, binding| {
-                    binding
-                        .is_none_or(|bound| bound == n.binding())
+                    (discard != "not-admitted" && binding.is_none_or(|bound| bound == n.binding()))
                         .then_some("fixture")
                 })
                 .is_empty(),
             "{discard}"
         );
     }
+}
+
+#[test]
+fn listener_move_delivers_a_new_notice_that_arrived_after_the_last_drain() {
+    let mut pending = Notices::default();
+    let now = Instant::now();
+    let old = notice("bound", 1, SignIn::Expired);
+    assert!(pending.note(old.clone()));
+    assert_eq!(pending.take_at(|_| true, now).len(), 1);
+    pending.retry(&old, "bound", now);
+    assert!(pending.note(notice("bound", 2, SignIn::Renewed)));
+    let moved = pending.take_for_move(now, |_, _| Some("fixture"));
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].said, SignIn::Renewed);
+    assert_eq!(moved[0].until, now + Duration::from_secs(3));
+    assert!(!pending.note(notice("bound", 3, SignIn::Expired)));
 }
 
 fn busy_retry(now: Instant) -> Vec<MovedLapse> {

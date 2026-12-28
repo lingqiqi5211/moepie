@@ -6,6 +6,7 @@ use std::time::Instant;
 enum AfterMove {
     Retry,
     Expire,
+    RequestExpiry,
     ReplacementCrash,
     SameBytes,
     NewCredential,
@@ -26,16 +27,20 @@ async fn busy_notice_during_move(action: AfterMove) {
     let logins = s.path("logins.json");
     let mut original = json!([{"id":left.id,"agent":"plugin:example-local","home":SEAT,
         "user":"person","on":true,"future":[1,2]}]);
-    let initial_notice = if matches!(action, AfterMove::Expire) {
-        "list-expired"
-    } else {
-        original[0]["lapsed"] = json!("Sign in again");
-        "list-renewed"
+    let initial_notice = match action {
+        AfterMove::Expire => Some("list-expired"),
+        AfterMove::RequestExpiry => None,
+        _ => {
+            original[0]["lapsed"] = json!("Sign in again");
+            Some("list-renewed")
+        }
     };
     fs::write(&logins, original.to_string()).unwrap();
     let marker_path = s.path("plugin-auth.json.lock");
     fs::write(&marker_path, b"synthetic active writer").unwrap();
-    marker(&s, initial_notice, true);
+    if let Some(notice) = initial_notice {
+        marker(&s, notice, true);
+    }
     let (first, second) = (socket(), socket());
     let before = first.local_addr().unwrap();
     let after = second.local_addr().unwrap();
@@ -52,8 +57,14 @@ async fn busy_notice_during_move(action: AfterMove) {
     })
     .await
     .expect("the old listing never became ready");
-    assert!(s.path("list-said-reached").is_file());
-    marker(&s, initial_notice, false);
+    if let Some(notice) = initial_notice {
+        assert!(s.path("list-said-reached").is_file());
+        marker(&s, notice, false);
+    } else {
+        marker(&s, "http-expired", true);
+        assert_eq!(refused(&service).await, 401);
+        marker(&s, "http-expired", false);
+    }
     let new_notice = format!("list-expired-{}", after.port());
     if matches!(action, AfterMove::NewNotice) {
         marker(&s, &new_notice, true);
@@ -70,7 +81,7 @@ async fn busy_notice_during_move(action: AfterMove) {
 
     let auth = s.path("plugin-auth.json");
     match action {
-        AfterMove::Retry | AfterMove::Expire => {}
+        AfterMove::Retry | AfterMove::Expire | AfterMove::RequestExpiry => {}
         AfterMove::ReplacementCrash => {
             assert_availability(&service, false).await;
             let host_marker = s.path(&format!("lapse-host-{}", after.port()));
@@ -140,7 +151,7 @@ async fn busy_notice_during_move(action: AfterMove) {
         .await
         .unwrap_or_else(|_| panic!("pending renewal was lost (listener moved after {listener_moved:?}, marker released after {released:?})"));
         assert_availability(&service, true).await;
-    } else if matches!(action, AfterMove::Expire) {
+    } else if matches!(action, AfterMove::Expire | AfterMove::RequestExpiry) {
         let mut saved = timeout(Duration::from_secs(4), async {
             loop {
                 let saved: Value = serde_json::from_slice(&fs::read(&logins).unwrap()).unwrap();
@@ -184,6 +195,11 @@ async fn busy_renewal_survives_a_listener_move() {
 #[tokio::test]
 async fn busy_expiry_survives_a_listener_move() {
     busy_notice_during_move(AfterMove::Expire).await;
+}
+
+#[tokio::test]
+async fn a_request_expiry_survives_the_listener_move() {
+    busy_notice_during_move(AfterMove::RequestExpiry).await;
 }
 
 #[tokio::test]

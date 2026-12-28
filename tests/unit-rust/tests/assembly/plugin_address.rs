@@ -282,4 +282,39 @@ mod lapse_handoff {
             f.worker.host.shutdown().await.unwrap();
         }
     }
+
+    #[tokio::test]
+    async fn a_notice_queued_before_the_first_write_survives_the_listener_move() {
+        for busy in [false, true] {
+            let mut f = Fixture::new("lapse-crash", false).await;
+            at_fixed_time(async {
+                if busy {
+                    fs::write(f.marker(), b"synthetic writer").unwrap();
+                }
+                let before = f.prefs();
+                f.notice(SignIn::Expired);
+                // The worker sees the address event before consuming the notice.
+                f.move_listener().await;
+                if busy {
+                    assert_eq!(f.prefs(), before);
+                    assert!(f.worker.lapses.has_moved());
+                } else {
+                    assert_eq!(f.prefs()[0]["lapsed"], "Sign in again", "before relisting");
+                }
+                Fixture::answer(&mut f.worker).await;
+                if busy {
+                    assert_eq!(f.prefs(), before);
+                    fs::remove_file(f.marker()).unwrap();
+                    f.worker.apply_moved_lapses().await;
+                }
+                assert_eq!(
+                    f.prefs()[0]["lapsed"],
+                    "Sign in again",
+                    "auth marker busy: {busy}"
+                );
+            })
+            .await;
+            f.worker.host.shutdown().await.unwrap();
+        }
+    }
 }

@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 mod tests;
 
 const SIGN_IN_SLOTS: usize = 4096;
+const RETRY_WINDOW: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,7 +135,7 @@ impl Notices {
         let until = slot
             .retry
             .as_ref()
-            .map_or(now + Duration::from_secs(3), |retry| retry.until);
+            .map_or(now + RETRY_WINDOW, |retry| retry.until);
         if after < until {
             slot.retry = Some(Retry { after, until });
             slot.pending = Some(notice.clone());
@@ -176,8 +177,13 @@ impl Notices {
         self.slots
             .values_mut()
             .filter_map(|slot| {
-                let until = slot.retry.as_ref()?.until;
                 let notice = slot.pending.take()?;
+                // A notice can arrive after the worker's last drain. Its first
+                // delivery now belongs to the replacement, with the same limit.
+                let until = slot
+                    .retry
+                    .as_ref()
+                    .map_or(now + RETRY_WINDOW, |retry| retry.until);
                 if now >= until {
                     return None;
                 }

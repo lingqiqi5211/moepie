@@ -326,6 +326,7 @@ impl Worker {
                 && !self.reload_requested
                 && files.listener_move_from(&self.files)
             {
+                self.apply_lapses().await;
                 self.lapses.listener_moved(&self.listing.current());
             } else {
                 self.lapses.cancel_move();
