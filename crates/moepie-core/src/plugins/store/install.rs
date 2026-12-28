@@ -119,10 +119,21 @@ impl Store {
                 .await;
             self.manifest()?;
         }
-        let result = command()
-            .args([op, "--ignore-scripts", spec])
-            .output(Duration::from_secs(120))
-            .await;
+        self.finish_command(command().args([op, "--ignore-scripts", spec]), op)
+            .await
+    }
+    async fn uninstall(&self, bun: &Path, name: &str) -> io::Result<()> {
+        self.manifest()?;
+        let cmd = self.runtime.env.command(bun, &self.dir).args([
+            "remove",
+            "--offline",
+            "--ignore-scripts",
+            name,
+        ]);
+        self.finish_command(cmd, "remove").await
+    }
+    async fn finish_command(&self, cmd: crate::proc::Command, op: &str) -> io::Result<()> {
+        let result = cmd.output(Duration::from_secs(120)).await;
         self.manifest()?;
         let output = result?;
         if output.status.success() {
@@ -131,7 +142,7 @@ impl Store {
         }
         Err(classify(op, &output.stderr))
     }
-    async fn install(&self, spec: &str) -> io::Result<()> {
+    async fn install(&self, spec: &str) -> io::Result<PathBuf> {
         let name = package(spec);
         if !git(spec) && (!valid_name(name) || spec[name.len()..].contains(['/', ':', '\\'])) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -163,7 +174,7 @@ impl Store {
             self.command(&exe, "add", &path, base).await?;
         }
         self.prune_cache();
-        Ok(())
+        Ok(exe)
     }
     async fn dist(&self, spec: &str) -> io::Result<String> {
         let name = package(spec);
@@ -216,29 +227,22 @@ impl Store {
             .into_iter()
             .map(|e| (self.name(&e.spec), e.spec))
             .collect::<BTreeMap<_, _>>();
-        if local(&spec) {
+        let bun = if local(&spec) {
             spec = self.target(&spec)?.to_string_lossy().into_owned();
+            None
         } else {
             if !git(&spec) && package(&spec) == spec {
                 spec.push_str("@latest");
             }
-            self.install(&spec).await?;
-        }
+            Some(self.install(&spec).await?)
+        };
         let target = self.target(&spec)?;
         let name = self.name(&spec);
         if !loadable(&target) {
-            if !local(&spec)
-                && !before.contains_key(&name)
-                && let Ok(exe) = self.runtime.ready().await
+            if !before.contains_key(&name)
+                && let Some(exe) = bun
             {
-                let _ = self
-                    .command(
-                        &exe,
-                        "remove",
-                        &name,
-                        self.package_registry(&name).await?.bun_default.as_deref(),
-                    )
-                    .await;
+                let _ = self.uninstall(&exe, &name).await;
             }
             return Err(io::Error::other("package has no plugin entry"));
         }
@@ -273,14 +277,13 @@ impl Store {
             .ok_or(io::ErrorKind::NotFound)?
             .spec;
         if !local(&spec) && self.installed(&spec).is_some() {
-            let name = self.name(&spec);
-            self.command(
-                &self.runtime.ready().await?,
-                "remove",
-                &name,
-                self.package_registry(&name).await?.bun_default.as_deref(),
-            )
-            .await?;
+            let exe = self.runtime.ready_local().await?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "no installed Bun for offline plugin removal",
+                )
+            })?;
+            self.uninstall(&exe, &self.name(&spec)).await?;
         }
         self.change(|list| {
             list.plugins.retain(|e| e.spec != spec);

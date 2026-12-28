@@ -144,18 +144,19 @@ impl Runtime {
         self.ensure_locked().await
     }
     async fn ensure_locked(&self) -> io::Result<PathBuf> {
-        let root = self.root();
-        let state = read_state(&root);
-        if let Some(current) = state["current"].as_str()
-            && usable(&state, current)
-            && let Some(path) = cached(&root, current)
-        {
-            return Ok(path);
-        }
-        if let Some(path) = cached(&root, VERSION) {
+        if let Some(path) = self.installed_executable() {
             return Ok(path);
         }
         self.fetch(VERSION).await
+    }
+    fn installed_executable(&self) -> Option<PathBuf> {
+        let root = self.root();
+        let state = read_state(&root);
+        state["current"]
+            .as_str()
+            .filter(|current| usable(&state, current))
+            .and_then(|current| cached(&root, current))
+            .or_else(|| cached(&root, VERSION))
     }
     /// Use an already installed Bun only after a failed download. Keep this
     /// separate from ensure so a caller can require a verified release.
@@ -164,12 +165,21 @@ impl Runtime {
             Ok(exe) => return Ok(exe),
             Err(e) => e,
         };
+        self.ready_local().await?.ok_or(error)
+    }
+    pub(super) async fn ready_local(&self) -> io::Result<Option<PathBuf>> {
+        if let Some(path) = self.env.get("MAGPIE_BUN") {
+            return Ok(Some(path.into()));
+        }
+        let _permit = DOWNLOAD.acquire().await.map_err(io::Error::other)?;
+        if let Some(path) = self.installed_executable() {
+            return Ok(Some(path));
+        }
         let home = self
             .env
             .get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .map(Path::new)
             .filter(|dir| dir.is_absolute());
-        let _permit = DOWNLOAD.acquire().await.map_err(io::Error::other)?;
         let root = self.root();
         let mut state = read_state(&root);
         let exe = EXE.trim_start_matches("magpie-");
@@ -211,9 +221,9 @@ impl Runtime {
                 state["current"] = v.into();
                 save_state(&root, &state)?;
             }
-            return Ok(copied);
+            return Ok(Some(copied));
         }
-        Err(error)
+        Ok(None)
     }
     async fn trial(&self, file: &Path) -> Option<String> {
         let root = self.root();

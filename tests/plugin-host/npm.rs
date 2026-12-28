@@ -5,6 +5,8 @@ mod npm_tar;
 
 #[path = "registry.rs"]
 mod registry_tests;
+#[path = "npm_remove.rs"]
+mod remove;
 
 fn tar(package: &str, version: &str) -> Vec<u8> {
     tar_with(package, version, json!({}))
