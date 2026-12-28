@@ -106,13 +106,10 @@ impl Frame {
             Readings::default()
         };
         if let Some(directory) = &self.plugins {
-            let snapshot = directory.accounts();
-            let mut plugin = snapshot
-                .map(|s| Subscriptions::project(s, &self.generation))
-                .unwrap_or_default();
+            let mut plugin = self.plugin_readings();
             for id in directory.providers() {
                 let unavailable = Arc::make_mut(&mut readings.unavailable_accounts);
-                if snapshot.is_none_or(|s| s.unavailable.contains(id)) {
+                if plugin.unavailable_accounts.contains(id) {
                     unavailable.insert(id.to_owned());
                 } else {
                     unavailable.remove(id);
@@ -127,6 +124,25 @@ impl Frame {
             readings.caps.extend(plugin.caps);
         }
         Some(readings)
+    }
+
+    /// Project only the seats published in this frame, without querying a host.
+    pub(crate) fn plugin_readings(&self) -> Readings {
+        let Some(directory) = &self.plugins else {
+            return Readings::default();
+        };
+        let snapshot = directory.accounts();
+        let mut readings = snapshot
+            .map(|s| Subscriptions::project(s, &self.generation))
+            .unwrap_or_default();
+        readings.unavailable_accounts = Arc::new(
+            directory
+                .providers()
+                .filter(|id| snapshot.is_none_or(|s| s.unavailable.contains(*id)))
+                .map(str::to_owned)
+                .collect(),
+        );
+        readings
     }
     pub fn new(generation: Arc<Generation>, network: Option<Arc<dyn Network>>) -> Self {
         Self {

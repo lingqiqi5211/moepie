@@ -1,3 +1,4 @@
+use super::super::accounts::Item;
 use super::*;
 use models::{Account, Inventory};
 
@@ -10,6 +11,7 @@ pub(crate) fn with_inventory<T>(
 ) -> T {
     let g = &frame.generation;
     let preferences = &g.settings.preferences;
+    let plugin = frame.plugin_readings();
     let mut extra = Vec::new();
     let mut rules = Vec::new();
     for p in &g.providers.providers {
@@ -25,27 +27,44 @@ pub(crate) fn with_inventory<T>(
                     .map(|e| e.as_ref().clone()),
             );
         }
-        for k in p.enabled_keys(now) {
-            rules.push((p, k, move |model: &str| {
+        let mut add = |id, user, item| rules.push((&p.id, id, user, list, item));
+        if frame.plugins.as_ref().is_some_and(|d| d.owns(&p.id)) {
+            if p.enabled && !plugin.unavailable_accounts.contains(&p.id) {
+                for seat in plugin.accounts.get(&p.id).into_iter().flatten() {
+                    if seat.current(now.as_millisecond()) {
+                        add(seat.id.as_str(), seat.user.as_str(), Item::Login(seat));
+                    }
+                }
+            }
+        } else {
+            for k in p.enabled_keys(now) {
+                add(&k.id, k.label.as_deref().unwrap_or(&k.id), Item::Key(k));
+            }
+        }
+    }
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|(provider, id, user, list, item)| {
+            (provider, id, user, move |model: &str| {
                 // Group members can be served even when their provider is unlisted.
-                let entry = g.groups.lookup(&format!("{}/{model}", p.id)).or_else(|| {
+                let entry = g.groups.lookup(&format!("{provider}/{model}")).or_else(|| {
                     list.media
                         .iter()
                         .chain(&list.decisions)
                         .find(|e| e.model.id == model)
                         .map(AsRef::as_ref)
                 });
-                // Plan and discovery misses can still serve as fallbacks.
-                entry.is_some_and(|e| e.picked_by(k))
-            }));
-        }
-    }
+                // For API keys, a plan or discovery miss may still serve as a fallback.
+                entry.is_some_and(|e| item.serves(&e.model.id, &e.original))
+            })
+        })
+        .collect();
     let accounts: Vec<_> = rules
         .iter()
-        .map(|(p, k, serves)| Account {
-            provider: &p.id,
-            id: &k.id,
-            user: k.label.as_deref().unwrap_or(&k.id),
+        .map(|(provider, id, user, serves)| Account {
+            provider,
+            id,
+            user,
             serves,
         })
         .collect();

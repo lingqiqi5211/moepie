@@ -1,7 +1,7 @@
 //! The actual server owns publication, reload, cancellation and shutdown.
 use super::*;
 use moepie_core::{
-    access,
+    access::{self, AccountRef},
     fs_store::{Access, write_atomic},
     gateway_settings::{GatewaySettings, Inputs},
     providers::{ProviderFile, ProviderStore},
@@ -47,7 +47,7 @@ impl Service {
         let mut p = ProviderSettings::new("example-local");
         p.account_only = true;
         p.accounts = serde_json::from_value(json!({
-            "accountModels":{"person":["saved-1","saved-2"],"API key":["free-2"]},
+            "accountModels":{"person":["saved-1","saved-2"],"other":["other-1","other-2"],"API key":["free-2"]},
             "accountProxies":{"person":"direct", "API key":"direct"}
         }))
         .unwrap();
@@ -144,17 +144,7 @@ impl Service {
         })
         .await
         .unwrap_or_else(|_| panic!("plugin publication timed out at {stage}"));
-        let reply = client()
-            .get(format!("{}/models", self.base))
-            .header("x-api-key", &self.token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(reply.status(), 200, "plugin stage={stage}");
-        let body = reply.text().await.unwrap();
-        assert!(!body.contains("synthetic-"));
-        let data: Value = serde_json::from_str(&body).unwrap();
-        let rows = data["data"].as_array().unwrap();
+        let rows = self.list("models", &self.token).await;
         for name in ["saved-1", "saved-2", "free-2"] {
             let id = format!("example-local/{name}");
             assert_eq!(
@@ -162,6 +152,70 @@ impl Service {
                 model == Some(name),
                 "plugin stage={stage} model={name}"
             );
+        }
+    }
+    async fn list(&self, path: &str, token: &str) -> Vec<Value> {
+        let reply = client()
+            .get(format!("{}/{path}", self.base))
+            .header("x-api-key", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200, "GET {path}");
+        let body = reply.text().await.unwrap();
+        assert!(!body.contains("synthetic-"));
+        serde_json::from_str::<Value>(&body).unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+    async fn verify_account_permissions(&self, s: &TestSandbox) -> String {
+        let path = "magpie/accounts?provider=example-local&models=1";
+        let all = self.list(path, &self.token).await;
+        assert_eq!(all.len(), 2);
+        let row = all.iter().find(|r| r["user"] == "person").unwrap();
+        assert_eq!(row["models"], json!(["saved-1"]));
+        let other = all.iter().find(|r| r["user"] == "other").unwrap();
+        assert_eq!(other["models"], json!(["other-1"]));
+        let models = self.list("models", &self.token).await;
+        assert!(models.iter().any(|m| m["id"] == "example-local/other-1"));
+        let only = access::Accounts::resolve(
+            &[row["pin"].as_str().unwrap().to_owned()],
+            &[AccountRef {
+                provider: "example-local",
+                id: row["id"].as_str().unwrap(),
+                label: row["label"].as_str().unwrap(),
+            }],
+        )
+        .unwrap();
+        let keys = KeyStore::new(s.path("v2").join(access::FILE_NAME));
+        let key = keys.add("one-seat", NewKey::Generated).unwrap();
+        keyed::edit(&keys, &key, Edit::Accounts(only), SystemClock.now());
+        keyed::edit(&keys, &key, Edit::Quotas(true), SystemClock.now());
+        let token = key.secret();
+        assert_eq!(self.list(path, token).await, vec![row.clone()]);
+        self.verify_restricted_models(token, "saved-1", &["other-1", "forbidden"])
+            .await;
+        token.to_owned()
+    }
+    async fn verify_restricted_models(&self, token: &str, allowed: &str, denied: &[&str]) {
+        let rows = self.list("models", token).await;
+        let shown: Vec<_> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+        assert!(shown.contains(&format!("example-local/{allowed}").as_str()));
+        for &id in denied {
+            assert!(!shown.contains(&format!("example-local/{id}").as_str()));
+        }
+        for (id, status) in
+            std::iter::once((allowed, 200)).chain(denied.iter().map(|&id| (id, 404)))
+        {
+            let reply = client()
+                .get(format!("{}/models/example-local/{id}", self.base))
+                .header("x-api-key", token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(reply.status(), status, "model {id}");
+            assert!(!reply.text().await.unwrap().contains("synthetic-"));
         }
     }
     fn post(&self, name: &str, stream: bool) -> reqwest::RequestBuilder {
@@ -187,9 +241,11 @@ impl Service {
 #[tokio::test]
 async fn server_starts_idle_reloads_and_switches_between_private_and_keyless() {
     let s = TestSandbox::new();
-    let saved =
-        json!({"example-local":{"type":"api","accountId":"person","key":"synthetic-saved"}})
-            .to_string();
+    let saved = json!({
+        "example-local":{"type":"api","accountId":"person","key":"synthetic-saved"},
+        "example-local#other":{"type":"api","accountId":"other","key":"synthetic-other"}
+    })
+    .to_string();
     fs::write(s.path("plugin-auth.json"), &saved).unwrap();
     fs::write(s.path("fixture.ts"), include_bytes!("serving.ts")).unwrap();
     let service = Service::start(&s).await;
@@ -197,6 +253,7 @@ async fn server_starts_idle_reloads_and_switches_between_private_and_keyless() {
     assert!(!s.path("my-cache").exists());
     install(&s, 1, false);
     service.verify("initial", "saved-1").await;
+    let restricted = service.verify_account_permissions(&s).await;
     assert!(s.path("my-cache/plugin-host/v1/main.ts").is_file());
     let mut old = service.post("saved-1", true).send().await.unwrap();
     assert_eq!(old.status(), 200);
@@ -204,6 +261,9 @@ async fn server_starts_idle_reloads_and_switches_between_private_and_keyless() {
     assert!(String::from_utf8_lossy(&first).contains("saved-1"));
     install(&s, 2, false);
     service.verify("reload", "saved-2").await;
+    service
+        .verify_restricted_models(&restricted, "saved-2", &["saved-1", "other-2", "forbidden"])
+        .await;
     let cancelled = s.path("cancelled.txt");
     assert!(!cancelled.exists());
     drop(old);

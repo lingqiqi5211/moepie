@@ -7,7 +7,8 @@ type Credential = { key: string };
 export default function sample({ directory }: { directory: string }, { version }: { version: number }) {
   const id = "example-local";
   const baseURL = "https://example.invalid/v1";
-  const keyFor = (key: string) => key === "synthetic-free" ? "free" : key === "synthetic-saved" ? "saved" : "invalid";
+  const names = new Map([["synthetic-free", "free"], ["synthetic-saved", "saved"], ["synthetic-other", "other"]]);
+  const keyFor = (key: string) => names.get(key) ?? "invalid";
   return {
     config(config: { provider: Record<string, unknown> }) {
       config.provider[id] = { npm: "@ai-sdk/openai-compatible", api: baseURL };
