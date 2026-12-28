@@ -169,6 +169,35 @@ async fn missed_probe_replaces_only_an_unresponsive_process() {
         h.shutdown().await.unwrap();
     }
 }
+
+// Wait for real peer I/O without letting scheduling consume the simulated
+// exit grace. The blocking watchdog also prevents Tokio auto-advance.
+async fn finish_renewal(h: &Host, s: &TestSandbox, peers: &[Snapshot]) {
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let watchdog = tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(10)));
+    tokio::time::pause();
+    let start = Instant::now();
+    let save = async {
+        // Both the old generation and its replacement must have processed
+        // Renewing before the test crosses the original 200 ms deadline.
+        for peer in peers {
+            let waiting = || peer.loads.read().unwrap().get("test", "", "saving", start);
+            while waiting().is_none() {
+                tokio::task::yield_now().await;
+            }
+        }
+        tokio::time::advance(Duration::from_millis(250)).await;
+        fs::write(s.path("release-save"), []).unwrap();
+    };
+    tokio::select! {
+        _ = watchdog => panic!("renewal or shutdown stalled"),
+        (result, ()) = async { tokio::join!(h.shutdown(), save) } => result.unwrap(),
+    }
+    assert_eq!(start.elapsed(), Duration::from_millis(250));
+    tokio::time::resume();
+    drop(release);
+}
+
 #[tokio::test]
 async fn unsaved_renewals_survive_shutdown_and_replacement() {
     for mode in ["renew", "heavy", "never"] {
@@ -181,34 +210,31 @@ async fn unsaved_renewals_survive_shutdown_and_replacement() {
             &["ok"],
             Arc::new(move |line| logs.lock().unwrap().push(line.to_owned())),
         );
-        let pid = h.get().await.unwrap().pid;
+        let mut peers = vec![h.get().await.unwrap()];
         h.set_provider_options(Default::default()).await.unwrap();
         if mode == "heavy" {
-            assert_ne!(h.get().await.unwrap().pid, pid);
+            peers.push(h.get().await.unwrap());
+            assert_ne!(peers[0].pid, peers[1].pid);
             assert_eq!(starts(&s), 2);
         }
         let start = Instant::now();
-        timeout(Duration::from_secs(10), h.shutdown())
-            .await
-            .unwrap()
-            .unwrap();
         if mode == "never" {
+            timeout(Duration::from_secs(10), h.shutdown())
+                .await
+                .unwrap()
+                .unwrap();
             assert!(start.elapsed() >= Duration::from_secs(4));
-            assert!(!s.path("saved").exists());
+            let pid = peers[0].pid.unwrap();
+            assert!(!s.path(&format!("saved-{pid}")).exists());
         } else {
-            assert!(
-                fs::read_to_string(s.path("saved"))
-                    .unwrap()
-                    .contains("saved")
-            );
-            let pid = pid.unwrap().to_string();
-            assert!(
-                fs::read_to_string(s.path("exited"))
-                    .unwrap()
-                    .lines()
-                    .any(|v| v == pid)
-            );
-            assert!(saved.lock().unwrap().contains(&format!("saved by {pid}")));
+            finish_renewal(&h, &s, &peers).await;
+            for peer in peers {
+                let pid = peer.pid.unwrap();
+                let read = |name| fs::read_to_string(s.path(&format!("{name}-{pid}"))).unwrap();
+                assert_eq!(read("saved"), "saved\n");
+                assert_eq!(read("exited"), format!("{pid}\n"));
+                assert!(saved.lock().unwrap().contains(&format!("saved by {pid}")));
+            }
             assert!(start.elapsed() < Duration::from_secs(4));
         }
     }

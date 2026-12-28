@@ -48,8 +48,15 @@ for line in sys.stdin:
             emit("renewing", count=1)
             if mode == "never":
                 time.sleep(30)
-            time.sleep(.25)
-            with open("saved", "a") as f:
+            # This frame follows the renewal on the same pipe. The test waits
+            # for every retiring host before crossing the normal deadline.
+            emit("load", provider="test", account=None, loads={"saving": 1})
+            deadline = time.monotonic() + 10
+            while not os.path.exists("release-save"):
+                if time.monotonic() >= deadline:
+                    sys.exit(2)
+                time.sleep(.01)
+            with open(f"saved-{os.getpid()}", "w", newline="\n") as f:
                 f.write("saved\n")
             emit("renewing", count=0)
             time.sleep(.04)
@@ -57,6 +64,6 @@ for line in sys.stdin:
         emit("stopped", id=call)
         if mode in ("renew", "heavy"):
             time.sleep(.02)
-            with open("exited", "a") as f:
+            with open(f"exited-{os.getpid()}", "w", newline="\n") as f:
                 f.write(str(os.getpid()) + "\n")
         break
