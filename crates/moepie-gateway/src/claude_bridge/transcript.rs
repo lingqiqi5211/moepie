@@ -369,14 +369,14 @@ impl Drop for Saved {
 }
 
 fn pin(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
+    #[cfg(unix)]
+    {
+        fs::File::open(path)
+    }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(3).custom_flags(0x0020_0000);
+        moepie_core::fs_store::pin_file_for_read(path)
     }
-    options.open(path)
 }
 
 fn contents(file: &fs::File) -> io::Result<(Vec<u8>, [u8; 32])> {

@@ -167,19 +167,7 @@ impl Workspace {
         #[cfg(unix)]
         let pin = fs::File::open(&real)?;
         #[cfg(windows)]
-        let pin = {
-            use std::os::windows::fs::MetadataExt;
-            use std::os::windows::fs::OpenOptionsExt;
-            let pin = fs::OpenOptions::new()
-                .access_mode(1)
-                .share_mode(3)
-                .custom_flags(0x0200_0000 | 0x0020_0000)
-                .open(&real)?;
-            if pin.metadata()?.file_attributes() & 0x0400 != 0 {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            pin
-        };
+        let pin = moepie_core::fs_store::pin_directory_for_read(&real)?;
         Ok(Self {
             path,
             real,
