@@ -177,6 +177,11 @@ pub(super) async fn roundtrip(print: bool, programs: impl FnOnce(&Path) -> Cli) 
         assert_eq!(body["usage"]["input_tokens"], 11, "{body}");
     }
     assert_eq!(send("A", result_a).await.0, 400);
+    assert_eq!(
+        workspaces(root),
+        0,
+        "completed tool requests must release their workspaces"
+    );
 
     let interrupt = bind().await;
     let port = interrupt.local_addr().unwrap().port();
