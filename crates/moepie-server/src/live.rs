@@ -1,7 +1,10 @@
 //! Assemble off the request path. The lock protects exactly one Arc swap.
 use crate::outbound::Clients;
 use moepie_core::{
-    accounts::{Discovery, Library, Store},
+    accounts::{
+        Discovery, Library, Store,
+        codex::{self, Codex, View},
+    },
     catalog::{self, tariff::PriceBook},
     clock::{Clock, TimeZone, Timestamp},
     gateway_settings::{GatewaySettings, Inputs, Problem, Version},
@@ -45,6 +48,8 @@ impl Connections {
 pub struct Frame {
     pub generation: Arc<Generation>,
     pub accounts: Option<Arc<Library>>,
+    codex_view: Option<Arc<View>>,
+    pub(crate) codex_virtual: bool,
     account_problem: Option<Discovery>,
     account_deadline: Option<Timestamp>,
     account_changes: Option<tokio::sync::watch::Receiver<()>>,
@@ -86,6 +91,7 @@ impl Frame {
 pub struct Runtime {
     pub(crate) root: PathBuf,
     pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) codex: Option<Codex>,
     zone: TimeZone,
     slot: RwLock<Arc<Frame>>,
     published: tokio::sync::watch::Sender<()>,
@@ -110,14 +116,27 @@ impl Runtime {
         Self::in_zone(root, clock, TimeZone::system())
     }
     pub fn in_zone(root: &Path, clock: Arc<dyn Clock>, zone: TimeZone) -> Result<Self, Problem> {
+        Self::open_in(root, clock, zone, None)
+    }
+    pub fn with_codex(root: &Path, clock: Arc<dyn Clock>, codex: Codex) -> Result<Self, Problem> {
+        Self::open_in(root, clock, TimeZone::system(), Some(codex))
+    }
+    fn open_in(
+        root: &Path,
+        clock: Arc<dyn Clock>,
+        zone: TimeZone,
+        codex: Option<Codex>,
+    ) -> Result<Self, Problem> {
         for _ in 0..4 {
             let now = clock.now();
             let inputs = Inputs::read(root, now)?;
-            let frame = assemble(inputs, now, &zone, (root, &clock), None)?;
+            let view = discover(&inputs, codex.as_ref(), root, now);
+            let frame = assemble(inputs, now, &zone, (root, &clock, view), None)?;
             if frame.version.unchanged(clock.now())? {
                 frame.report_accounts(None);
                 return Ok(Self {
                     root: root.to_owned(),
+                    codex,
                     clock,
                     zone,
                     slot: RwLock::new(Arc::new(frame)),
@@ -167,14 +186,25 @@ impl Runtime {
                 return Ok(false);
             }
             let data = Inputs::read(&self.root, now)?;
-            let changed = accounts_changed || !old.version.same_contents(&data.version);
+            let view = discover(&data, self.codex.as_ref(), &self.root, now);
+            let changed = accounts_changed
+                || !old.version.same_contents(&data.version)
+                || old.codex_view != view;
             let frame = if changed {
-                assemble(data, now, &self.zone, (&self.root, &self.clock), Some(&old))?
+                assemble(
+                    data,
+                    now,
+                    &self.zone,
+                    (&self.root, &self.clock, view),
+                    Some(&old),
+                )?
             } else {
                 Frame {
                     version: data.version,
                     generation: old.generation.clone(),
                     accounts: old.accounts.clone(),
+                    codex_view: old.codex_view.clone(),
+                    codex_virtual: old.codex_virtual,
                     account_problem: old.account_problem,
                     account_deadline: old.account_deadline,
                     account_changes: old.account_changes.clone(),
@@ -209,16 +239,81 @@ impl Runtime {
     }
 }
 
+fn discover(
+    data: &Inputs,
+    local: Option<&Codex>,
+    root: &Path,
+    now: Timestamp,
+) -> Option<Arc<View>> {
+    let local = local?;
+    if !data.skipped.is_empty()
+        || !codex::eligible(&data.providers)
+        || data
+            .settings
+            .provider_off_until
+            .get(codex::ID)
+            .is_some_and(|at| *at > now)
+    {
+        return None;
+    }
+    local.discover(root, now)
+}
+
+fn group_accounts(
+    inputs: &mut groups::Inputs,
+    accounts: Option<&Library>,
+) -> (
+    std::collections::HashSet<String>,
+    Option<Timestamp>,
+    Option<Discovery>,
+) {
+    let providers = inputs.providers.clone();
+    let mut signed_in = std::collections::HashSet::new();
+    let mut deadline = None;
+    let problem = accounts.and_then(|library| {
+        let Ok(snapshot) = library.snapshot(&providers, inputs.now) else {
+            return Some(Discovery::Unavailable);
+        };
+        deadline = snapshot.next_change;
+        // Local-only channels remain idle auto-group members. Change only
+        // the group index's private provider view, never the pinned settings.
+        for (i, p) in providers.providers.iter().enumerate() {
+            let Some(rows) = snapshot.accounts.get(&p.id).filter(|rows| !rows.is_empty()) else {
+                continue;
+            };
+            signed_in.insert(p.id.clone());
+            if p.enabled && Subscriptions::kept_to_agent(p, rows) {
+                Arc::make_mut(&mut inputs.providers).providers[i].enabled = false;
+            }
+        }
+        match snapshot.discovery {
+            Discovery::Disabled => None,
+            Discovery::Enabled => {
+                (!snapshot.unavailable.is_empty()).then_some(Discovery::Unavailable)
+            }
+            problem => Some(problem),
+        }
+    });
+    (signed_in, deadline, problem)
+}
+
 fn assemble(
     data: Inputs,
     now: Timestamp,
     zone: &TimeZone,
-    (root, clock): (&Path, &Arc<dyn Clock>),
+    (root, clock, codex_view): (&Path, &Arc<dyn Clock>, Option<Arc<View>>),
     old: Option<&Frame>,
 ) -> Result<Frame, Problem> {
     let settings = data.settings;
     let prefs = &settings.preferences;
-    let providers = data.providers;
+    let mut providers = data.providers;
+    let codex_virtual =
+        providers.get(codex::ID).is_none() && codex_view.as_ref().is_some_and(|v| v.present());
+    if codex_virtual {
+        Arc::make_mut(&mut providers)
+            .providers
+            .push(codex::provider());
+    }
     let (catalog, db) = catalog::Snapshot::build_shared(
         &providers,
         prefs,
@@ -243,40 +338,20 @@ fn assemble(
         now,
         defaults: settings.group_defaults(),
     };
-    let accounts = Library::for_gateway(
+    let views: Vec<Arc<dyn moepie_core::accounts::Source>> = codex_view
+        .iter()
+        .map(|view| view.clone() as Arc<dyn moepie_core::accounts::Source>)
+        .collect();
+    let accounts = Library::with_views(
         root,
         clock.clone(),
         &providers,
         now,
-        old.and_then(|frame| frame.accounts.as_deref()),
+        (old.and_then(|frame| frame.accounts.as_deref()), &views),
     )
     .map(Arc::new);
-    let mut signed_in = std::collections::HashSet::new();
-    let mut account_deadline = None;
-    let account_problem = accounts.as_ref().and_then(|library| {
-        let Ok(snapshot) = library.snapshot(&providers, now) else {
-            return Some(Discovery::Unavailable);
-        };
-        account_deadline = snapshot.next_change;
-        // The legacy directory keeps local-only channels as idle auto-group
-        // members. Disable only the group index's private view of the channel.
-        for (i, p) in providers.providers.iter().enumerate() {
-            let Some(rows) = snapshot.accounts.get(&p.id).filter(|rows| !rows.is_empty()) else {
-                continue;
-            };
-            signed_in.insert(p.id.clone());
-            if p.enabled && Subscriptions::kept_to_agent(p, rows) {
-                Arc::make_mut(&mut inputs.providers).providers[i].enabled = false;
-            }
-        }
-        match snapshot.discovery {
-            Discovery::Disabled => None,
-            Discovery::Enabled => {
-                (!snapshot.unavailable.is_empty()).then_some(Discovery::Unavailable)
-            }
-            problem => Some(problem),
-        }
-    });
+    let (signed_in, account_deadline, account_problem) =
+        group_accounts(&mut inputs, accounts.as_deref());
     let groups = Arc::new(groups::Snapshot::build_with_accounts(
         inputs,
         data.groups,
@@ -299,6 +374,8 @@ fn assemble(
     });
     Ok(Frame {
         generation,
+        codex_view,
+        codex_virtual,
         account_problem,
         account_deadline,
         account_changes: accounts.as_ref().map(|store| store.subscribe()),

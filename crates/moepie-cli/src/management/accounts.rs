@@ -34,10 +34,24 @@ fn agent(args: &[String]) -> io::Result<&str> {
 fn problem(e: Error) -> io::Error {
     failure(1, e.to_string())
 }
+pub(super) fn production(root: &Path, args: &[String], home: &Path) -> io::Result<String> {
+    let id = agent(args)?;
+    if id == moepie_core::accounts::codex::ID
+        && let Some(local) = crate::startup::host_codex(home)?
+    {
+        let rt = Runtime::with_codex(root, Arc::new(SystemClock), local)
+            .map_err(|_| problem(Error::Storage))?;
+        let registry = moepie_server::signin::Registry::builtins(&rt);
+        return interactive(registry.sign_ins(Arc::new(rt)), args);
+    }
+    run(root, args)
+}
 pub(super) fn run(root: &Path, args: &[String]) -> io::Result<String> {
     agent(args)?;
     let rt = Runtime::open(root, Arc::new(SystemClock)).map_err(|_| problem(Error::Storage))?;
-    let host = SignIns::new(Arc::new(rt), Default::default());
+    interactive(SignIns::new(Arc::new(rt), Default::default()), args)
+}
+fn interactive(host: SignIns, args: &[String]) -> io::Result<String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

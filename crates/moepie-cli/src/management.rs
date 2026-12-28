@@ -113,8 +113,15 @@ impl fmt::Debug for Commands {
 
 impl Commands {
     pub fn run(self) -> io::Result<()> {
-        let root = paths()?.data_root()?;
+        let paths = paths()?;
+        let root = paths.data_root()?;
         let now = Timestamp::now();
+        if let Self::Account { args } = &self
+            && args.first().is_some_and(|s| s == "add")
+        {
+            Context::open(&root, now)?;
+            return output(accounts::production(&root, args, &paths.home)?);
+        }
         if let Self::Usage(args) = self {
             use std::io::Write;
             let mut stdout = io::BufWriter::new(io::stdout().lock());

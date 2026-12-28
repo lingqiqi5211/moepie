@@ -80,7 +80,7 @@ fn run(cmd: Command) -> io::Result<()> {
                 }));
             }
             let env = serve::environment(opts.tls, platform::system(), serve::variables)?;
-            let (runtime, _lease) = installation(|i| i.open())?;
+            let (runtime, _lease) = installation(|i| i.open_production())?;
             run_gateway(serve::run(runtime, env))
         }
         Command::ImportLegacy { .. } | Command::Rollback => installation(|i| i.explicit(&cmd)),

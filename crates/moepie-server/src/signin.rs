@@ -1,12 +1,15 @@
 //! Trusted sign-in hosts. No management routes are mounted here.
 mod callback;
+pub mod codex;
 mod flows;
 mod renew;
+use crate::live::Runtime;
 use crate::outbound::Clients;
 pub use callback::Loopback;
-pub use flows::{Adapter, Challenge, Grant, Method, Poll, Scope, SignIns};
+pub use flows::{Activation, Adapter, Challenge, Grant, Method, Poll, Scope, SignIns};
 use moepie_core::logins::{Error, proxy::Route};
 pub use renew::{Credential, Refresh, Renewals, Rotation};
+use std::collections::HashMap;
 use std::{
     future::Future,
     pin::Pin,
@@ -14,6 +17,53 @@ use std::{
     time::Duration,
 };
 use tokio::time::timeout;
+
+/// Only explicitly selected local providers are registered. CLI and server
+/// use the same registrations. Isolated runtimes start with none.
+#[derive(Default)]
+pub struct Registry {
+    adapters: HashMap<String, Arc<dyn Adapter>>,
+    refresh: HashMap<String, Arc<dyn Refresh>>,
+}
+impl Registry {
+    pub fn builtins(rt: &Runtime) -> Self {
+        let mut registry = Self::default();
+        codex::register(&mut registry, rt);
+        registry
+    }
+    pub fn register(
+        &mut self,
+        id: &str,
+        adapter: Arc<dyn Adapter>,
+        refresh: Option<Arc<dyn Refresh>>,
+    ) {
+        self.adapters.insert(id.into(), adapter);
+        if let Some(adapter) = refresh {
+            self.refresh.insert(id.into(), adapter);
+        } else {
+            self.refresh.remove(id);
+        }
+    }
+    pub fn sign_ins(self, rt: Arc<Runtime>) -> SignIns {
+        SignIns::new(rt, self.adapters)
+    }
+}
+pub struct Hosts {
+    pub sign_ins: SignIns,
+    pub renewals: Arc<Renewals>,
+}
+impl Hosts {
+    pub(crate) fn new(runtime: Arc<Runtime>) -> Self {
+        let Registry { adapters, refresh } = Registry::builtins(&runtime);
+        Self {
+            sign_ins: SignIns::new(runtime.clone(), adapters),
+            renewals: Renewals::new(runtime, refresh),
+        }
+    }
+    pub(crate) async fn shutdown(&self) {
+        tokio::join!(self.sign_ins.shutdown(), self.renewals.shutdown());
+    }
+}
 
 pub type Operation<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
 

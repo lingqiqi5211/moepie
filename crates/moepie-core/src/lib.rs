@@ -20,7 +20,6 @@ pub mod pricing;
 pub mod proc;
 pub mod providers;
 pub mod routes;
-#[cfg(unix)]
 #[doc(hidden)]
 pub mod secrets;
 pub mod usage;

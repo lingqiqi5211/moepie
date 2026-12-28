@@ -1,6 +1,6 @@
 use super::{
     disk::{Disk, Loaded},
-    records::Records,
+    records::{Records, project, source_rows, valid_identifier},
     *,
 };
 use crate::clock::Clock;
@@ -67,6 +67,12 @@ impl PartialEq for Recovery {
 #[derive(PartialEq)]
 pub(super) struct Generation(Discovery, [u8; 32], Option<Recovery>);
 
+impl Generation {
+    pub(super) fn primary(&self) -> bool {
+        self.0 == Discovery::Enabled && self.2.is_none()
+    }
+}
+
 struct Published {
     facts: Facts,
     recovery: Option<Recovery>,
@@ -98,7 +104,7 @@ impl Library {
         for s in &sources {
             if s.agent().trim().is_empty()
                 || s.agent() == "dimagent"
-                || !valid(s.provider())
+                || !valid_identifier(s.provider())
                 || !providers.insert(s.provider())
                 || !agents.insert(s.agent())
             {
@@ -134,11 +140,31 @@ impl Library {
         now: Timestamp,
         previous: Option<&Self>,
     ) -> Option<Self> {
+        Self::with_views(root, clock, providers, now, (previous, &[]))
+    }
+
+    pub fn with_views(
+        root: &Path,
+        clock: Arc<dyn Clock>,
+        providers: &ProviderSet,
+        now: Timestamp,
+        (previous, views): (Option<&Self>, &[Arc<dyn Source>]),
+    ) -> Option<Self> {
         let sources: Vec<Arc<dyn Source>> = providers
             .providers
             .iter()
-            .filter(|p| p.account_only && p.id != "dimagent")
-            .map(|p| Arc::new(StoredSource(p.id.clone())) as Arc<dyn Source>)
+            .filter(|p| {
+                p.account_only
+                    && p.id != "dimagent"
+                    && (p.id != codex::ID || codex::eligible(providers))
+            })
+            .map(|p| -> Arc<dyn Source> {
+                views
+                    .iter()
+                    .find(|view| view.provider() == p.id)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(StoredSource(p.id.clone())))
+            })
             .collect();
         if sources.is_empty() {
             return None;
@@ -226,13 +252,28 @@ impl Library {
     }
 
     pub fn saved(self: &Arc<Self>, provider: &str) -> Result<Arc<dyn SavedLogins>, Error> {
-        Ok(Arc::new(Scoped {
+        Ok(Arc::new(self.scoped(provider)?))
+    }
+
+    fn scoped(self: &Arc<Self>, provider: &str) -> Result<Scoped, Error> {
+        Ok(Scoped {
             library: self.clone(),
             source: self.source(provider)?.clone(),
             recovery: locked(&self.published)
                 .as_ref()
                 .and_then(|state| state.recovery.clone()),
-        }))
+        })
+    }
+
+    pub(super) fn renew_codex_home(
+        self: &Arc<Self>,
+        previous: &SavedLogin,
+        credentials: (&RawValue, Option<&str>),
+        home: &Path,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        self.scoped(codex::ID)?
+            .renew_record(previous, credentials, Some(home), now)
     }
 
     fn source(&self, provider: &str) -> Result<&Arc<dyn Source>, Error> {
@@ -358,7 +399,7 @@ impl Library {
         renewal: Option<&SavedLogin>,
         edit: impl FnOnce(&mut Records) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.write_checked(now, renewal, edit, || Ok(()))
+        self.write_checked(now, (renewal, None), edit, || Ok(()))
     }
 
     /// Interactive sign-in checks the final seat against the rows read under
@@ -373,7 +414,7 @@ impl Library {
         let source = self.source(provider)?;
         self.write_checked(
             now,
-            None,
+            (None, Some(source.agent())),
             |rows| {
                 let saved = source_rows(rows, source.as_ref())?;
                 let (index, record) = prepare(source.agent(), &saved)?;
@@ -416,7 +457,7 @@ impl Library {
     fn write_checked<T>(
         &self,
         now: Timestamp,
-        renewal: Option<&SavedLogin>,
+        (renewal, target): (Option<&SavedLogin>, Option<&str>),
         edit: impl FnOnce(&mut Records) -> Result<T, Error>,
         claim: impl FnOnce() -> Result<(), Error>,
     ) -> Result<T, Error> {
@@ -441,6 +482,8 @@ impl Library {
             let source = self.source(&old.login.key.provider)?;
             let original = loaded.bytes.as_deref().ok_or(Error::NotFound)?;
             loaded.rows.encode_rotation(original, source.agent(), old)?
+        } else if target == Some("codex") {
+            loaded.rows.encode_targeted(loaded.bytes.as_deref())?
         } else {
             loaded.rows.encode(&self.sources, now)?
         };
@@ -500,41 +543,6 @@ fn fingerprint(bytes: Option<&[u8]>) -> Option<[u8; 32]> {
     bytes.map(|b| Sha256::digest(b).into())
 }
 
-fn valid(value: &str) -> bool {
-    !value.is_empty()
-        && !value.contains(['/', '@', '#'])
-        && !value.contains(char::is_whitespace)
-        && !value.contains(char::is_control)
-}
-
-fn source_rows(rows: &Records, source: &dyn Source) -> Result<Vec<SavedLogin>, Error> {
-    rows.0
-        .iter()
-        .filter(|row| row.agent() == source.agent())
-        .map(|row| row.saved(source.provider()))
-        .collect()
-}
-
-fn project(rows: &Records, source: &dyn Source, now: Timestamp) -> Result<Vec<Login>, Error> {
-    if !valid(source.provider()) {
-        return Err(Error::InvalidData);
-    }
-    let saved = source_rows(rows, source)?;
-    let logins = source.logins(&saved, now)?;
-    let mut ids = HashSet::new();
-    for login in &logins {
-        if login.key.provider != source.provider()
-            || login.agent != source.agent()
-            || !valid(&login.key.id)
-            || login.user.trim().is_empty()
-            || !ids.insert(login.key.id.to_lowercase())
-        {
-            return Err(Error::InvalidData);
-        }
-    }
-    Ok(logins)
-}
-
 impl Store for Library {
     fn snapshot(
         &self,
@@ -564,7 +572,9 @@ impl Store for Library {
                 }
                 continue;
             };
-            let rows = match preferences::apply(p, logins, now) {
+            let rows = match codex::legacy::validate(p, logins)
+                .and_then(|()| preferences::apply(p, logins, now))
+            {
                 Ok(rows) => rows,
                 Err(_) if self.gateway => {
                     unavailable.insert(id.to_owned());
@@ -698,6 +708,25 @@ struct Scoped {
     recovery: Option<Recovery>,
     source: Arc<dyn Source>,
 }
+impl Scoped {
+    fn renew_record(
+        &self,
+        previous: &SavedLogin,
+        credentials: (&RawValue, Option<&str>),
+        home: Option<&Path>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        if let Some(Generation(_, _, Some(token))) = &previous.generation
+            && Some(token) != self.recovery.as_ref()
+        {
+            return Err(Error::Conflict);
+        }
+        self.library.write(now, Some(previous), |rows| {
+            let i = rows.checked(self.source.as_ref(), previous)?;
+            rows.0[i].renew(credentials, home, now)
+        })
+    }
+}
 impl SavedLogins for Scoped {
     fn get(&self, key: &AccountKey) -> Result<SavedLogin, Error> {
         let _writer = locked(&self.library.writers);
@@ -732,27 +761,27 @@ impl SavedLogins for Scoped {
         plan: Option<&str>,
         now: Timestamp,
     ) -> Result<(), Error> {
-        if let Some(Generation(_, _, Some(token))) = &previous.generation
-            && Some(token) != self.recovery.as_ref()
-        {
-            return Err(Error::Conflict);
-        }
-        self.library.write(now, Some(previous), |rows| {
-            let i = rows.checked(self.source.as_ref(), previous)?;
-            rows.0[i].renew(auth, plan, now)
-        })
+        self.renew_record(previous, (auth, plan), None, now)
     }
 
     fn save(&self, batch: &[Replacement<'_>], now: Timestamp) -> Result<Vec<AccountKey>, Error> {
-        self.library
-            .write(now, None, |rows| rows.replace(self.source.as_ref(), batch))
+        self.library.write_checked(
+            now,
+            (None, Some(self.source.agent())),
+            |rows| rows.replace(self.source.as_ref(), batch),
+            || Ok(()),
+        )
     }
 
     fn remove(&self, previous: &SavedLogin) -> Result<(), Error> {
-        self.library.write(self.library.clock.now(), None, |rows| {
-            let i = rows.checked(self.source.as_ref(), previous)?;
-            rows.0.remove(i);
-            Ok(())
-        })
+        self.library.write_checked(
+            self.library.clock.now(),
+            (None, Some(self.source.agent())),
+            |rows| {
+                let i = rows.checked(self.source.as_ref(), previous)?;
+                rows.remove(i)
+            },
+            || Ok(()),
+        )
     }
 }
