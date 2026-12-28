@@ -7,6 +7,8 @@ export default function fixture({ directory }: { directory: string }) {
   const id = "example-local";
   const baseURL = "https://example.invalid/v1";
   const marked = (name: string) => existsSync(join(directory, name));
+  const port = process.env.MAGPIE_ADDR?.split(":").pop();
+  if (port) writeFileSync(join(directory, `lapse-host-${port}`), "1");
   return {
     config(config: { provider: Record<string, unknown> }) {
       config.provider[id] = { npm: "@ai-sdk/openai-compatible", api: baseURL };
@@ -22,8 +24,9 @@ export default function fixture({ directory }: { directory: string }) {
           if (!marked("list-other-release")) throw new Error("synthetic fixture timed out");
         }
         for (const said of ["expired", "renewed", "kept"]) {
-          if (auth.accountId === "person" && marked(`list-${said}`)) {
+          if (auth.accountId === "person" && (marked(`list-${said}`) || (port && marked(`list-${said}-${port}`)))) {
             writeFileSync(join(directory, "list-said-reached"), "1");
+            if (port) writeFileSync(join(directory, `list-${said}-reached-${port}`), "1");
             throw Object.assign(new Error("synthetic-list-error"), { signIn: said });
           }
         }

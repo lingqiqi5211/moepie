@@ -51,15 +51,18 @@ struct Retry {
 }
 
 #[derive(Default)]
-pub(in crate::plugins) struct Notices(BTreeMap<(String, String), Slot>);
+pub(in crate::plugins) struct Notices {
+    slots: BTreeMap<(String, String), Slot>,
+    moving: bool,
+}
 
 impl Notices {
     fn slot(&mut self, provider: &str, account: &str) -> Option<&mut Slot> {
         let key = (provider.into(), account.into());
-        if self.0.len() >= 4096 && !self.0.contains_key(&key) {
+        if self.moving || (self.slots.len() >= 4096 && !self.slots.contains_key(&key)) {
             return None;
         }
-        Some(self.0.entry(key).or_default())
+        Some(self.slots.entry(key).or_default())
     }
 
     pub fn bind(&mut self, provider: &str, account: &str, binding: &str) {
@@ -76,7 +79,7 @@ impl Notices {
     }
 
     pub(in crate::plugins) fn superseded(&self, provider: &str, account: &Account) -> bool {
-        self.0
+        self.slots
             .get(&(provider.to_owned(), account.key.clone()))
             .and_then(|slot| slot.binding.as_deref())
             .is_some_and(|current| current != account.binding)
@@ -105,7 +108,7 @@ impl Notices {
             return;
         }
         let key = (notice.provider.clone(), notice.account.clone());
-        let Some(slot) = self.0.get_mut(&key) else {
+        let Some(slot) = self.slots.get_mut(&key) else {
             return;
         };
         let after = now + Duration::from_millis(50);
@@ -128,7 +131,7 @@ impl Notices {
         mut matches: impl FnMut(&SignInNotice) -> bool,
         now: Instant,
     ) -> Vec<SignInNotice> {
-        self.0
+        self.slots
             .values_mut()
             .filter_map(|slot| {
                 if let Some(retry) = &slot.retry {
@@ -143,13 +146,48 @@ impl Notices {
             .collect()
     }
 
-    pub fn current(&self, notice: &SignInNotice, binding: &str) -> bool {
-        self.0
-            .get(&(notice.provider.clone(), notice.account.clone()))
-            .is_some_and(|slot| {
-                slot.order == Some(notice.proof.order)
-                    && slot.binding.as_deref().unwrap_or(binding) == notice.proof.binding
+    fn take_for_move(
+        &mut self,
+        now: Instant,
+        mut admitted: impl FnMut(&SignInNotice, Option<&str>) -> bool,
+    ) -> Vec<(SignInNotice, Instant)> {
+        // Close the sign-in queue at the same boundary as the extraction.
+        // Old streams can still drain, but cannot supersede a detached retry.
+        self.moving = true;
+        self.slots
+            .values_mut()
+            .filter_map(|slot| {
+                let until = slot.retry.as_ref()?.until;
+                let notice = slot.pending.take()?;
+                (now < until && admitted(&notice, slot.binding.as_deref()))
+                    .then_some((notice, until))
             })
+            .collect()
+    }
+
+    fn accepts_moved(&self, provider: &str, account: &Account) -> bool {
+        !self.moving
+            && self
+                .slots
+                .get(&(provider.to_owned(), account.key.clone()))
+                .is_none_or(|slot| {
+                    slot.order.is_none()
+                        && slot
+                            .binding
+                            .as_deref()
+                            .is_none_or(|binding| binding == account.binding)
+                })
+    }
+
+    pub fn current(&self, notice: &SignInNotice, binding: &str) -> bool {
+        !self.moving
+            && self
+                .slots
+                .get(&(notice.provider.clone(), notice.account.clone()))
+                .is_some_and(|slot| {
+                    slot.order == Some(notice.proof.order)
+                        && slot.binding.as_deref().unwrap_or(binding) == notice.proof.binding
+                })
     }
 }
 
@@ -202,6 +240,37 @@ impl Snapshot {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take(matches)
+        })
+    }
+
+    pub(in crate::plugins) fn take_sign_in_for_move(
+        &self,
+        admitted: impl FnMut(&SignInNotice, Option<&str>) -> bool,
+    ) -> Vec<(SignInNotice, Instant)> {
+        self.rpc.as_ref().map_or_else(Vec::new, |(channel, _)| {
+            if channel.retired() {
+                return Vec::new();
+            }
+            channel
+                .notices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take_for_move(Instant::now(), admitted)
+        })
+    }
+
+    pub(in crate::plugins) fn accepts_moved_sign_in(
+        &self,
+        provider: &str,
+        account: &Account,
+    ) -> bool {
+        self.rpc.as_ref().is_some_and(|(channel, _)| {
+            !channel.retired()
+                && channel
+                    .notices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .accepts_moved(provider, account)
         })
     }
 

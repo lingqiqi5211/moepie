@@ -1,14 +1,70 @@
 use super::{Runtime, Stamp, stamp};
-use moepie_core::plugins::{SignIn, listed::Published};
+use moepie_core::plugins::{SignIn, listed::Published, projection::MovedLapse};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Lapses {
     file: Stamp,
     settled: BTreeMap<(String, String, String), SignIn>,
+    moved: Vec<MovedLapse>,
 }
 
 impl Lapses {
+    pub fn listener_moved(&mut self, rows: &Published) {
+        self.moved = rows.take_sign_in_for_move();
+    }
+
+    pub fn cancel_move(&mut self) {
+        self.moved.clear();
+    }
+
+    pub fn has_moved(&self) -> bool {
+        !self.moved.is_empty()
+    }
+
+    pub fn relisted(&mut self) {
+        self.file = None;
+        self.settled.clear();
+    }
+
+    pub async fn apply_moved(
+        &mut self,
+        rows: Arc<Published>,
+        runtime: &Runtime,
+        serving: impl Fn() -> bool + Send + 'static,
+    ) -> bool {
+        self.moved.retain(|notice| !notice.expired());
+        if self.moved.is_empty() || !rows.answered() || !serving() {
+            return false;
+        }
+        let root = runtime.root.clone();
+        let clock = runtime.clock.clone();
+        let mut pending = std::mem::take(&mut self.moved);
+        let Ok((pending, changed)) = tokio::task::spawn_blocking(move || {
+            let mut changed = false;
+            pending.retain(|notice| {
+                match rows.note_moved_sign_in(&root, clock.clone(), notice, &serving) {
+                    Ok(None) => true,
+                    Ok(Some(wrote)) => {
+                        changed |= wrote;
+                        false
+                    }
+                    Err(_) => false,
+                }
+            });
+            (pending, changed)
+        })
+        .await
+        else {
+            return false;
+        };
+        self.moved = pending;
+        if changed {
+            self.relisted();
+        }
+        changed
+    }
+
     pub async fn apply(&mut self, rows: Arc<Published>, runtime: &Runtime) -> bool {
         let notices = rows.take_sign_in();
         if notices.is_empty() {

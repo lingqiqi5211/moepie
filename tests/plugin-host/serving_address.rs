@@ -69,13 +69,13 @@ async fn plugin_and_child_receive_the_bound_ephemeral_port_on_import() {
     service.close().await;
 }
 
-fn socket() -> TcpListener {
+pub(super) fn socket() -> TcpListener {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     assert!(!matches!(socket.local_addr().unwrap().port(), 3425 | 3430));
     socket
 }
 
-fn port(s: &TestSandbox, value: u16) {
+pub(super) fn port(s: &TestSandbox, value: u16) {
     let file = GatewayFile::open(s.home()).unwrap();
     let current = file.snapshot();
     let mut next = current.settings.clone();
@@ -83,7 +83,12 @@ fn port(s: &TestSandbox, value: u16) {
     file.replace(&current.revision(), next).unwrap();
 }
 
-async fn change(s: &TestSandbox, service: &Service, control: &Control, new: u16) -> bool {
+pub(super) async fn change(
+    s: &TestSandbox,
+    service: &Service,
+    control: &Control,
+    new: u16,
+) -> bool {
     let mut changes = control.changes();
     port(s, new);
     service.runtime.reload().unwrap();

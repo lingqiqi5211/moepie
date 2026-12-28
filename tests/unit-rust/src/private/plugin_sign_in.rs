@@ -74,6 +74,63 @@ fn plugin_sign_in_retry_yields_to_newer_evidence_and_bindings() {
 }
 
 #[test]
+fn listener_move_freezes_only_admitted_retries_at_the_original_deadline() {
+    let mut pending = Notices::default();
+    let now = Instant::now();
+    let old = notice("bound", 1, SignIn::Expired);
+    assert!(pending.note(old.clone()));
+    assert_eq!(pending.take_at(|_| true, now).len(), 1);
+    pending.retry(&old, "bound", now);
+    let moved = pending.take_for_move(now, |n, _| n.binding() == "bound");
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].1, now + Duration::from_secs(3));
+    assert!(!pending.current(&old, "bound"));
+    assert!(!pending.note(notice("bound", 2, SignIn::Renewed)));
+
+    for discard in ["untried", "expired", "rebound", "superseded"] {
+        let mut pending = Notices::default();
+        assert!(pending.note(old.clone()));
+        if discard != "untried" {
+            assert_eq!(pending.take_at(|_| true, now).len(), 1);
+            pending.retry(&old, "bound", now);
+        }
+        if discard == "rebound" {
+            pending.bind(&old.provider, &old.account, "new-binding");
+        }
+        if discard == "superseded" {
+            assert!(pending.note(notice("bound", 2, SignIn::Renewed)));
+        }
+        let cutover = if discard == "expired" {
+            now + Duration::from_secs(3)
+        } else {
+            now
+        };
+        assert!(
+            pending.take_for_move(cutover, |_, _| true).is_empty(),
+            "{discard}"
+        );
+    }
+}
+
+#[test]
+fn replacement_session_keeps_priority_after_consuming_its_own_notice() {
+    let mut pending = Notices::default();
+    let account = Account {
+        key: "local#a".into(),
+        binding: "new-session".into(),
+        ..Default::default()
+    };
+    assert!(pending.accepts_moved("local", &account));
+    pending.bind("local", &account.key, "changed");
+    assert!(!pending.accepts_moved("local", &account));
+    pending.bind("local", &account.key, &account.binding);
+    assert!(pending.accepts_moved("local", &account));
+    assert!(pending.note(notice(&account.binding, 1, SignIn::Expired)));
+    assert_eq!(pending.take(|_| true).len(), 1);
+    assert!(!pending.accepts_moved("local", &account));
+}
+
+#[test]
 fn plugin_sign_in_new_refresh_binding_supersedes_old_notices_before_relisting() {
     let mut pending = Notices::default();
     let old = notice("before", 1, SignIn::Expired);

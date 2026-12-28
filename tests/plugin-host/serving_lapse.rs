@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "serving_lapse_move.rs"]
+mod moving;
 #[path = "serving_lapse_races.rs"]
 mod races;
 

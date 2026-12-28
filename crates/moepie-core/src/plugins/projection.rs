@@ -12,6 +12,7 @@ use crate::{
     providers::{ProviderSet, ProviderSettings, presets},
 };
 use seats::Seats;
+pub use sign_in::MovedLapse;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
