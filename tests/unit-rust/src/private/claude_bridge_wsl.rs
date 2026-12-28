@@ -35,6 +35,7 @@ const USER: &str = "me@example.invalid";
 struct Fixture {
     root: PathBuf,
     _base: fs::File,
+    snapshots: Option<std::sync::mpsc::Sender<String>>,
     host: Arc<NativeHost>,
     proxy: Arc<LocalProxy>,
 }
@@ -85,6 +86,7 @@ impl Fixture {
         Self {
             root,
             _base: pin,
+            snapshots: None,
             host: Arc::new(host),
             proxy: Arc::new(LocalProxy(None)),
         }
@@ -121,13 +123,18 @@ impl Fixture {
 
     fn destination(&self) -> SelectDestination {
         let root = self.root.clone();
+        let snapshots = self.snapshots.clone();
         Box::pin(async move {
-            let guest = Guest::fixture(&root).await.map_err(|_| {
+            let opener = snapshots.as_ref().map(|_| root.join("moepie.exe"));
+            let guest = Guest::fixture(&root, opener).await.map_err(|_| {
                 Fault::Start(StartError::InteractiveUnavailable(
                     "could not connect to the private Ubuntu-26.04 test helper",
                 ))
             })?;
             Ok(guest.map_or(Destination::Native, |guest| {
+                if let Some(report) = snapshots {
+                    report.send(guest.nonce().to_owned()).unwrap();
+                }
                 Destination::Guest(Box::new(guest))
             }))
         })
@@ -209,7 +216,33 @@ async fn wait_for(mut check: impl FnMut() -> bool) {
 #[tokio::test]
 #[ignore = "requires the opt-in private Ubuntu-26.04 fixtures"]
 async fn windows_wsl_print_and_interactive_resume() {
-    let fixture = Fixture::start();
+    verify_resume(Fixture::start()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the private Ubuntu-26.04 fixture and its identical Windows-side Linux binary"]
+async fn windows_wsl_companion_resumes_across_distinct_private_snapshots() {
+    let mut fixture = Fixture::start();
+    fs::write(fixture.root.join("moepie.exe"), b"synthetic Windows opener").unwrap();
+    let base = fixture.root.parent().unwrap();
+    for name in ["moepie-cli-linux-amd64", "moepie-cli-linux-arm64"] {
+        let source = base.join(name);
+        if source.try_exists().unwrap() {
+            let _pin = moepie_core::fs_store::pin_immutable_file(&source).unwrap();
+            fs::hard_link(source, fixture.root.join(name)).unwrap();
+        }
+    }
+    let (report, snapshots) = std::sync::mpsc::channel();
+    fixture.snapshots = Some(report);
+    verify_resume(fixture).await;
+    let requests = snapshots
+        .try_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(requests.len(), 4, "two distinct helpers for each mode");
+    Guest::assert_snapshots_removed(requests).await;
+}
+
+async fn verify_resume(fixture: Fixture) {
     for (mode, label) in [(Mode::Print, "print"), (Mode::Interactive, "interactive")] {
         let first = user("fixture first");
         let response = fixture
