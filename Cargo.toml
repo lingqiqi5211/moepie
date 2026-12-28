@@ -25,6 +25,7 @@ getrandom = "0.4.4"
 httpdate = "1.0"
 hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["server", "service", "tokio"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }
 ipconfig = { version = "0.3.4", default-features = false }
 jiff = "1.1"
 libc = "0.2"
