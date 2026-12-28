@@ -86,6 +86,11 @@ const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x ===
 const uint = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 0xffffffff;
 const fields = (x: object, names: string[]) => Object.keys(x).every((k) => names.includes(k));
 const switches = (x: unknown) => object(x) && Object.values(x).every((v) => object(v) && Object.values(v).every((b) => typeof b === "boolean"));
+const choices = (x: unknown) => x === undefined || (object(x) && Object.values(x).every(row =>
+  object(row) && Object.values(row).every(v => typeof v === "string")));
+const policy = (x: unknown) => x === undefined || (object(x) && fields(x, ["http", "https", "bypass", "system"])
+  && typeof x.http === "string" && typeof x.https === "string" && (x.system === undefined || typeof x.system === "boolean")
+  && Array.isArray(x.bypass) && x.bypass.every(v => typeof v === "string"));
 
 export function valid(x: unknown): x is ToHost {
   if (!object(x) || x.v !== "1" || !uint(x.id) || !x.id) return false;
@@ -115,7 +120,8 @@ export function valid(x: unknown): x is ToHost {
       const p = x.params;
       const shape = x.method === "validate" ? only("params", "field", "value") && typeof x.field === "string" && typeof x.value === "string"
         : x.method === "apiKey" ? only("params", "key") && typeof x.key === "string" : only("params");
-      return shape && object(p) && fields(p, ["provider", "account", "binding", "proxy", "index", "inputs", "attempt"])
+      return shape && object(p) && fields(p, ["provider", "account", "binding", "proxy", "global", "index", "inputs", "attempt"])
+        && policy(p.global)
         && (p.attempt === undefined || typeof p.attempt === "string")
         && [p.provider, p.account, p.binding, p.proxy].every(v => typeof v === "string") && uint(p.index)
         && object(p.inputs) && Object.values(p.inputs).every(v => typeof v === "string");
@@ -123,13 +129,14 @@ export function valid(x: unknown): x is ToHost {
     case "signOut": case "usage": case "checkin": {
       const p = x.params;
       const shape = x.method === "signOut" ? only("params", "guard") && (x.guard === undefined || validGuard(x.guard)) : only("params");
-      return shape && object(p) && fields(p, ["provider", "account", "binding", "proxy"])
-        && [p.provider, p.account, p.binding, p.proxy].every(v => typeof v === "string");
+      return shape && object(p) && fields(p, ["provider", "account", "binding", "proxy", "global"])
+        && policy(p.global) && [p.provider, p.account, p.binding, p.proxy].every(v => typeof v === "string");
     }
     case "fetch": {
       const p = x.params;
       return only("params", "window", "body", "bodyBytes") && x.window === 524288 && object(p)
-        && fields(p, ["provider", "account", "binding", "model", "path", "method", "headers", "session", "proxy", "sdk"])
+        && fields(p, ["provider", "account", "binding", "model", "path", "method", "headers", "session", "proxy", "global", "sdk"])
+        && policy(p.global)
         && (p.sdk === undefined || (object(p.sdk) && fields(p.sdk, ["npm", "apiId", "url", "base"])
           && [p.sdk.npm, p.sdk.apiId, p.sdk.url, p.sdk.base].every(v => typeof v === "string")))
         && (p.binding === undefined || typeof p.binding === "string")
@@ -138,8 +145,8 @@ export function valid(x: unknown): x is ToHost {
         && (x.body === undefined || typeof x.body === "string")
         && (x.bodyBytes === undefined || (x.body === undefined && uint(x.bodyBytes) && x.bodyBytes > 0));
     }
-    case "providers": return only("proxies") && (x.proxies === undefined || (object(x.proxies) &&
-      Object.values(x.proxies).every(row => object(row) && Object.values(row).every(v => typeof v === "string"))));
+    case "providers": return only("proxies", "bindings", "global", "inventory") && choices(x.proxies) && choices(x.bindings)
+      && policy(x.global) && (x.inventory === undefined || typeof x.inventory === "boolean");
     case "retireLogins": case "ping": case "abort": case "shutdown": return only();
     default: return false;
   }

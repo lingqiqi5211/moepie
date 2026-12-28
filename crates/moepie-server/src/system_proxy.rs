@@ -246,14 +246,28 @@ impl Monitor {
         let _ = timeout_at(limit, status.wait_for(|s| !s.due())).await;
     }
 
-    pub(super) fn current(
-        &self,
-        name: &str,
-    ) -> Result<Option<Url>, moepie_core::catalog::FetchError> {
+    fn status(&self) -> watch::Ref<'_, State> {
         let state = self.status.borrow();
         if state.due() {
             let _ = self.wake.try_send(());
         }
+        state
+    }
+
+    /// The host applies these exceptions to the actual URL a plugin fetches.
+    pub(super) fn plugin_source(&self) -> (String, Vec<String>) {
+        let state = self.status();
+        if state.down {
+            return Default::default();
+        }
+        (state.setting.address.clone(), state.setting.bypass.clone())
+    }
+
+    pub(super) fn current(
+        &self,
+        name: &str,
+    ) -> Result<Option<Url>, moepie_core::catalog::FetchError> {
+        let state = self.status();
         let p = &state.setting;
         if state.down || p.address.is_empty() || bypassed(name, &p.bypass) {
             return Ok(None);

@@ -137,6 +137,7 @@ async fn frame(
         (s.home(), Arc::new(SystemClock), now),
         &mut g.providers,
         &mut live,
+        None,
     );
     let (catalog, metadata) = catalog::Snapshot::build_shared(
         &g.providers,

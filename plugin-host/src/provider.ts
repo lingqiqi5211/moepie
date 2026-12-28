@@ -6,7 +6,7 @@ import { configured, endpoint, list, project } from "./models.ts";
 import { methods, object, switches, text } from "./projection.ts";
 import { through } from "./route.ts";
 import { fetchWith } from "./transport.ts";
-import type { Fetch, Provider, Target } from "./wire.ts";
+import type { Fetch, ListingRoutes, Provider, Target } from "./wire.ts";
 export { Refusal } from "./accounts.ts";
 
 function limit(value: unknown) {
@@ -20,27 +20,60 @@ function icon(value: unknown) {
   return /^https:\/\//i.test(raw) ? endpoint(raw) : "";
 }
 
-export async function providers(context: Context, signal: AbortSignal, proxies: Record<string,Record<string,string>> = {}): Promise<Provider[]> {
+export async function providers(context: Context, signal: AbortSignal, routing: ListingRoutes = {}): Promise<Provider[]> {
+  const { inventory, proxies, bindings, global } = routing;
   const metadata = object(context.config.modelsDev);
   const switchesAtStart = context.switches;
+  const listing = inventory ? context.listing : ++context.listing;
   const stored = !publicOnly && context.accounts ? readAuth() : {};
   return Promise.all(Array.from(context.owners, async ([id, { spec, hooks, manifest }]) => {
     const auth = hooks.auth;
     const keys = slots(stored, id);
-    const routes = Object.hasOwn(proxies, id) ? proxies[id] : undefined;
-    const rows = await Promise.all((keys.length ? keys : [""]).map(key => through(routes?.[key] ?? routes?.[""] ?? "", async () => {
-      const end = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
-      const selected = publicOnly ? await publicSeat(context, id, end) :
-        key ? await context.accounts!.select(key, auth ?? {}, end) : undefined;
-      const load = async () => list(context, id, metadata, await selected?.get(), end);
-      const { info, fellBack } = await (selected ? selected.run(load) : load());
-      signal.throwIfAborted();
-      if (!fellBack && context.switches === switchesAtStart) {
-        context.infos.set(key || id, { binding: selected?.binding ?? "", info });
+    const facts = (info: ReturnType<typeof configured>["info"]) => ({
+      id, spec, name: info.name, npm: info.npm, methods: methods(auth?.methods),
+      options: switches(auth?.options), decide: info.decide, searches: info.searches,
+      api: endpoint(info.api), single: auth?.single === true, icon: icon(auth?.icon) || icon(manifest?.icon),
+      maxConcurrency: limit(auth?.maxConcurrency) || limit(manifest?.maxConcurrency),
+      maxAccounts: limit(auth?.maxAccounts) || limit(manifest?.maxAccounts),
+      usage: typeof auth?.usage === "function", checkin: typeof auth?.checkin === "function",
+    });
+    if (inventory) {
+      // Inspect the saved revision before any selection can refresh it or run a hook.
+      const accounts = keys.map(key => ({ ...context.accounts!.inspect(key, stored[key]), fellBack: false, models: null }));
+      return { ...facts(configured(context, id, metadata).info), accounts, models: [], fellBack: false };
+    }
+    const routes = proxies && Object.hasOwn(proxies, id) ? proxies[id] : undefined;
+    const expected = bindings && Object.hasOwn(bindings, id) ? bindings[id] : undefined;
+    if (bindings) {
+      if (!expected || Object.keys(expected).length !== keys.length || keys.some(key => !Object.hasOwn(expected, key))) {
+        throw new Refusal("account_changed");
       }
-      const models = project(info);
-      return { info, fellBack, models, selected };
-    })));
+      for (const key of keys) context.accounts!.check(key, expected[key]!, stored[key]);
+    }
+    const rows = await Promise.all((keys.length ? keys : [""]).map(key => {
+      const choice = routes && Object.hasOwn(routes, key) ? routes[key] : routes?.[""];
+      try {
+        return through(choice ?? "", async () => {
+          const end = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
+          const selected = publicOnly ? await publicSeat(context, id, end) :
+            key ? await context.accounts!.select(key, auth ?? {}, end, expected?.[key]) : undefined;
+          const load = async () => list(context, id, metadata, await selected?.get(), end);
+          const { info, fellBack } = await (selected ? selected.run(load) : load());
+          signal.throwIfAborted();
+          if (!fellBack && listing === context.listing && context.switches === switchesAtStart) {
+            context.infos.set(key || id, { binding: selected?.binding ?? "", info });
+          }
+          return { info, fellBack, models: project(info), selected };
+        }, global);
+      } catch (error) {
+        if (!(error instanceof Refusal) || error.code !== "proxy") throw error;
+        // A malformed explicit choice must not bypass its proxy or keep other
+        // seats from listing. No hook runs for this seat.
+        const { info } = configured(context, id, metadata);
+        const selected = key ? context.accounts!.inspect(key, stored[key]) : undefined;
+        return { info, fellBack: true, models: project(info), selected };
+      }
+    }));
     const { info, fellBack } = rows[0]!;
     const merged = new Map<string, ReturnType<typeof project>[number]>();
     const accounts: Provider["accounts"] = [];
@@ -52,12 +85,7 @@ export async function providers(context: Context, signal: AbortSignal, proxies: 
           models: rows.length > 1 && !row.fellBack ? row.models.map(m => m.id) : null });
       }
     }
-    return { id, spec, name: info.name, npm: info.npm, methods: methods(auth?.methods), accounts,
-      options: switches(auth?.options), models: [...merged.values()], fellBack, decide: info.decide, searches: info.searches,
-      api: endpoint(info.api), single: auth?.single === true, icon: icon(auth?.icon) || icon(manifest?.icon),
-      maxConcurrency: limit(auth?.maxConcurrency) || limit(manifest?.maxConcurrency),
-      maxAccounts: limit(auth?.maxAccounts) || limit(manifest?.maxAccounts),
-      usage: typeof auth?.usage === "function", checkin: typeof auth?.checkin === "function" };
+    return { ...facts(info), accounts, models: [...merged.values()], fellBack };
   }));
 }
 

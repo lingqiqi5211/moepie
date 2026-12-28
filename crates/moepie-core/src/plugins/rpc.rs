@@ -66,6 +66,8 @@ pub struct Fetch {
     pub headers: BTreeMap<String, String>,
     pub session: String,
     pub proxy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global: Option<ProxyPolicy>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -82,6 +84,28 @@ type Result<T> = std::result::Result<T, Error>;
 pub type Charge = Arc<dyn Send + Sync>;
 /// Raw provider -> exact account slot (empty for the provider default) -> route.
 pub type Proxies = BTreeMap<String, BTreeMap<String, String>>;
+
+/// Trusted stdio only. URLs can carry proxy credentials and are never logged.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyPolicy {
+    pub http: String,
+    pub https: String,
+    pub bypass: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub system: bool,
+}
+
+pub type ProxyFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ProxyPolicy> + Send>>;
+pub type ProxySource = Arc<dyn Fn() -> ProxyFuture + Send + Sync>;
+
+#[derive(Default)]
+pub(super) struct ListingRoutes {
+    pub proxies: Proxies,
+    pub bindings: Option<Proxies>,
+    pub global: Option<ProxyPolicy>,
+    pub inventory: bool,
+}
 
 pub(super) struct Capacity {
     calls: Arc<Semaphore>,
@@ -309,9 +333,27 @@ impl Snapshot {
     }
 
     pub async fn providers_via(&self, proxies: Proxies, end: Instant) -> Result<Vec<Provider>> {
+        self.list(
+            ListingRoutes {
+                proxies,
+                ..Default::default()
+            },
+            end,
+        )
+        .await
+    }
+
+    pub(super) async fn list(&self, routes: ListingRoutes, end: Instant) -> Result<Vec<Provider>> {
         self.ask(
             end,
-            |v, id| ToHost::Providers { v, id, proxies },
+            |v, id| ToHost::Providers {
+                v,
+                id,
+                proxies: routes.proxies,
+                bindings: routes.bindings,
+                global: routes.global,
+                inventory: routes.inventory,
+            },
             |reply| match reply {
                 FromHost::Providers { providers, .. } => Some(providers),
                 _ => None,

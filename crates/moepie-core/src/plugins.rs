@@ -155,6 +155,12 @@ pub enum ToHost {
         id: Id,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         proxies: rpc::Proxies,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bindings: Option<rpc::Proxies>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        global: Option<rpc::ProxyPolicy>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inventory: bool,
     },
     Usage {
         v: Version,

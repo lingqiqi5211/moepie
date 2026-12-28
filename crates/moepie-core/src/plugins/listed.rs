@@ -4,8 +4,10 @@ mod disk;
 
 use super::{
     Failure, Host, Init, Snapshot,
+    projection::Projection,
     rpc::{self, Provider},
 };
+use crate::{clock::Clock, providers::ProviderSet};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -52,12 +54,83 @@ pub enum Error {
     Ask(#[from] rpc::Error),
     #[error("could not publish plugin listing")]
     Publish(#[source] io::Error),
+    #[error("plugin listing proxy policy changed")]
+    Obsolete,
 }
 
 type Answer = Result<(Arc<Snapshot>, Vec<Provider>), rpc::Error>;
 type Flight = Pin<Box<dyn Future<Output = Answer> + Send>>;
 
-async fn ask(host: Host, proxies: rpc::Proxies) -> Answer {
+pub struct RoutePlan {
+    pub root: PathBuf,
+    pub clock: Arc<dyn Clock>,
+    pub providers: Arc<ProviderSet>,
+    pub global: rpc::ProxyPolicy,
+}
+
+enum Routes {
+    Plain(rpc::Proxies),
+    Pinned(Arc<RoutePlan>),
+}
+
+impl Routes {
+    async fn list(&self, host: &Snapshot) -> Result<Vec<Provider>, rpc::Error> {
+        let timeout = || Instant::now() + Duration::from_secs(30);
+        let plan = match self {
+            Self::Plain(proxies) => return host.providers_via(proxies.clone(), timeout()).await,
+            Self::Pinned(plan) => plan,
+        };
+        let rows = host
+            .list(
+                rpc::ListingRoutes {
+                    inventory: true,
+                    ..Default::default()
+                },
+                timeout(),
+            )
+            .await?;
+        if !owners(&rows, host)
+            || rows.iter().any(|p| {
+                let mut keys = BTreeSet::new();
+                p.accounts.iter().any(|a| {
+                    a.key.split('#').next() != Some(p.id.as_str())
+                        || a.binding.is_empty()
+                        || !keys.insert(&a.key)
+                })
+            })
+        {
+            return Err(Failure::Protocol.into());
+        }
+        let plan = plan.clone();
+        let routes = tokio::task::spawn_blocking(move || {
+            let inventory = Arc::new(Published {
+                providers: rows,
+                ..Default::default()
+            });
+            Projection::listing_routes(
+                inventory,
+                (&plan.root, plan.clock.clone(), plan.clock.now()),
+                &plan.providers,
+                plan.global.clone(),
+            )
+        })
+        .await
+        .map_err(|_| Failure::Stopped)??;
+        host.list(routes, timeout()).await
+    }
+}
+
+fn owners(rows: &[Provider], host: &Snapshot) -> bool {
+    let mut ids = BTreeSet::new();
+    rows.iter().all(|p| {
+        ids.insert(&p.id)
+            && host.plugins.iter().any(|outcome| {
+                outcome.ok && outcome.spec == p.spec && outcome.provides.contains(&p.id)
+            })
+    })
+}
+
+async fn ask(host: Host, routes: Routes) -> Answer {
     for delay in [0, 250, 500] {
         if delay > 0 {
             sleep(Duration::from_millis(delay)).await;
@@ -69,9 +142,7 @@ async fn ask(host: Host, proxies: rpc::Proxies) -> Answer {
             let rows = if snapshot.rpc.is_none() {
                 Vec::new()
             } else {
-                snapshot
-                    .providers_via(proxies.clone(), Instant::now() + Duration::from_secs(30))
-                    .await?
+                routes.list(&snapshot).await?
             };
             Ok((snapshot, rows))
         }
@@ -116,10 +187,18 @@ impl Listed {
     /// The server's refresh loop polls finish alongside change and shutdown
     /// events. Dropping just the wait never restarts an ask or its backoff.
     pub fn start(&mut self, host: &Host, proxies: rpc::Proxies, end: Option<Instant>) -> bool {
+        self.start_with(host, Routes::Plain(proxies), end)
+    }
+
+    pub fn start_routed(&mut self, host: &Host, routes: RoutePlan) -> bool {
+        self.start_with(host, Routes::Pinned(Arc::new(routes)), None)
+    }
+
+    fn start_with(&mut self, host: &Host, routes: Routes, end: Option<Instant>) -> bool {
         if self.settled || self.pending.is_some() {
             return false;
         }
-        let request = ask(host.clone(), proxies);
+        let request = ask(host.clone(), routes);
         self.pending = Some(Box::pin(async move {
             if let Some(end) = end {
                 if end <= Instant::now() {
@@ -136,6 +215,13 @@ impl Listed {
     }
 
     pub async fn finish(&mut self) -> Result<Arc<Published>, Error> {
+        self.finish_when(|| true).await
+    }
+
+    pub async fn finish_when(
+        &mut self,
+        current: impl FnOnce() -> bool,
+    ) -> Result<Arc<Published>, Error> {
         let flight = self
             .pending
             .as_mut()
@@ -143,8 +229,15 @@ impl Listed {
         let answer = flight.await;
         self.pending = None;
         let (host, providers) = answer?;
+        if !current() {
+            return Err(Error::Obsolete);
+        }
         self.publish(host, providers).map_err(Error::Publish)?;
         Ok(self.current())
+    }
+
+    pub fn cancel_pending(&mut self) {
+        self.pending = None;
     }
 
     pub fn settle(&mut self) {
@@ -215,16 +308,16 @@ impl Listed {
             host: Some(host.clone()),
             ..Default::default()
         };
-        let mut ids = BTreeSet::new();
+        if !owners(&next.providers, &host)
+            || next
+                .providers
+                .iter()
+                .any(|p| !self.active.contains(&p.spec))
+        {
+            return Err(io::Error::other("unexpected plugin provider owner"));
+        }
+        let ids: BTreeSet<_> = next.providers.iter().map(|p| p.id.clone()).collect();
         for p in &mut next.providers {
-            if !self.active.contains(&p.spec)
-                || !ids.insert(p.id.clone())
-                || !host.plugins.iter().any(|outcome| {
-                    outcome.ok && outcome.spec == p.spec && outcome.provides.contains(&p.id)
-                })
-            {
-                return Err(io::Error::other("unexpected plugin provider owner"));
-            }
             if let Some(old) = self
                 .current
                 .providers

@@ -4,7 +4,11 @@ use super::*;
 use moepie_core::{
     accounts::discovery_disabled,
     fs_store,
-    plugins::{Host, Init, ProviderOptions, bun, listed::Listed, rpc, store::Store},
+    plugins::{
+        Host, Init, ProviderOptions, bun,
+        listed::{self, Listed, RoutePlan},
+        store::Store,
+    },
 };
 use std::{
     collections::BTreeSet,
@@ -114,6 +118,26 @@ impl Origin {
     }
 }
 
+struct Routing {
+    configured: Arc<ListingConfig>,
+    global: rpc::ProxyPolicy,
+}
+
+impl Routing {
+    fn current(frame: &crate::live::Frame) -> Self {
+        Self {
+            configured: frame.plugins.configured.clone(),
+            global: frame.connections.clients.plugin_proxy_policy(),
+        }
+    }
+
+    fn matches(&self, frame: &crate::live::Frame) -> bool {
+        let next = &frame.plugins.configured;
+        (Arc::ptr_eq(&self.configured, next) || self.configured.revisions() == next.revisions())
+            && self.global == frame.connections.clients.plugin_proxy_policy()
+    }
+}
+
 struct Worker {
     runtime: Arc<Runtime>,
     wake: Arc<Notify>,
@@ -124,6 +148,7 @@ struct Worker {
     listing: Listed,
     changes: Option<broadcast::Receiver<rpc::Change>>,
     fallback: BTreeSet<(String, String, String)>,
+    routing: Option<Routing>,
     pending: bool,
     stale: bool,
     reload_requested: bool,
@@ -153,18 +178,23 @@ impl Worker {
         self.wake.notify_one();
     }
 
-    fn start(&mut self) {
+    async fn start(&mut self) {
         if self.pending || self.files.init.plugins.is_empty() {
             return;
         }
         let frame = self.runtime.pin();
-        let proxies = frame
-            .plugins
-            .projection
-            .as_ref()
-            .map(|d| d.proxies(&frame.generation.providers))
-            .unwrap_or_default();
-        self.pending = self.listing.start(&self.host, proxies, None);
+        frame.connections.clients.ready_plugin_proxy().await;
+        let routing = Routing::current(&frame);
+        self.pending = self.listing.start_routed(
+            &self.host,
+            RoutePlan {
+                root: self.runtime.root.clone(),
+                clock: self.runtime.clock.clone(),
+                providers: routing.configured.providers.clone(),
+                global: routing.global.clone(),
+            },
+        );
+        self.routing = Some(routing);
         self.stale = false;
     }
 
@@ -215,6 +245,15 @@ impl Worker {
             || files.disabled != self.files.disabled
             || files.targets != self.files.targets;
         let account_change = self.files.auth != files.auth || self.files.logins != files.logins;
+        if self
+            .routing
+            .as_ref()
+            .is_some_and(|route| !route.matches(&self.runtime.pin()))
+        {
+            self.listing.cancel_pending();
+            self.pending = false;
+            self.stale = true;
+        }
         if restart || options {
             self.reload_requested = false;
             self.listing.invalidate(&files.init);
@@ -242,18 +281,20 @@ impl Worker {
         }
         self.files = files;
         if self.stale {
-            self.start();
+            self.start().await;
         }
     }
 
     async fn run(&mut self, mut installed: mpsc::Receiver<()>, mut upgraded: mpsc::Receiver<()>) {
         if !self.files.init.plugins.is_empty() {
             self.publish();
-            self.start();
+            self.start().await;
         }
         let mut beat = tokio::time::interval(Duration::from_secs(1));
         beat.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
+            let runtime = &self.runtime;
+            let routing = self.routing.as_ref();
             tokio::select! {
                 _ = beat.tick() => self.poll().await,
                 Some(()) = installed.recv() => {
@@ -269,12 +310,12 @@ impl Worker {
                         self.poll().await;
                     }
                 }
-                result = self.listing.finish(), if self.pending => {
+                result = self.listing.finish_when(|| routing.is_some_and(|route| route.matches(&runtime.pin()))), if self.pending => {
                     self.pending = false;
-                    if result.is_ok() || matches!(result,Err(moepie_core::plugins::listed::Error::Publish(_))) {
-                        self.answered();
-                    } else {
-                        self.next = Instant::now() + FIRST;
+                    match result {
+                        Ok(_) | Err(listed::Error::Publish(_)) => self.answered(),
+                        Err(listed::Error::Obsolete) => self.stale = true,
+                        Err(_) => self.next = Instant::now() + FIRST,
                     }
                 }
                 event = async { self.changes.as_mut().unwrap().recv().await }, if self.changes.is_some() => {
@@ -316,6 +357,7 @@ pub(super) async fn listen(
         listing,
         changes: None,
         fallback: Default::default(),
+        routing: None,
         pending: false,
         stale: false,
         reload_requested: false,

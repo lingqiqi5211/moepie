@@ -60,17 +60,18 @@ function payload(bytes?: Uint8Array<ArrayBuffer>) {
 }
 
 async function load(context: Context, info: Info, params: Fetch, get: () => Promise<unknown>, signal: AbortSignal) {
-  const { account, binding = "", provider, proxy } = params;
+  const { account, binding = "", provider } = params;
+  const route = JSON.stringify([params.proxy, params.global]);
   const key = account || provider;
   const prior = context.loaders.get(key);
-  if (prior && prior.binding === binding && prior.proxy === proxy) return prior.options;
+  if (prior && prior.binding === binding && prior.route === route) return prior.options;
   const auth = context.owners.get(provider)!.hooks.auth!;
   const switches = context.switches;
   const options = await auth.loader?.(get, JSON.parse(JSON.stringify(info))) ?? {};
   signal.throwIfAborted();
   const stored = object(await get());
   const result = !options.apiKey && stored.type === "api" ? { ...options, apiKey: text(stored.key) } : options;
-  if (context.switches === switches && !signal.aborted) context.loaders.set(key, { binding, proxy, options: result });
+  if (context.switches === switches && !signal.aborted) context.loaders.set(key, { binding, route, options: result });
   return result;
 }
 

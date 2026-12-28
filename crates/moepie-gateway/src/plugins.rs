@@ -131,6 +131,14 @@ impl Call {
         } else {
             url[url::Position::BeforePath..].to_owned()
         };
+        let choice = self.proxy.choice();
+        let global = if choice.is_none() {
+            tokio::time::timeout_at(dispatch.deadline, self.directory.global_proxy())
+                .await
+                .map_err(|_| SendError::Timeout)?
+        } else {
+            None
+        };
         let params = rpc::Fetch {
             provider: target.provider,
             account: target.account,
@@ -138,7 +146,8 @@ impl Call {
             session: self.session.clone(),
             method: request.method().as_str().into(),
             path,
-            proxy: self.proxy.choice().unwrap_or_default().into(),
+            proxy: choice.unwrap_or_default().into(),
+            global,
             headers: request
                 .headers()
                 .iter()

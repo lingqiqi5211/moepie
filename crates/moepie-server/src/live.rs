@@ -229,7 +229,13 @@ fn assemble(
     old: Option<&Frame>,
 ) -> Result<Frame, Problem> {
     let configured = data.providers.clone();
-    let plugins = directory.project(&mut data, root, clock, now);
+    let connections = match old {
+        Some(frame) if frame.generation.settings.proxy == data.settings.proxy => {
+            frame.connections.clone()
+        }
+        _ => Arc::new(Connections::new(&data.settings.proxy, clock.clone())),
+    };
+    let plugins = directory.project(&mut data, (root, clock, now), &connections.clients);
     let settings = data.settings;
     let prefs = &settings.preferences;
     let providers = data.providers;
@@ -297,12 +303,6 @@ fn assemble(
         data.groups,
         &signed_in,
     ));
-    let connections = match old {
-        Some(frame) if frame.generation.settings.proxy == settings.proxy => {
-            frame.connections.clone()
-        }
-        _ => Arc::new(Connections::new(&settings.proxy, clock.clone())),
-    };
     let serial = old.map_or(1, |f| f.generation.serial + 1);
     let generation = Arc::new(Generation {
         serial,

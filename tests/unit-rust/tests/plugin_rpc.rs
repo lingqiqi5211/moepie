@@ -291,6 +291,7 @@ async fn login_stages_one_use_results_and_cannot_cross_host_generations() {
                 account: "local".into(),
                 binding,
                 proxy: "direct".into(),
+                global: None,
             },
             deadline(),
         )
@@ -360,6 +361,7 @@ async fn account_readings_and_fetch_use_the_same_private_binding() {
         account: second.key.clone(),
         binding: second.binding.clone(),
         proxy: "direct".into(),
+        global: None,
     };
     let (usage, checkin) = tokio::join!(
         snapshot.usage(target.clone(), deadline()),

@@ -29,7 +29,7 @@ function question(q: ObjectMap, key: string): Question {
   }) : [];
   return { key, type: options.length ? "select" : "text", options, message: text(q.message), placeholder: text(q.placeholder) };
 }
-const keyOf = (f: Form) => JSON.stringify([f.provider, f.account, f.binding, f.index, f.proxy]);
+const keyOf = (f: Form) => JSON.stringify([f.provider, f.account, f.binding, f.index, f.proxy, f.global]);
 
 export class PiLogin {
   private readonly key: string;

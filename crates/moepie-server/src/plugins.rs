@@ -1,11 +1,12 @@
 //! Plugin publications feed the same assembly transaction as provider settings.
 //! Only a serving runtime owns a host. Opening a settings directory starts none.
-use crate::live::Runtime;
+use crate::{live::Runtime, outbound::Clients};
 use moepie_core::plugins::environment::Environment;
 use moepie_core::{
     clock::{Clock, Timestamp},
     gateway_settings::Inputs,
-    plugins::{listed::Published, projection::Projection},
+    plugins::{listed::Published, projection::Projection, rpc},
+    providers::{ProviderSet, ProviderSettings},
 };
 use std::{
     collections::HashSet,
@@ -36,6 +37,24 @@ pub(crate) struct View {
     observed: watch::Receiver<Option<Arc<Publication>>>,
     publication: Option<Arc<Publication>>,
     pub projection: Option<Arc<Projection>>,
+    configured: Arc<ListingConfig>,
+}
+
+struct ListingConfig {
+    providers: Arc<ProviderSet>,
+    revisions: OnceLock<Vec<String>>,
+}
+
+impl ListingConfig {
+    fn revisions(&self) -> &[String] {
+        self.revisions.get_or_init(|| {
+            self.providers
+                .providers
+                .iter()
+                .map(ProviderSettings::revision)
+                .collect()
+        })
+    }
 }
 
 impl Runtime {
@@ -96,25 +115,38 @@ impl Directory {
     pub(crate) fn project(
         &self,
         data: &mut Inputs,
-        root: &Path,
-        clock: &Arc<dyn Clock>,
-        now: Timestamp,
+        (root, clock, now): (&Path, &Arc<dyn Clock>, Timestamp),
+        clients: &Arc<Clients>,
     ) -> View {
         let mut observed = self.current.subscribe();
         // Never keep the watch read guard across a disk read.
         let publication = observed.borrow_and_update().clone();
+        let configured = Arc::new(ListingConfig {
+            providers: data.providers.clone(),
+            revisions: OnceLock::new(),
+        });
         let projection = publication.as_ref().map(|publication| {
+            let clients = clients.clone();
+            let policy: rpc::ProxySource = Arc::new(move || {
+                let clients = clients.clone();
+                Box::pin(async move {
+                    clients.ready_plugin_proxy().await;
+                    clients.plugin_proxy_policy()
+                })
+            });
             Projection::build(
                 publication.rows.clone(),
                 (root, clock.clone(), now),
                 &mut data.providers,
                 &mut data.listings,
+                Some(policy),
             )
         });
         View {
             observed,
             publication,
             projection,
+            configured,
         }
     }
 }

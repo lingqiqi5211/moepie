@@ -69,7 +69,7 @@ impl Bound {
         revision: String,
         end: Instant,
     ) -> Result<Self, Error> {
-        timeout_at(
+        let (mut bound, clients) = timeout_at(
             end,
             tokio::task::spawn_blocking(move || {
                 let config = ConfigRevision::read(&runtime.root).map_err(|_| Error::Storage)?;
@@ -93,6 +93,7 @@ impl Bound {
                             account: String::new(),
                             binding: String::new(),
                             proxy: String::new(),
+                            global: None,
                         },
                         None,
                     ),
@@ -116,10 +117,7 @@ impl Bound {
                     }
                 };
                 let route = Route::choose(channel, user, None)?;
-                target.proxy = route
-                    .choice()
-                    .unwrap_or_else(|| frame.generation.settings.proxy.trim())
-                    .to_owned();
+                target.proxy = route.choice().unwrap_or_default().to_owned();
                 let publication = frame
                     .plugins
                     .publication
@@ -131,18 +129,28 @@ impl Bound {
                 {
                     return Err(Error::Revision);
                 }
-                Ok(Self {
-                    host: host.clone(),
-                    target,
-                    spec: raw.spec.clone(),
-                    config,
-                    methods: raw.methods.clone(),
-                })
+                Ok((
+                    Self {
+                        host: host.clone(),
+                        target,
+                        spec: raw.spec.clone(),
+                        config,
+                        methods: raw.methods.clone(),
+                    },
+                    frame.connections.clients.clone(),
+                ))
             }),
         )
         .await
         .map_err(|_| Error::Timeout)?
-        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)??;
+        if bound.target.proxy.is_empty() {
+            timeout_at(end, clients.ready_plugin_proxy())
+                .await
+                .map_err(|_| Error::Timeout)?;
+            bound.target.global = Some(clients.plugin_proxy_policy());
+        }
+        Ok(bound)
     }
 
     fn same(&self, other: &Self) -> bool {
@@ -153,6 +161,7 @@ impl Bound {
             && self.target.account == other.target.account
             && self.target.binding == other.target.binding
             && self.target.proxy == other.target.proxy
+            && self.target.global == other.target.global
     }
 }
 
@@ -226,6 +235,7 @@ impl Runtime {
             account: source.target.account.clone(),
             binding: source.target.binding.clone(),
             proxy: source.target.proxy.clone(),
+            global: source.target.global.clone(),
             index,
             attempt,
             inputs: Answers::new(),

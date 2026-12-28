@@ -21,6 +21,8 @@ use tokio::{
 
 #[path = "serving_pi.rs"]
 mod pi;
+#[path = "serving_proxy.rs"]
+mod proxy;
 #[path = "serving_updates.rs"]
 mod updates;
 

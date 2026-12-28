@@ -8,6 +8,8 @@ pub struct Target {
     pub account: String,
     pub binding: String,
     pub proxy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global: Option<ProxyPolicy>,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -21,6 +21,7 @@ pub struct Projection {
     publication: Arc<Published>,
     channels: HashMap<String, Arc<Seats>>,
     accounts: Option<Arc<accounts::Snapshot>>,
+    proxy_policy: Option<rpc::ProxySource>,
 }
 
 fn reserved(id: &str) -> bool {
@@ -194,6 +195,27 @@ fn accounts(
     Some(snapshot)
 }
 
+fn channels(providers: &ProviderSet, publication: &Arc<Published>) -> HashMap<String, Arc<Seats>> {
+    let mut channels = HashMap::new();
+    let mut ambiguous = HashSet::new();
+    for (index, p) in publication.providers.iter().enumerate() {
+        let Some(id) = channel(providers, &p.id) else {
+            continue;
+        };
+        if channels
+            .insert(
+                id.clone(),
+                Arc::new(Seats::new(&id, index, publication.clone())),
+            )
+            .is_some()
+        {
+            ambiguous.insert(id);
+        }
+    }
+    channels.retain(|id, _| !ambiguous.contains(id));
+    channels
+}
+
 impl Projection {
     /// Run on the assembly worker, before building the catalog and groups.
     pub fn build(
@@ -201,24 +223,9 @@ impl Projection {
         (root, clock, now): (&Path, Arc<dyn Clock>, Timestamp),
         providers: &mut Arc<ProviderSet>,
         listings: &mut HashMap<String, catalog::Live>,
+        proxy_policy: Option<rpc::ProxySource>,
     ) -> Arc<Self> {
-        let mut channels = HashMap::new();
-        let mut ambiguous = HashSet::new();
-        for (index, p) in publication.providers.iter().enumerate() {
-            let Some(id) = channel(providers, &p.id) else {
-                continue;
-            };
-            if channels
-                .insert(
-                    id.clone(),
-                    Arc::new(Seats::new(&id, index, publication.clone())),
-                )
-                .is_some()
-            {
-                ambiguous.insert(id);
-            }
-        }
-        channels.retain(|id, _| !ambiguous.contains(id));
+        let channels = channels(providers, &publication);
         // Preserve publication order even when two models share a bare name.
         for (index, p) in publication.providers.iter().enumerate() {
             let Some(id) = channel(providers, &p.id) else {
@@ -253,7 +260,56 @@ impl Projection {
             publication,
             channels,
             accounts,
+            proxy_policy,
         })
+    }
+
+    /// Route model hooks using a credential-free inventory from the host about
+    /// to run them. No previous publication participates in this decision.
+    pub(super) fn listing_routes(
+        inventory: Arc<Published>,
+        (root, clock, now): (&Path, Arc<dyn Clock>, Timestamp),
+        providers: &Arc<ProviderSet>,
+        global: rpc::ProxyPolicy,
+    ) -> Result<rpc::ListingRoutes, rpc::Error> {
+        let bindings = inventory
+            .providers
+            .iter()
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    p.accounts
+                        .iter()
+                        .map(|a| (a.key.clone(), a.binding.clone()))
+                        .collect(),
+                )
+            })
+            .collect();
+        let channels = channels(providers, &inventory);
+        let accounts = accounts(&channels, root, clock, providers, now);
+        if inventory.providers.iter().any(|p| !p.accounts.is_empty())
+            && accounts
+                .as_ref()
+                .is_none_or(|snapshot| snapshot.discovery != accounts::Discovery::Enabled)
+        {
+            return Err(rpc::Error::Operation(super::ErrorCode::AccountChanged));
+        }
+        let projection = Self {
+            publication: inventory,
+            channels,
+            accounts,
+            proxy_policy: None,
+        };
+        Ok(rpc::ListingRoutes {
+            bindings: Some(bindings),
+            proxies: projection.proxies(providers),
+            global: Some(global),
+            inventory: false,
+        })
+    }
+
+    pub async fn global_proxy(&self) -> Option<rpc::ProxyPolicy> {
+        Some(self.proxy_policy.as_ref()?().await)
     }
 
     pub fn owns(&self, provider: &str) -> bool {
@@ -280,7 +336,7 @@ impl Projection {
 
     /// Keep provider and per-user settings pinned to the same public seat.
     /// A malformed account proxy must not fall through to a different route.
-    pub fn proxies(&self, providers: &ProviderSet) -> rpc::Proxies {
+    fn proxies(&self, providers: &ProviderSet) -> rpc::Proxies {
         use crate::logins::proxy::Route;
         let mut choices = rpc::Proxies::new();
         for (id, seats) in &self.channels {
@@ -289,16 +345,22 @@ impl Projection {
             let mut routes = std::collections::BTreeMap::new();
             let route = |user: Option<&str>| match Route::choose(p, user, None) {
                 Ok(r) => r.choice().unwrap_or_default().to_owned(),
-                Err(_) => "invalid".to_owned(),
+                Err(_) => "invalid://".to_owned(),
             };
             routes.insert(String::new(), route(None));
-            if let Some(rows) = self.accounts.as_ref().and_then(|s| s.accounts.get(id)) {
-                for row in rows {
-                    if let Some(index) = seats.position(&row.login.key.id) {
-                        routes.insert(
-                            raw.accounts[index].key.clone(),
-                            route(Some(&row.login.user)),
-                        );
+            if let Some(snapshot) = &self.accounts {
+                if snapshot.unavailable.contains(id) {
+                    for account in &raw.accounts {
+                        routes.insert(account.key.clone(), "invalid://".to_owned());
+                    }
+                } else if let Some(rows) = snapshot.accounts.get(id) {
+                    for row in rows {
+                        if let Some(index) = seats.position(&row.login.key.id) {
+                            routes.insert(
+                                raw.accounts[index].key.clone(),
+                                route(Some(&row.login.user)),
+                            );
+                        }
                     }
                 }
             }
@@ -331,6 +393,7 @@ impl Projection {
                 account: account.key.clone(),
                 binding: account.binding.clone(),
                 proxy: String::new(),
+                global: None,
             },
         ))
     }

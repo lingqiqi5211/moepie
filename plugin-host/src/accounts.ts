@@ -103,6 +103,10 @@ export class Accounts {
     return id;
   }
 
+  inspect(key: string, value: unknown) {
+    return { key, binding: this.bind(key, revision(value)), seat: seatRef(provider(key), value), ...identity(value) };
+  }
+
   check(key: string, binding: string, value: unknown) {
     const prior = this.bindings.get(key);
     if (!value || !binding || prior?.id !== binding || prior.seen !== revision(value)) throw new Refusal("account_changed");

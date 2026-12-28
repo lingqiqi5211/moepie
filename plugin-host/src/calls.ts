@@ -154,12 +154,12 @@ export class Calls {
     this.active.set(id, call);
     try {
       if (frame.method === "providers") {
-        const result = await providers(this.context, call.controller.signal, frame.proxies);
+        const result = await providers(this.context, call.controller.signal, frame);
         if (this.active.delete(id)) await send({ v, id, type: "providers", providers: result });
         return;
       }
       if (frame.method === "usage" || frame.method === "checkin") {
-        const value = await through(frame.params.proxy, () => quota(this.context, frame.method, frame.params, call.controller.signal));
+        const value = await through(frame.params.proxy, () => quota(this.context, frame.method, frame.params, call.controller.signal), frame.params.global);
         const result = frame.method === "usage" ? { v, id, type: "usage" as const, reading: reading(value) }
           : { v, id, type: "checkin" as const, reward: reward(value) };
         if (this.active.delete(id)) await send(result);
@@ -175,7 +175,7 @@ export class Calls {
       await through(frame.params.proxy, async () => {
         const response = await request(this.context, frame.params, body, call.controller.signal);
         await call.reply(response);
-      });
+      }, frame.params.global);
       if (this.active.delete(id)) await send({ v, id, type: "end" });
     } catch (error) {
       this.fail(call, error instanceof Refusal ? error.code : "interrupted");

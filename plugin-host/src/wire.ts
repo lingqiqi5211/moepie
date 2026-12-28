@@ -20,11 +20,14 @@ export type Init = {
   heavyMb: number;
 };
 
-export type Target = { provider: string; account: string; binding: string; proxy: string };
+export type ProxyPolicy = { http: string; https: string; bypass: string[]; system?: boolean };
+export type Slots = Record<string, Record<string, string>>;
+export type ListingRoutes = { proxies?: Slots; bindings?: Slots; global?: ProxyPolicy; inventory?: boolean };
+export type Target = { provider: string; account: string; binding: string; proxy: string; global?: ProxyPolicy };
 export type Fetch = {
   provider: string; account: string; binding?: string; model: string; path: string; method: string;
   sdk?: { npm: string; apiId: string; url: string; base: string };
-  headers: Record<string, string>; session: string; proxy: string;
+  headers: Record<string, string>; session: string; proxy: string; global?: ProxyPolicy;
 };
 export type Provider = {
   id: string; spec: string; name: string; npm: string; usage: boolean; checkin: boolean;
@@ -60,7 +63,7 @@ export type LoginReply =
 export type ToHost = Call & (
   | LoginRequest
   | { method: "retireLogins" }
-  | { method: "providers"; proxies?: Record<string, Record<string, string>> }
+  | ({ method: "providers" } & ListingRoutes)
   | { method: "usage"; params: Target }
   | { method: "checkin"; params: Target }
   | { method: "fetch"; params: Fetch; window: number; body?: string; bodyBytes?: number }

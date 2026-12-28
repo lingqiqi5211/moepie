@@ -7,14 +7,15 @@ import { piLogin, type OAuth } from "./pi-provider.ts";
 import { object, text } from "./projection.ts";
 import { through } from "./route.ts";
 import { credential, observe, prepareLogin, saveLogin, signOut } from "./settle.ts";
-import type { Form, LoginReply, LoginRequest, Question, WriteGuard } from "./wire.ts";
+import type { Form, LoginReply, LoginRequest, Question, Target, WriteGuard } from "./wire.ts";
 
 type Auth = NonNullable<Hooks["auth"]>;
 type Method = NonNullable<Auth["methods"]>[number];
 type Reply = Extract<LoginRequest, { method: "callback" }>["reply"];
 type Attempt = {
   start: ReturnType<typeof observe>; auth: Auth; expires: number; timer: ReturnType<typeof setTimeout>;
-  pi?: PiLogin; proxy: string; finish?: (reply: Reply) => unknown; plan?: ReturnType<typeof prepareLogin>; saving?: boolean;
+  pi?: PiLogin; route: Pick<Target, "proxy" | "global">;
+  finish?: (reply: Reply) => unknown; plan?: ReturnType<typeof prepareLogin>; saving?: boolean;
 };
 
 async function prompt(m: Method, inputs: Form["inputs"]): Promise<Question | null> {
@@ -145,14 +146,14 @@ export class Logins {
       const cancel = () => this.drop(handle);
       signal.addEventListener("abort", cancel, { once: true });
       try {
-        const result = await through(a.proxy, () => signingIn(a.start.key, () => finish(request.reply)));
+        const result = await through(a.route.proxy, () => signingIn(a.start.key, () => finish(request.reply)), a.route.global);
         this.current(handle, signal);
         return this.prepare(handle, a, credential(a.start.provider, result));
       } catch (error) { this.drop(handle); throw error; }
       finally { signal.removeEventListener("abort", cancel); }
     }
     const { params } = request;
-    const { provider, index, inputs, proxy } = params;
+    const { provider, index, inputs, proxy, global } = params;
     const auth = this.context.owners.get(provider)?.hooks.auth;
     const m = auth?.methods?.[index];
     if (!auth || !m) throw new Refusal("unsupported");
@@ -161,7 +162,7 @@ export class Logins {
       return this.dynamic(params, { auth, oauth: pi }, signal, request.method === "authorize");
     }
     if (params.attempt && this.attempts.has(params.attempt)) throw new Refusal("invalid_state");
-    const run = <T>(fn: () => T) => through(proxy, () => signingIn(start.key, fn));
+    const run = <T>(fn: () => T) => through(proxy, () => signingIn(start.key, fn), global);
     const start = observe(accounts, auth, params);
     if (request.method === "prompt") return { type: "prompt", question: await run(() => prompt(m, inputs)) };
     if (request.method === "validate") {
@@ -171,7 +172,8 @@ export class Logins {
     }
     if (this.attempts.size >= 192) throw new Refusal("refused");
     const handle = crypto.randomUUID(), lifetime = 15 * 60_000;
-    const a: Attempt = { start, auth, proxy, expires: Date.now() + lifetime, timer: setTimeout(() => this.drop(handle), lifetime) };
+    const a: Attempt = { start, auth, route: { proxy, global }, expires: Date.now() + lifetime,
+      timer: setTimeout(() => this.drop(handle), lifetime) };
     this.attempts.set(handle, a);
     const cancel = () => this.drop(handle);
     signal.addEventListener("abort", cancel, { once: true });
@@ -200,8 +202,8 @@ export class Logins {
       if (this.attempts.size >= 192 || Object.keys(form.inputs).length) throw new Refusal("invalid_state");
       const expires = this.issued.begin(handle);
       const start = observe(this.context.accounts!, source.auth, form);
-      const pi = through(form.proxy, () => signingIn(start.key, () => new PiLogin(form, source.oauth)));
-      a = { pi, start, expires, auth: source.auth, proxy: form.proxy,
+      const pi = through(form.proxy, () => signingIn(start.key, () => new PiLogin(form, source.oauth)), form.global);
+      a = { pi, start, expires, auth: source.auth, route: { proxy: form.proxy, global: form.global },
         timer: setTimeout(() => this.drop(handle), Math.max(0, expires - Date.now())) };
       this.attempts.set(handle, a);
     }

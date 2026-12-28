@@ -69,7 +69,8 @@ export class Context {
   accounts?: Accounts;
   readonly publicSeats = new Map<string, import("./public.ts").PublicSeat>();
   readonly infos = new Map<string, { binding: string; info: Info }>();
-  readonly loaders = new Map<string, { binding: string; proxy: string; options: Options }>();
+  listing = 0;
+  readonly loaders = new Map<string, { binding: string; route: string; options: Options }>();
   constructor(public switches: ProviderOptions) {}
 
   values(provider: string) {
