@@ -160,11 +160,15 @@ async function loadUsage(asked) {
   if (!asked) loadQuotas();
   const p = period, k = usageKey(), read = ++usageRead;
   const srcQ = typeof usageSourceQ === "function" ? usageSourceQ() : "";
-  const next = await api("usage?period=" + encodeURIComponent(p) + srcQ + usageZoneQ());
+  const next = await api("usage?period=" + encodeURIComponent(p) + srcQ + usageZoneQ())
+    .catch((e) => { if (read === usageRead) quotasAlone(true); throw e; });
   if (read !== usageRead || view !== "usage" || usageTab !== "usage" || k !== usageKey()) return;
   usage = next; usageFor = k;
   renderUsage();
 }
+// The allowances show with the figures above them (app.css); alone when the
+// read of those failed, so a failed read never keeps them from the page.
+function quotasAlone(on) { $("#subscriptionUsage").classList.toggle("alone", on); }
 // usageFor: the period, source and zone the figures on hand (usage) were read for
 let usageFor = "";
 const usageKey = () => period + (typeof usageSourceQ === "function" ? usageSourceQ() : "") + usageZoneQ();
@@ -415,10 +419,12 @@ function renderUsageLoading() {
   const view = $("#view-usage");
   view.classList.add("loading");
   view.setAttribute("aria-busy", "true");
+  quotasAlone(false);
   renderPeriod(true);
   renderUsageSource(true);
   $("#usageCost").replaceChildren();
-  // cards drawn already stay as they are: the read of the allowances that
+  // cards drawn already stay as they are, under a skeleton till the figures
+  // are in (app.css): the read of the allowances that
   // goes with every load (loadQuotas) draws them again once it answers.
   // Drawn here as well, every card and curve was built twice, the first
   // time inside the click that opened the page, so its motion stuttered
@@ -6272,7 +6278,7 @@ function refreshUsage(now = false) {
       }
       usageReadAt = Date.now();
       renderUsageEvery();
-    } catch {}
+    } catch { quotasAlone(true); }
   };
   const flight = Promise.resolve().then(() => run(now)).then(() => {
     if (usageFlight !== flight) return;

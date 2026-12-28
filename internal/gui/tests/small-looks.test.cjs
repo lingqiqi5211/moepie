@@ -3,7 +3,8 @@
 // on one line), the Default model limit field (no native arrows, one focus
 // ring), and an allowance's colour: at 75% or more it is amber only when used
 // faster than an even pace, or when no pace is known, on its card and in the
-// strip over several accounts. API faked; MAGPIE_ASSETS selects older assets
+// strip over several accounts. The allowance cards wait under a skeleton for
+// the figures above them, and show without them when their read fails. API faked; MAGPIE_ASSETS selects older assets
 // to see it fail, ARTIFACT_DIR keeps screenshots.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -13,7 +14,7 @@ const { chromium, webkit } = require("playwright");
 const assets = process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../assets");
 const H = 3600e3, iso = (ms) => new Date(ms).toISOString();
 
-function serve(theme, store = {}) {
+function serve(theme, store = {}, usageRead = async () => true) {
   const now = Date.now();
   // a week with `gone` of it past
   const week = (used, gone) => ({ name: "Weekly", used, startsAt: iso(now - gone * 168 * H), resetsAt: iso(now + (1 - gone) * 168 * H) });
@@ -33,6 +34,7 @@ function serve(theme, store = {}) {
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway });
     if (url.pathname === "/api/usage/quotas") return json(quotas);
     if (url.pathname.startsWith("/api/usage/quotas/history")) return json([]);
+    if (url.pathname === "/api/usage" && !await usageRead()) return route.fulfill({ status: 500, json: { error: "no log" } });
     if (url.pathname === "/api/usage") return json({ calls: 0, input: 0, output: 0, cost: 0, agents: [], accounts: [], models: [], series: [], days: [] });
     if (url.pathname === "/api/groups") return json({ groups: [], models: [] });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
@@ -45,14 +47,14 @@ function serve(theme, store = {}) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
-  const open = async (t, theme, width, store) => {
+  const open = async (t, theme, width, store, usageRead) => {
     const b = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => b.close());
     const p = await b.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 2, reducedMotion: "reduce" });
     p.setDefaultTimeout(8000);
     const errors = []; p.on("pageerror", (e) => errors.push(e.message));
     t.after(() => assert.deepEqual(errors, []));
-    await p.route("**/*", serve(theme, store));
+    await p.route("**/*", serve(theme, store, usageRead));
     return p;
   };
   const shot = async (loc, name) => {
@@ -93,6 +95,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const s = await field.evaluate((e) => ({ outline: getComputedStyle(e).outlineStyle, shadow: getComputedStyle(e).boxShadow }));
     assert.equal(s.outline, "none");
     assert.notEqual(s.shadow, "none");
+    // as high as the image model's picker under it, ending where that does,
+    // its figure in the middle of a box no wider than a few digits need
+    const [f, below] = await Promise.all([field, p.locator("#imageGenRow .val > :last-child")].map((l) => l.boundingBox()));
+    assert.equal(f.height, below.height, "the field is as high as the picker");
+    assert.ok(Math.abs(f.x + f.width - below.x - below.width) <= 0.5, "their right edges line up");
+    assert.ok(f.width <= 56, `the field fits its figure: ${f.width}`);
+    assert.equal(await field.evaluate((e) => getComputedStyle(e).textAlign), "center");
+    await field.fill("9999");
+    assert.equal(await field.evaluate((e) => e.scrollWidth > e.clientWidth), false, "four digits show whole");
+    await field.fill("24");
     // where the native up arrow would be
     const b = await field.boundingBox();
     for (const dx of [4, 8, 12, 16]) await p.mouse.click(b.x + b.width - dx, b.y + b.height * 0.35);
@@ -121,5 +133,37 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual([await open("slow"), await open("fast"), await open("fasts")], [false, true, true]);
     }
     assert.deepEqual({ slows: got.slows.strip, fasts: got.fasts.strip }, { slows: false, fasts: true });
+  });
+
+  for (const theme of ["light", "dark"]) test(`${engine} ${theme}: the allowance cards load with the figures above`, async (t) => {
+    let answer;
+    const p = await open(t, theme, 1100, {}, () => new Promise((r) => { answer = r; }));
+    const cards = () => p.evaluate(() => {
+      const list = [...document.querySelectorAll("#subscriptionUsage > .subscription-card:not(.skeleton-card)")];
+      return { n: list.length, seen: list.filter((c) => [...c.querySelectorAll("*")].some((e) => getComputedStyle(e).visibility === "visible")).length,
+        loading: document.querySelector("#view-usage").classList.contains("loading"), heights: list.map((c) => c.offsetHeight) };
+    });
+    const reply = async (ok) => { await p.waitForFunction(() => document.querySelector("#view-usage.loading")); while (!answer) await p.waitForTimeout(20); const a = answer; answer = null; a(ok); };
+    await p.goto("http://magpie.test/?view=usage");
+    await p.locator('.subscription-card[data-key="slow"]').waitFor({ state: "attached" });
+    await p.waitForTimeout(200);
+    const first = await cards();
+    assert.ok(first.n && first.loading, "the allowances are in before the figures");
+    assert.equal(first.seen, 0, "no card shows before the figures");
+    await reply(true);
+    await p.waitForFunction(() => !document.querySelector("#view-usage.loading"));
+    const drawn = await cards();
+    assert.equal(drawn.seen, drawn.n, "every card shows with the figures");
+    // another period: the same cards, their places kept
+    await p.evaluate(() => { window.kept = document.querySelector('.subscription-card[data-key="slow"]'); });
+    // pressed by the page: Playwright's own click is refused on WebKit here
+    await p.locator("#period .opt").nth(1).evaluate((b) => b.click());
+    const again = await cards();
+    await shot(p.locator("#view-usage"), `loading-${theme}`);
+    assert.deepEqual({ seen: again.seen, loading: again.loading, heights: again.heights }, { seen: 0, loading: true, heights: drawn.heights });
+    // a failed read has nothing to wait for
+    await reply(false);
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('.subscription-card[data-key="slow"] .quota')).visibility === "visible");
+    assert.equal((await cards()).seen, drawn.n);
   });
 }
