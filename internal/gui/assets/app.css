@@ -4134,7 +4134,10 @@ body:not(.side-nav) #view-settings .set-head.stuck::before { box-shadow: 0 1px 0
 .feat-sets .row.pref.feat-set { min-height: 44px; padding: 8px 0; }
 .row.pref.feat-set .name { font-size: 12.5px; }
 .row.pref .set-field { flex: none; width: 120px; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); }
-.row.pref .set-field[type=number] { width: 72px; text-align: right; -moz-appearance: textfield; }
+.row.pref .set-field[type=number] { width: 72px; text-align: center; -moz-appearance: textfield; }
+/* a count of a few digits: as wide as those, as high as the pickers and
+   segments under it */
+#defaultModelLimitRow .set-field { width: 52px; height: 26px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .row.pref .set-field[type=number]::-webkit-inner-spin-button, .row.pref .set-field[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .row.pref .set-field:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); outline: none; }
 .row.pref .set-field[aria-invalid=true] { border-color: var(--red); }
@@ -5364,6 +5367,21 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
   transition: border-color .16s ease;
 }
 #subscriptionUsage .subscription-card:hover { border-color: var(--line-2); }
+/* While the figures above load, the cards wait with them: each keeps its
+   place and size under a skeleton, and all show at once with the figures.
+   The cards themselves aren't drawn again for it. .alone: that read
+   failed, so there is nothing to wait for (loadUsage) */
+#view-usage.loading #subscriptionUsage:not(.alone) > .subscription-card:not(.skeleton-card) { position: relative; pointer-events: none; }
+#view-usage.loading #subscriptionUsage:not(.alone) > .subscription-card:not(.skeleton-card) > * { visibility: hidden; }
+#view-usage.loading #subscriptionUsage:not(.alone) > .subscription-card:not(.skeleton-card)::before,
+#view-usage.loading #subscriptionUsage:not(.alone) > .subscription-card:not(.skeleton-card)::after {
+  content: ""; position: absolute; left: 12px; top: 16px; width: 38%; height: 12px; border-radius: 5px;
+  background: var(--skel, var(--pill)); animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+#view-usage.loading #subscriptionUsage:not(.alone) > .subscription-card:not(.skeleton-card)::after { top: 37px; width: auto; right: 12px; height: 5px; }
+@media (prefers-reduced-motion: reduce) {
+  #view-usage.loading #subscriptionUsage > .subscription-card::before, #view-usage.loading #subscriptionUsage > .subscription-card::after { animation: none !important; }
+}
 #subscriptionUsage.wide .subscription-card.wide-full:not(.skeleton-card) { padding: 0; }
 #subscriptionUsage.wide .subscription-card.wide-half { padding: 11px 13px 12px; }
 #subscriptionUsage.wide .subscription-card.wide-third { padding: 10px 12px 11px; }

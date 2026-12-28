@@ -35,10 +35,16 @@ of one has no row. In all five languages at 1000px and 360px on Chromium
 and WebKit; the API is faked, and `MAGPIE_ASSETS` selects older assets to
 see it fail.
 
+`library-tool-loading.test.cjs` checks that Library's RTK and context-mode
+tabs show their card and agents in outline while their state is read, and say
+why with Check again when the first read fails, on Chromium and WebKit.
+
 `small-looks.test.cjs` checks the Gateway page's address row (its API switch,
 address and copy apart and level, at 1100px and 420px), the Default model
-limit field (one focus ring, no native arrows, light and dark), and that an
-allowance at 75% or more is amber only when used faster than an even pace or
+limit field (one focus ring, no native arrows, sized and lined up with the
+picker under it, light and dark), that the Overview's allowance cards wait
+under a skeleton for the figures above them and show when those do or their
+read fails, and that an allowance at 75% or more is amber only when used faster than an even pace or
 with no pace known, opened, folded and in the strip over several accounts,
 in the four meter styles. The API is faked; `MAGPIE_ASSETS` selects older
 assets to see it fail, `ARTIFACT_DIR` keeps screenshots.

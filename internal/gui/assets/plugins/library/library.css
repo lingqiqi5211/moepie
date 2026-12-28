@@ -439,6 +439,8 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 @keyframes lib-skel-in { from { opacity: 0; } }
 .lib-skel .skeleton { background-color: var(--skel, var(--pill)); background-attachment: fixed; background-size: 200vw 100%; background-repeat: no-repeat; background-position: 20vw 0; animation-name: lib-skel-shift; animation-duration: 1.8s; }
 @keyframes lib-skel-shift { from { background-position: 20vw 0; } to { background-position: -100vw 0; } }
+/* inside a tab drawn already, which fades in itself */
+.lib-body > .lib-skel { animation: none; }
 .lib-skel .who { display: flex; flex-direction: column; gap: 7px; }
 .lib-skel .lib-sk-icon { flex: none; border-radius: 7px; }
 .lib-skel .lib-sk-switch { flex: none; border-radius: 10px; margin-right: 22px; } /* the chevron after it */
