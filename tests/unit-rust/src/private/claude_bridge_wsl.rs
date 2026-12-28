@@ -345,6 +345,53 @@ async fn windows_wsl_print_keeps_ownership_until_slow_exit_and_rejects_nonzero_s
 }
 
 #[tokio::test]
+#[ignore = "requires the private Ubuntu-26.04 fixture and its identical Windows-side Linux binary"]
+async fn windows_wsl_print_disconnect_and_exit_timeout_reap_before_readmission() {
+    let (fixture, snapshots) = companion_fixture();
+    let directory = fixture.directory();
+    let fence = directory.join(LOCK_DIR).join(FENCE_FILE);
+    for marker in ["print-drop", "print-timeout"] {
+        let input = user(&format!("fixture {marker}"));
+        let call = fixture.call(Mode::Print, json!([input]), false, vec![]);
+        let mut pending = Box::pin(fixture.host.start_selected(call, fixture.destination()));
+        // The fixture has flushed a successful Result and forked a detached child.
+        // Neither is evidence that the CLI exited or its lease can be reused.
+        tokio::select! {
+            biased;
+            reply = &mut pending => panic!("premature Print completion: {reply:?}"),
+            () = wait_for(|| directory.join(format!("fixture-{marker}")).is_file()) => {}
+        }
+        assert!(fence.is_file());
+        let term = directory.join(format!("fixture-{marker}-term"));
+        assert!(!term.exists());
+        if marker == "print-drop" {
+            drop(pending);
+            timeout(Duration::from_secs(8), wait_for(|| term.is_file()))
+                .await
+                .expect("disconnect must not wait for the 10-second exit deadline");
+            assert!(fence.is_file(), "the detached child still ignores TERM");
+            wait_for(|| !fence.exists()).await;
+        } else {
+            assert!(matches!(
+                timeout(WAIT, pending)
+                    .await
+                    .expect("bounded Print teardown"),
+                Err(StartError::Transport)
+            ));
+            let elapsed_ns = fs::read_to_string(term).unwrap().parse::<u64>().unwrap();
+            assert!(Duration::from_nanos(elapsed_ns) >= Duration::from_secs(10));
+            assert!(!fence.exists());
+        }
+    }
+    let input = user("fixture print reaped");
+    let recovered = fixture.call(Mode::Print, json!([input]), false, vec![]);
+    let answer = message(fixture.send(recovered).await.unwrap()).await;
+    assert_eq!(answer["content"][0]["text"], "synthetic wsl print reply");
+    fixture.finish().await;
+    check_snapshots(snapshots, 3).await;
+}
+
+#[tokio::test]
 #[ignore = "requires the opt-in private Ubuntu-26.04 fixtures"]
 async fn windows_wsl_early_exit_and_cancellation_reap_before_readmission() {
     let fixture = Fixture::start();

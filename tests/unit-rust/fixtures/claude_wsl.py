@@ -114,10 +114,16 @@ def tool_response(client, output, session, cwd):
     return answer["content"][0]["text"]
 
 
-def lifetime(config, marker, exit_early):
+def lifetime(config, marker, exit_early, result_at=None):
     witness = config / f"fixture-{marker}"
+
+    def on_term(*_):
+        if result_at is not None:
+            elapsed = time.monotonic_ns() - result_at
+            (config / f"fixture-{marker}-term").write_text(str(elapsed), encoding="ascii")
+
     if not exit_early:
-        signal.signal(signal.SIGTERM, lambda *_: None)
+        signal.signal(signal.SIGTERM, on_term)
     if os.fork() == 0:
         os.setsid()
         signal.signal(signal.SIGTERM, lambda *_: None)
@@ -135,8 +141,8 @@ def lifetime(config, marker, exit_early):
     sys.exit(0)
 
 
-def check_reaped(config):
-    for marker in ("early", "cancel"):
+def check_reaped(config, markers):
+    for marker in markers:
         pid, start = (config / f"fixture-{marker}").read_text(encoding="ascii").split()
         try:
             stat = (Path("/proc") / pid / "stat").read_text().rsplit(")", 1)[1].split()
@@ -164,7 +170,9 @@ def run(config, cwd, client):
     if "fixture cancel" in text:
         lifetime(config, "cancel", exit_early=False)
     if "fixture reaped" in text:
-        check_reaped(config)
+        check_reaped(config, ("early", "cancel"))
+    if "fixture print reaped" in text:
+        check_reaped(config, ("print-drop", "print-timeout"))
     if "fixture proxy" in text:
         check_proxy()
     if "fixture follow" in text:
@@ -186,7 +194,11 @@ def run(config, cwd, client):
         write(saved, {"type": "system", "subtype": "turn_duration", "sessionId": session})
         saved.close()
     if print_mode:
+        result_at = time.monotonic_ns()
         write(output, {"type": "result", "subtype": "success"})
+        for marker in ("print-drop", "print-timeout"):
+            if f"fixture {marker}" in text:
+                lifetime(config, marker, exit_early=False, result_at=result_at)
         if "fixture slow exit" in text:
             if client:
                 assert sys.stdin.buffer.read() == b""
