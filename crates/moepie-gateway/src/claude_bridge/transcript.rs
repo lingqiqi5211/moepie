@@ -1,4 +1,5 @@
 use super::{
+    images::Paste,
     records::Record,
     reply::{Output, Reply},
 };
@@ -13,6 +14,9 @@ use std::{
 };
 use tokio::{fs::File, io::AsyncReadExt};
 
+#[path = "pasted.rs"]
+mod pasted;
+
 pub(super) struct Transcript {
     id: String,
     work: PathBuf,
@@ -21,6 +25,8 @@ pub(super) struct Transcript {
     opened: Option<(PathBuf, File, fs::File)>,
     pending: Vec<u8>,
     verified: bool,
+    paste: Option<Paste>,
+    check: pasted::Check,
     before: Option<String>,
 }
 
@@ -38,6 +44,11 @@ struct Row {
     is_sidechain: bool,
     #[serde(default)]
     is_meta: bool,
+    image_paste_ids: Option<Vec<usize>>,
+    prompt_id: Option<String>,
+    row_source: Option<String>,
+    #[serde(default)]
+    turn_companion: bool,
     #[serde(default)]
     is_api_error_message: bool,
     api_error_status: Option<u16>,
@@ -83,6 +94,8 @@ impl Transcript {
             opened: None,
             pending: Vec::new(),
             verified: false,
+            paste: None,
+            check: pasted::Check::default(),
             before: None,
         })
     }
@@ -109,25 +122,36 @@ impl Transcript {
             let (bytes, digest) = contents(&file)?;
             let mut reply = Some(Reply::new(model.to_owned(), false));
             let mut matched = false;
+            let mut check = pasted::Check::default();
             let mut cut = None;
             for line in bytes.split(|byte| *byte == b'\n') {
                 let Ok(row) = serde_json::from_slice::<Row>(line) else {
                     continue;
                 };
-                if row.session_id != self.id || row.is_sidechain || row.is_meta {
+                if row.session_id != self.id || row.is_sidechain {
                     continue;
                 }
-                let Some(message) = row.message else { continue };
+                let local = row
+                    .cwd
+                    .as_ref()
+                    .is_some_and(|cwd| cwd == &self.work || cwd == &self.real_work);
+                if row.is_meta {
+                    if local && check.companion(&row, self.paste.as_ref()) {
+                        matched = true;
+                    }
+                    continue;
+                }
                 match row.kind.as_str() {
                     "user" => {
-                        matched = row
-                            .cwd
-                            .is_some_and(|cwd| cwd == self.work || cwd == self.real_work)
-                            && same_prompt(&message["content"], prompt);
+                        matched = check.user(&row, prompt, self.paste.as_ref()) && local;
+                        if !local {
+                            check = pasted::Check::default();
+                        }
                         reply = Some(Reply::new(model.to_owned(), false));
                         cut = None;
                     }
                     "assistant" if matched => {
+                        let Some(message) = row.message else { continue };
                         cut = row.uuid.filter(|id| valid_id(id));
                         if let Some(current) = &mut reply
                             && current
@@ -173,7 +197,15 @@ impl Transcript {
         Ok(None)
     }
 
-    pub(super) async fn records(&mut self, prompt: &str) -> io::Result<Vec<Record>> {
+    pub(super) fn pasted(&mut self, paste: Paste) {
+        self.paste = Some(paste);
+    }
+
+    pub(super) fn verified(&self) -> bool {
+        self.verified
+    }
+
+    pub(super) async fn records(&mut self, prompt: &Value) -> io::Result<Vec<Record>> {
         if self.opened.is_none() {
             for path in &self.paths {
                 if plain_file(path)? {
@@ -184,37 +216,46 @@ impl Transcript {
                 }
             }
         }
-        let Some((_, file, _)) = &mut self.opened else {
-            return Ok(Vec::new());
-        };
         let mut bytes = [0; 8192];
-        let read = file.read(&mut bytes).await?;
-        if self.pending.len() + read > moepie_protocol::reply::LIMIT {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let end = bytes[..read]
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map(|index| self.pending.len() + index);
-        self.pending.extend_from_slice(&bytes[..read]);
-        let Some(end) = end else {
-            return Ok(Vec::new());
-        };
-        let mut complete = std::mem::take(&mut self.pending);
-        self.pending = complete.split_off(end + 1);
-        let mut records = Vec::new();
-        for line in complete[..end].split(|&b| b == b'\n') {
-            if let Some(record) = self.row(line, prompt, &mut records)? {
-                records.push(record);
+        // An inline image can span hundreds of reads. Drain to a full row
+        // or EOF without waiting for the next polling tick per chunk.
+        loop {
+            let Some((_, file, _)) = &mut self.opened else {
+                return Ok(Vec::new());
+            };
+            let read = file.read(&mut bytes).await?;
+            if read == 0 {
+                return Ok(Vec::new());
+            }
+            if self.pending.len() + read > moepie_protocol::reply::LIMIT {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let end = bytes[..read]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map(|index| self.pending.len() + index);
+            self.pending.extend_from_slice(&bytes[..read]);
+            let Some(end) = end else { continue };
+            let mut complete = std::mem::take(&mut self.pending);
+            self.pending = complete.split_off(end + 1);
+            let mut records = Vec::new();
+            for line in complete[..end].split(|&b| b == b'\n') {
+                if let Some(record) = self.row(line, prompt, &mut records)? {
+                    records.push(record);
+                }
+            }
+            // Empty means EOF to a caller whose PTY has already closed.
+            // A verified user row may end exactly at the buffer boundary.
+            if !records.is_empty() {
+                return Ok(records);
             }
         }
-        Ok(records)
     }
 
     fn row(
         &mut self,
         line: &[u8],
-        prompt: &str,
+        prompt: &Value,
         records: &mut Vec<Record>,
     ) -> io::Result<Option<Record>> {
         let Ok(row) = serde_json::from_slice::<Row>(line) else {
@@ -231,7 +272,19 @@ impl Transcript {
                 return Ok(None);
             }
         }
-        if row.session_id != self.id || row.is_sidechain || row.is_meta {
+        if row.session_id != self.id || row.is_sidechain {
+            return Ok(None);
+        }
+        if row.is_meta {
+            if !self.verified
+                && row
+                    .cwd
+                    .as_ref()
+                    .is_some_and(|cwd| cwd == &self.work || cwd == &self.real_work)
+                && self.check.companion(&row, self.paste.as_ref())
+            {
+                self.verified = true;
+            }
             return Ok(None);
         }
         if let Some(cwd) = row.cwd.as_ref()
@@ -242,9 +295,12 @@ impl Transcript {
         }
         match row.kind.as_str() {
             "user" => {
-                let text = row.message.as_ref().and_then(prompt_text);
-                if !self.verified && text.as_deref() == Some(prompt) && row.cwd.is_some() {
-                    self.verified = true;
+                if !self.verified {
+                    if row.cwd.is_none() {
+                        self.check = pasted::Check::default();
+                    } else {
+                        self.verified = self.check.user(&row, prompt, self.paste.as_ref());
+                    }
                 }
                 Ok(None)
             }
@@ -305,10 +361,6 @@ impl Drop for Transcript {
             remove_transcript(&path);
         }
     }
-}
-
-fn prompt_text(message: &Value) -> Option<String> {
-    text(&message["content"])
 }
 
 fn same_prompt(observed: &Value, expected: &Value) -> bool {

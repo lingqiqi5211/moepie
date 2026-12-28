@@ -32,20 +32,25 @@ if (!SetConsoleMode(handle, (original[0] & ~COOKED_INPUT) | VIRTUAL_TERMINAL_INP
 }
 const units = new Uint16Array(512);
 const read = new Uint32Array(1);
-let paste = '';
+let paste = '', sent = 0;
 try {
   writeSync(1, 'ready\n');
   while (!paste.endsWith('\x1b[201~\r')) {
     if (!ReadConsoleW(handle, ptr(units), units.length, ptr(read), null) || !read[0]) {
       throw Error('cannot read synthetic ConPTY VT input');
     }
-    paste += String.fromCharCode(...units.subarray(0, read[0]));
+    const chunk = String.fromCharCode(...units.subarray(0, read[0]));
+    paste += chunk;
     if (Buffer.byteLength(paste) > 4096) throw Error('synthetic ConPTY paste is too long');
+    // Forward complete UTF-16 sequences while the gateway waits for the
+    // terminal to acknowledge each image before sending the next paste.
+    const end = /[\uD800-\uDBFF]$/.test(paste) ? paste.length - 1 : paste.length;
+    if (end > sent) writeSync(1, paste.slice(sent, end));
+    sent = end;
   }
 } finally {
   if (!SetConsoleMode(handle, original[0])) throw Error('cannot restore synthetic ConPTY input mode');
 }
-writeSync(1, paste);
 "#;
 
 pub(super) fn install(root: &Path) {

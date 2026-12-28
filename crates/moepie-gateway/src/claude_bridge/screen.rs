@@ -180,6 +180,14 @@ impl Screen {
         }
     }
 
+    pub(super) fn paste_markers(&self) -> (Vec<usize>, Vec<usize>) {
+        let cells: String = self.cells.iter().flatten().collect();
+        (
+            image_numbers(&cells).collect(),
+            marker_numbers(&cells, "[Pasted text #", ' ').collect(),
+        )
+    }
+
     pub(super) fn prompt(&self, paths: &[&str]) -> Prompt {
         let rows: Vec<String> = self.cells.iter().map(|row| row.iter().collect()).collect();
         let active: Vec<&str> = rows
@@ -222,6 +230,21 @@ impl Screen {
             Prompt::Drawing
         }
     }
+}
+
+pub(super) fn image_numbers(text: &str) -> impl Iterator<Item = usize> {
+    marker_numbers(text, "[Image #", ']')
+}
+
+fn marker_numbers(text: &str, prefix: &'static str, end: char) -> impl Iterator<Item = usize> {
+    text.split(prefix).skip(1).filter_map(move |rest| {
+        let (number, _) = rest.split_once(end)?;
+        if number.bytes().all(|b| b.is_ascii_digit()) {
+            number.parse().ok()
+        } else {
+            None
+        }
+    })
 }
 
 fn displayed_path(rows: &[&str], path: &str) -> bool {

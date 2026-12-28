@@ -144,7 +144,10 @@ impl<'a> CliArgs<'a> {
             assert_eq!(value("--input-format"), Some("stream-json"));
             assert_eq!(value("--output-format"), Some("stream-json"));
         }
-        let mcp = value("--mcp-config").filter(|config| *config != "{}");
+        let config = value("--mcp-config").unwrap();
+        let parsed: Value = serde_json::from_str(config).unwrap();
+        let servers = parsed["mcpServers"].as_object().unwrap();
+        let mcp = (!servers.is_empty()).then_some(config);
         let session = value("--session-id");
         assert_eq!(session.is_some(), !print || mcp.is_none());
         let resume = value("--resume");
@@ -168,6 +171,11 @@ fn conversation(root: &Path, cli: &CliArgs<'_>, account: u8) {
         .unwrap();
     assert!(!matches!(port, 0 | 3425 | 3430));
     let mut witness = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let images = super::images::enabled(root);
+    if images {
+        assert!(!cli.print);
+        super::images::raw_input();
+    }
     let mut terminal = (!cli.print).then(tools::terminal_input);
     let prompt = if cli.print {
         let mut line = String::new();
@@ -176,7 +184,11 @@ fn conversation(root: &Path, cli: &CliArgs<'_>, account: u8) {
         message["message"]["content"].clone()
     } else {
         tools::show_prompt();
-        Value::String(tools::paste(terminal.as_mut().unwrap()))
+        if images {
+            super::images::receive(root, terminal.as_mut().unwrap(), cli.resume.is_some())
+        } else {
+            Value::String(tools::paste(terminal.as_mut().unwrap()))
+        }
     };
     let text = prompt.to_string();
     if text.contains(QUOTA) {
@@ -275,8 +287,12 @@ fn write_transcript(cli: &CliArgs<'_>, prompt: Value, reply: &str) {
         let prior_path = path.with_file_name(format!("{prior}.jsonl"));
         io::copy(&mut fs::File::open(prior_path).unwrap(), &mut transcript).unwrap();
     }
+    let mut user = json!({"type":"user", "cwd":cwd, "sessionId":session, "message":{"role":"user", "content":prompt}});
+    if !cli.print && prompt.is_array() {
+        user["imagePasteIds"] = json!([2, 10]);
+    }
     for entry in [
-        json!({"type":"user", "cwd":cwd, "sessionId":session, "message":{"role":"user", "content":prompt}}),
+        user,
         json!({"type":"assistant", "cwd":cwd, "sessionId":session,"uuid":CUT,
             "message":message(json!([{"type":"text", "text":reply}]), Some("end_turn"), 3)}),
         json!({"type":"system", "subtype":"turn_duration", "sessionId":session}),

@@ -34,6 +34,33 @@ pub(super) async fn resume(print: bool) {
     temp.close().unwrap();
 }
 
+pub(super) async fn images() {
+    let (temp, _) = setup();
+    let root = temp.path();
+    let witness = bind().await;
+    program::witness_port(root, witness.local_addr().unwrap().port());
+    super::images::enable(root);
+    let gateway = Gateway::start(
+        root,
+        GatewaySettings::default(),
+        program::install(root, false),
+    )
+    .await;
+    let first = json!({"role":"user", "content":super::images::content(false)});
+    let mut child = expect_child(&witness, reply(&gateway, json!([first]), FIRST_REPLY)).await;
+    gone(&mut child).await;
+    // Keep the session alive. Its prompt files must already be gone.
+    super::images::assert_cleaned(root);
+    let follow = json!({"role":"user", "content":super::images::content(true)});
+    let next = json!([first, {"role":"assistant", "content":FIRST_REPLY}, follow]);
+    let mut child = expect_child(&witness, reply(&gateway, next, NEXT_REPLY)).await;
+    gone(&mut child).await;
+    super::images::assert_cleaned(root);
+    gateway.shutdown().await;
+    assert_eq!(workspaces(root), 0);
+    temp.close().unwrap();
+}
+
 pub(super) async fn quota(print: bool) {
     use moepie_core::usage::{Filter, Ledger, Page, SqliteLedger};
 

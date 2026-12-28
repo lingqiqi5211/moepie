@@ -86,9 +86,45 @@ fn followup_after_tools() -> Invocation {
 fn interactive_followup_renders_completed_tool_history() {
     let call = followup_after_tools();
     let input = super::super::interactive::prompt(&call.request, false).unwrap();
+    let input = input.as_str().unwrap();
     assert!(input.contains("lookup") && input.contains("toolu_synthetic"));
     assert!(input.contains("another answer"));
     assert!(input.ends_with("synthetic new question"));
+}
+
+#[test]
+fn completed_tool_images_are_pasted_once_and_not_serialized_into_the_text() {
+    let mut call = followup_after_tools();
+    let Content::Result { parts, .. } = &mut call.request.turns[2].parts[0].content else {
+        panic!("expected tool result")
+    };
+    parts.push(
+        Content::Image {
+            url: "data:image/png;base64,cmVk".into(),
+            detail: String::new(),
+        }
+        .into(),
+    );
+    let input = super::super::interactive::prompt(&call.request, false).unwrap();
+    let parts = input.as_array().unwrap();
+    assert_eq!(parts.len(), 3);
+    assert!(
+        parts[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("toolu_synthetic")
+    );
+    assert!(!parts[0]["text"].as_str().unwrap().contains("cmVk"));
+    assert_eq!(parts[1]["source"]["data"], "cmVk");
+    assert!(
+        parts[2]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("synthetic new question")
+    );
+    let fork = super::super::interactive::prompt(&call.request, true).unwrap();
+    assert!(fork.as_str().unwrap().ends_with("synthetic new question"));
+    assert!(!fork.to_string().contains("cmVk"));
 }
 
 #[test]

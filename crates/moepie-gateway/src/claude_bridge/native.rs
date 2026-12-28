@@ -391,7 +391,8 @@ async fn run_child(
     };
     let command = destination.command(launcher, &work, &exchange).await?;
     let send = exchange.send;
-    let (mut source, command) = Source::prepare(call, run, &work, prior.as_deref(), command)?;
+    let (mut source, command) =
+        Source::prepare(call, run, &work, prior.as_deref(), command).await?;
     let mut tools = if launch::has_tools(&call.request) {
         Some(Tools::open(&call.request, parked.clone()).await?)
     } else {
@@ -399,7 +400,7 @@ async fn run_child(
     };
     let command = match &tools {
         Some(tools) => tools.configure(command, destination.helper(launcher)),
-        None => command.args(["--mcp-config", "{}"]),
+        None => command.args(["--mcp-config", r#"{"mcpServers":{}}"#]),
     };
     let mut evidence = track.then(|| Evidence::new(call));
     let result = if cancel.reason().is_some() {
@@ -458,7 +459,7 @@ pub(super) enum Source {
 }
 
 impl Source {
-    fn prepare(
+    async fn prepare(
         call: &Invocation,
         run: &Run,
         work: &Arc<Workspace>,
@@ -495,13 +496,15 @@ impl Source {
         };
         let source = match call.mode {
             Mode::Interactive => {
-                let text =
+                let prompt =
                     interactive::prompt(&call.request, prior.is_some()).map_err(Fault::Start)?;
                 let turn = interactive::Turn::new(
-                    text,
+                    prompt,
                     transcript.expect("interactive transcript"),
-                    prior.is_none().then(|| Arc::clone(work)),
-                );
+                    work,
+                    prior.is_some(),
+                )
+                .await?;
                 Self::Interactive(Box::new(turn))
             }
             Mode::Print => {

@@ -27,6 +27,16 @@ def write(output, value):
     output.flush()
 
 
+def read_paste():
+    raw = bytearray()
+    while not raw.endswith(b"\x1b[201~"):
+        piece = sys.stdin.buffer.read(1)
+        assert piece and len(raw) < 16_384
+        raw.extend(piece)
+    assert raw.startswith(b"\x1b[200~")
+    return raw[6:-6].decode()
+
+
 def user_input(print_mode, tools):
     if print_mode:
         assert not sys.stdin.isatty()
@@ -39,14 +49,20 @@ def user_input(print_mode, tools):
     tty.setraw(sys.stdin.fileno())
     sys.stdout.write("\x1b[2J\x1b[H────────\r\n❯\r\n────────\r\n")
     sys.stdout.flush()
-    raw = bytearray()
-    while not raw.endswith((b"\x1b[201~\r", b"\x1b[201~\n")):
-        piece = sys.stdin.buffer.read(1)
-        assert piece and len(raw) < 16_384
-        raw.extend(piece)
-    assert raw.startswith(b"\x1b[200~")
-    text = raw[6:-7].decode()
-    return text, text
+    text = read_paste()
+    content = text
+    if "fixture inline" in text:
+        path = Path(read_paste())
+        assert path.is_absolute() and path.resolve().parent.parent == Path.cwd()
+        assert not path.is_symlink() and path.suffix == ".png" and path.read_bytes() == b"red"
+        sys.stdout.write("[Image #1]")
+        sys.stdout.flush()
+        last = read_paste()
+        assert last == "fixture after"
+        content = [{"type": "text", "text": text + "[Image #1] " + last},
+                   {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "cmVk"}}]
+    assert sys.stdin.buffer.read(1) in (b"\r", b"\n")
+    return content, text
 
 
 def transcript(config, cwd, session):
@@ -78,7 +94,8 @@ def rpc(child, request_id, method, params):
 
 @contextmanager
 def tool_client(root):
-    tools = json.loads(option("--mcp-config")).get("mcpServers", {})
+    tools = json.loads(option("--mcp-config"))["mcpServers"]
+    assert isinstance(tools, dict)
     if not tools:
         yield None
         return
@@ -179,10 +196,15 @@ def run(config, cwd, client):
         assert option("--resume") and "fixture first" not in text
     mode = "print" if print_mode else "interactive"
     reply = f"synthetic wsl {mode} reply"
+    if not print_mode and isinstance(content, list):
+        reply = "synthetic wsl image bytes checked"
     saved = transcript(config, cwd, session)
     if saved:
-        write(saved, {"type": "user", "cwd": str(cwd), "sessionId": session,
-                      "message": {"role": "user", "content": content}})
+        user = {"type": "user", "cwd": str(cwd), "sessionId": session,
+                "message": {"role": "user", "content": content}}
+        if not print_mode and isinstance(content, list):
+            user["imagePasteIds"] = [1]
+        write(saved, user)
     output = sys.stdout if print_mode else saved
     if client:
         reply = tool_response(client, output, session, cwd)

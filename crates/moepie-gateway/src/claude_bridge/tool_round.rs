@@ -38,13 +38,7 @@ pub(super) fn result_part(part: &Content) -> Option<Value> {
     match part {
         Content::Text(text) => Some(json!({"type":"text","text":text})),
         Content::Image { url, .. } => {
-            let (mime, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
-            if !matches!(
-                mime,
-                "image/jpeg" | "image/png" | "image/gif" | "image/webp"
-            ) {
-                return None;
-            }
+            let (mime, data) = super::images::inline(url)?;
             Some(json!({"type":"image","mimeType":mime,"data":data}))
         }
         _ => None,

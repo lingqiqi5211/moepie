@@ -48,12 +48,7 @@ impl Launcher {
     pub(super) fn workspace(&self) -> io::Result<Workspace> {
         let root = self.cli.root.join("v2");
         let nonce = logins::nonce().map_err(|_| io::ErrorKind::Other)?;
-        let work = root.join(format!("claude-reply-{nonce}"));
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(&work)?;
-        #[cfg(not(unix))]
-        fs::create_dir(&work)?;
-        Workspace::pin(work)
+        Workspace::create(root.join(format!("claude-reply-{nonce}")))
     }
 
     fn program(&self) -> Option<PathBuf> {
@@ -189,6 +184,14 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
+    pub(super) fn create(path: PathBuf) -> io::Result<Self> {
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(&path)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&path)?;
+        Self::pin(path)
+    }
+
     fn pin(path: PathBuf) -> io::Result<Self> {
         let real = path.canonicalize()?;
         #[cfg(unix)]

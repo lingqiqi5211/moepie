@@ -18,6 +18,32 @@ fn terminal_prompt_requires_the_live_input_between_two_rules() {
 }
 
 #[test]
+fn terminal_tracks_fragmented_image_numbers_and_digit_only_repaints() {
+    let mut screen = Screen::new();
+    screen.receive(b"[Image #91]\r\n[Image\x1b[8G#2");
+    assert_eq!(screen.paste_markers().0, [91]);
+    screen.receive(b"]");
+    assert_eq!(screen.paste_markers().0, [91, 2]);
+    screen.receive(b"\x1b[2;9H3");
+    assert_eq!(screen.paste_markers().0, [91, 3]);
+    screen.receive(b"\x1b[2J\x1b[1;118H[Image #4]\x1b]title [Image #96]\x07");
+    screen.receive(b"[Pasted text #5 +3 lines]");
+    assert_eq!(screen.paste_markers(), (vec![4], vec![5]));
+}
+
+#[test]
+fn only_complete_image_markers_can_be_mistaken_for_attachment_echoes() {
+    let markers = image_numbers("[Image #x] [Image #2] [Image #2] [Image #9] [Image #7 [Image #");
+    assert_eq!(markers.collect::<Vec<_>>(), [2, 2, 9]);
+    let mut screen = Screen::new();
+    screen.receive(b"\x1b[H\r\x1b[2C\x1b[37B[Pasted\x1b[11Gtext\x1b[16G#1\x1b[19G+3\x1b[22Glines]");
+    screen.receive(b"\x1b[H\r\x1b[27C\x1b[37B[Image\x1b[35G#2]");
+    assert_eq!(screen.paste_markers(), (vec![2], vec![1]));
+    screen.receive(b"\x1b[H\r\x1b[2C\x1b[37B[Image\x1b[10G#10]\x1b[K");
+    assert_eq!(screen.paste_markers(), (vec![10], vec![]));
+}
+
+#[test]
 fn a_fragmented_trust_header_waits_for_the_options() {
     let mut screen = Screen::new();
     screen.receive(b"Quick safety check\r\n");

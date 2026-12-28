@@ -4,6 +4,7 @@ mod destination;
 mod early_tools;
 mod history;
 mod host;
+mod images;
 mod interactive;
 mod interactive_ready;
 mod launch;

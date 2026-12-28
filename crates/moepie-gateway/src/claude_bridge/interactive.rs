@@ -1,17 +1,17 @@
 use super::{
-    StartError,
+    StartError, images,
     interactive_ready::ready,
     launch::Workspace,
     native::{Exchange, Fault},
     reply::{Output, Reply},
     transcript::Transcript,
 };
-use moepie_protocol::ir::{Content, Request, Role};
+use moepie_protocol::ir::{Content, Part, Request, Role};
+use serde_json::{Value, json};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
-    io::{self as async_io, AsyncWriteExt},
     process::{ChildStdin, ChildStdout},
-    sync::oneshot,
+    sync::{oneshot, watch},
     time::{Instant, MissedTickBehavior, interval, timeout_at},
 };
 
@@ -21,24 +21,29 @@ const PASTE_LIMIT: usize = 256 * 1024;
 
 pub(super) struct Turn {
     transcript: Transcript,
-    text: String,
+    prompt: Value,
+    files: Option<images::Files>,
     trust: Option<Arc<Workspace>>,
 }
 
 impl Turn {
-    pub(super) fn new(text: String, transcript: Transcript, trust: Option<Arc<Workspace>>) -> Self {
-        Self {
+    pub(super) async fn new(
+        prompt: Value,
+        transcript: Transcript,
+        work: &Arc<Workspace>,
+        resumed: bool,
+    ) -> Result<Self, Fault> {
+        let (prompt, files) = images::stage(prompt, work).await?;
+        Ok(Self {
             transcript,
-            text,
-            trust,
-        }
+            prompt,
+            files,
+            trust: (!resumed).then(|| Arc::clone(work)),
+        })
     }
 
-    pub(super) fn evidence(&mut self) -> (&mut Transcript, serde_json::Value) {
-        (
-            &mut self.transcript,
-            serde_json::Value::String(self.text.clone()),
-        )
+    pub(super) fn evidence(&mut self) -> (&mut Transcript, Value) {
+        (&mut self.transcript, self.prompt.take())
     }
 
     pub(super) async fn reply(
@@ -56,15 +61,40 @@ impl Turn {
         .map_err(|_| {
             unavailable("Claude Code did not show its interactive prompt before the deadline")
         })??;
-        // After startup the rendered screen is no longer an input source, but
-        // the terminal must keep draining while the client executes tools.
+        // Keep draining the PTY even while writing a large paste or waiting
+        // for tool discovery. Only the transcript can authorize an answer.
+        let (shown, seen) = self
+            .files
+            .as_ref()
+            .map(|_| watch::channel(images::Markers::default()))
+            .unzip();
         let (closed, terminal) = oneshot::channel();
         let drain = async {
-            async_io::copy(&mut stdout, &mut async_io::sink()).await?;
+            images::drain(&mut stdout, shown).await?;
             let _ = closed.send(());
             Ok::<_, io::Error>(())
         };
-        let reply = self.poll_reply(stdin, terminal, exchange, ready_by);
+        let reply = async {
+            if let Some(tools) = &mut exchange.tools {
+                timeout_at(ready_by, tools.ready())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .ok_or_else(|| {
+                        unavailable("Claude Code did not list the tools for this run")
+                    })?;
+            }
+            let paste = timeout_at(
+                ready_by,
+                images::paste(&mut stdin, &self.prompt, self.files.as_ref(), seen),
+            )
+            .await
+            .map_err(|_| {
+                unavailable("Claude Code did not accept the prompt before the deadline")
+            })??;
+            self.transcript.pasted(paste);
+            self.poll_reply(terminal, exchange).await
+        };
         tokio::pin!(reply);
         tokio::select! {
             result = &mut reply => result,
@@ -77,20 +107,9 @@ impl Turn {
 
     async fn poll_reply(
         &mut self,
-        mut stdin: ChildStdin,
         mut terminal: oneshot::Receiver<()>,
         exchange: &mut Exchange<'_>,
-        ready_by: Instant,
     ) -> Result<Vec<u8>, Fault> {
-        if let Some(tools) = &mut exchange.tools {
-            timeout_at(ready_by, tools.ready())
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .ok_or_else(|| unavailable("Claude Code did not list the tools for this run"))?;
-        }
-        let paste = format!("\x1b[200~{}\x1b[201~\r", self.text);
-        stdin.write_all(paste.as_bytes()).await?;
         let mut reply = Reply::new(exchange.call.model.clone(), false);
         let mut limits = super::limits::Limits::default();
         limits.begin(0);
@@ -132,7 +151,14 @@ impl Turn {
         exchange: &mut Exchange<'_>,
         (limits, sequence): (&mut super::limits::Limits, &mut u64),
     ) -> Result<Option<Output>, Fault> {
-        let records = self.transcript.records(&self.text).await?;
+        let records = self.transcript.records(&self.prompt).await?;
+        if self.transcript.verified()
+            && let Some(files) = self.files.take()
+        {
+            tokio::task::spawn_blocking(move || files.consumed())
+                .await
+                .map_err(|_| Fault::Interrupted)?;
+        }
         if records.is_empty() {
             return Ok(None);
         }
@@ -170,12 +196,48 @@ fn terminal_result(output: Output) -> Result<Vec<u8>, Fault> {
     }
 }
 
-pub(super) fn prompt(request: &Request, resumed: bool) -> Result<String, StartError> {
-    let mut text = String::new();
+#[derive(Default)]
+struct Prompt {
+    text: String,
+    blocks: Vec<Value>,
+    prior_bytes: usize,
+}
+
+impl Prompt {
+    fn flush_text(&mut self) {
+        if !self.text.is_empty() {
+            self.prior_bytes += self.text.len();
+            self.blocks
+                .push(json!({"type":"text", "text":std::mem::take(&mut self.text)}));
+        }
+    }
+
+    fn finish(mut self) -> Result<Value, StartError> {
+        check_size(self.prior_bytes + self.text.len())?;
+        self.text.truncate(self.text.trim_end().len());
+        if self.blocks.is_empty() {
+            return Ok(Value::String(self.text));
+        }
+        self.flush_text();
+        Ok(Value::Array(self.blocks))
+    }
+}
+
+pub(super) fn check_size(bytes: usize) -> Result<(), StartError> {
+    if bytes > PASTE_LIMIT {
+        return Err(reason(
+            "the interactive turn is too large for terminal input",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn prompt(request: &Request, resumed: bool) -> Result<Value, StartError> {
+    let mut out = Prompt::default();
     if !resumed && !request.instructions.is_empty() {
-        text.push_str("<external_system_instructions>\n");
-        append(&mut text, &request.instructions)?;
-        text.push_str("</external_system_instructions>\n\n");
+        out.text.push_str("<external_system_instructions>\n");
+        append(&mut out, &request.instructions)?;
+        out.text.push_str("</external_system_instructions>\n\n");
     }
     let (last, history) = request
         .turns
@@ -185,32 +247,32 @@ pub(super) fn prompt(request: &Request, resumed: bool) -> Result<String, StartEr
         return Err(reason("the interactive request must end with a user turn"));
     }
     if !resumed && !history.is_empty() {
-        text.push_str("<conversation_history>\n");
+        out.text.push_str("<conversation_history>\n");
         for turn in history {
-            text.push_str(match turn.role {
+            out.text.push_str(match turn.role {
                 Role::User => "User:\n",
                 Role::Assistant => "Assistant:\n",
             });
-            append_history(&mut text, &turn.parts)?;
+            append_history(&mut out, &turn.parts)?;
         }
-        text.push_str("</conversation_history>\n\n");
+        out.text.push_str("</conversation_history>\n\n");
     }
-    text.push_str("Respond to the following user message:\n\n");
+    out.text
+        .push_str("Respond to the following user message:\n\n");
     if !resumed
         && last
             .parts
             .iter()
             .any(|part| matches!(part.content, Content::Result { .. }))
     {
-        append_history(&mut text, &last.parts)?;
+        append_history(&mut out, &last.parts)?;
     } else {
-        append(&mut text, &last.parts)?;
+        append(&mut out, &last.parts)?;
     }
-    Ok(text.trim_end().to_owned())
+    out.finish()
 }
 
-fn append_history(out: &mut String, parts: &[moepie_protocol::ir::Part]) -> Result<(), StartError> {
-    use serde_json::json;
+fn append_history(out: &mut Prompt, parts: &[Part]) -> Result<(), StartError> {
     for part in parts {
         let block = match &part.content {
             Content::Call {
@@ -225,9 +287,23 @@ fn append_history(out: &mut String, parts: &[moepie_protocol::ir::Part]) -> Resu
                 parts,
                 failed,
             } => {
-                let mut result = String::new();
-                append(&mut result, parts)?;
-                json!({"type":"tool_result","tool_use_id":call_id,"is_error":failed,"content":result})
+                let mut result = Prompt::default();
+                for part in parts
+                    .iter()
+                    .filter(|p| !matches!(p.content, Content::Image { .. }))
+                {
+                    append(&mut result, std::slice::from_ref(part))?;
+                }
+                let block = json!({"type":"tool_result","tool_use_id":call_id,"is_error":failed,"content":result.text});
+                append(out, &[Content::Text(block.to_string()).into()])?;
+                // As in Print, keep tool images beside the serialized result.
+                for part in parts
+                    .iter()
+                    .filter(|p| matches!(p.content, Content::Image { .. }))
+                {
+                    append(out, std::slice::from_ref(part))?;
+                }
+                continue;
             }
             _ => {
                 append(out, std::slice::from_ref(part))?;
@@ -240,7 +316,7 @@ fn append_history(out: &mut String, parts: &[moepie_protocol::ir::Part]) -> Resu
     Ok(())
 }
 
-fn append(out: &mut String, parts: &[moepie_protocol::ir::Part]) -> Result<(), StartError> {
+fn append(out: &mut Prompt, parts: &[Part]) -> Result<(), StartError> {
     for part in parts {
         match &part.content {
             Content::Text(text) => {
@@ -252,19 +328,15 @@ fn append(out: &mut String, parts: &[moepie_protocol::ir::Part]) -> Result<(), S
                         "the interactive request contains terminal control characters",
                     ));
                 }
-                if out.len() + text.len() >= PASTE_LIMIT {
-                    return Err(reason(
-                        "the interactive turn is too large for terminal input",
-                    ));
-                }
-                out.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
-                out.push('\n');
+                check_size(out.prior_bytes + out.text.len() + text.len() + 1)?;
+                out.text
+                    .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                out.text.push('\n');
             }
             Content::Thinking(_) | Content::Redacted(_) => {}
-            Content::Image { .. } => {
-                return Err(reason(
-                    "the interactive request contains an image that cannot be pasted",
-                ));
+            Content::Image { url, .. } => {
+                out.flush_text();
+                out.blocks.push(images::block(url)?);
             }
             _ => {
                 return Err(reason(

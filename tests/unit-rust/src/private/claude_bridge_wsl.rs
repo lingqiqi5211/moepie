@@ -219,6 +219,35 @@ async fn windows_wsl_print_and_interactive_resume() {
     verify_resume(Fixture::start()).await;
 }
 
+#[tokio::test]
+#[ignore = "requires the opt-in private Ubuntu-26.04 fixtures"]
+async fn windows_wsl_inline_image_uses_the_linux_workspace_path() {
+    let fixture = Fixture::start();
+    let request = json!([{"role":"user", "content":[
+        {"type":"text","text":"fixture inline"},
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"cmVk"}},
+        {"type":"text","text":"fixture after"}
+    ]}]);
+    let call = fixture.call(Mode::Interactive, request, false, vec![]);
+    let answer = message(fixture.send(call).await.unwrap()).await;
+    assert_eq!(
+        answer["content"][0]["text"],
+        "synthetic wsl image bytes checked"
+    );
+    let workspaces = fs::read_dir(fixture.root.join("v2")).unwrap();
+    for workspace in workspaces {
+        let entries = fs::read_dir(workspace.unwrap().path()).unwrap();
+        assert!(!entries.into_iter().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("images-")
+        }));
+    }
+    fixture.finish().await;
+}
+
 fn companion_fixture() -> (Fixture, std::sync::mpsc::Receiver<String>) {
     let mut fixture = Fixture::start();
     fs::write(fixture.root.join("moepie.exe"), b"synthetic Windows opener").unwrap();

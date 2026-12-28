@@ -4,6 +4,8 @@
 mod accounts;
 #[path = "claude/process_cases.rs"]
 mod cases;
+#[path = "claude/process_images.rs"]
+mod images;
 #[path = "claude/process_program.rs"]
 mod program;
 #[path = "claude/bridge_tool_fixture.rs"]
@@ -22,9 +24,10 @@ enum Case {
     Quota { print: bool },
     Disconnect,
     McpFirst,
+    Images,
 }
 
-const CASES: [(&str, Case); 8] = [
+const CASES: [(&str, Case); 9] = [
     (
         "print_tools_roundtrip_and_cleanup",
         Case::Tools { print: true },
@@ -51,6 +54,10 @@ const CASES: [(&str, Case); 8] = [
     ),
     ("print_client_disconnect_reaps_the_child", Case::Disconnect),
     ("interactive_pty_mcp_before_transcript", Case::McpFirst),
+    (
+        "interactive_pty_pastes_images_in_order_and_resumes",
+        Case::Images,
+    ),
 ];
 
 async fn exercise(case: Case) {
@@ -60,6 +67,7 @@ async fn exercise(case: Case) {
         }
         Case::Resume { print } => cases::resume(print).await,
         Case::Quota { print } => cases::quota(print).await,
+        Case::Images => cases::images().await,
         Case::Disconnect => cases::disconnect().await,
         Case::McpFirst => tools::mcp_before_transcript(|root| program::install(root, false)).await,
     }
