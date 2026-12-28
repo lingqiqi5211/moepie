@@ -28,7 +28,19 @@ accepts one URL in that directory. It never opens the URL. A pasted address
 must match the redirect and state of the current attempt. Only the code and
 state go to the child's standard input. Keep both out of diagnostics. A printed
 challenge needs an explicit state. The short printed URL used by Claude Code
-2.1.341 and later cannot start the paste flow by itself.
+2.1.341 and later cannot start the paste flow by itself. Continue waiting for
+a verified browser or printed link for the usual 30 seconds. If only the short
+link appears before timeout or process exit, suggest `claude auth login` on
+that machine. The short link is never displayed or sent to the child. A user
+can sign in directly in Claude Code for discovery when discovery is enabled.
+
+An interrupted launch can lose its caller before a login ID exists. The
+worker holds the host shutdown receiver until it has waited for the process
+group, closed the proxy and attempted to clear the isolated credentials and
+directory. A status check already in progress keeps its 15-second bound.
+The `stalled_cli` tests cover shutdown during launch, a dropped caller and
+the short-link timeout. A fake keychain helper checks that the CLI has
+exited before the host clears the service for that directory.
 
 After a successful commit, activation checks the original snapshot again.
 If the user changed it, the saved account remains connected and the host

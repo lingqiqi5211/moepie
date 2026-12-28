@@ -330,19 +330,22 @@ impl SignIns {
             .ok_or(Error::Unavailable)?;
         let runtime = self.runtime.clone();
         let target = scope.target.clone();
-        let work = blocking(move || Work::prepare(runtime, adapter, target, revision, input.proxy))
-            .await?;
+        let mut work =
+            blocking(move || Work::prepare(runtime, adapter, target, revision, input.proxy))
+                .await?;
         let method = match input.method {
             LoginMethod::Browser => Method::Browser,
             LoginMethod::Device => Method::Device,
         };
         let state = nonce()?;
         let mut closed = self.closed.subscribe();
+        work.net.launch = Some(closed.clone());
         let challenge = tokio::select! {
             biased;
             _ = closed.wait_for(|v| *v) => return Err(Error::Unavailable),
             result = timeout(Duration::from_secs(45), work.adapter.begin(&work.net, method, &state)) => result.map_err(|_| Error::Timeout)??,
         };
+        work.net.launch = None;
         let (pending, source, ttl) = challenge.prepare(method, state, self.bind)?;
         let attempt = Arc::new(Attempt {
             scope,
@@ -462,6 +465,9 @@ impl SignIns {
         for a in all {
             let _ = a.done.subscribe().wait_for(|done| *done).await;
         }
+        // Dropping begin releases its reservation before a detached child
+        // finishes cleanup. No new launches can subscribe after this drain.
+        self.closed.closed().await;
     }
 }
 impl From<Method> for LoginMethod {

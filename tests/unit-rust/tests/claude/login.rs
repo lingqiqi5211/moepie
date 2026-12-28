@@ -69,6 +69,22 @@ fi
 base='https://claude.com/cai/oauth/authorize?state=only-this-attempt&redirect_uri='
 case MODE in
   silent) exit 0;;
+  short-only) printf '%s\n' 'https://claude.ai/oauth/authorize?z-synthetic-challenge' >&2; exit 0;;
+  short-pending)
+    printf '%s\n' 'https://claude.ai/oauth/authorize?z-synthetic-challenge' >&2
+    printf '%s\n' '{"claudeAiOauth":{"accessToken":"synthetic-pending"}}' > .credentials.json
+    printf '%s\n' "$$" > "${0%/*}/waiting-for-input"
+    IFS= read -r reply || exec sleep 20
+    exit 9;;
+  short-first)
+    printf '%s\n' 'https://claude.ai/oauth/authorize?z-synthetic-challenge' >&2
+    "$BROWSER" "${base}http://localhost:PORT/callback";;
+  short-last)
+    "$BROWSER" "${base}http://localhost:PORT/callback"
+    printf '%s\n' 'https://claude.ai/oauth/authorize?z-synthetic-challenge' >&2;;
+  short-printed)
+    printf '%s\n' 'https://claude.ai/oauth/authorize?z-synthetic-challenge'
+    printf '%s\n' "${base}https://platform.claude.com/oauth/code/callback";;
   printed) printf '%s\n' "${base}https://platform.claude.com/oauth/code/callback" >&2;;
   printed-ansi) printf '\033[36m\033[4m%s\033[24m\033[0m\n' "${base}https://platform.claude.com/oauth/code/callback" >&2;;
   printed-eof) printf '%s' "${base}https://platform.claude.com/oauth/code/callback" >&2; exec 2>&-;;
@@ -94,11 +110,25 @@ printf '%s\n' '{"oauthAccount":{"accountUuid":"synthetic-uuid","emailAddress":"t
     } else {
         executable(root, "fake-claude", &script)
     };
+    let security = (mode == "short-pending").then(|| {
+        let helper = executable(
+            root,
+            "security",
+            r#"
+[ "$1" = delete-generic-password ] || exit 44
+root=${0%/*}
+IFS= read -r pid < "$root/waiting-for-input"
+if kill -0 "$pid" 2>/dev/null; then exit 1; fi
+printf '%s' "$3" > "$root/cleared-service"
+"#,
+        );
+        claude::Security::new(helper, "synthetic")
+    });
     let cli = Cli {
         root: root.into(),
         executable: binary,
         opener,
-        security: None,
+        security,
         loopback: true,
     };
     let home = claude::Location::home(root, Some(&root.join("home")), None).unwrap();
@@ -153,9 +183,105 @@ async fn printed_challenge_accepts_final_token_without_newline() {
 }
 
 #[tokio::test]
+async fn short_link_alone_reports_a_safe_next_step_and_cleans_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (host, scope) = fixture(root, 0, "short-only");
+    let Err(failure) = host.add(scope, None).await else {
+        panic!("short link unexpectedly started a sign-in");
+    };
+    assert_eq!(
+        failure.to_string(),
+        "Claude Code only provided a short link without a verifiable state. Run `claude auth login` in a terminal on this machine."
+    );
+    host.shutdown().await;
+    assert_eq!(get(root.join("logins.json")), json!([]));
+    assert!(!root.join("home/.credentials.json").exists());
+    assert_eq!(
+        fs::read_dir(root.join("claude-accounts")).unwrap().count(),
+        0
+    );
+}
+
+enum Interrupted {
+    Shutdown,
+    Dropped,
+    Timeout,
+}
+
+async fn stalled_cli(reason: Interrupted) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (host, scope) = fixture(root, 0, "short-pending");
+    let mut start = Box::pin(host.add(scope, None));
+    let ready = async {
+        while !fs::read_to_string(root.join("waiting-for-input"))
+            .is_ok_and(|pid| pid.ends_with('\n'))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        _ = &mut start => panic!("the CLI must still be waiting"),
+        result = tokio::time::timeout(Duration::from_secs(10), ready) => result.unwrap(),
+    }
+    let dirs = root.join("claude-accounts");
+    let dir = fs::read_dir(&dirs).unwrap().next().unwrap().unwrap().path();
+    assert!(dir.join(".credentials.json").exists());
+    let mut shutdown = Box::pin(host.shutdown());
+    use moepie_core::logins::Error;
+    match reason {
+        Interrupted::Shutdown => {
+            assert!(futures_util::poll!(&mut shutdown).is_pending());
+            assert!(matches!(start.await, Err(Error::Unavailable)));
+        }
+        Interrupted::Dropped => drop(start),
+        Interrupted::Timeout => {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(31)).await;
+            tokio::time::resume();
+            assert!(matches!(start.await, Err(Error::ClaudeShortLink)));
+            assert!(!dir.exists());
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(10), shutdown)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_dir(dirs).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_to_string(root.join("cleared-service")).unwrap(),
+        claude::directory_service(dir.to_str().unwrap())
+    );
+    assert_eq!(get(root.join("logins.json")), json!([]));
+    assert!(!root.join("home/.credentials.json").exists());
+}
+
+#[tokio::test]
+async fn shutdown_drains_a_stalled_cli_before_removing_its_private_login() {
+    stalled_cli(Interrupted::Shutdown).await;
+}
+
+#[tokio::test]
+async fn shutdown_drains_a_stalled_cli_after_its_caller_left() {
+    stalled_cli(Interrupted::Dropped).await;
+}
+
+#[tokio::test]
+async fn timeout_drains_a_stalled_cli_and_reports_the_short_link() {
+    stalled_cli(Interrupted::Timeout).await;
+}
+
+#[tokio::test]
+async fn short_link_does_not_replace_a_verified_printed_link() {
+    printed_challenge("short-printed").await;
+}
+
+#[tokio::test]
 async fn browser_and_printed_code_are_single_use_and_never_fetched() {
     for mode in [
         "opened",
+        "short-first",
+        "short-last",
         "printed",
         "printed-first",
         "printed-last",
