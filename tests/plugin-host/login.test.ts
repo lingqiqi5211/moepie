@@ -256,6 +256,29 @@ test("recheck the initial target and matched slots even if a hook edits the file
   send({ method: "shutdown" }); await host.stopped();
 });
 
+test("Existing rejects its old binding when the original slot bytes return before commit", async () => {
+  await using box = sandbox();
+  const before = { type: "api", key: "fixture-private-original" };
+  box.save({ local: before });
+  const original = readFileSync(box.file);
+  const host = await box.host(), send = sender(host);
+  send({ method: "providers" });
+  const { binding } = (await host.until("providers")).providers[0]!.accounts[0]!;
+  send({ method: "apiKey", params: { ...form({ team: "verified" }, 0), binding, account: "local" }, key: before.key });
+  const { handle } = await host.until("prepared");
+
+  box.save({ local: { ...before, key: "fixture-private-replacement" } });
+  send({ method: "providers" });
+  expect((await host.until("providers")).providers[0]!.accounts[0]!.binding).not.toBe(binding);
+  writeFileSync(box.file, original);
+
+  send({ method: "commitLogin", handle });
+  await expect(host.until("saved")).rejects.toThrow("Unexpected host error: account_changed");
+  expect(readFileSync(box.file)).toEqual(original);
+  expect(existsSync(box.file + ".bak")).toBe(false);
+  send({ method: "shutdown" }); await host.stopped();
+});
+
 test("API, keyless, auto OAuth and conditional sign-out", async () => {
   await using box = sandbox();
   const host = await box.host(), send = sender(host);
