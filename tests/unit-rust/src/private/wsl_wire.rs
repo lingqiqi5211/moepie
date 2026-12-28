@@ -7,7 +7,12 @@ fn control_round_trip_leaves_the_first_terminal_byte_unread() {
         nonce: "a".repeat(43),
         uid: 1001,
         architecture: "x86_64".into(),
+        generation: Generation {
+            boot_id: "5203e98f-c716-4bbd-9348-d01c77fd383d".into(),
+            pid_namespace: 4026531836,
+        },
         helper: "/usr/local/bin/moepie".into(),
+        program: "/usr/local/bin/claude".into(),
     };
     let mut bytes = encode(&ready).unwrap();
     bytes.extend_from_slice(b"\x1b[200~hello");
@@ -16,6 +21,8 @@ fn control_round_trip_leaves_the_first_terminal_byte_unread() {
     assert_eq!(verified.version, VERSION);
     assert_eq!(verified.nonce, ready.nonce);
     assert_eq!(verified.uid, 1001);
+    assert_eq!(verified.generation, ready.generation);
+    assert!(verified.generation.valid());
     assert_eq!(pipe, b"\x1b[200~hello");
 }
 

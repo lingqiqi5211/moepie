@@ -2,9 +2,15 @@
 //! directory. Claude Code's three mkdir locks protect its own writes.
 
 use super::super::Error;
-use crate::{clock::Clock, fs_store::FileLock, logins::nonce};
+use crate::{
+    clock::Clock,
+    fs_store::{Access, FileLock, write_atomic},
+    logins::nonce,
+    proc::wsl_wire as wsl,
+};
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -35,7 +41,7 @@ struct LockDir {
 
 impl LockDir {
     fn path(&self) -> PathBuf {
-        self.config.join(".moepie-claude-locks")
+        self.config.join(wsl::LOCK_DIR)
     }
 
     fn check(&self) -> Result<(), Error> {
@@ -150,8 +156,43 @@ impl Gate {
     }
 
     pub(super) async fn drain(&self) -> Result<(), Error> {
+        self.reap_marks(Instant::now() + Duration::from_secs(90))
+            .await?;
+        self.clear_retired_guest()
+    }
+
+    pub(super) async fn admit_guest_state(&self) -> Result<(), Error> {
+        if guest_fence(&self.dir.path())?.is_some() {
+            self.reap_marks(Instant::now()).await?;
+            self.clear_retired_guest()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn reserve_guest(&self, nonce: &str) -> Result<(), Error> {
         self.check()?;
-        let until = Instant::now() + Duration::from_secs(90);
+        if !wsl::valid_nonce(nonce) || guest_fence(&self.dir.path())?.is_some() {
+            return Err(Error::Lock);
+        }
+        write_guest(&self.dir.path(), nonce, false)
+    }
+
+    fn clear_retired_guest(&self) -> Result<(), Error> {
+        self.check()?;
+        let dir = self.dir.path();
+        if let Some(fence) = guest_fence(&dir)? {
+            let proof = dir.join(wsl::stopped_file(&fence.nonce));
+            if fence.armed && !guest_stopped(&proof, &fence.nonce) {
+                return Err(Error::Lock);
+            }
+            fs::remove_file(dir.join(wsl::FENCE_FILE)).map_err(|_| Error::Write)?;
+            let _ = fs::remove_file(proof);
+        }
+        Ok(())
+    }
+
+    async fn reap_marks(&self, until: Instant) -> Result<(), Error> {
+        self.check()?;
         for entry in fs::read_dir(self.dir.path()).map_err(|_| Error::Read)? {
             let entry = entry.map_err(|_| Error::Read)?;
             if !entry.file_type().map_err(|_| Error::Read)?.is_file()
@@ -170,6 +211,50 @@ impl Gate {
         }
         self.check()
     }
+}
+
+fn write_guest(dir: &Path, nonce: &str, armed: bool) -> Result<(), Error> {
+    let fence = wsl::Fence {
+        nonce: nonce.to_owned(),
+        armed,
+    };
+    let bytes = serde_json::to_vec(&fence).map_err(|_| Error::Write)?;
+    write_atomic(&dir.join(wsl::FENCE_FILE), &bytes, Access::Private).map_err(|_| Error::Write)
+}
+
+fn guest_fence(dir: &Path) -> Result<Option<wsl::Fence>, Error> {
+    let bytes = read_small(&dir.join(wsl::FENCE_FILE));
+    match bytes {
+        Ok(bytes) => {
+            let fence = serde_json::from_slice::<wsl::Fence>(&bytes).map_err(|_| Error::Lock)?;
+            wsl::valid_nonce(&fence.nonce)
+                .then_some(Some(fence))
+                .ok_or(Error::Lock)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Error::Lock),
+    }
+}
+
+fn read_small(path: &Path) -> io::Result<Vec<u8>> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > 256 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(257).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn guest_stopped(path: &Path, nonce: &str) -> bool {
+    read_small(path).is_ok_and(|bytes| bytes == nonce.as_bytes())
 }
 
 fn run_name(name: &str) -> bool {
@@ -192,6 +277,34 @@ pub(super) struct Mark {
 }
 
 impl Mark {
+    pub(super) fn arm_guest(&self, nonce: &str) -> Result<(), Error> {
+        // Reservation was created under the gate. Reclaimers must now take
+        // this run's file lock before changing it, even during a handover.
+        self.check()?;
+        let dir = self.dir.path();
+        let state = guest_fence(&dir)?.ok_or(Error::Lock)?;
+        if state.nonce != nonce
+            || state.armed
+            || !fs::symlink_metadata(dir.join(wsl::stopped_file(nonce)))
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            return Err(Error::Lock);
+        }
+        write_guest(&dir, nonce, true)
+    }
+
+    pub(super) fn guest_can_finish(&self, nonce: &str) -> Result<(), Error> {
+        self.check()?;
+        let dir = self.dir.path();
+        let fence = guest_fence(&dir)?
+            .filter(|fence| fence.nonce == nonce)
+            .ok_or(Error::Lock)?;
+        if fence.armed && !guest_stopped(&dir.join(wsl::stopped_file(nonce)), nonce) {
+            return Err(Error::Lock);
+        }
+        Ok(())
+    }
+
     pub(super) fn check(&self) -> Result<(), Error> {
         self.dir
             .check_lock(&self.path, self.lock.as_ref().ok_or(Error::Lock)?)

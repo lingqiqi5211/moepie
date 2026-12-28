@@ -5,10 +5,43 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 pub const ACTION: &str = "--claude-wsl-supervisor";
-pub const VERSION: &str = concat!("moepie-claude-wsl/1@", env!("CARGO_PKG_VERSION"));
+pub const VERSION: &str = concat!("moepie-claude-wsl/3@", env!("CARGO_PKG_VERSION"));
 pub const MAX_RECORD: usize = 4 * 1024 * 1024;
-pub const OWNER_FILE: &str = ".moepie-guest-owner";
-pub const STOPPED_FILE: &str = ".moepie-guest-stopped";
+pub fn owner_file(nonce: &str) -> String {
+    format!(".moepie-guest-owner-{nonce}")
+}
+
+pub const LOCK_DIR: &str = ".moepie-claude-locks";
+pub const FENCE_FILE: &str = "guest-reply.json";
+
+pub fn stopped_file(nonce: &str) -> String {
+    format!("guest-stopped-{nonce}")
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fence {
+    pub nonce: String,
+    pub armed: bool,
+}
+
+pub fn guest_env(key: &str) -> bool {
+    matches!(
+        key,
+        "ENABLE_CLAUDEAI_MCP_SERVERS"
+            | "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+            | "DISABLE_TELEMETRY"
+            | "DISABLE_ERROR_REPORTING"
+            | "DISABLE_AUTOUPDATER"
+            | "CLAUDE_CODE_OAUTH_TOKEN"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "http_proxy"
+            | "https_proxy"
+            | "NO_PROXY"
+            | super::CLAUDE_TOOL_CHANNEL_ENV
+    )
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -17,7 +50,30 @@ pub struct Ready {
     pub nonce: String,
     pub uid: u32,
     pub architecture: String,
+    pub generation: Generation,
     pub helper: String,
+    pub program: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Generation {
+    pub boot_id: String,
+    pub pid_namespace: u64,
+}
+
+impl Generation {
+    pub fn valid(&self) -> bool {
+        self.pid_namespace != 0
+            && self.boot_id.len() == 36
+            && self.boot_id.bytes().enumerate().all(|(i, byte)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_hexdigit()
+                }
+            })
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -25,6 +81,20 @@ pub struct Ready {
 pub struct Locations {
     pub work: String,
     pub config: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Locate {
+    pub paths: Locations,
+    pub probe: Loopback,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Loopback {
+    pub port: u16,
+    pub challenge: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -71,13 +141,15 @@ pub fn settings_allow_wsl(bytes: &[u8]) -> bool {
 pub fn distros(bytes: &[u8]) -> Option<Vec<String>> {
     let text = if bytes.starts_with(&[255, 254]) || bytes.contains(&0) {
         let bytes = bytes.strip_prefix(&[255, 254]).unwrap_or(bytes);
-        let words = bytes.chunks_exact(2);
-        if !words.remainder().is_empty() {
+        let (words, trailing) = bytes.as_chunks::<2>();
+        if !trailing.is_empty() {
             return None;
         }
         String::from_utf16(
             &words
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
                 .collect::<Vec<_>>(),
         )
         .ok()?

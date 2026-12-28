@@ -10,8 +10,9 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, File},
-    io::{self, Read, Write},
-    os::fd::AsFd,
+    io::{self, BufRead, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    os::{fd::AsFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -25,6 +26,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 const RELAY_TICK: Duration = Duration::from_millis(15);
 const RELAY_DRAIN: Duration = Duration::from_secs(2);
+const PIPE_END: Duration = Duration::from_millis(200);
 const RUN_LIMIT: Duration = Duration::from_secs(31 * 60);
 const STOP_GRACE: Duration = Duration::from_millis(800);
 const STOP_TRY: Duration = Duration::from_secs(5);
@@ -58,21 +60,23 @@ fn run(nonce: &str, program: PathBuf) -> io::Result<u8> {
     wire::write(
         &mut control,
         &wire::Ready {
-            version: wire::VERSION.into(),
+            // Keep the same capability string in the ELF image for the
+            // read-only bootstrap check before this binary is executed.
+            version: std::hint::black_box(wire::VERSION).into(),
             nonce: nonce.into(),
             uid,
             architecture: env::consts::ARCH.into(),
+            generation: generation()?,
             helper: helper.to_owned(),
+            program: program.to_str().ok_or_else(invalid)?.to_owned(),
         },
     )?;
-    let locations: wire::Locations = wire::read(&mut io::stdin())?;
-    let mapped = map(&signals.runtime, locations)?;
-    let work = shared_path(&mapped.guest.work, wire::OWNER_FILE, nonce)?;
-    let config = shared_path(
-        &mapped.guest.config,
-        &format!(".moepie-guest-{nonce}"),
-        nonce,
-    )?;
+    let locate: wire::Locate = wire::read(&mut io::stdin())?;
+    let mapped = map(&signals.runtime, locate.paths)?;
+    let work = shared_path(&mapped.guest.work, &wire::owner_file(nonce), nonce)?;
+    let config = path(Path::new(&mapped.guest.config))?;
+    fence(&config, nonce)?;
+    probe(locate.probe);
     wire::write(&mut control, &mapped)?;
     let code = execute(nonce, program, &work, &config, signals)?;
     wire::write(
@@ -85,6 +89,16 @@ fn run(nonce: &str, program: PathBuf) -> io::Result<u8> {
     Ok(code)
 }
 
+fn generation() -> io::Result<wire::Generation> {
+    let generation = wire::Generation {
+        boot_id: fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+            .trim_end()
+            .to_owned(),
+        pid_namespace: fs::metadata("/proc/self/ns/pid")?.ino(),
+    };
+    generation.valid().then_some(generation).ok_or_else(invalid)
+}
+
 fn execute(
     nonce: &str,
     program: PathBuf,
@@ -93,25 +107,50 @@ fn execute(
     signals: Signals,
 ) -> io::Result<u8> {
     let mut reaper = Supervisor::enter()?;
-    let prepared = wire::read(&mut io::stdin()).and_then(|launch| {
-        let command = isolated_command(program, work, config, launch)?;
+    let prepared = wire::read::<wire::Launch>(&mut io::stdin()).and_then(|launch| {
+        if !fence(config, nonce)?.armed {
+            return Err(invalid());
+        }
+        let single_line = !launch.interactive
+            && !launch
+                .environment
+                .iter()
+                .any(|(name, _)| name == super::CLAUDE_TOOL_CHANNEL_ENV);
+        let command = isolated_command(nonce, program, work, config, launch)?;
         if closed(&io::stdin())? {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        reaper.start(command)
+        Ok((reaper.start(command)?, single_line))
     });
-    let relay = prepared.and_then(Relays::start);
+    let relay = prepared.and_then(|(pipes, single_line)| Relays::start(pipes, single_line));
     let status = match &relay {
         Ok(relays) => supervise(&mut reaper, relays, signals),
         Err(_) => reap_tree(&mut reaper),
     }?;
-    write_atomic(
-        &work.join(wire::STOPPED_FILE),
-        nonce.as_bytes(),
-        Access::Private,
-    )?;
+    if fence(config, nonce)?.armed {
+        write_atomic(
+            &config.join(wire::LOCK_DIR).join(wire::stopped_file(nonce)),
+            nonce.as_bytes(),
+            Access::Private,
+        )?;
+    }
     relay?.drain()?;
     Ok(exit_code(status))
+}
+
+fn probe(probe: wire::Loopback) {
+    if probe.port < 1024
+        || matches!(probe.port, 3425 | 3430)
+        || !wire::valid_nonce(&probe.challenge)
+    {
+        return;
+    }
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, probe.port));
+    let wait = Duration::from_millis(300);
+    if let Ok(mut stream) = TcpStream::connect_timeout(&address, wait) {
+        let _ = stream.set_write_timeout(Some(wait));
+        let _ = stream.write_all(probe.challenge.as_bytes());
+    }
 }
 
 fn map(runtime: &tokio::runtime::Runtime, host: wire::Locations) -> io::Result<wire::Mapped> {
@@ -158,12 +197,14 @@ fn wslpath(runtime: &tokio::runtime::Runtime, direction: &str, value: &str) -> i
 }
 
 fn isolated_command(
+    nonce: &str,
     program: PathBuf,
     work: &Path,
     config: &Path,
     launch: wire::Launch,
 ) -> io::Result<Command> {
-    let (home, temp) = (work.join("guest-home"), work.join("guest-tmp"));
+    let home = work.join(format!("guest-home-{nonce}"));
+    let temp = work.join(format!("guest-tmp-{nonce}"));
     for path in [&home, &temp] {
         fs::create_dir(path)?;
     }
@@ -189,7 +230,7 @@ fn isolated_command(
         command = command.env("TERM", "xterm-256color");
     }
     for (key, value) in launch.environment {
-        if !allowed(&key) {
+        if !wire::guest_env(&key) {
             return Err(invalid());
         }
         command = command.env(key, value);
@@ -197,29 +238,26 @@ fn isolated_command(
     Ok(command)
 }
 
-fn allowed(key: &str) -> bool {
-    matches!(
-        key,
-        "ENABLE_CLAUDEAI_MCP_SERVERS"
-            | "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
-            | "DISABLE_TELEMETRY"
-            | "DISABLE_ERROR_REPORTING"
-            | "DISABLE_AUTOUPDATER"
-            | "CLAUDE_CODE_OAUTH_TOKEN"
-            | "HTTP_PROXY"
-            | "HTTPS_PROXY"
-            | "http_proxy"
-            | "https_proxy"
-            | "NO_PROXY"
-            | super::CLAUDE_TOOL_CHANNEL_ENV
-    )
-}
-
 fn path(path: &Path) -> io::Result<PathBuf> {
     if !path.is_absolute() || path.canonicalize()? != path {
         return Err(invalid());
     }
     Ok(path.to_owned())
+}
+
+fn fence(config: &Path, nonce: &str) -> io::Result<wire::Fence> {
+    let lock_dir = path(&config.join(wire::LOCK_DIR))?;
+    let name = path(&lock_dir.join(wire::FENCE_FILE))?;
+    if !fs::symlink_metadata(&name)?.is_file() {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    File::open(name)?.take(257).read_to_end(&mut bytes)?;
+    let fence: wire::Fence = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if bytes.len() > 256 || fence.nonce != nonce {
+        return Err(invalid());
+    }
+    Ok(fence)
 }
 
 fn shared_path(value: &str, check: &str, nonce: &str) -> io::Result<PathBuf> {
@@ -286,8 +324,17 @@ fn supervise(
 ) -> io::Result<Option<WaitStatus>> {
     let end = Instant::now() + RUN_LIMIT;
     let stdin = io::stdin();
-    while !relays.closed.load(Ordering::Acquire) && Instant::now() < end {
-        if closed(&stdin).unwrap_or(true) || reaper.exited().unwrap_or(true) || !signals.tick() {
+    while Instant::now() < end {
+        if reaper.exited().unwrap_or(true) || !signals.tick() {
+            break;
+        }
+        if relays.closed.load(Ordering::Acquire) || closed(&stdin).unwrap_or(true) {
+            // Print may end normally after seeing its stdin close. Keep a
+            // brief grace before signaling, including while relays drain.
+            let drain_by = Instant::now() + PIPE_END;
+            while Instant::now() < drain_by && !reaper.exited().unwrap_or(true) {
+                thread::sleep(RELAY_TICK);
+            }
             break;
         }
     }
@@ -327,12 +374,19 @@ struct Relays {
 }
 
 impl Relays {
-    fn start(pipes: super::wsl_supervisor::Pipes) -> io::Result<Self> {
+    fn start(pipes: super::wsl_supervisor::Pipes, single_line: bool) -> io::Result<Self> {
         let closed = Arc::new(AtomicBool::new(false));
         let owner = closed.clone();
         thread::Builder::new().spawn(move || {
             let mut stdin = io::stdin().lock();
-            if io::copy(&mut stdin, &mut { pipes.input }).is_ok() {
+            let mut input = pipes.input;
+            if single_line {
+                // Print without tools expects EOF after its one JSON line.
+                // The separate Windows pipe stays open to express ownership.
+                if one_line(&mut stdin, &mut input).is_err() {
+                    owner.store(true, Ordering::Release);
+                }
+            } else if io::copy(&mut stdin, &mut input).is_ok() {
                 owner.store(true, Ordering::Release);
             }
         })?;
@@ -355,6 +409,26 @@ impl Relays {
         Ok(())
     }
 }
+
+fn one_line(source: &mut impl BufRead, target: &mut impl Write) -> io::Result<()> {
+    loop {
+        let bytes = source.fill_buf()?;
+        if bytes.is_empty() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let newline = bytes.iter().position(|&byte| byte == b'\n');
+        let count = newline.map_or(bytes.len(), |position| position + 1);
+        target.write_all(&bytes[..count])?;
+        source.consume(count);
+        if newline.is_some() {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/wsl_guest.rs"]
+mod tests;
 
 fn outgoing_bytes(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
     let mut buffer = [0; 8192];

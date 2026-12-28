@@ -234,7 +234,8 @@ async fn guest_reply_uses_and_finishes_only_the_saved_account_directory() {
     let root = temp.path();
     home(root, "a");
     let key = key("a");
-    let run = accounts.prepare_guest_reply(&key).await.unwrap();
+    let nonce = "a".repeat(43);
+    let run = accounts.prepare_guest_reply(&key, &nonce).await.unwrap();
     assert!(
         !run.active(),
         "guest run must never borrow the active login"
@@ -249,6 +250,85 @@ async fn guest_reply_uses_and_finishes_only_the_saved_account_directory() {
     assert_eq!(get(root.join("home/.credentials.json")), row("a")["auth"]);
     assert_eq!(get(root.join("home/.claude.json"))["keep"], 789);
     assert!(!root.join("home/.moepie-claude-locks").exists());
+}
+
+#[tokio::test]
+async fn guest_fence_blocks_concurrent_use_and_reopen_until_its_exact_receipt() {
+    use moepie_core::proc::wsl_wire::{FENCE_FILE, LOCK_DIR, stopped_file};
+    let (temp, owner) = setup();
+    let root = temp.path();
+    home(root, "b");
+    let first = "a".repeat(43);
+    let next = "b".repeat(43);
+    let run = owner.prepare_guest_reply(&key("a"), &first).await.unwrap();
+    let locks = run.directory().join(LOCK_DIR);
+    assert!(!get(locks.join(FENCE_FILE))["armed"].as_bool().unwrap());
+    assert!(owner.prepare_guest_reply(&key("a"), &next).await.is_err());
+    let unrelated = owner.prepare_run(&key("c"), Purpose::Reply).await.unwrap();
+    unrelated.finish(false).await.unwrap();
+    run.arm_guest().unwrap();
+    assert_eq!(get(locks.join(FENCE_FILE))["armed"], true);
+    assert!(run.arm_guest().is_err());
+    assert!(run.finish(false).await.is_err());
+    drop(owner);
+    let reopened = host(root, None);
+    assert!(
+        reopened
+            .prepare_run(&key("a"), Purpose::Reply)
+            .await
+            .is_err()
+    );
+    assert!(reopened.switch(&key("a")).await.is_err());
+    assert_eq!(get(root.join("home/.credentials.json")), row("b")["auth"]);
+    fs::write(locks.join(stopped_file(&next)), &next).unwrap();
+    fs::write(locks.join(stopped_file(&first)), &next).unwrap();
+    assert!(
+        reopened
+            .prepare_guest_reply(&key("a"), &next)
+            .await
+            .is_err()
+    );
+    assert_eq!(get(locks.join(FENCE_FILE))["nonce"], first);
+    fs::write(locks.join(stopped_file(&first)), &first).unwrap();
+    let recovered = reopened
+        .prepare_guest_reply(&key("a"), &next)
+        .await
+        .unwrap();
+    assert!(!locks.join(stopped_file(&first)).exists());
+    // A receipt predating the authorization cannot complete this run.
+    assert!(recovered.arm_guest().is_err());
+    assert!(
+        reopened
+            .prepare_run(&key("a"), Purpose::Reply)
+            .await
+            .is_err()
+    );
+    fs::remove_file(locks.join(stopped_file(&next))).unwrap();
+    recovered.arm_guest().unwrap();
+    fs::write(locks.join(stopped_file(&next)), &next).unwrap();
+    recovered.finish(false).await.unwrap();
+    assert!(!locks.join(FENCE_FILE).exists());
+    assert!(!locks.join(stopped_file(&next)).exists());
+    reopened.switch(&key("a")).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unarmed_guest_reservation_can_be_reclaimed_after_a_host_exit() {
+    use moepie_core::proc::wsl_wire::{FENCE_FILE, LOCK_DIR};
+    let (temp, owner) = setup();
+    let first = "a".repeat(43);
+    let run = owner.prepare_guest_reply(&key("a"), &first).await.unwrap();
+    let fence = run.directory().join(LOCK_DIR).join(FENCE_FILE);
+    assert!(fence.is_file());
+    drop(run);
+    drop(owner);
+    let reopened = host(temp.path(), None);
+    let run = reopened
+        .prepare_run(&key("a"), Purpose::Reply)
+        .await
+        .unwrap();
+    assert!(!fence.exists());
+    run.finish(false).await.unwrap();
 }
 
 #[tokio::test]
