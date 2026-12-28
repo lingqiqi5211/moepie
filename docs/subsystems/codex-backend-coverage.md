@@ -61,6 +61,16 @@ up to 32 entries and 32 MiB of response data with four in-flight fetches. A
 successful empty list replaces stale data, a denial clears it, and a transient
 failure may retain the last list within the same authorized scope.
 
+### B2 review regressions
+
+| Review | Loopback or codec assertions |
+| --- | --- |
+| R1, quota and routing | Proactive renewal and 401 recovery both apply the returned 91% reading before the first generation POST. A 10% cap on the other seat still applies, including when its next GET fails and its last reading is valid. Paused GETs and refreshes exercise proxy changes and replacement workspaces under a reused account ID. The projected pool keeps the admitted membership and order and checks credential and provider scope before carrying forward a sample. |
+| R2, screenshots | `resizes_full_size_png_and_baseline_jpeg_with_the_scratch_budget` encodes two 2560×1440 fixtures, decodes and fits both through `Images::fit`, and checks their formats and 2048×1152 output. Both passed with the original limits. The locked `image` 0.25.10 `ImageReader::decode()` reserves output bytes against `Limits::max_alloc`. B2 uses `into_decoder()` and reserves the output separately in `Work::budget`. |
+| R3, revoked turn credentials | A generation 401 followed by permanent OAuth refusal retires the saved seat. The second turn reaches the alternate seat with one ledger attempt. A temporary OAuth failure permits a later refresh. An OAuth 502 with `refresh_token_expired` preserves the current credential. |
+| R4, visible catalogs | Both catalog URLs supply the bundled instructions for an API-key-only gateway. The seat-template test warms the private cache and checks that both catalogs emit only the generic prompt. The directory suite retains the 1 MiB size limit, the omitted-row count, and the later small row. |
+| R5, local home rejection | Permanent OAuth refusal and a second rejected usage GET publish the local rejection immediately. The following turn reaches the alternate seat with one attempt. A delayed refusal after replacement leaves the new credential usable. |
+
 ## Account adapter regressions and integration
 
 | Review | Test and contract |
