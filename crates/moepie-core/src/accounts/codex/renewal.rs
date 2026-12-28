@@ -198,17 +198,22 @@ impl Checkout {
         let current = self
             .validate(local, &fresh, now)
             .map_err(|_| Error::Recovery)?;
-        if let Some(i) = self.held {
-            local
-                .write_to(&self.before.entries[i], Some(bytes), now, true)
-                .map_err(|_| Error::Recovery)?;
-        }
+        let written = self
+            .held
+            .map(|i| local.write_to(&self.before.entries[i], Some(bytes), now, true))
+            .transpose()
+            .map_err(|_| Error::Recovery)?;
         // A spent refresh token must never be restored. A later bookmark
         // failure leaves the current local generation and a private copy.
         fresh
             .saved(ID)
             .and_then(|h| h.renew(&current, &auth, Some(&next.plan), now))
             .map_err(|_| Error::Recovery)?;
+        if let Some(written) = written {
+            local
+                .finish_write(written, &self.before, now, || Ok(()))
+                .map_err(|_| Error::Recovery)?;
+        }
         backup.clear()
     }
 }

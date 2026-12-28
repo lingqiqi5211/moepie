@@ -35,6 +35,10 @@ pub(super) struct Capture {
     pub removed: Items,
     pub gone: Items,
 }
+pub(super) struct Written {
+    entry: Entry,
+    superseded: Option<Vec<u8>>,
+}
 impl Entry {
     pub fn auth(&self) -> Result<Option<Auth>, Error> {
         match self.bytes.as_deref() {
@@ -148,6 +152,29 @@ fn parse(config: Option<&[u8]>) -> Result<Config, Error> {
     toml::from_str(std::str::from_utf8(bytes).map_err(|_| Error::Storage)?)
         .map_err(|_| Error::Storage)
 }
+fn same_credentials(one: &Auth, other: &Auth) -> bool {
+    one.seat == other.seat && one.refresh() == other.refresh() && one.access().0 == other.access().0
+}
+
+fn superseded_file(old: &Entry, file: &Path) -> Option<Vec<u8>> {
+    let mode = parse(old.config.as_deref())
+        .ok()?
+        .cli_auth_credentials_store;
+    if mode.as_deref() != Some("auto") {
+        return None;
+    }
+    let current = old.auth().ok()??;
+    match old.target {
+        Target::Auto(_) => old.bytes.clone(),
+        Target::Key(_) => {
+            let bytes = read(file).ok()??;
+            let candidate = Auth::parse(&bytes).ok()?;
+            same_credentials(&current, &candidate).then_some(bytes)
+        }
+        _ => None,
+    }
+}
+
 fn item(path: &Path) -> Result<String, Error> {
     let hash = format!(
         "{:x}",
@@ -375,7 +402,8 @@ impl Codex {
             config,
         })
     }
-    pub(super) fn undo(&self, written: &Entry, old: &Entry, now: Timestamp) -> Result<(), Error> {
+    pub(super) fn undo(&self, written: &Written, old: &Entry, now: Timestamp) -> Result<(), Error> {
+        let written = &written.entry;
         // Auto can promote a file fallback to a new item. Remove only that
         // exact item. The file it covered must still be the one we observed.
         if let (Target::Auto(_), Target::Key(key)) = (&old.target, &written.target) {
@@ -410,10 +438,7 @@ impl Codex {
         if let Some(bytes) = &fallback {
             let current = old.auth()?.ok_or(Error::Conflict)?;
             let candidate = Auth::parse(bytes).map_err(|_| Error::Conflict)?;
-            if current.seat != candidate.seat
-                || current.refresh() != candidate.refresh()
-                || current.access().0 != candidate.access().0
-            {
+            if !same_credentials(&current, &candidate) {
                 return Err(Error::Conflict);
             }
         }
@@ -480,7 +505,7 @@ impl Codex {
         old: &Entry,
         data: Option<&[u8]>,
         now: Timestamp,
-    ) -> Result<Entry, Error> {
+    ) -> Result<Written, Error> {
         self.write_to(old, data, now, false)
     }
     pub(super) fn write_to(
@@ -489,7 +514,7 @@ impl Codex {
         data: Option<&[u8]>,
         now: Timestamp,
         in_place: bool,
-    ) -> Result<Entry, Error> {
+    ) -> Result<Written, Error> {
         if !old.writable()
             || canonical(&old.path)? != old.path
             || !old.unchanged(&self.read_entry(old.path.clone(), now, true)?)
@@ -497,6 +522,7 @@ impl Codex {
             return Err(Error::Conflict);
         }
         let file = old.path.join("auth.json");
+        let superseded = data.and_then(|_| superseded_file(old, &file));
         let write_file = || {
             match data {
                 Some(b) => fs_store::write_atomic(&file, b, Access::Private),
@@ -532,6 +558,39 @@ impl Codex {
         {
             return Err(Error::Conflict);
         }
-        Ok(after)
+        let superseded = superseded.filter(|_| matches!(after.target, Target::Key(_)));
+        Ok(Written {
+            entry: after,
+            superseded,
+        })
+    }
+
+    /// Call only after every credential needed for recovery is durably saved.
+    pub(super) fn finish_write(
+        &self,
+        written: Written,
+        before: &Capture,
+        now: Timestamp,
+        confirm_commit: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let Some(superseded) = written.superseded else {
+            return Ok(());
+        };
+        let entry = written.entry;
+        let file = entry.path.join("auth.json");
+        if canonical(&entry.path)? != entry.path
+            || self
+                .homes()?
+                .iter()
+                .ne(before.entries.iter().map(|old| &old.path))
+            || !entry.unchanged(&self.read_entry(entry.path.clone(), now, true)?)
+        {
+            return Err(Error::Conflict);
+        }
+        confirm_commit()?;
+        if read(&file)?.as_deref() != Some(superseded.as_slice()) {
+            return Err(Error::Conflict);
+        }
+        fs::remove_file(file).map_err(|_| Error::Storage)
     }
 }

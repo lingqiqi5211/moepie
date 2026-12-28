@@ -76,8 +76,10 @@ renewal and switching ignore that secondary generation. A new sign-in there
 has a different digest. Selecting the directory as `CODEX_HOME` uses its
 verified primary login regardless of the secondary removal marker.
 
-The same cross-process lock covers refresh. A waiter that finds a newer token
-for the same seat reuses it. A permanent refusal marks only the rejected
+The same cross-process lock covers refresh. After saving a discovered seat for
+the first time, refresh checks the new capture and writable destination again
+before requesting a token. A waiter that finds a newer token for the same seat
+reuses it. A permanent refusal marks only the rejected
 generation in `codex-signin-gone.json` or the saved row. A successful exchange
 writes the original storage location and updates the bookmark. A late conflict
 returns `Recovery` and retains a private `codex-recovery-*.json` containing the
@@ -103,6 +105,15 @@ refresh token before the item can be removed. Recheck the file before and after
 removing the item. Protected or changed fallback files are preserved. Clear this
 operation's recovery copy after a confirmed no-change failure and retain it if
 a store changed or its final state is uncertain.
+
+An `auto` write that replaces a verified file with a keychain item can retire
+that file. Sign-in and renewal wait for the bookmark to commit. Switching saves
+the outgoing credential before writing the new item. Cleanup rechecks the
+canonical directory, configuration, current item and exact bytes of the file
+observed before the write. A rollback still has the original file available.
+If a file changes before cleanup, preserve it and report the conflict. A
+switch may already have written the new item when this happens. Other files
+beside the item remain subject to the usual exit checks.
 
 ## Legacy workspace collisions
 

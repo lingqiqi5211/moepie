@@ -258,29 +258,43 @@ impl Codex {
                 return Err(Error::Conflict);
             }
             let data = auth.record()?;
-            self.replace(main, Some(data.get().as_bytes()), now)?;
-            Ok(())
+            self.replace(main, Some(data.get().as_bytes()), now)
         };
-        if let Err(error) = change() {
-            if let Some((saved, state)) = rollback
-                && self
-                    .capture(root, now, true)
-                    .is_ok_and(|actual| actual == *before)
-            {
-                let patch = raw(json!({}))?;
-                handle
-                    .save(
-                        &[Replacement {
-                            previous: Some(&saved),
-                            record: &patch,
-                            state: Some(state),
-                        }],
-                        now,
-                    )
-                    .map_err(|_| Error::Recovery)?;
+        let written = match change() {
+            Ok(written) => written,
+            Err(error) => {
+                if let Some((saved, state)) = rollback
+                    && self
+                        .capture(root, now, true)
+                        .is_ok_and(|actual| actual == *before)
+                {
+                    let patch = raw(json!({}))?;
+                    handle
+                        .save(
+                            &[Replacement {
+                                previous: Some(&saved),
+                                record: &patch,
+                                state: Some(state),
+                            }],
+                            now,
+                        )
+                        .map_err(|_| Error::Recovery)?;
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
+        self.finish_write(written, before, now, || {
+            let Some((saved, _)) = &rollback else {
+                return Ok(());
+            };
+            let rows = db.sign_in_rows(ID)?;
+            if !stored_target(&rows, &saved.login.key)
+                .is_ok_and(|current| current.record.get() == saved.record.get())
+            {
+                return Err(Error::Conflict);
+            }
+            Ok(())
+        })?;
         storage::mark(root, storage::GONE, &main.path, None)
     }
     pub fn forget(&self, db: &Arc<Library>, key: &AccountKey, now: Timestamp) -> Result<(), Error> {
