@@ -41,7 +41,13 @@ struct Row {
     #[serde(default)]
     is_api_error_message: bool,
     api_error_status: Option<u16>,
+    api_error_params: Option<ApiErrorParams>,
     message: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct ApiErrorParams {
+    rate_limit_info: Option<Value>,
 }
 
 impl Transcript {
@@ -187,14 +193,19 @@ impl Transcript {
         self.pending = complete.split_off(end + 1);
         let mut records = Vec::new();
         for line in complete[..end].split(|&b| b == b'\n') {
-            if let Some(record) = self.row(line, prompt)? {
+            if let Some(record) = self.row(line, prompt, &mut records)? {
                 records.push(record);
             }
         }
         Ok(records)
     }
 
-    fn row(&mut self, line: &[u8], prompt: &str) -> io::Result<Option<Record>> {
+    fn row(
+        &mut self,
+        line: &[u8],
+        prompt: &str,
+        records: &mut Vec<Record>,
+    ) -> io::Result<Option<Record>> {
         let Ok(row) = serde_json::from_slice::<Row>(line) else {
             return Ok(None);
         };
@@ -226,12 +237,21 @@ impl Transcript {
                 }
                 Ok(None)
             }
-            "assistant" if self.verified && row.is_api_error_message => Ok(Some(Record::Result {
-                subtype: "error_during_execution".into(),
-                is_error: true,
-                api_error_status: row.api_error_status,
-                structured_output: None,
-            })),
+            "assistant" if self.verified && row.is_api_error_message => {
+                if let Some(info) = row
+                    .api_error_params
+                    .and_then(|params| params.rate_limit_info)
+                    && let Ok(rate_limit_info) = serde_json::from_value(info)
+                {
+                    records.push(Record::RateLimitEvent { rate_limit_info });
+                }
+                Ok(Some(Record::Result {
+                    subtype: "error_during_execution".into(),
+                    is_error: true,
+                    api_error_status: row.api_error_status,
+                    structured_output: None,
+                }))
+            }
             "assistant" if self.verified => Ok(row.message.map(|message| Record::Assistant {
                 message,
                 sidechain: false,

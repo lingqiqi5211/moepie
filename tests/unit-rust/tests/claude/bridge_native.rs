@@ -33,6 +33,7 @@ enum Scenario {
     PrintBoundary(Boundary),
     Interactive,
     InteractiveFollowup,
+    InteractiveLimit,
     LoginPrompt,
 }
 
@@ -107,6 +108,11 @@ async fn native_interactive_uses_the_pty_and_only_this_turns_transcript() {
 #[tokio::test]
 async fn native_interactive_forks_only_the_new_user_turn() {
     native_requests(Scenario::InteractiveFollowup).await;
+}
+
+#[tokio::test]
+async fn native_interactive_stores_its_limit_sample_before_returning_the_error() {
+    native_requests(Scenario::InteractiveLimit).await;
 }
 
 #[tokio::test]
@@ -277,7 +283,9 @@ async fn native_requests(scenario: Scenario) {
         .unwrap();
     let cut = matches!(scenario, Scenario::PrintCut);
     let requests: &[(bool, RequestTurn)] = match scenario {
-        Scenario::PrintCut | Scenario::PrintAfterFirstDeadline => &[(true, RequestTurn::First)],
+        Scenario::PrintCut | Scenario::PrintAfterFirstDeadline | Scenario::InteractiveLimit => {
+            &[(true, RequestTurn::First)]
+        }
         Scenario::PrintBoundary(boundary) => &[
             (false, RequestTurn::First),
             (true, RequestTurn::Boundary(boundary)),
@@ -324,6 +332,10 @@ async fn native_requests(scenario: Scenario) {
         let response = request.json(&body).send().await.unwrap();
         let status = response.status();
         let body = response.text().await.unwrap();
+        if matches!(scenario, Scenario::InteractiveLimit) {
+            assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{body}");
+            continue;
+        }
         if matches!(scenario, Scenario::LoginPrompt) {
             assert_eq!(status, reqwest::StatusCode::SERVICE_UNAVAILABLE, "{body}");
             assert!(
@@ -372,7 +384,7 @@ async fn native_requests(scenario: Scenario) {
         provider: "claude".into(),
         id: "a".into(),
     });
-    if scenario.print() {
+    if scenario.print() || matches!(scenario, Scenario::InteractiveLimit) {
         let reading = reading.unwrap();
         assert_eq!(reading.windows.len(), 1);
         assert_eq!(reading.windows[0].used, 40.0);
@@ -416,7 +428,7 @@ async fn native_requests(scenario: Scenario) {
                 row.record.cache_read,
                 row.record.cache_write
             ),
-            if matches!(scenario, Scenario::LoginPrompt) {
+            if matches!(scenario, Scenario::LoginPrompt | Scenario::InteractiveLimit) {
                 (0, 0, 0, 0)
             } else {
                 (7, 3, 4, 2)
@@ -526,6 +538,7 @@ exec {exe} --exact bridge_native::pty_helper --nocapture
         ),
     );
     let marker = literal(&root.join("print-was-launched"));
+    let limit = u8::from(matches!(scenario, Scenario::InteractiveLimit));
     let blocked = if matches!(scenario, Scenario::LoginPrompt) {
         "1"
     } else {
@@ -547,6 +560,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 export SYNTHETIC_D2_BLOCKED={blocked}
+export SYNTHETIC_D2_LIMIT={limit}
 exec {exe} --exact bridge_native::fake_interactive --nocapture
 "#
         ),
@@ -645,6 +659,15 @@ fn fake_interactive() {
         assert_ne!(prior, session);
         let mut prior = fs::File::open(data.join(format!("{prior}.jsonl"))).unwrap();
         io::copy(&mut prior, &mut transcript).unwrap();
+    }
+    if env::var("SYNTHETIC_D2_LIMIT").unwrap() == "1" {
+        let user = json!({"type":"user","cwd":cwd,"sessionId":session,"message":{"role":"user","content":text}});
+        let failure = json!({"type":"assistant","cwd":cwd,"sessionId":session,"isApiErrorMessage":true,"apiErrorStatus":400,
+            "apiErrorParams":{"rate_limit_info":{"rateLimitType":"five_hour","utilization":0.4,"resetsAt":1900000000}},
+            "message":{"model":"<synthetic>","content":[{"type":"text","text":"synthetic rate limit"}]}});
+        writeln!(transcript, "{user}\n{failure}").unwrap();
+        let _ = stdin.read(&mut [0]);
+        return;
     }
     for row in [
         json!({"type":"user","cwd":cwd,"sessionId":session,"message":{"role":"user","content":text}}),

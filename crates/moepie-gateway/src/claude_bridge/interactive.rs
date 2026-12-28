@@ -68,6 +68,9 @@ impl Turn {
         let paste = format!("\x1b[200~{}\x1b[201~\r", self.text);
         stdin.write_all(paste.as_bytes()).await?;
         let mut reply = Reply::new(exchange.call.model.clone(), false);
+        let mut limits = super::limits::Limits::default();
+        limits.begin(0);
+        let mut sequence = 0;
         let mut bytes = [0; 8192];
         let mut ticks = interval(POLL_TRANSCRIPT);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -77,7 +80,7 @@ impl Turn {
                     if read? == 0 {
                         // Read any last structured rows already flushed by the
                         // CLI before reporting that the terminal closed.
-                        while let Some(result) = self.flush(&mut reply, exchange).await? {
+                        while let Some(result) = self.flush(&mut reply, exchange, (&mut limits, &mut sequence)).await? {
                             match result {
                                 Output::Waiting => continue,
                                 other => return terminal_result(other),
@@ -87,7 +90,7 @@ impl Turn {
                     }
                 }
                 _ = ticks.tick() => {
-                    if let Some(result) = self.flush(&mut reply, exchange).await? && !matches!(result, Output::Waiting) {
+                    if let Some(result) = self.flush(&mut reply, exchange, (&mut limits, &mut sequence)).await? && !matches!(result, Output::Waiting) {
                         return terminal_result(result);
                     }
                 }
@@ -99,12 +102,28 @@ impl Turn {
         &mut self,
         reply: &mut Reply,
         exchange: &mut Exchange<'_>,
+        (limits, sequence): (&mut super::limits::Limits, &mut u64),
     ) -> Result<Option<Output>, Fault> {
         let records = self.transcript.records(&self.text).await?;
         if records.is_empty() {
             return Ok(None);
         }
         for record in records {
+            if let super::records::Record::RateLimitEvent { rate_limit_info } = &record {
+                *sequence += 1;
+                limits
+                    .observe(
+                        super::limits::Sample {
+                            turn: 0,
+                            sequence: *sequence,
+                        },
+                        &rate_limit_info.limits(),
+                        exchange.cancel,
+                        exchange.run,
+                    )
+                    .map_err(|_| Fault::Interrupted)?;
+                continue;
+            }
             let output = exchange.record(reply, record).await?;
             if !matches!(output, Output::Waiting) {
                 return Ok(Some(output));
