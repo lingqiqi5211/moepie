@@ -23,6 +23,10 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/claude_bridge_wsl_guest.rs"]
+mod tests;
+
 const BOOTSTRAP: &str = include_str!("wsl_bootstrap.sh");
 const WAIT: Duration = Duration::from_secs(8);
 const FILE_LIMIT: u64 = 1024 * 1024;
@@ -53,7 +57,7 @@ impl Guest {
         if !allowed(root) {
             return Ok(None);
         }
-        let system = Path::new(r"\\?\GLOBALROOT\SystemRoot\System32\wsl.exe").canonicalize()?;
+        let system = system_program()?;
         let mut names = list(&system, true).await?;
         if names.is_empty() {
             return Ok(None);
@@ -81,7 +85,7 @@ impl Guest {
         companions: Arc<Companions>,
     ) -> io::Result<Option<Self>> {
         let nonce = logins::nonce().map_err(|_| invalid())?;
-        let mut child = wsl(system)?
+        let command = wsl(system)?
             .args([
                 "--distribution",
                 &distro,
@@ -97,7 +101,17 @@ impl Guest {
                 &nonce,
                 wire::VERSION,
             ])
-            .args(companions.paths.iter().map(|(path, _file)| path))
+            .args(companions.paths.iter().map(|(path, _file)| path));
+        Self::connect(command, distro, nonce, companions).await
+    }
+
+    async fn connect(
+        command: Tool,
+        distro: String,
+        nonce: String,
+        companions: Arc<Companions>,
+    ) -> io::Result<Option<Self>> {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -329,6 +343,10 @@ async fn list(system: &Path, running: bool) -> io::Result<Vec<String>> {
         return Err(invalid());
     }
     wire::distros(&output.stdout).ok_or_else(invalid)
+}
+
+fn system_program() -> io::Result<PathBuf> {
+    Path::new(r"\\?\GLOBALROOT\SystemRoot\System32\wsl.exe").canonicalize()
 }
 
 fn wsl(system: &Path) -> io::Result<Tool> {

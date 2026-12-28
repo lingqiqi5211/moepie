@@ -1,0 +1,191 @@
+#!/usr/bin/python3
+"""Synthetic standalone CLI for the opt-in Windows to Ubuntu bridge test."""
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+import tty
+from urllib.parse import urlsplit
+
+MODEL = "claude-sonnet-4-6"
+CUT = "8a8b7868-bee8-46ab-ad14-086fe29a3a70"
+
+
+def option(flag):
+    index = sys.argv.index(flag) if flag in sys.argv else None
+    return sys.argv[index + 1] if index is not None else None
+
+
+def write(output, value):
+    output.write(json.dumps(value) + "\n")
+    output.flush()
+
+
+def user_input(print_mode, tools):
+    if print_mode:
+        assert not sys.stdin.isatty()
+        raw = sys.stdin.buffer.readline() if tools else sys.stdin.buffer.read()
+        content = json.loads(raw)["message"]["content"]
+        return content, "\n".join(item.get("text", "") for item in content)
+    assert sys.stdin.isatty() and sys.stdout.isatty()
+    with open("/dev/tty", "rb", buffering=0) as terminal:
+        assert os.tcgetpgrp(terminal.fileno()) == os.getpgrp()
+    tty.setraw(sys.stdin.fileno())
+    sys.stdout.write("\x1b[2J\x1b[H────────\r\n❯\r\n────────\r\n")
+    sys.stdout.flush()
+    raw = bytearray()
+    while not raw.endswith((b"\x1b[201~\r", b"\x1b[201~\n")):
+        piece = sys.stdin.buffer.read(1)
+        assert piece and len(raw) < 16_384
+        raw.extend(piece)
+    assert raw.startswith(b"\x1b[200~")
+    text = raw[6:-7].decode()
+    return text, text
+
+
+def transcript(config, cwd, session):
+    if session is None:
+        return None
+    project = config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+    project.mkdir(parents=True, exist_ok=True)
+    output = (project / f"{session}.jsonl").open("x", encoding="utf-8")
+    if prior := option("--resume"):
+        assert prior != session and "--fork-session" in sys.argv
+        assert option("--resume-session-at") == CUT
+        output.write((project / f"{prior}.jsonl").read_text(encoding="utf-8"))
+    return output
+
+
+def assistant(message_id, content, reason, session, cwd):
+    return {"type": "assistant", "sessionId": session, "cwd": str(cwd), "uuid": CUT,
+            "message": {"id": message_id, "model": MODEL, "role": "assistant",
+                        "type": "message", "stop_reason": reason, "content": content,
+                        "usage": {"input_tokens": 7, "output_tokens": 3}}}
+
+
+def rpc(child, request_id, method, params):
+    write(child.stdin, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+    answer = json.loads(child.stdout.readline())
+    assert answer["id"] == request_id
+    return answer["result"]
+
+
+def tool_response(tools, output, session, cwd):
+    spec, = tools.values()
+    assert spec["command"] == "/var/tmp/moepie-d2-guest/fixture/moepie"
+    assert spec["args"] == ["--claude-tool-child"]
+    with subprocess.Popen([spec["command"], *spec["args"]], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as child:
+        tool, = rpc(child, 1, "tools/list", {})["tools"]
+        alias = tool["name"]
+        name = f"mcp__tools__{alias}"
+        assert option("--allowedTools") == name
+        args = {"item": "synthetic"}
+        use = {"type": "tool_use", "id": "toolu_wsl_fixture", "name": name, "input": args}
+        write(output, assistant("msg_wsl_tool", [use], "tool_use", session, cwd))
+        answer = rpc(child, 2, "tools/call", {"name": alias, "arguments": args,
+                     "_meta": {"claudecode/toolUseId": "toolu_wsl_fixture"}})
+        assert not answer["isError"]
+        child.stdin.close()
+    return answer["content"][0]["text"]
+
+
+def lifetime(config, marker, exit_early):
+    witness = config / f"fixture-{marker}"
+    if not exit_early:
+        signal.signal(signal.SIGTERM, lambda *_: None)
+    if os.fork() == 0:
+        os.setsid()
+        signal.signal(signal.SIGTERM, lambda *_: None)
+        stat = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+        witness.write_text(f"{os.getpid()} {stat[19]}", encoding="ascii")
+        time.sleep(30)
+        os._exit(0)
+    until = time.monotonic() + 3
+    while not witness.exists():
+        assert time.monotonic() < until
+        time.sleep(0.01)
+    if exit_early:
+        sys.exit(24)
+    time.sleep(30)
+    sys.exit(0)
+
+
+def check_reaped(config):
+    for marker in ("early", "cancel"):
+        pid, start = (config / f"fixture-{marker}").read_text(encoding="ascii").split()
+        try:
+            stat = (Path("/proc") / pid / "stat").read_text().rsplit(")", 1)[1].split()
+        except FileNotFoundError:
+            continue
+        assert stat[19] != start, "fixture descendant survived the guest receipt"
+
+
+def check_proxy():
+    address = urlsplit(os.environ["HTTP_PROXY"])
+    assert address.scheme == "http" and address.hostname == "127.0.0.1"
+    assert address.port and address.port not in (3425, 3430)
+    with socket.create_connection((address.hostname, address.port), timeout=2) as proxy:
+        proxy.sendall(b"synthetic wsl proxy\n")
+        assert proxy.makefile("rb").readline() == b"fixture proxy passed\n"
+
+
+def run(config, cwd):
+    assert option("--model") == MODEL and option("--tools") == ""
+    print_mode = "-p" in sys.argv
+    session = option("--session-id")
+    tools = json.loads(option("--mcp-config")).get("mcpServers", {})
+    content, text = user_input(print_mode, tools)
+    if "fixture early" in text:
+        lifetime(config, "early", exit_early=True)
+    if "fixture cancel" in text:
+        lifetime(config, "cancel", exit_early=False)
+    if "fixture reaped" in text:
+        check_reaped(config)
+    if "fixture proxy" in text:
+        check_proxy()
+    if "fixture follow" in text:
+        assert option("--resume") and "fixture first" not in text
+    mode = "print" if print_mode else "interactive"
+    reply = f"synthetic wsl {mode} reply"
+    saved = transcript(config, cwd, session)
+    if saved:
+        write(saved, {"type": "user", "cwd": str(cwd), "sessionId": session,
+                      "message": {"role": "user", "content": content}})
+    output = sys.stdout if print_mode else saved
+    if tools:
+        reply = tool_response(tools, output, session, cwd)
+    done = assistant("msg_wsl_final", [{"type": "text", "text": reply}], "end_turn", session, cwd)
+    write(output, done)
+    if saved:
+        if print_mode:
+            write(saved, done)
+        write(saved, {"type": "system", "subtype": "turn_duration", "sessionId": session})
+        saved.close()
+    if print_mode:
+        write(output, {"type": "result", "subtype": "success"})
+    else:
+        sys.stdin.buffer.read(1)
+
+
+def main():
+    cwd = Path.cwd()
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    home = Path(os.environ["HOME"])
+    assert cwd.name.startswith("claude-reply-") and cwd.parent.name == "v2"
+    assert cwd.parent.parent.name.startswith("wsl-bridge-")
+    assert home.parent == cwd and home.name.startswith("guest-home-")
+    assert config.parent.parent == cwd.parent.parent
+    oauth = json.loads((config / ".credentials.json").read_text())["claudeAiOauth"]
+    assert oauth["accessToken"] == "test-a"
+    assert "ANTHROPIC_API_KEY" not in os.environ and "WSLENV" not in os.environ
+    run(config, cwd)
+
+
+if __name__ == "__main__":
+    main()

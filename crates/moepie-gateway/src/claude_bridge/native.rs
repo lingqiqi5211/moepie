@@ -27,11 +27,16 @@ use tokio::{
     task::JoinHandle,
 };
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/claude_bridge_wsl.rs"]
+mod wsl_tests;
+
 const BUFFERED_FRAMES: usize = 8;
 const RUN_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 pub(super) type Pipe = mpsc::Sender<Result<Chunk, Fault>>;
 type Reader = mpsc::Receiver<Result<Chunk, Fault>>;
+type SelectDestination = BoxFuture<'static, Result<Destination, Fault>>;
 
 pub(super) enum Chunk {
     Bytes(Bytes),
@@ -97,27 +102,11 @@ impl Host for NativeHost {
     }
 
     fn start(&self, call: Invocation) -> BoxFuture<'_, Result<reqwest::Response, StartError>> {
-        Box::pin(async move {
-            let (send, receive) = mpsc::channel(BUFFERED_FRAMES);
-            let ticket = if tool_round::continuation(&call) {
-                match self.parked.continue_run(&call, send.clone()) {
-                    Continuation::Resumed(ticket) => {
-                        drop(send);
-                        ticket
-                    }
-                    Continuation::Restart(prior) => {
-                        if let Some(mut prior) = prior {
-                            prior.finished().await;
-                        }
-                        self.start_process(call, send).await?
-                    }
-                    Continuation::Rejected => return Ok(rejected(http::StatusCode::BAD_REQUEST)),
-                }
-            } else {
-                self.start_process(call, send).await?
-            };
-            receive_reply(receive, ticket).await
-        })
+        let launcher = self.launcher.clone();
+        Box::pin(self.start_selected(
+            call,
+            Box::pin(async move { Destination::select(&launcher).await }),
+        ))
     }
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
@@ -137,7 +126,38 @@ pub(super) fn default_limit(memory_bytes: Option<u64>) -> Option<usize> {
 }
 
 impl NativeHost {
-    async fn start_process(&self, call: Invocation, mut send: Pipe) -> Result<Ticket, StartError> {
+    async fn start_selected(
+        &self,
+        call: Invocation,
+        select: SelectDestination,
+    ) -> Result<reqwest::Response, StartError> {
+        let (send, receive) = mpsc::channel(BUFFERED_FRAMES);
+        let ticket = if tool_round::continuation(&call) {
+            match self.parked.continue_run(&call, send.clone()) {
+                Continuation::Resumed(ticket) => {
+                    drop(send);
+                    ticket
+                }
+                Continuation::Restart(prior) => {
+                    if let Some(mut prior) = prior {
+                        prior.finished().await;
+                    }
+                    self.start_process(call, send, select).await?
+                }
+                Continuation::Rejected => return Ok(rejected(http::StatusCode::BAD_REQUEST)),
+            }
+        } else {
+            self.start_process(call, send, select).await?
+        };
+        receive_reply(receive, ticket).await
+    }
+
+    async fn start_process(
+        &self,
+        call: Invocation,
+        mut send: Pipe,
+        select: SelectDestination,
+    ) -> Result<Ticket, StartError> {
         let (registration, cancel) = self
             .runs
             .admit(&call.account, call.runs_most, call.deadline)
@@ -155,7 +175,7 @@ impl NativeHost {
         let expires = tokio::time::Instant::now() + RUN_LIMIT;
         Ok(registration.spawn(cancel, expires, |cancel| async move {
             let result = run_attempt(
-                &launcher,
+                (&launcher, select),
                 &accounts,
                 call,
                 &cancel,
@@ -265,7 +285,7 @@ fn rejected_with(status: http::StatusCode, message: &str) -> reqwest::Response {
 }
 
 async fn run_attempt(
-    launcher: &Launcher,
+    target: (&Launcher, SelectDestination),
     accounts: &Claude,
     call: Invocation,
     cancel: &Cancel,
@@ -279,10 +299,11 @@ async fn run_attempt(
             Mode::Print => Fault::Status(http::StatusCode::BAD_REQUEST),
         });
     }
+    let (launcher, select) = target;
     let mut destination = tokio::select! {
         biased;
         _ = cancel.wait() => return Err(Fault::Interrupted),
-        selected = Destination::select(launcher) => selected?,
+        selected = select => selected?,
     };
     let run = tokio::select! {
         biased;
