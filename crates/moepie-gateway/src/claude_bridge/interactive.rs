@@ -179,13 +179,44 @@ pub(super) fn prompt(request: &Request, resumed: bool) -> Result<String, StartEr
                 Role::User => "User:\n",
                 Role::Assistant => "Assistant:\n",
             });
-            append(&mut text, &turn.parts)?;
+            append_history(&mut text, &turn.parts)?;
         }
         text.push_str("</conversation_history>\n\n");
     }
     text.push_str("Respond to the following user message:\n\n");
     append(&mut text, &last.parts)?;
     Ok(text.trim_end().to_owned())
+}
+
+fn append_history(out: &mut String, parts: &[moepie_protocol::ir::Part]) -> Result<(), StartError> {
+    use serde_json::json;
+    for part in parts {
+        let block = match &part.content {
+            Content::Call {
+                id,
+                name,
+                arguments,
+            } => {
+                json!({"type":"tool_use","id":id,"name":name,"input":arguments})
+            }
+            Content::Result {
+                call_id,
+                parts,
+                failed,
+            } => {
+                let mut result = String::new();
+                append(&mut result, parts)?;
+                json!({"type":"tool_result","tool_use_id":call_id,"is_error":failed,"content":result})
+            }
+            _ => {
+                append(out, std::slice::from_ref(part))?;
+                continue;
+            }
+        };
+        let block = Content::Text(block.to_string()).into();
+        append(out, &[block])?;
+    }
+    Ok(())
 }
 
 fn append(out: &mut String, parts: &[moepie_protocol::ir::Part]) -> Result<(), StartError> {

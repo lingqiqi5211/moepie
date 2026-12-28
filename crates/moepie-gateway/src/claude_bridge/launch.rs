@@ -229,20 +229,20 @@ pub(super) fn print_input(call: &Invocation, resumed: bool) -> io::Result<Vec<u8
         blocks.push(json!({"type":"text", "text":"Conversation history follows."}));
         for item in history {
             blocks.push(json!({"type":"text", "text":format!("role: {}", item["role"])}));
-            add_content(&mut blocks, item)?;
+            add_content(&mut blocks, item, true)?;
         }
         blocks.push(
             json!({"type":"text", "text":"End of history. Respond to the following user message."}),
         );
     }
-    add_content(&mut blocks, last)?;
+    add_content(&mut blocks, last, false)?;
     let frame = json!({"type":"user", "message":{"role":"user", "content":blocks}, "parent_tool_use_id":null, "session_id":""});
     let mut line = serde_json::to_vec(&frame)?;
     line.push(b'\n');
     Ok(line)
 }
 
-fn add_content(blocks: &mut Vec<Value>, value: &Value) -> io::Result<()> {
+fn add_content(blocks: &mut Vec<Value>, value: &Value, history: bool) -> io::Result<()> {
     for part in value["content"]
         .as_array()
         .ok_or(io::ErrorKind::InvalidInput)?
@@ -250,6 +250,27 @@ fn add_content(blocks: &mut Vec<Value>, value: &Value) -> io::Result<()> {
         match part["type"].as_str() {
             Some("text" | "image") => blocks.push(part.clone()),
             Some("thinking" | "redacted_thinking") => {}
+            Some("tool_use") if history => {
+                blocks.push(json!({"type":"text", "text":part.to_string()}));
+            }
+            Some("tool_result") if history => {
+                let mut context = part.clone();
+                let mut images = Vec::new();
+                if let Some(content) = context["content"].as_array_mut() {
+                    // Keep media in native image blocks and omit it from the
+                    // textual tool history.
+                    content.retain(|block| {
+                        if block["type"] == "image" {
+                            images.push(block.clone());
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                blocks.push(json!({"type":"text", "text":context.to_string()}));
+                blocks.extend(images);
+            }
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
     }

@@ -5,7 +5,7 @@ use crate::{
 };
 use futures_util::future::BoxFuture;
 use moepie_core::accounts::{AccountKey, claude::Run};
-use moepie_protocol::{Protocol, request};
+use moepie_protocol::{Protocol, ir::Turn, request};
 use tokio::sync::mpsc;
 
 struct UnusedProxy;
@@ -57,6 +57,43 @@ fn continuation_for(generation: u64, session: u8) -> Invocation {
         stream: true,
         deadline: Instant::now() + Duration::from_secs(10),
     }
+}
+
+fn followup_after_tools() -> Invocation {
+    let mut call = continuation_for(7, 1);
+    call.request.turns.extend([
+        Turn {
+            role: Role::Assistant,
+            parts: vec![Content::Text("synthetic earlier reply".into()).into()],
+        },
+        Turn {
+            role: Role::User,
+            parts: vec![Content::Text("synthetic new question".into()).into()],
+        },
+    ]);
+    call
+}
+
+#[test]
+fn interactive_followup_renders_completed_tool_history() {
+    let call = followup_after_tools();
+    let input = super::super::interactive::prompt(&call.request, false).unwrap();
+    assert!(input.contains("lookup") && input.contains("toolu_synthetic"));
+    assert!(input.contains("another answer"));
+    assert!(input.ends_with("synthetic new question"));
+}
+
+#[test]
+fn print_followup_renders_completed_tool_history() {
+    let call = followup_after_tools();
+    let input = super::super::launch::print_input(&call, false).unwrap();
+    let row: Value = serde_json::from_slice(&input).unwrap();
+    let parts = row["message"]["content"].as_array().unwrap();
+    assert!(parts.iter().all(|part| part["type"] == "text"));
+    let history = row.to_string();
+    assert!(history.contains("lookup") && history.contains("toolu_synthetic"));
+    assert!(history.contains("another answer"));
+    assert_eq!(parts.last().unwrap()["text"], "synthetic new question");
 }
 
 #[tokio::test]
