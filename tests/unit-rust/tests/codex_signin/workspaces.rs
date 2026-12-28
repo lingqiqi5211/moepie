@@ -128,6 +128,90 @@ fn other_home_removal_tracks_only_its_generation_and_relogin_writes_that_home() 
     );
 }
 #[test]
+fn removed_home_stays_untouched_during_relogin_checkout_renewal_and_switch() {
+    let h = home();
+    let local = local(&h);
+    let db = library(&h);
+    providers(&h).insert(codex::provider()).unwrap();
+    put(&h, ".codex", team("ws-one", "main"));
+    put(&h, ".codex-other", team("ws-two", "removed"));
+    let main = h.path(".codex/auth.json");
+    let fallback = h.path(".codex-other/auth.json");
+    let primary = fs::read(&main).unwrap();
+    let removed = fs::read(&fallback).unwrap();
+    let rows = local
+        .discover(h.home(), NOW)
+        .unwrap()
+        .logins(&[], NOW)
+        .unwrap();
+    let other = rows.iter().find(|row| !row.active).unwrap();
+    local.forget(&db, &other.key, NOW).unwrap();
+    let markers = h.path("codex-homes-removed.json");
+    let marker_bytes = fs::read(&markers).unwrap();
+
+    let next = login(&h, team("ws-two", "fresh"), None);
+    assert_eq!(fs::read(&fallback).unwrap(), removed);
+    assert_eq!(fs::read(&main).unwrap(), primary);
+    assert_eq!(fs::read(&markers).unwrap(), marker_bytes);
+    let row = db.saved("codex").unwrap().get(&next).unwrap();
+    let stored: Value = serde_json::from_str(row.record.get()).unwrap();
+    assert_eq!(stored["home"], "");
+    assert_eq!(stored["auth"], team("ws-two", "fresh"));
+    assert_eq!(
+        local.checkout(&db, &next, NOW).unwrap().auth.access().0,
+        b"fresh"
+    );
+
+    let checked = local.rotation(&db, &next, NOW).unwrap();
+    let rotated = checked
+        .auth
+        .rotated(
+            &json!({"access_token":"rotated","refresh_token":"rotated-refresh"}),
+            NOW,
+        )
+        .unwrap();
+    checked.persist(&local, &db, &rotated, NOW).unwrap();
+    assert_eq!(fs::read(&fallback).unwrap(), removed);
+    assert_eq!(fs::read(&main).unwrap(), primary);
+    local.switch(&db, &next, NOW).unwrap();
+    assert_eq!(
+        read(&h, ".codex/auth.json")["tokens"]["refresh_token"],
+        "rotated-refresh"
+    );
+    assert_eq!(fs::read(&fallback).unwrap(), removed);
+    assert_eq!(fs::read(markers).unwrap(), marker_bytes);
+}
+
+#[test]
+fn a_removed_secondary_becomes_live_when_explicitly_selected_as_primary() {
+    let h = home();
+    let normal = local(&h);
+    let db = library(&h);
+    put(&h, ".codex", team("ws-one", "main"));
+    put(&h, ".codex-other", team("ws-two", "selected"));
+    let primary = fs::read(h.path(".codex/auth.json")).unwrap();
+    let rows = normal
+        .discover(h.home(), NOW)
+        .unwrap()
+        .logins(&[], NOW)
+        .unwrap();
+    let other = rows.iter().find(|row| !row.active).unwrap();
+    normal.forget(&db, &other.key, NOW).unwrap();
+    let selected = Codex::isolated(h.home(), h.path(".codex-other"), None);
+    let rows = selected
+        .discover(h.home(), NOW)
+        .unwrap()
+        .logins(&[], NOW)
+        .unwrap();
+    assert!(rows.iter().any(|row| row.active && row.key == other.key));
+    let checked = selected.checkout(&db, &other.key, NOW).unwrap();
+    assert_eq!(checked.auth.access().0, b"selected");
+    selected.forget(&db, &other.key, NOW).unwrap();
+    assert!(!h.path(".codex-other/auth.json").exists());
+    assert_eq!(fs::read(h.path(".codex/auth.json")).unwrap(), primary);
+}
+
+#[test]
 fn discovered_seats_keep_ids_and_names_when_a_bookmark_is_added() {
     for first in ["ws-one", "ws-two"] {
         let h = home();

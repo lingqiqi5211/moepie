@@ -52,7 +52,7 @@ impl Codex {
             for (i, entry) in before.entries.iter().enumerate() {
                 if let Some(auth) = entry.auth()?
                     && projection::local_id(&auth.seat) == key.id
-                    && before.removed.get(&entry.path) != Some(&auth.hash())
+                    && !before.was_removed(i, &auth.hash())
                 {
                     let rows = db.sign_in_rows(ID)?;
                     if operations::unique(&rows, &auth.seat)?.is_some() {
@@ -68,6 +68,9 @@ impl Codex {
         legacy::checked(db.sign_in_root(), &user)?;
         let auth = if let Some(i) = held {
             let entry = &before.entries[i];
+            if entry.target == storage::Target::Invalid {
+                return Err(Error::Unavailable);
+            }
             let local = entry.auth()?.ok_or(Error::Conflict)?;
             if before.gone.get(&entry.path) == Some(&local.hash()) {
                 return Err(Error::Refused);
@@ -99,6 +102,10 @@ impl Codex {
         let mut out = self.checkout(db, key, now)?;
         if out.access_only || out.auth.refresh().is_none() {
             return Err(Error::Refused);
+        }
+        out.before.verify_ownership()?;
+        if out.held.is_some_and(|i| !out.before.entries[i].writable()) {
+            return Err(Error::Unavailable);
         }
         if out.saved.is_none() {
             self.remember_local(db, key, &out.before, now)?;

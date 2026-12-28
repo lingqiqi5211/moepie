@@ -29,16 +29,17 @@ impl View {
             view.unknown |= !entry.writable();
             let auth = match entry.auth() {
                 Ok(Some(a)) => a,
-                Ok(None) => continue,
+                Ok(None) => {
+                    view.unknown |= i == 0 && entry.bytes.is_some();
+                    continue;
+                }
                 Err(_) => {
                     view.unknown = true;
                     continue;
                 }
             };
             let mark = auth.hash();
-            if view.seats.iter().any(|s| s.seat == auth.seat)
-                || i != 0 && input.removed.get(&entry.path) == Some(&mark)
-            {
+            if view.seats.iter().any(|s| s.seat == auth.seat) || input.was_removed(i, &mark) {
                 continue;
             }
             let gone = input.gone.get(&entry.path) == Some(&mark);

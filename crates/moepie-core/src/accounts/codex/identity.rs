@@ -33,6 +33,18 @@ impl Auth {
         let raw = serde_json::from_slice(bytes).map_err(|_| Error::Storage)?;
         Self::decode(raw)
     }
+    pub(super) fn read_local(bytes: &[u8]) -> Result<Option<Self>, Error> {
+        let raw: Value = serde_json::from_slice(bytes).map_err(|_| Error::Storage)?;
+        let mode = raw.get("auth_mode");
+        if !text(&raw["OPENAI_API_KEY"]).is_empty()
+            && mode.is_none_or(|value| matches!(value.as_str(), Some("" | "apikey")))
+            && raw["tokens"].is_null()
+        {
+            return Ok(None);
+        }
+        Self::decode(raw).map(Some)
+    }
+
     pub(super) fn decode(raw: Value) -> Result<Self, Error> {
         if !text(&raw["OPENAI_API_KEY"]).is_empty()
             || !matches!(text(&raw["auth_mode"]), "" | "chatgpt")

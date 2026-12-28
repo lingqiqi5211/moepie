@@ -19,14 +19,20 @@ impl Codex {
     }
 }
 impl Capture {
+    pub(super) fn was_removed(&self, index: usize, mark: &str) -> bool {
+        index != 0
+            && self
+                .removed
+                .get(&self.entries[index].path)
+                .is_some_and(|old| old == mark)
+    }
+
     pub(super) fn holder(&self, seat: &str) -> Result<Option<usize>, Error> {
         let mut found = None;
         for (i, entry) in self.entries.iter().enumerate() {
-            if !entry.writable() {
-                return Err(Error::Unavailable);
-            }
             if let Some(auth) = entry.auth()?
                 && auth.seat == seat
+                && !self.was_removed(i, &auth.hash())
                 && found.is_none()
             {
                 found = Some(i)
@@ -69,8 +75,12 @@ impl Pending {
         if auth.seat != connection.seat {
             return Err(Error::Conflict);
         }
+        self.before.verify_ownership()?;
         let holder = self.before.holder(&auth.seat)?;
         let target = holder.or_else(|| self.before.entries[0].bytes.is_none().then_some(0));
+        if target.is_some_and(|i| !self.before.entries[i].writable()) {
+            return Err(Error::Unavailable);
+        }
         if let Some(i) = target
             && i != 0
         {

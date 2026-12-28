@@ -38,15 +38,80 @@ fn usable(row: &SavedLogin) -> Result<Auth, Error> {
     auth.refresh().ok_or(Error::Refused)?;
     Ok(auth)
 }
-fn target<'a>(rows: &'a [SavedLogin], key: &AccountKey) -> Result<&'a SavedLogin, Error> {
+fn stored_target<'a>(rows: &'a [SavedLogin], key: &AccountKey) -> Result<&'a SavedLogin, Error> {
     let mut targets = rows.iter().filter(|r| r.login.key == *key);
     let row = targets.next().ok_or(Error::Missing)?;
-    if targets.next().is_some() || row.hidden {
+    if targets.next().is_some() {
         return Err(Error::Conflict);
     }
     unique(rows, &saved_seat(row)?)?;
     Ok(row)
 }
+fn target<'a>(rows: &'a [SavedLogin], key: &AccountKey) -> Result<&'a SavedLogin, Error> {
+    let row = stored_target(rows, key)?;
+    if row.hidden {
+        return Err(Error::Conflict);
+    }
+    Ok(row)
+}
+fn save_outgoing(
+    db: &Arc<Library>,
+    rows: &[SavedLogin],
+    want: &SavedLogin,
+    (before, current): (&Capture, &Auth),
+    now: Timestamp,
+) -> Result<(SavedLogin, LoginState), Error> {
+    let old = unique(rows, &current.seat)?;
+    let user = View::capture(before).name(rows, &current.seat, &current.user)?;
+    legacy::checked(db.sign_in_root(), &user)?;
+    let mut patch = json!({"agent":ID,"user":user,"auth":current.raw,"plan":current.plan,"seen":now.to_string(),"home":"","accessOnly":false});
+    if old.is_none() {
+        patch["id"] = json!(projection::local_id(&current.seat));
+    }
+    let mark = current.hash();
+    let already_refused = before.gone.get(&before.entries[0].path) == Some(&mark);
+    let previous = old.map(|row| Record::read(row)?.auth()).transpose()?;
+    if already_refused {
+        patch["lapsed"] = json!("Sign in again");
+    } else if previous.is_some_and(|auth| auth.hash() != mark) {
+        patch["lapsed"] = json!("");
+        patch["refused"] = json!("");
+    }
+    let patch = raw(patch)?;
+    let state = LoginState {
+        on: want.login.on,
+        paused: false,
+        off_until: want.login.off_until,
+    };
+    let id = db
+        .saved(ID)?
+        .save(
+            &[Replacement {
+                previous: old,
+                record: &patch,
+                state: Some(state),
+            }],
+            now,
+        )?
+        .pop()
+        .ok_or(Error::Storage)?;
+    // Read the raw rows even if the outgoing row is intentionally hidden.
+    let updated = db
+        .sign_in_rows(ID)?
+        .into_iter()
+        .find(|row| row.login.key == id)
+        .ok_or(Error::Conflict)?;
+    if Record::read(&updated)?.auth()?.record()?.get() != current.record()?.get() {
+        return Err(Error::Conflict);
+    }
+    let original = LoginState {
+        on: old.is_some_and(|row| row.login.on),
+        paused: old.is_some_and(|row| row.login.paused),
+        off_until: old.and_then(|row| row.login.off_until),
+    };
+    Ok((updated, original))
+}
+
 impl Codex {
     pub fn import_access_only(
         &self,
@@ -61,6 +126,7 @@ impl Codex {
         }
         let root = db.sign_in_root();
         let before = self.capture(root, now, true)?;
+        before.verify_ownership()?;
         if before.holder(&auth.seat)?.is_some() {
             return Err(Error::Conflict);
         }
@@ -158,6 +224,7 @@ impl Codex {
         now: Timestamp,
     ) -> Result<(), Error> {
         let root = db.sign_in_root();
+        before.verify_ownership()?;
         let rows = db.sign_in_rows(ID)?;
         let want = target(&rows, key)?;
         legacy::checked(root, &want.login.user)?;
@@ -168,50 +235,23 @@ impl Codex {
             None => (),
         }
         let main = &before.entries[0];
+        let current = main.auth()?;
+        if !main.writable() || main.bytes.is_some() && current.is_none() {
+            return Err(Error::Unavailable);
+        }
         let handle = db.saved(ID)?;
-        let mut rollback = None;
-        if let Some(current) = main.auth()? {
-            let old = unique(&rows, &current.seat)?;
-            let user = View::capture(before).name(&rows, &current.seat, &current.user)?;
-            legacy::checked(root, &user)?;
-            let mut patch = json!({"agent":ID,"user":user,"auth":current.raw,"plan":current.plan,"seen":now.to_string(),"home":"","accessOnly":false});
-            if old.is_none() {
-                patch["id"] = json!(projection::local_id(&current.seat))
-            }
-            let patch = raw(patch)?;
-            let state = LoginState {
-                on: want.login.on,
-                paused: false,
-                off_until: want.login.off_until,
-            };
-            let id = handle
-                .save(
-                    &[Replacement {
-                        previous: old,
-                        record: &patch,
-                        state: Some(state),
-                    }],
-                    now,
-                )?
-                .pop()
-                .ok_or(Error::Storage)?;
-            let updated = handle.get(&id)?;
-            if Record::read(&updated)?.auth()?.record()?.get() != current.record()?.get() {
+        let rollback = current
+            .as_ref()
+            .map(|auth| save_outgoing(db, &rows, want, (before, auth), now))
+            .transpose()?;
+        let change = || {
+            if self.capture(root, now, true)? != *before {
                 return Err(Error::Conflict);
             }
-            let original = LoginState {
-                on: old.is_some_and(|r| r.login.on),
-                paused: old.is_some_and(|r| r.login.paused),
-                off_until: old.and_then(|r| r.login.off_until),
-            };
-            rollback = Some((updated, original));
-        }
-        let change = || {
-            if self.capture(root, now, true)? != *before
-                || handle.get(key)?.record.get() != want.record.get()
+            let current_rows = db.sign_in_rows(ID)?;
+            if target(&current_rows, key)?.record.get() != want.record.get()
                 || rollback.as_ref().is_some_and(|(saved, _)| {
-                    !handle
-                        .get(&saved.login.key)
+                    !stored_target(&current_rows, &saved.login.key)
                         .is_ok_and(|actual| actual.record.get() == saved.record.get())
                 })
             {
@@ -247,6 +287,7 @@ impl Codex {
         let _guard = lock(db)?;
         let root = db.sign_in_root();
         let before = self.capture(root, now, true)?;
+        before.verify_ownership()?;
         self.remember_local(db, key, &before, now)?;
         let rows = db.sign_in_rows(ID)?;
         let old = target(&rows, key)?;
@@ -325,11 +366,11 @@ impl Codex {
         }
         for (i, entry) in before.entries.iter().enumerate() {
             let Some(auth) = entry.auth()? else { continue };
-            if projection::local_id(&auth.seat) != key.id {
+            if projection::local_id(&auth.seat) != key.id || before.was_removed(i, &auth.hash()) {
                 continue;
             }
-            if unique(&rows, &auth.seat)?.is_some()
-                || before.removed.get(&entry.path) == Some(&auth.hash())
+            if !entry.writable()
+                || unique(&rows, &auth.seat)?.is_some()
                 || self.capture(db.sign_in_root(), now, true)? != *before
             {
                 return Err(Error::Conflict);

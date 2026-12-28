@@ -36,7 +36,10 @@ pub(super) struct Capture {
 }
 impl Entry {
     pub fn auth(&self) -> Result<Option<Auth>, Error> {
-        self.bytes.as_deref().map(Auth::parse).transpose()
+        match self.bytes.as_deref() {
+            Some(bytes) => Auth::read_local(bytes),
+            None => Ok(None),
+        }
     }
     pub fn writable(&self) -> bool {
         matches!(self.target, Target::File | Target::Key(_) | Target::Auto(_))
@@ -48,6 +51,18 @@ impl Entry {
             && self.bytes == actual.bytes
     }
 }
+impl Capture {
+    pub(super) fn verify_ownership(&self) -> Result<(), Error> {
+        if self.entries.iter().any(|entry| {
+            entry.target == Target::Invalid
+                || entry.target == Target::Unknown && entry.bytes.is_none()
+        }) {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+}
+
 fn directories(path: &Path) -> Result<Vec<PathBuf>, Error> {
     let entries = match fs::read_dir(path) {
         Ok(it) => it,

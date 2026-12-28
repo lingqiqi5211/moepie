@@ -50,6 +50,11 @@ only disambiguates labels. A returning seat keeps its saved name, ID and
 preferences when its plan changes. A verified new primary login starts with
 `on=false`. A new additional login starts enabled. The account and proxy use
 the same final name. A partial legacy row reserves its existing name and ID.
+Management can start in the scope of a visible saved account with verified
+credentials and add a new seat. The new seat receives its own ID and any explicit
+proxy choice. Only the scoped seat can be reauthenticated in that attempt.
+A seat already stored, hidden or held in another local login cannot be changed
+through a different target ID. An opaque legacy target cannot add a seat.
 
 `Pending` captures the directories, storage modes, local credentials and
 removal markers before authorization. `claim_codex` runs the ticket checks
@@ -62,10 +67,14 @@ successful account commit returns `ProxyNotSaved`.
 
 Switching saves the latest outgoing credentials and transfers the incoming
 on/off deadline under `logins.json.renew.lock`. It rechecks the target, old
-bookmark, directory and storage bytes before replacement. Forgetting the last
-primary removes only a verified login. Removing an additional directory writes
-its credential digest to `codex-homes-removed.json` and leaves its login in
-place. A new sign-in there has a different digest.
+bookmark, directory and storage bytes before replacement. A verified fresh
+outgoing credential clears prior refusals for older tokens and preserves the
+row's hidden flag. A refusal for the current credential remains in force.
+Removing an additional directory records its credential digest in
+`codex-homes-removed.json` and preserves its file. Discovery, login, checkout,
+renewal and switching ignore that secondary generation. A new sign-in there
+has a different digest. Selecting the directory as `CODEX_HOME` uses its
+verified primary login regardless of the secondary removal marker.
 
 The same cross-process lock covers refresh. A waiter that finds a newer token
 for the same seat reuses it. A permanent refusal marks only the rejected
@@ -81,7 +90,19 @@ still race the last read and the write. No lock spans independent applications.
 | `keyring` | Use `Codex Auth` and `cli\|` plus the first 16 hex digits of the canonical directory's SHA-256. Unknown access stops the write. |
 | `auto` | Prefer the item. Only a confirmed missing item allows a new login to try creation and then the verified file after another missing check. Refresh stays at its original location. |
 | `ephemeral` | No persistent login can be selected. |
-| Invalid config, unknown backend or `secret_auth_storage` with system storage | Leave uncertain storage alone. Some modes allow reading a fallback file. An API key never counts as a signed-out ChatGPT login. |
+| Invalid config, unknown backend or `secret_auth_storage` with system storage | Preserve uncertain storage. Checkout can use a verified read-only `auto` fallback. Rotation checks the destination is writable before contacting the token endpoint. |
+
+A confirmed API-key login has no ChatGPT seat. Checkout and independently
+saved ChatGPT operations can proceed alongside it. Switching preserves an
+occupied primary API-key file. Malformed credentials retain their errors, and
+write paths reject unknown ownership.
+
+Forgetting the last primary keyring login removes only its verified item.
+In `auto`, an existing fallback must have the same seat, access token and
+refresh token before the item can be removed. Recheck the file before and after
+removing the item. Protected or changed fallback files are preserved. Clear this
+operation's recovery copy after a confirmed no-change failure and retain it if
+a store changed or its final state is uncertain.
 
 ## Legacy workspace collisions
 
@@ -125,12 +146,12 @@ proxy and locking tests and [account coverage](accounts-coverage.md) for A1.
 | --- | --- |
 | `CodexSignInGoesOnWithItsPortTaken`, `CodexSignInFromPastedAddress`, `SignInIgnoresAForeignCallback`, `PastedAddressAndCallbackFinishOnce`, `CanceledSignInAddsNoAccount` | `network::grants::browser_pkce_checks_state_exact_redirect_and_exchanges_once` and shared `signin::flows` exercise occupied ports, paste, state, replay and late callbacks. |
 | #54 `CodexSignInByDeviceCode`, `CodexDeviceSignInLifetime`, `CodexDeviceSignInCanceled`, `CodexDeviceSignInOff` | `network::grants::device_*` covers both code spellings, first 404, pending 403/404, five consecutive failures, recovery and expiry during a real poll. Shared `signin` covers cancellation and clock limits. |
-| #54 `NewAccountKeepsTheProxiesSet`, `SignInGoesThroughItsProxy`, `DeviceSignInGoesThroughItsProxy`, `SaveKeepsAccountIDs` | `workspaces::same_email_team_seats_keep_proxies_preferences_and_siblings_after_relogin` and shared proxy tests check final-name ownership, inherited choices and sibling bytes. |
+| #54 `NewAccountKeepsTheProxiesSet`, `SignInGoesThroughItsProxy`, `DeviceSignInGoesThroughItsProxy`, `SaveKeepsAccountIDs` | `workspaces::same_email_team_seats_keep_proxies_preferences_and_siblings_after_relogin` and shared proxy tests check final-name ownership, inherited choices and sibling bytes. `network::grants::managed_codex_login_can_add_a_new_seat_without_reassigning_the_target` exercises `SignIns::start` with a current revision, a different session, a concurrent row edit and protected seats. |
 | `CodexSignInSignsInWhenSignedOut`, `CodexHomeEnvSignIn`, `CodexOtherHomeSameAccountListedOnce`, `CodexHeldFolderAccountRemoved`, `CodexHeldInOtherFolderSignedOutThenSignedInAgain` | `first_login_only_commits_after_claim_and_checks_provider_and_local_generation`, `discovery_is_opt_in_and_never_creates_a_provider_on_disk`, `workspaces::other_home_removal_tracks_only_its_generation_and_relogin_writes_that_home`. B2 owns `CodexOtherHomeAccountReadsQuota`. |
 | `CodexWorkspacesOfOneEmail`, `CodexWorkspacesSavedAlike`, `CodexTeamWorkspaceBesidePersonal`, `CodexLoginSavedBeforeWorkspaces`, `CodexSignInPlan`, `CodexLogins`, `CodexDuplicateLoginsCollapse` | `workspaces`, discovery and `signing_in_does_not_normalize_an_unrelated_legacy_workspace` check full identity, naming, changed plan, duplicate directories, hidden and incomplete rows. Session attribution in `CodexWorkspaceSessionIdentities` belongs to usage accounting. |
 | `CodexKeychainAccountIsCodexs`, `CodexSignedInInKeychain`, `CodexKeychainAskedSeldom`, `CodexKeychainPromptWaitedFor`, `CodexKeychainRetry` | `security::keychain_canonical_name_single_prompt_stat_refusal_and_retry` uses four concurrent readers and a delayed fake executable. |
 | `CodexKeychainFallback`, `CodexStoreNotReadIsLeftAlone`, `CodexSignInKnown` | `security::auto_falls_back_only_when_missing_and_keeps_uncertain_files_read_only`, `security::disabled_unreadable_or_conflicting_settings_never_start_security`, `conflicting_provider_and_api_key_do_not_become_chatgpt`. |
-| `CodexKeychainRefreshWritesItem`, `CodexKeychainSwitch`, `CodexKeychainSignOut`, `CodexSignOutLastAccount`, `ForgetAccountSignsCodexOut` | `security::keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable`, `switching_saves_latest_bytes_and_signing_out_does_not_restore_a_sibling`. |
+| `CodexKeychainRefreshWritesItem`, `CodexKeychainSwitch`, `CodexKeychainSignOut`, `CodexSignOutLastAccount`, `ForgetAccountSignsCodexOut` | `security::keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable`, `security::keychain_signout_preserves_unconfirmed_fallbacks_without_leaving_recovery_copies`, `security::auto_signout_deletes_the_verified_fallback_and_preserves_a_concurrent_change`, `switching_saves_latest_bytes_and_signing_out_does_not_restore_a_sibling`. |
 | `CodexAccessOnlyNeverRefreshed`, `CodexAccessOnlyRunOutLapses`, `CodexAccessOnlyNotSwitchedTo`, `CodexImportAccessOnly` | `access_only_reimport_keeps_id_and_never_switches_or_steals_a_home`, `access_only_reimport_rejects_unconfirmed_saved_owners`, `workspaces::access_only_expiry_is_inclusive_and_never_spends_an_embedded_refresh_token`. D4 owns ordinary file imports. |
 | `CodexRefreshNeverUndoesASwitch`, `SavedRefreshOfCodexOwnRenewsCodexOwn`, `CodexRefreshWaitsForAnotherMagpie`, `CodexRefreshOutlivesItsCaller`, `CodexRefreshSaysWhy` | `late_rotation_keeps_the_new_token_private_without_restoring_the_old_login`, `network::separate_processes_spend_a_local_refresh_token_once`, `network::rotate_once_across_waiters_and_keep_current_on_permanent_failure`, shared `signin::renew`. |
 | `CodexRefreshGoneRule`, token-endpoint portion of `CodexSignInGoneWhenRefusedForGood` | `network::permanent_refusals_follow_the_endpoint_code_and_current_generation` covers 13 status and body combinations, a refusal marker bound to the old credential and checkout after replacement. B2 owns the usage request that triggers renewal. |
