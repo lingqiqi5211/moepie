@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isPi, loadPi } from "../../plugin-host/src/pi-loader.ts";
-import type { Provider } from "../../plugin-host/src/wire.ts";
+import type { Form, LoginRequest, Provider } from "../../plugin-host/src/wire.ts";
 import { Sandbox } from "./hosts.ts";
 import { localPi } from "./local-pi.ts";
 
@@ -81,6 +81,68 @@ test("Pi modify exceptions unlock, late capabilities expire, edit and delete tou
   delete before["localpi#two"];
   expect(box.read()).toEqual(before);
   host.send({ v: "1", method: "shutdown", id: 8 }); await host.stopped();
+});
+
+test("Pi OAuth adds two independent slots and can sign out one after reopening", async () => {
+  await using box = new Sandbox();
+  box.save({ foreign: original.foreign });
+  localPi(box);
+  const host = await box.host();
+  let id = 1;
+  const send = (msg: LoginRequest) => host.send({ v: "1", id: ++id, ...msg });
+  const slots = [];
+  for (const team of ["blue", "yellow"]) {
+    const params: Form = { provider: "localpi", account: "", binding: "", index: 0, inputs: {}, proxy: "direct",
+      attempt: `pi-${host.pid}-${Date.now()}-${crypto.randomUUID().replaceAll("-", "")}` };
+    for (const answer of ["cn", team]) {
+      send({ method: "prompt", params });
+      const { question } = await host.until("prompt");
+      expect(question).not.toBeNull();
+      params.inputs[question!.key] = answer;
+    }
+    send({ method: "prompt", params });
+    expect((await host.until("prompt")).question).toBeNull();
+    send({ method: "authorize", params });
+    const { handle } = await host.until("challenge");
+    send({ method: "callback", handle, reply: { callbackUrl: "https://app.invalid/done?state=ok&code=good" } });
+    const ready = await host.until("prepared");
+    const before = box.read();
+    send({ method: "commitLogin", handle: ready.handle });
+    const { account } = await host.until("saved");
+    expect(Object.hasOwn(before, account)).toBe(false);
+    expect(box.read(".bak")).toEqual(before);
+    expect(box.read()).toMatchObject({ ...before, [account]: { accountId: team, access: `fixture-private-${team}` } });
+    slots.push(account);
+  }
+  const [published] = await providers(host, ++id);
+  for (const account of slots) {
+    const slot = published!.accounts.findIndex(row => row.key === account);
+    expect(slot).toBeGreaterThanOrEqual(0);
+    request(host, published!, ++id, slot);
+  }
+  const replies = await results(host, 2);
+  expect([replies.get(id - 1).content[0].text, replies.get(id).content[0].text]).toEqual(["blue", "yellow"]);
+  host.send({ v: "1", method: "shutdown", id: ++id });
+  await host.stopped();
+
+  const reopened = await box.host();
+  const [again] = await providers(reopened, 2);
+  const yellow = again!.accounts.find(row => row.key === slots[1])!;
+  const before = box.read();
+  reopened.send({ v: "1", id: 3, method: "signOut", params: {
+    provider: "localpi", account: yellow.key, binding: yellow.binding, proxy: "direct",
+  } });
+  await reopened.until("ack");
+  expect(box.read(".bak")).toEqual(before);
+  delete before[yellow.key];
+  expect(box.read()).toEqual(before);
+  const [remaining] = await providers(reopened, 4);
+  expect(remaining!.accounts.map(row => row.key)).toEqual([slots[0]!]);
+  request(reopened, remaining!, 5, 0);
+  expect((await results(reopened, 1)).get(5).content[0].text).toBe("blue");
+  expect(existsSync(join(box.dir, "pi", "auth.json"))).toBe(false);
+  reopened.send({ v: "1", method: "shutdown", id: 6 });
+  await reopened.stopped();
 });
 
 test("Pi detection recognizes package forms and missing runtime never installs", async () => {
