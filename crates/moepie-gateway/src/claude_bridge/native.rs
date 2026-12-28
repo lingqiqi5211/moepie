@@ -2,11 +2,12 @@ use super::{
     ChildProxy, Host, Invocation, Mode, StartError, interactive,
     launch::{self, Launcher, Workspace},
     limits::{Limits, Sample},
+    parked_tools::{Continuation, Parked},
     records::{self, Record},
     reply::{Output, Reply},
     runs::{Admission, Cancel, Runs, Ticket},
     sessions::{self, Evidence, Publication, Saved, Shelf},
-    tool_round::{self, Parked, Tools},
+    tool_round::{self, Tools},
     transcript::Transcript,
 };
 use axum::{body::Bytes, http};
@@ -96,11 +97,20 @@ impl Host for NativeHost {
     fn start(&self, call: Invocation) -> BoxFuture<'_, Result<reqwest::Response, StartError>> {
         Box::pin(async move {
             let (send, receive) = mpsc::channel(BUFFERED_FRAMES);
-            let ticket = if tool_round::continuation(&call.request) {
-                let Some(ticket) = self.parked.continue_run(&call, send) else {
-                    return Ok(rejected(http::StatusCode::BAD_REQUEST));
-                };
-                ticket
+            let ticket = if tool_round::continuation(&call) {
+                match self.parked.continue_run(&call, send.clone()) {
+                    Continuation::Resumed(ticket) => {
+                        drop(send);
+                        ticket
+                    }
+                    Continuation::Restart(prior) => {
+                        if let Some(mut prior) = prior {
+                            prior.finished().await;
+                        }
+                        self.start_process(call, send).await?
+                    }
+                    Continuation::Rejected => return Ok(rejected(http::StatusCode::BAD_REQUEST)),
+                }
             } else {
                 self.start_process(call, send).await?
             };
@@ -345,7 +355,11 @@ async fn run_child(
     } = exchange;
     let track = sessions::eligible(call);
     let epoch = shelf.epoch();
-    let prior = shelf.find(call, run);
+    let prior = if tool_round::continuation(call) {
+        None
+    } else {
+        shelf.find(call, run)
+    };
     let work = match &prior {
         Some(prior) => prior.work.clone(),
         None => Arc::new(launcher.workspace()?),

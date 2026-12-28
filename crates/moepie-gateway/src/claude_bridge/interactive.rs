@@ -9,7 +9,7 @@ use super::{
 use moepie_protocol::ir::{Content, Request, Role};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
-    io::{self as async_io, AsyncReadExt, AsyncWriteExt},
+    io::{self as async_io, AsyncWriteExt},
     process::{ChildStdin, ChildStdout},
     sync::oneshot,
     time::{Instant, MissedTickBehavior, interval, timeout_at},
@@ -196,7 +196,16 @@ pub(super) fn prompt(request: &Request, resumed: bool) -> Result<String, StartEr
         text.push_str("</conversation_history>\n\n");
     }
     text.push_str("Respond to the following user message:\n\n");
-    append(&mut text, &last.parts)?;
+    if !resumed
+        && last
+            .parts
+            .iter()
+            .any(|part| matches!(part.content, Content::Result { .. }))
+    {
+        append_history(&mut text, &last.parts)?;
+    } else {
+        append(&mut text, &last.parts)?;
+    }
     Ok(text.trim_end().to_owned())
 }
 

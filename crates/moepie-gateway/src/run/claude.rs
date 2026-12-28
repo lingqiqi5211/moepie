@@ -91,6 +91,9 @@ impl Request {
                 ask.protocol,
             )));
         }
+        // The codec may turn a detached result into user text or supply a
+        // missing result. Keep the caller's explicit IDs before either repair.
+        attempt.tool_result_ids = claude_bridge::tool_result_ids(ask.protocol, ask.body);
         let opts = self.wire_options(c);
         let bad = || {
             Box::new(crate::failure(
@@ -115,13 +118,6 @@ impl Request {
             let body = request::encode_for(&ir, dest, rules);
             (body, Tools::Cross(Names::from_tools(&ir.tools), ir.aliases))
         };
-        if self.ir.turns.last().is_some_and(|turn| {
-            turn.parts
-                .iter()
-                .any(|part| matches!(part.content, Content::Result { .. }))
-        }) {
-            attempt.tool_result_ids = claude_bridge::tool_result_ids(ask.protocol, ask.body);
-        }
         let url = claude_bridge::endpoint();
         let mut encoding = prepare::Encoding::account(&self.g, c, dest, &model.upstream, &url);
         encoding.translated = matches!(tools, Tools::Cross(..));

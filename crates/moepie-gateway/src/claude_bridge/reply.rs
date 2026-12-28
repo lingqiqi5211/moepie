@@ -207,6 +207,9 @@ impl Reply {
     }
 
     pub(super) fn tool_message(&self, message: Value) -> io::Result<Vec<u8>> {
+        if self.released.is_some() {
+            return Err(invalid());
+        }
         self.whole(&message)
     }
 

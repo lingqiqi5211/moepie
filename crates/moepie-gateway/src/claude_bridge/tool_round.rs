@@ -1,26 +1,27 @@
 //! Keep the assistant tool-call reply and its later client result on the
 //! same authorized process. The tool child's IDs never identify a caller.
 use super::{
-    Invocation, Proxy,
+    Invocation,
     early_tools::EarlyTools,
     history::{History, Scope, Settings},
     native::{Chunk, Fault, Pipe},
+    parked_tools::{Parked, Resume, Slot},
     reply::Reply,
-    runs::{Cancel, Ticket},
+    runs::Cancel,
     tool_channel::{Call, ToolChannel},
-    tool_wire::{self, MAX_ACTIVE, MAX_CALLS, WAIT},
+    tool_wire::{MAX_ACTIVE, MAX_CALLS, WAIT},
     turns::PendingTools,
 };
 use axum::body::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use moepie_core::{logins, proc::Command};
-use moepie_protocol::ir::{Content, Request, Role};
+use moepie_protocol::ir::{Content, Request};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     io,
     path::Path,
-    sync::{Arc, Mutex, Weak},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -28,137 +29,12 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
-#[cfg(test)]
-#[path = "../../../../tests/unit-rust/src/private/claude_bridge_tool_round.rs"]
-mod tests;
-
-#[derive(Default)]
-pub(super) struct Parked(Mutex<HashMap<Scope, Slot>>);
-
-struct Slot {
-    nonce: String,
-    due: Instant,
-    ids: Vec<String>,
-    history: History,
-    settings: Settings,
-    proxy: Weak<dyn Proxy>,
-    pending: PendingTools,
-    ticket: Ticket,
-    resume: oneshot::Sender<Resume>,
-}
-
 struct Offered {
     name: String,
     input: Value,
 }
 
-struct Resume {
-    output: Pipe,
-    results: HashMap<String, Value>,
-    history: History,
-}
-
-struct Parking<'a> {
-    table: &'a Parked,
-    scope: Scope,
-    nonce: String,
-}
-
-impl Drop for Parking<'_> {
-    fn drop(&mut self) {
-        let mut entries = self.table.0.lock().unwrap();
-        if entries
-            .get(&self.scope)
-            .is_some_and(|slot| slot.nonce == self.nonce)
-        {
-            entries.remove(&self.scope);
-        }
-    }
-}
-
-impl Parked {
-    pub(super) fn continue_run(&self, call: &Invocation, output: Pipe) -> Option<Ticket> {
-        let scope = Scope::of(call);
-        let mut entries = self.0.lock().unwrap();
-        let slot = entries.get_mut(&scope)?;
-        if Instant::now() >= slot.due || slot.resume.is_closed() {
-            entries.remove(&scope);
-            return None;
-        }
-        let (results, history) = slot.results(call)?;
-        let slot = entries.remove(&scope)?;
-        slot.resume
-            .send(Resume {
-                output,
-                results,
-                history,
-            })
-            .ok()?;
-        Some(slot.ticket)
-    }
-
-    fn insert(&self, scope: Scope, slot: Slot) -> io::Result<Parking<'_>> {
-        let mut entries = self.0.lock().unwrap();
-        let nonce = slot.nonce.clone();
-        match entries.entry(scope.clone()) {
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(slot);
-            }
-            std::collections::hash_map::Entry::Occupied(_) => return Err(invalid()),
-        }
-        Ok(Parking {
-            table: self,
-            scope,
-            nonce,
-        })
-    }
-}
-
-impl Slot {
-    fn results(&mut self, call: &Invocation) -> Option<(HashMap<String, Value>, History)> {
-        let request = &call.request;
-        let (tail, prefix) = request.turns.split_last()?;
-        if !self
-            .proxy
-            .upgrade()
-            .is_some_and(|proxy| Arc::ptr_eq(&proxy, &call.proxy))
-            || tail.role != Role::User
-            || tail.parts.len() != self.ids.len()
-            || call.tool_result_ids != self.ids
-            || History::of(prefix) != self.history
-            || Settings::of(request) != self.settings
-        {
-            return None;
-        }
-        let mut results = HashMap::new();
-        for (part, expected) in tail.parts.iter().zip(&self.ids) {
-            let Content::Result {
-                call_id,
-                parts,
-                failed,
-            } = &part.content
-            else {
-                return None;
-            };
-            if call_id != expected {
-                return None;
-            }
-            let content: Vec<Value> = parts
-                .iter()
-                .map(|part| result_part(&part.content))
-                .collect::<Option<_>>()?;
-            let value = json!({"content": content, "isError": failed});
-            tool_wire::frame(&value).ok()?;
-            results.insert(call_id.clone(), value);
-        }
-        let reply = self.pending.claim(&request.turns)?;
-        debug_assert_eq!(reply.results.len(), results.len());
-        debug_assert!(reply.user.is_empty());
-        Some((results, self.history.then(tail)))
-    }
-}
-
-fn result_part(part: &Content) -> Option<Value> {
+pub(super) fn result_part(part: &Content) -> Option<Value> {
     match part {
         Content::Text(text) => Some(json!({"type":"text","text":text})),
         Content::Image { url, .. } => {
@@ -175,12 +51,13 @@ fn result_part(part: &Content) -> Option<Value> {
     }
 }
 
-pub(super) fn continuation(request: &Request) -> bool {
-    request.turns.last().is_some_and(|last| {
-        last.parts
-            .iter()
-            .any(|p| matches!(p.content, Content::Result { .. }))
-    })
+pub(super) fn continuation(call: &Invocation) -> bool {
+    !call.tool_result_ids.is_empty()
+        || call.request.turns.last().is_some_and(|last| {
+            last.parts
+                .iter()
+                .any(|p| matches!(p.content, Content::Result { .. }))
+        })
 }
 
 pub(super) struct Tools {
@@ -315,7 +192,7 @@ impl Tools {
             resume,
         };
         let bytes = reply.tool_message(message)?;
-        let parking = self.parked.insert(Scope::of(call), slot)?;
+        let mut parking = self.parked.insert(Scope::of(call), slot)?;
         output
             .send(Ok(Chunk::Parked(Bytes::from(bytes))))
             .await
@@ -333,7 +210,13 @@ impl Tools {
             tokio::select! {
                 biased;
                 _ = closed.next() => return Err(Fault::Interrupted),
-                resume = timeout_at(due, wait) => resume.map_err(|_| Fault::Interrupted)?.map_err(|_| Fault::Interrupted)?,
+                resume = timeout_at(due, wait) => match resume {
+                    Ok(resume) => resume.map_err(|_| Fault::Interrupted)?,
+                    Err(_) => {
+                        parking.expired = true;
+                        return Err(Fault::Interrupted);
+                    }
+                },
             }
         };
         drop(parking);

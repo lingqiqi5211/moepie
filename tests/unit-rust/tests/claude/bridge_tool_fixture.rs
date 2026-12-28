@@ -357,6 +357,7 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
     let mut terminal = session.map(|_| terminal_input());
     let mut painter = None;
     let mut mcp_first = false;
+    let reconstructed;
     let mut output: Box<dyn Write> = if let Some(session) = session {
         show_prompt();
         let prompt = paste(terminal.as_mut().unwrap());
@@ -364,6 +365,7 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         exit_on_signal(&prompt);
         painter = prompt.contains("TEST-PAINT").then(paint);
         mcp_first = prompt.contains("TEST-MCP-FIRST");
+        reconstructed = reconstruction(&prompt);
         let (cwd, path) = transcript_path(session);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut transcript = fs::File::create(path).unwrap();
@@ -379,6 +381,15 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         io::stdin().lock().read_line(&mut line).unwrap();
         assert!(line.contains(INPUT));
         exit_on_signal(&line);
+        let row: Value = serde_json::from_str(&line).unwrap();
+        let prompt = row["message"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        reconstructed = reconstruction(&prompt);
         Box::new(io::stdout())
     };
     let assistant = |id: &str, reason: &str, content: Value, tokens: (u32, u32)| {
@@ -391,6 +402,17 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         }
         record
     };
+    if let Some(answer) = reconstructed {
+        let reply = assistant(
+            "msg_rebuilt",
+            "end_turn",
+            json!([{"type":"text","text":answer}]),
+            (11, 5),
+        );
+        writeln!(output, "{reply}").unwrap();
+        finish_cli(output, session, tool, terminal);
+        return;
+    }
     let tool_input = json!({"item":"synthetic"});
     let use_row = assistant(
         "msg_tools",
@@ -426,6 +448,26 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         )
     )
     .unwrap();
+    finish_cli(output, session, tool, terminal);
+}
+
+fn reconstruction(prompt: &str) -> Option<&'static str> {
+    let result = prompt.find("synthetic-result-history")?;
+    assert!(prompt[..result].contains("lookup"));
+    assert!(prompt[result..].contains("user supplement"));
+    Some(if prompt.ends_with("synthetic next question") {
+        "answered the ordinary next question"
+    } else {
+        "reconstructed from user history"
+    })
+}
+
+fn finish_cli(
+    mut output: Box<dyn Write>,
+    session: Option<&str>,
+    tool: Helper,
+    terminal: Option<impl Read>,
+) {
     let done = if let Some(session) = session {
         json!({"type":"system","subtype":"turn_duration","sessionId":session})
     } else {

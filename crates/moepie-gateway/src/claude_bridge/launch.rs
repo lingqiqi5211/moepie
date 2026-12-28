@@ -293,7 +293,11 @@ pub(super) fn print_input(call: &Invocation, resumed: bool) -> io::Result<Vec<u8
             json!({"type":"text", "text":"End of history. Respond to the following user message."}),
         );
     }
-    add_content(&mut blocks, last, false)?;
+    add_content(
+        &mut blocks,
+        last,
+        !resumed && super::tool_round::continuation(call),
+    )?;
     let frame = json!({"type":"user", "message":{"role":"user", "content":blocks}, "parent_tool_use_id":null, "session_id":""});
     let mut line = serde_json::to_vec(&frame)?;
     line.push(b'\n');
