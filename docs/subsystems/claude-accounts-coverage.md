@@ -121,6 +121,10 @@ policy.
 ## Test map
 
 The `claude` target in `tests/unit-rust/tests` uses synthetic accounts.
+`legacy::handover_legacy_readback` uses the offline Go reader from
+`tests/unit-rust/tests/accounts/oracle.go` via `MOEPIE_ACCOUNT_ORACLE`.
+It checks the staged backup and final login file after switching from a
+refreshed personal account to one of two organizations sharing its email.
 The table maps test intent. Unix-only tests use local scripts for Claude Code
 and `security`. Real CLI wrappers, system credential stores, forwarding,
 warm-up scheduling and the shared history service require separate checks.
