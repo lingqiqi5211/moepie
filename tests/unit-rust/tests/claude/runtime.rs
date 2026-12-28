@@ -148,6 +148,57 @@ async fn virtual_discovery_yields_to_explicit_definition() {
     assert_eq!(fs::read(path).unwrap(), saved);
 }
 
+#[test]
+fn targeted_claude_login_cannot_create_a_different_account() {
+    use moepie_core::logins::{Error, Ticket};
+
+    let (tmp, _) = setup();
+    let root = tmp.path();
+    Inputs::initialize(root, GatewaySettings::default()).unwrap();
+    let providers = root.join("v2/providers.json");
+    let file = ProviderFile::open(&providers).unwrap();
+    file.insert(claude::provider()).unwrap();
+    let revision = file.snapshot().get("claude").unwrap().revision();
+    let rt = open(root);
+    let path = root.join("logins.json");
+    let before = fs::read(&path).unwrap();
+    let config = fs::read(&providers).unwrap();
+    let ticket = |id| {
+        Ticket::begin(
+            rt.pin().accounts.clone().unwrap(),
+            key(id),
+            revision.clone(),
+            None,
+        )
+        .unwrap()
+        .with_naming(Some(claude::naming))
+    };
+    let incoming = claude::setup_connection("sk-ant-oat-test-new-owner").unwrap();
+    let result = ticket("a").commit(
+        incoming.clone(),
+        Timestamp::UNIX_EPOCH,
+        claude::seat,
+        || panic!("a different account must be rejected before claiming the login"),
+    );
+    assert!(matches!(result, Err(Error::Conflict)));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&providers).unwrap(), config);
+
+    // The same connection is valid when the caller explicitly adds an account.
+    let receipt = ticket("")
+        .commit(incoming, Timestamp::UNIX_EPOCH, claude::seat, || true)
+        .unwrap();
+    let saved = get(&path);
+    let rows = saved.as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for id in ["a", "b", "c"] {
+        assert!(rows.contains(&row(id)));
+    }
+    let added = rows.iter().find(|r| r["id"] == receipt.key.id).unwrap();
+    assert_eq!(added["agent"], "claude");
+    assert_eq!(added["auth"]["setupToken"], "sk-ant-oat-test-new-owner");
+}
+
 #[tokio::test]
 async fn switch_only_exposes_active_seat_and_keeps_corrupt_home_unchanged() {
     let (tmp, _) = setup();
