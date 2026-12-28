@@ -135,8 +135,8 @@ async fn revoked_turn_with_temporary_oauth_failure_recovers_on_the_next_refresh(
     );
 }
 
-fn home_seat_enabled(rig: &Rig) -> bool {
-    let frame = rig.runtime.pin();
+fn home_seat_enabled(runtime: &Runtime) -> bool {
+    let frame = runtime.pin();
     let snapshot = frame
         .accounts
         .as_ref()
@@ -154,7 +154,7 @@ fn home_seat_enabled(rig: &Rig) -> bool {
 
 fn assert_home_rejection_is_published(rig: &Rig) {
     assert!(rig.home.path("codex-signin-gone.json").is_file());
-    assert!(!home_seat_enabled(rig));
+    assert!(!home_seat_enabled(&rig.runtime));
 }
 
 #[tokio::test]
@@ -262,7 +262,7 @@ async fn revoked_usage_rechecks_once_and_excludes_the_rejected_credential() {
         assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
     }
     timeout(Duration::from_secs(20), async {
-        while home_seat_enabled(&rig) {
+        while home_seat_enabled(&rig.runtime) {
             publications.changed().await.unwrap();
         }
     })
@@ -294,6 +294,37 @@ async fn revoked_usage_rechecks_once_and_excludes_the_rejected_credential() {
 }
 
 #[tokio::test]
+async fn a_slow_first_read_after_proactive_renewal_keeps_the_seat_out_of_routing() {
+    let vendor = Vendor::start(Expiry::Proactive, 91).await;
+    let rig = Rig::start(&vendor, true).await;
+    let key = rig.key(None);
+    let (checking, answer) = RequestPause::arm(&vendor.calls.pause_usage);
+    // The new token has been published, but its first quota GET is still pending.
+    let (response, entered) = tokio::join!(
+        rig.turn(&key, None, false),
+        timeout(Duration::from_secs(20), checking),
+    );
+    entered.unwrap().unwrap();
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    answer.send(()).unwrap();
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].provider_account.as_str(), rows[0].tries),
+        (SECOND_USER, 1)
+    );
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    assert_eq!(
+        *vendor.calls.usage.lock().unwrap(),
+        [("ws-one".into(), "Bearer fresh-one".into())]
+    );
+    let posts = vendor.calls.posts.lock().unwrap();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
+}
+
+#[tokio::test]
 async fn slow_quota_renewal_survives_routing_and_finishes_before_shutdown() {
     let vendor = Vendor::start(Expiry::None, 76).await;
     *vendor.calls.usage_rejection.lock().unwrap() =
@@ -318,13 +349,31 @@ async fn slow_quota_renewal_survives_routing_and_finishes_before_shutdown() {
         .unwrap();
     // The credential rotated but its second GET has not returned. Neither
     // the old nor the renewed bearer may carry a turn during recovery.
-    assert!(home_seat_enabled(&rig));
+    assert!(home_seat_enabled(&rig.runtime));
     let next = rig.turn(&key, None, false).await;
     assert_eq!(next.status(), 200);
     let _ = next.bytes().await.unwrap();
     assert!(!rig.home.path("codex-signin-gone.json").exists());
-    answer.send(()).unwrap();
-    let rows = rig.ledger().await;
+    // Hold the reply until shutdown has closed admission to the quota worker.
+    // Checking the requests alone cannot tell whether shutdown awaited the save.
+    rig.stop.send(()).unwrap();
+    timeout(Duration::from_secs(10), async {
+        while !(rig.usage_draining)() {
+            assert!(
+                !rig.task.is_finished(),
+                "shutdown skipped the pending recheck"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert!(!rig.task.is_finished());
+        answer.send(()).unwrap();
+        rig.task.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(rig.home.path("codex-signin-gone.json").is_file());
+    assert!(!home_seat_enabled(&rig.runtime));
+    let rows = Rig::read_ledger(&rig.home);
     assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
     assert_eq!(
         *vendor.calls.usage.lock().unwrap(),
@@ -417,25 +466,25 @@ async fn assert_late_usage_rejection_preserves_replacement(access: &str, refresh
     let rig = Rig::start(&vendor, true).await;
     let key = rig.key(None);
     let (entered, resume) = vendor.pause_oauth();
-    let (response, ()) = tokio::join!(rig.turn(&key, None, false), async {
-        timeout(Duration::from_secs(3), entered)
-            .await
-            .unwrap()
-            .unwrap();
-        let (entered, resume_usage) = RequestPause::arm(&vendor.calls.pause_usage);
-        resume.send(()).unwrap();
-        timeout(Duration::from_secs(3), entered)
-            .await
-            .unwrap()
-            .unwrap();
-        rig.edit_home_credential(|tokens| {
-            assert_eq!(tokens["access_token"], "fresh-one");
-            assert_eq!(tokens["refresh_token"], "fresh-rotate-one");
-            tokens["access_token"] = access.into();
-            tokens["refresh_token"] = refresh.into();
-        });
-        resume_usage.send(()).unwrap();
-    });
+    // The second GET belongs to the background read, even after the turn
+    // returns. Observe both server events within that read's full budget.
+    let (response, replaced) = tokio::join!(
+        rig.turn(&key, None, false),
+        timeout(Duration::from_secs(20), async {
+            entered.await.unwrap();
+            let (entered, resume_usage) = RequestPause::arm(&vendor.calls.pause_usage);
+            resume.send(()).unwrap();
+            entered.await.unwrap();
+            rig.edit_home_credential(|tokens| {
+                assert_eq!(tokens["access_token"], "fresh-one");
+                assert_eq!(tokens["refresh_token"], "fresh-rotate-one");
+                tokens["access_token"] = access.into();
+                tokens["refresh_token"] = refresh.into();
+            });
+            resume_usage.send(()).unwrap();
+        })
+    );
+    replaced.expect("the rejected quota must be checked once after renewal");
     assert_eq!(response.status(), 200);
     let _ = response.bytes().await.unwrap();
     assert_eq!(
@@ -459,7 +508,9 @@ async fn assert_late_usage_rejection_preserves_replacement(access: &str, refresh
         assert_eq!(posts[1].0["authorization"], format!("Bearer {access}"));
     }
     assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
-    let rows = rig.ledger().await;
+    let home = rig.shutdown().await;
+    assert!(!home.path("codex-signin-gone.json").exists());
+    let rows = Rig::read_ledger(&home);
     assert_eq!(rows.len(), 2);
     assert_eq!(
         (rows[0].provider_account.as_str(), rows[0].tries),

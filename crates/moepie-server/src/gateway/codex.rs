@@ -83,7 +83,7 @@ impl Host {
             model: Some(candidate.row.member.model.clone()),
             test_off,
         };
-        let mut actual = self.ready(&ask).await?;
+        let mut actual = self.ready(&ask, None).await?;
         let model = ask
             .generation
             .groups
@@ -120,10 +120,13 @@ impl Host {
         })
     }
 
-    async fn ready(&self, ask: &Authorized) -> Result<Ready, Error> {
+    async fn ready(&self, ask: &Authorized, usage: Option<&quota::Flight>) -> Result<Ready, Error> {
         let prior = self.checkout(ask).await?;
         if prior.checkout.access_only || !expiring(&prior.auth, self.runtime.clock.now()) {
             return Ok(prior);
+        }
+        if let Some(flight) = usage {
+            flight.recovering(&prior.checkout);
         }
         self.renew(ask, &prior.checkout, Reason::Expiry).await
     }

@@ -1,6 +1,13 @@
 use super::*;
 use moepie_core::accounts::Discovery;
 
+impl crate::Running {
+    pub(crate) fn usage_drain_observer(&self) -> Box<dyn Fn() -> bool + Send + Sync> {
+        let cache = Arc::downgrade(&self.codex.as_ref().unwrap().quotas);
+        Box::new(move || cache.upgrade().is_some_and(|c| c.lock().closed))
+    }
+}
+
 fn snapshot() -> Arc<Snapshot> {
     Arc::new(Snapshot {
         discovery: Discovery::Enabled,
@@ -85,6 +92,70 @@ fn in_flight_usage_follows_credentials_across_publications() {
     second.attempted(&new, Instant::now()).unwrap();
     drop(second);
     assert!(cache.lock().flights.is_empty());
+}
+
+fn projected(cache: &Cache, who: &Checkout) -> (bool, bool) {
+    use moepie_core::{
+        accounts::codex,
+        clock::{Clock, SystemClock},
+    };
+    let mut home = snapshot();
+    Arc::get_mut(&mut home).unwrap().codex_credentials = Arc::new(HashMap::from([(
+        who.key.clone(),
+        codex::Observation {
+            observed: who.observed.clone(),
+            access_only: false,
+        },
+    )]));
+    let mut readings = Readings::default();
+    readings.accounts.insert(
+        ID.into(),
+        vec![moepie_gateway::plan::Account {
+            id: who.key.id.clone(),
+            test_off: true,
+            ..Default::default()
+        }],
+    );
+    let frame = Frame::explicit(Default::default());
+    cache.project(
+        &mut readings,
+        &home,
+        &RoutePolicy::new(&frame.generation, &codex::provider()),
+        SystemClock.now(),
+    );
+    let seat = &readings.accounts[ID][0];
+    (seat.disabled, seat.test_off)
+}
+
+#[test]
+fn a_published_rotation_cannot_be_routed_or_claimed_before_its_recheck() {
+    let cache = Arc::new(Cache::default());
+    let home = snapshot();
+    let next = snapshot();
+    let old = checkout(&home, Instant::now(), "one", b"rejected");
+    let fresh = checkout(&next, Instant::now(), "one", b"rotated");
+    let flight = claim(&cache, &old).unwrap();
+    confirm(&cache, &old);
+    flight.attempted(&old, Instant::now()).unwrap();
+    flight.recovering(&old);
+    // The writer can publish the rotated account before renewal returns.
+    assert_eq!(projected(&cache, &fresh), (true, false));
+    confirm(&cache, &fresh);
+    assert!(claim(&cache, &fresh).is_none());
+    assert_eq!(projected(&cache, &old), (true, false));
+    let other = snapshot();
+    let mut moved = checkout(&other, Instant::now(), "different-workspace", b"rotated");
+    moved.key = old.key.clone();
+    assert_eq!(projected(&cache, &moved), (false, true));
+    assert!(claim(&cache, &moved).is_some());
+    flight.attempted(&fresh, Instant::now()).unwrap();
+    assert_eq!(projected(&cache, &fresh), (true, false));
+    let edited = snapshot();
+    let manual = checkout(&edited, Instant::now(), "one", b"user-replacement");
+    assert_eq!(projected(&cache, &manual), (false, true));
+    assert!(claim(&cache, &manual).is_some());
+    drop(flight);
+    assert_eq!(projected(&cache, &fresh), (false, true));
 }
 
 #[test]

@@ -244,6 +244,7 @@ struct Rig {
     runtime: Arc<Runtime>,
     control: Control,
     stop: oneshot::Sender<()>,
+    usage_draining: Box<dyn Fn() -> bool + Send + Sync>,
     task: JoinHandle<io::Result<()>>,
     client: reqwest::Client,
 }
@@ -311,6 +312,7 @@ impl Rig {
         .await
         .unwrap();
         let control = server.control();
+        let usage_draining = server.running.usage_drain_observer();
         let (stop, rx) = oneshot::channel();
         let task = tokio::spawn(server.run(async {
             let _ = rx.await;
@@ -325,6 +327,7 @@ impl Rig {
             runtime,
             control,
             stop,
+            usage_draining,
             task,
             client,
         }
@@ -413,14 +416,41 @@ impl Rig {
         req.send().await.unwrap()
     }
 
+    // These cases need the quota reply to beat the routing deadline. OS I/O
+    // still runs normally. The slow-recovery cases use the real deadline.
+    async fn turn_before_quota_deadline(&self, key: &access::Credential) -> reqwest::Response {
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let mut watchdog =
+            tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(30)));
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        let response = tokio::select! {
+            response = self.turn(key, None, false) => response,
+            _ = &mut watchdog => panic!("quota turn stalled with the routing clock paused"),
+        };
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        tokio::time::resume();
+        release.send(()).unwrap();
+        watchdog.await.unwrap().unwrap();
+        response
+    }
+
     async fn ledger(self) -> Vec<Record> {
+        Self::read_ledger(&self.shutdown().await)
+    }
+
+    async fn shutdown(self) -> TestSandbox {
         self.stop.send(()).unwrap();
         timeout(Duration::from_secs(10), self.task)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        let db = SqliteLedger::open(&self.home.path("v2")).unwrap();
+        self.home
+    }
+
+    fn read_ledger(home: &TestSandbox) -> Vec<Record> {
+        let db = SqliteLedger::open(&home.path("v2")).unwrap();
         let rows = db
             .requests(&Default::default(), &Default::default())
             .unwrap()
@@ -525,11 +555,12 @@ async fn capped_seat_usage_get_recovers_once_and_changes_the_next_route() {
     let vendor = Vendor::start(Expiry::Usage, 76).await;
     let rig = Rig::start(&vendor, true).await;
     let key = rig.key(None);
-    for turn in 1..=2 {
-        let response = rig.turn(&key, None, false).await;
-        assert_eq!(response.status(), 200, "turn {turn}");
-        assert!(response.text().await.unwrap().contains("ok"), "turn {turn}");
-    }
+    let response = rig.turn_before_quota_deadline(&key).await;
+    assert_eq!(response.status(), 200, "first turn");
+    assert!(response.text().await.unwrap().contains("ok"));
+    let response = rig.turn(&key, None, false).await;
+    assert_eq!(response.status(), 200, "second turn");
+    assert!(response.text().await.unwrap().contains("ok"));
     assert_eq!(
         *vendor.calls.usage.lock().unwrap(),
         [
@@ -554,12 +585,13 @@ async fn capped_seat_usage_get_recovers_once_and_changes_the_next_route() {
 async fn renewed_usage_over_cap_keeps_the_first_turn_off_that_seat() {
     let vendor = Vendor::start(Expiry::Usage, 91).await;
     let rig = Rig::start(&vendor, true).await;
-    let response = rig.turn(&rig.key(None), None, false).await;
+    let response = rig.turn_before_quota_deadline(&rig.key(None)).await;
     assert_eq!(response.status(), 200);
     assert_eq!(
         response.json::<Value>().await.unwrap()["choices"][0]["message"]["content"],
         "ok"
     );
+    let rows = rig.ledger().await;
     assert_eq!(
         *vendor.calls.usage.lock().unwrap(),
         [
@@ -574,7 +606,6 @@ async fn renewed_usage_over_cap_keeps_the_first_turn_off_that_seat() {
         assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
         assert_eq!(posts[0].0["authorization"], "Bearer second");
     }
-    let rows = rig.ledger().await;
     assert_eq!(rows.len(), 1);
     assert_eq!(
         (rows[0].provider_account.as_str(), rows[0].tries),
@@ -592,9 +623,11 @@ async fn proactively_renewed_usage_applies_the_cap_to_the_first_turn() {
             .is_some_and(|expires| expires <= SystemClock.now())
     );
     let started = std::time::Instant::now();
-    let response = rig.turn(&rig.key(None), None, false).await;
+    let response = rig.turn_before_quota_deadline(&rig.key(None)).await;
     assert_eq!(response.status(), 200);
     let _ = response.bytes().await.unwrap();
+    // Only shutdown guarantees that background usage reads have completed.
+    let rows = rig.ledger().await;
     {
         let oauth = vendor.calls.oauth.lock().unwrap();
         assert_eq!(oauth.len(), 1, "turn took {:?}", started.elapsed());
@@ -611,7 +644,6 @@ async fn proactively_renewed_usage_applies_the_cap_to_the_first_turn() {
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0].0["chatgpt-account-id"], "ws-two");
     }
-    let rows = rig.ledger().await;
     assert_eq!(rows.len(), 1);
     assert_eq!(
         (rows[0].provider_account.as_str(), rows[0].tries),
@@ -623,9 +655,10 @@ async fn proactively_renewed_usage_applies_the_cap_to_the_first_turn() {
 async fn renewing_one_seat_does_not_drop_the_other_seats_cap() {
     let vendor = Vendor::start(Expiry::Usage, 91).await;
     let rig = Rig::with_caps(&vendor, [80, 10]).await;
-    let response = rig.turn(&rig.key(None), None, false).await;
+    let response = rig.turn_before_quota_deadline(&rig.key(None)).await;
     let status = response.status();
     let _ = response.bytes().await.unwrap();
+    rig.ledger().await;
     let mut usage = vendor.calls.usage.lock().unwrap().clone();
     usage.sort();
     assert_eq!(
@@ -639,7 +672,6 @@ async fn renewing_one_seat_does_not_drop_the_other_seats_cap() {
     assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
     assert!(vendor.calls.posts.lock().unwrap().is_empty());
     assert_eq!(status, 429);
-    rig.ledger().await;
 }
 
 #[tokio::test]
@@ -672,9 +704,10 @@ async fn renewing_one_seat_preserves_the_other_seats_cached_cap_during_an_outage
         .calls
         .second_usage_outage
         .store(true, Ordering::Relaxed);
-    let response = rig.turn(&key, None, false).await;
+    let response = rig.turn_before_quota_deadline(&key).await;
     assert_eq!(response.status(), 429);
     let _ = response.bytes().await.unwrap();
+    rig.ledger().await;
     let mut usage = vendor.calls.usage.lock().unwrap().clone();
     usage.sort();
     assert_eq!(
@@ -688,7 +721,6 @@ async fn renewing_one_seat_preserves_the_other_seats_cached_cap_during_an_outage
     );
     assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
     assert!(vendor.calls.posts.lock().unwrap().is_empty());
-    rig.ledger().await;
 }
 
 #[tokio::test]

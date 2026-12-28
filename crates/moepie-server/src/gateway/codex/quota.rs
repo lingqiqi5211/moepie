@@ -51,11 +51,23 @@ struct Pending {
     done: watch::Receiver<()>,
     key: AccountKey,
     observed: Observed,
-    recovering: bool,
+    phase: Phase,
+}
+#[derive(PartialEq, Eq)]
+enum Phase {
+    Reading,
+    Renewing,
+    Rechecking,
 }
 impl Pending {
     fn matches(&self, key: &AccountKey, observed: &Observed) -> bool {
-        self.key == *key && self.observed == *observed
+        // Rotation may publish the replacement before the caller gets it back.
+        // Reserve the workspace across that gap, then only the token being checked.
+        self.key == *key
+            && match self.phase {
+                Phase::Renewing => self.observed.seat == observed.seat,
+                Phase::Reading | Phase::Rechecking => self.observed == *observed,
+            }
     }
 }
 struct Entry {
@@ -200,7 +212,7 @@ impl Cache {
             done: waiting,
             key: key.clone(),
             observed: observed.clone(),
-            recovering: false,
+            phase: Phase::Reading,
         });
         Some(Flight {
             cache: self.clone(),
@@ -271,12 +283,12 @@ impl Cache {
                 let Some(current) = snapshot.codex_credentials.get(&key) else {
                     continue;
                 };
-                // The first GET already rejected this credential. While the
-                // recovery is unresolved, let another seat take the turn.
+                // An expired or rejected credential must be rechecked after
+                // rotation before the seat can take another turn.
                 if state
                     .flights
                     .iter()
-                    .any(|p| p.recovering && p.matches(&key, &current.observed))
+                    .any(|p| p.phase != Phase::Reading && p.matches(&key, &current.observed))
                 {
                     row.disabled = true;
                     row.test_off = false;
@@ -321,7 +333,7 @@ impl Cache {
 }
 // The worker owns the only sender. A dropped routing future releases
 // its receiver without cancelling a recheck or its local publication.
-struct Flight {
+pub(super) struct Flight {
     cache: Arc<Cache>,
     done: watch::Sender<()>,
 }
@@ -344,6 +356,9 @@ impl Flight {
             .find(|p| p.done.same_channel(&waiting))
             .ok_or(Error::Unavailable)?;
         pending.observed = checkout.observed.clone();
+        if pending.phase == Phase::Renewing {
+            pending.phase = Phase::Rechecking;
+        }
         if let Some(entry) = state
             .entries
             .get_mut(&checkout.key)
@@ -354,7 +369,7 @@ impl Flight {
         Ok(())
     }
 
-    fn recovering(&self) {
+    pub(super) fn recovering(&self, checkout: &Checkout) {
         let waiting = self.done.subscribe();
         if let Some(item) = self
             .cache
@@ -363,7 +378,12 @@ impl Flight {
             .iter_mut()
             .find(|p| p.done.same_channel(&waiting))
         {
-            item.recovering = true;
+            item.observed = checkout.observed.clone();
+            item.phase = if checkout.access_only {
+                Phase::Rechecking
+            } else {
+                Phase::Renewing
+            };
         }
     }
 }
@@ -475,14 +495,14 @@ impl Host {
         // Bound the network work separately from the caller's wait. Never
         // abandon a blocking rejection write after starting it.
         let deadline = Instant::now() + USAGE_TIMEOUT;
-        let mut ready = timeout_at(deadline, self.ready(ask))
+        let mut ready = timeout_at(deadline, self.ready(ask, Some(flight)))
             .await
             .map_err(|_| Error::Timeout)??;
         let mut sent = Instant::now();
         flight.attempted(&ready.checkout, sent)?;
         let mut observed = usage(&ready, deadline).await?;
         if rejected(&observed) {
-            flight.recovering();
+            flight.recovering(&ready.checkout);
             if ready.checkout.access_only {
                 self.mark_access_only(&ready.checkout).await?;
                 return Err(Error::Refused);

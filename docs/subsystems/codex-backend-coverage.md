@@ -75,17 +75,25 @@ failure may retain the last list within the same authorized scope.
 
 A turn waits up to four seconds for initial quota reads. The listener owns up
 to four background reads. Each has a 20-second network budget that includes
-renewal and one recheck. A rejected credential stays out of routing while its
-recovery is pending. A second rejection is published even if the requesting
-turn has already finished. Shutdown stops new reads and waits for the existing
-ones before stopping the sign-in workers.
+renewal and one recheck. During proactive renewal or recovery from a 401, the
+cache reserves the account and workspace through publication of the new token.
+Once the quota GET begins it reserves only the credential under test. A manual
+replacement or another workspace can then proceed. A second rejection is
+published even if the requesting turn has already finished. Shutdown stops new
+reads and waits for the existing ones before stopping the sign-in workers.
 
 `slow_quota_renewal_survives_routing_and_finishes_before_shutdown` pauses OAuth
-past the routing wait and pauses the second GET across another turn. Both
-ledger rows belong to the alternate seat with one attempt each.
+past the routing wait and holds the second GET until shutdown starts. Both
+ledger rows belong to the alternate seat with one attempt each. Shutdown must
+return with the rejected home disabled and its rejection marker on disk.
+`a_slow_first_read_after_proactive_renewal_keeps_the_seat_out_of_routing`
+checks the same routing rule while the first GET is pending after proactive
+renewal. These slow cases use the production clock. Five on-time cases pause
+the Tokio clock while exercising real loopback I/O under a wall-clock watchdog.
 `quota_recheck_keeps_one_get_when_another_seat_changes` changes another
 login mid-read. The cache tests check coalescing by account and credential,
-release of a read after checkout changes, and shutdown with two active reads.
+publication before checkout returns, manual replacement and shutdown with two
+active reads.
 
 ## Account adapter regressions and integration
 
