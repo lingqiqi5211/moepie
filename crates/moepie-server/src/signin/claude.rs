@@ -64,6 +64,10 @@ impl Login {
     pub(crate) fn child_loopback(&self) -> bool {
         self.cli.loopback
     }
+
+    pub(crate) fn gateway_host(&self) -> moepie_gateway::claude_bridge::NativeHost {
+        moepie_gateway::claude_bridge::NativeHost::new(self.accounts.clone(), self.cli.clone())
+    }
 }
 
 pub(super) fn register(registry: &mut super::Registry, runtime: &crate::live::Runtime) {

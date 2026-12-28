@@ -1,0 +1,138 @@
+//! A Claude Code record is an envelope around a Messages reply. The gateway
+//! still owns Messages decoding, client framing and ledger accounting.
+use moepie_core::{accounts::claude::Limit, clock::Timestamp};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{collections::BTreeMap, io};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
+
+const MAX_RECORD: usize = moepie_protocol::reply::LIMIT;
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum Record {
+    StreamEvent {
+        event: Value,
+    },
+    Assistant {
+        message: Value,
+        #[serde(default, rename = "isSidechain")]
+        sidechain: bool,
+    },
+    RateLimitEvent {
+        rate_limit_info: Windows,
+    },
+    Result {
+        subtype: String,
+        #[serde(default)]
+        is_error: bool,
+        api_error_status: Option<u16>,
+        structured_output: Option<Value>,
+    },
+    #[serde(other)]
+    Housekeeping,
+}
+
+pub(super) async fn next(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    buffer: &mut Vec<u8>,
+) -> io::Result<Option<Record>> {
+    loop {
+        buffer.clear();
+        if (&mut *reader)
+            .take((MAX_RECORD + 1) as u64)
+            .read_until(b'\n', buffer)
+            .await?
+            == 0
+        {
+            return Ok(None);
+        }
+        if buffer.len() > MAX_RECORD {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "oversized Claude Code record",
+            ));
+        }
+        if buffer.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        return serde_json::from_slice(buffer).map(Some).map_err(|_| {
+            // The child may print request or account data on a malformed line.
+            io::Error::new(io::ErrorKind::InvalidData, "invalid Claude Code record")
+        });
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Windows {
+    status: Option<String>,
+    rate_limit_type: Option<String>,
+    utilization: Option<f64>,
+    resets_at: Option<i64>,
+    #[serde(default)]
+    unified_windows: BTreeMap<String, Window>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Window {
+    utilization: Option<f64>,
+    resets_at: Option<i64>,
+    status: Option<String>,
+}
+
+impl Windows {
+    pub(super) fn limits(&self) -> Vec<Limit<'_>> {
+        let current = self.rate_limit_type.as_deref();
+        let mut limits = self
+            .unified_windows
+            .iter()
+            .filter_map(|(name, w)| {
+                let inherited = (Some(name.as_str()) == current)
+                    .then_some(self.status.as_deref())
+                    .flatten();
+                limit(
+                    name,
+                    w.utilization,
+                    w.resets_at,
+                    w.status.as_deref().or(inherited),
+                )
+            })
+            .collect::<Vec<_>>();
+        if let Some(name) = current
+            && !self.unified_windows.contains_key(name)
+        {
+            limits.extend(limit(
+                name,
+                self.utilization,
+                self.resets_at,
+                self.status.as_deref(),
+            ));
+        }
+        limits
+    }
+}
+
+fn limit<'a>(
+    name: &'a str,
+    used: Option<f64>,
+    resets: Option<i64>,
+    status: Option<&str>,
+) -> Option<Limit<'a>> {
+    let used = used.or((status == Some("rejected")).then_some(1.0))?;
+    if !used.is_finite() || used < 0.0 {
+        return None;
+    }
+    Some(Limit {
+        kind: name,
+        used,
+        resets: resets
+            .filter(|&at| at > 0)
+            .and_then(|at| Timestamp::from_second(at).ok()),
+    })
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/claude_bridge_records.rs"]
+mod tests;

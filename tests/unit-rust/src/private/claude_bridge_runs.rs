@@ -23,15 +23,11 @@ async fn disconnect_keeps_the_slot_until_the_worker_finishes_cleanup() {
     let (stopped, stopping) = oneshot::channel();
     let (release, released) = oneshot::channel();
     let ticket = runs
-        .start(
-            key("a"),
-            Instant::now() + LIMIT * 2,
-            |mut cancel| async move {
-                let reason = cancel.wait().await;
-                let _ = stopped.send(reason);
-                released.await.unwrap();
-            },
-        )
+        .start(key("a"), Instant::now() + LIMIT * 2, |cancel| async move {
+            let reason = cancel.wait().await;
+            let _ = stopped.send(reason);
+            released.await.unwrap();
+        })
         .unwrap();
     drop(ticket);
     assert_eq!(within(stopping).await.unwrap(), Stop::Disconnected);
@@ -71,7 +67,7 @@ fn worker(
         .start(
             key(name),
             Instant::now() + LIMIT * 2,
-            move |mut cancel| async move {
+            move |cancel| async move {
                 if let Some(home) = home {
                     cancel.located(home);
                 }
@@ -137,7 +133,7 @@ async fn expiry_signals_cleanup_instead_of_aborting_it() {
     let runs = Runs::new(1);
     let (finished, proof) = oneshot::channel();
     let mut ticket = runs
-        .start(key("a"), Instant::now(), |mut cancel| async move {
+        .start(key("a"), Instant::now(), |cancel| async move {
             let before_wait = cancel.reason();
             let stopped = cancel.wait().await;
             finished.send((before_wait, stopped)).unwrap();
@@ -166,7 +162,7 @@ async fn a_disconnected_ticket_is_done_after_the_process_tree_is_reaped() {
         .start(
             key("running"),
             Instant::now() + LIMIT * 3,
-            |mut cancel| async move {
+            |cancel| async move {
                 let mut child = Command::new("/bin/sh")
                     .env_clear()
                     .args(["-c", "/bin/sleep 600 & printf 'started\\n'; wait"])

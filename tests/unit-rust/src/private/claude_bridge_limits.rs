@@ -57,7 +57,7 @@ async fn duplicate_and_late_windows_do_not_replace_the_owned_reading() {
         .start(
             account.clone(),
             Instant::now() + limit * 2,
-            |mut cancel| async move {
+            |cancel| async move {
                 let run = host.prepare_run(&key, Purpose::Reply).await.unwrap();
                 cancel.located(run.active());
                 let mut limits = Limits::default();

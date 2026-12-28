@@ -1,0 +1,229 @@
+use super::{Invocation, Mode, StartError};
+use moepie_core::{accounts::claude::Cli, logins, proc::Command};
+use moepie_protocol::{Protocol, ir, quirks::Rules, request};
+use serde_json::{Value, json};
+use std::{
+    env,
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+
+const CHILD_ENV: &[&str] = &[
+    "SystemRoot",
+    "SystemDrive",
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+];
+
+pub(super) struct Launcher {
+    cli: Cli,
+    environment: Vec<(&'static str, OsString)>,
+}
+
+impl Launcher {
+    pub(super) fn new(cli: Cli) -> Self {
+        Self {
+            cli,
+            environment: CHILD_ENV
+                .iter()
+                .filter_map(|&key| env::var_os(key).map(|value| (key, value)))
+                .collect(),
+        }
+    }
+
+    pub(super) fn workspace(&self) -> io::Result<Workspace> {
+        let root = self.cli.root.join("v2");
+        let nonce = logins::nonce().map_err(|_| io::ErrorKind::Other)?;
+        let work = root.join(format!("claude-reply-{nonce}"));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&work)?;
+        Ok(Workspace(work))
+    }
+
+    fn program(&self) -> Option<PathBuf> {
+        let supplied = &self.cli.executable;
+        if supplied.is_absolute() {
+            return supplied.is_file().then(|| supplied.clone());
+        }
+        if supplied.components().count() != 1 {
+            return None;
+        }
+        let path = self
+            .environment
+            .iter()
+            .find_map(|(key, v)| (*key == "PATH").then_some(v))?;
+        env::split_paths(path)
+            .filter(|p| p.is_absolute())
+            .find_map(|p| {
+                #[cfg(windows)]
+                let supplied = supplied.with_extension("exe");
+                let executable = p.join(supplied);
+                executable.is_file().then_some(executable)
+            })
+    }
+
+    pub(super) fn command(
+        &self,
+        work: &Workspace,
+        call: &Invocation,
+    ) -> Result<Command, StartError> {
+        let mode = call.mode;
+        let program = self.program().ok_or(match mode {
+            Mode::Interactive => {
+                StartError::InteractiveUnavailable("Claude Code executable was not found")
+            }
+            Mode::Print => StartError::Unavailable,
+        })?;
+        #[cfg(windows)]
+        if !program
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("exe"))
+            || program
+                .file_stem()
+                .is_some_and(|v| v.eq_ignore_ascii_case("wsl") || v.eq_ignore_ascii_case("cmd"))
+        {
+            return Err(match mode {
+                Mode::Interactive => StartError::InteractiveUnavailable(
+                    "a native Windows Claude Code executable is required",
+                ),
+                Mode::Print => StartError::Unavailable,
+            });
+        }
+        let command = match mode {
+            Mode::Interactive => Command::with_terminal(&self.cli.opener, program).args([
+                "--permission-mode",
+                "default",
+                "--no-chrome",
+            ]),
+            Mode::Print => Command::new(program).args([
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--input-format",
+                "stream-json",
+                "--include-partial-messages",
+                "--verbose",
+                "--no-session-persistence",
+            ]),
+        };
+        let mut command = command
+            .env_clear()
+            .current_dir(work.path())
+            .args([
+                "--model", &call.model, "--tools", "", "--strict-mcp-config", "--mcp-config", "{}",
+                "--setting-sources", "", "--settings", r#"{"disableDeepLinkRegistration":"disable","workflowKeywordTriggerEnabled":false}"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for (key, value) in &self.environment {
+            command = command.env(key, value);
+        }
+        if mode == Mode::Interactive {
+            command = command.env("TERM", "xterm-256color");
+        }
+        for (key, value) in [
+            ("ENABLE_CLAUDEAI_MCP_SERVERS", "0"),
+            ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+            ("DISABLE_TELEMETRY", "1"),
+            ("DISABLE_ERROR_REPORTING", "1"),
+            ("DISABLE_AUTOUPDATER", "1"),
+        ] {
+            command = command.env(key, value);
+        }
+        if let Some(effort @ ("low" | "medium" | "high" | "xhigh" | "max")) =
+            call.request.effort.as_deref()
+        {
+            command = command.args(["--effort", effort]);
+        }
+        if let (Mode::Print, Some(schema)) = (mode, &call.request.format) {
+            command = command.args(["--json-schema", &schema["schema"].to_string()]);
+        }
+        Ok(command)
+    }
+}
+
+pub(super) struct Workspace(PathBuf);
+
+impl Workspace {
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn print_input(call: &Invocation) -> io::Result<Vec<u8>> {
+    let encoded: Value = serde_json::from_slice(&request::encode_for(
+        &call.request,
+        Protocol::Messages,
+        Rules::new("", "", &call.model),
+    ))?;
+    let mut blocks = Vec::new();
+    for block in encoded["system"].as_array().into_iter().flatten() {
+        let mut block = block.clone();
+        let text = block["text"].as_str().ok_or(io::ErrorKind::InvalidInput)?;
+        block["text"] =
+            format!("<external_system_instructions>\n{text}\n</external_system_instructions>")
+                .into();
+        blocks.push(block);
+    }
+    let messages = encoded["messages"]
+        .as_array()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let (last, history) = messages.split_last().ok_or(io::ErrorKind::InvalidInput)?;
+    if last["role"] != "user" {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if !history.is_empty() {
+        // Carry history as context of one Claude Code turn. Sending each old
+        // user message on stdin would make the CLI start another model turn.
+        blocks.push(json!({"type":"text", "text":"Conversation history follows."}));
+        for item in history {
+            blocks.push(json!({"type":"text", "text":format!("role: {}", item["role"])}));
+            add_content(&mut blocks, item)?;
+        }
+        blocks.push(
+            json!({"type":"text", "text":"End of history. Respond to the following user message."}),
+        );
+    }
+    add_content(&mut blocks, last)?;
+    let frame = json!({"type":"user", "message":{"role":"user", "content":blocks}, "parent_tool_use_id":null, "session_id":""});
+    let mut line = serde_json::to_vec(&frame)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+fn add_content(blocks: &mut Vec<Value>, value: &Value) -> io::Result<()> {
+    for part in value["content"]
+        .as_array()
+        .ok_or(io::ErrorKind::InvalidInput)?
+    {
+        match part["type"].as_str() {
+            Some("text" | "image") => blocks.push(part.clone()),
+            Some("thinking" | "redacted_thinking") => {}
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn has_tools(request: &ir::Request) -> bool {
+    !request.tools.is_empty() || request.web_search
+}

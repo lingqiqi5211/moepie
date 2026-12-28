@@ -201,8 +201,9 @@ impl Cancel {
         reason.is_none().then(publish)
     }
 
-    pub(super) async fn wait(&mut self) -> Stop {
+    pub(super) async fn wait(&self) -> Stop {
         self.stop
+            .clone()
             .wait_for(Option::is_some)
             .await
             .ok()

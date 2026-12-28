@@ -1,0 +1,226 @@
+use super::{
+    StartError,
+    native::Fault,
+    reply::{Output, Reply},
+    screen::{Prompt, Screen},
+    transcript::Transcript,
+};
+use moepie_core::proc::Child;
+use moepie_protocol::ir::{Content, Request, Role};
+use std::{io, path::Path, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{ChildStdin, ChildStdout},
+    time::{Instant, MissedTickBehavior, interval, timeout_at},
+};
+
+const PROMPT_WAIT: Duration = Duration::from_secs(45);
+const POLL_TRANSCRIPT: Duration = Duration::from_millis(25);
+const PASTE_LIMIT: usize = 256 * 1024;
+
+pub(super) struct Turn {
+    transcript: Transcript,
+    text: String,
+    work_name: String,
+}
+
+impl Turn {
+    pub(super) fn new(config: &Path, work: &Path, text: String) -> io::Result<Self> {
+        let work_name = work
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .to_owned();
+        Ok(Self {
+            transcript: Transcript::new(config, work)?,
+            text,
+            work_name,
+        })
+    }
+
+    pub(super) fn id(&self) -> &str {
+        self.transcript.id()
+    }
+
+    pub(super) async fn reply(
+        &mut self,
+        child: &mut Child,
+        model: &str,
+        due: Instant,
+    ) -> Result<Vec<u8>, Fault> {
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| unavailable("Claude Code has no terminal output"))?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| unavailable("Claude Code has no terminal input"))?;
+        let ready_by = due.min(Instant::now() + PROMPT_WAIT);
+        timeout_at(ready_by, ready(&mut stdin, &mut stdout, &self.work_name))
+            .await
+            .map_err(|_| {
+                unavailable("Claude Code did not show its interactive prompt before the deadline")
+            })??;
+        let paste = format!("\x1b[200~{}\x1b[201~\r", self.text);
+        stdin.write_all(paste.as_bytes()).await?;
+        let mut reply = Reply::new(model.to_owned(), false);
+        let mut bytes = [0; 8192];
+        let mut ticks = interval(POLL_TRANSCRIPT);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                read = stdout.read(&mut bytes) => {
+                    if read? == 0 {
+                        // Read any last structured rows already flushed by the
+                        // CLI before reporting that the terminal closed.
+                        while let Some(result) = self.flush(&mut reply).await? {
+                            match result {
+                                Output::Waiting => continue,
+                                other => return terminal_result(other),
+                            }
+                        }
+                        return Err(unavailable("Claude Code closed its terminal before finishing the reply"));
+                    }
+                }
+                _ = ticks.tick() => {
+                    if let Some(result) = self.flush(&mut reply).await? && !matches!(result, Output::Waiting) {
+                        return terminal_result(result);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn flush(&mut self, reply: &mut Reply) -> Result<Option<Output>, Fault> {
+        let records = self.transcript.records(&self.text).await?;
+        if records.is_empty() {
+            return Ok(None);
+        }
+        for record in records {
+            let output = reply.receive(record)?;
+            if !matches!(output, Output::Waiting) {
+                return Ok(Some(output));
+            }
+        }
+        Ok(Some(Output::Waiting))
+    }
+}
+
+fn terminal_result(output: Output) -> Result<Vec<u8>, Fault> {
+    match output {
+        Output::Finished(bytes) => Ok(bytes),
+        Output::Failed(status) => Err(Fault::Status(super::native::known_status(status))),
+        _ => Err(Fault::Interrupted),
+    }
+}
+
+async fn ready(
+    stdin: &mut ChildStdin,
+    stdout: &mut ChildStdout,
+    work_name: &str,
+) -> Result<(), Fault> {
+    let mut screen = Screen::new();
+    let mut bytes = [0; 4096];
+    // The work directory is private and empty, but initial mode still cannot
+    // accept a permissions bypass or make choices on a user's login screens.
+    let mut trusted = false;
+    loop {
+        let read = stdout.read(&mut bytes).await?;
+        if read == 0 {
+            return Err(unavailable(
+                "Claude Code ended before showing its interactive prompt",
+            ));
+        }
+        screen.receive(&bytes[..read]);
+        match screen.prompt() {
+            Prompt::Ready => return Ok(()),
+            Prompt::Blocked(why) => return Err(unavailable(why)),
+            Prompt::Trust if !screen.mentions(work_name) => {
+                return Err(unavailable(
+                    "Claude Code asks to trust a folder the bridge cannot verify",
+                ));
+            }
+            Prompt::Trust if !trusted => {
+                trusted = true;
+                stdin.write_all(b"\r").await?;
+                screen = Screen::new();
+            }
+            Prompt::Trust | Prompt::Drawing => {}
+        }
+    }
+}
+
+pub(super) fn prompt(request: &Request) -> Result<String, StartError> {
+    let mut text = String::new();
+    if !request.instructions.is_empty() {
+        text.push_str("<external_system_instructions>\n");
+        append(&mut text, &request.instructions)?;
+        text.push_str("</external_system_instructions>\n\n");
+    }
+    let (last, history) = request
+        .turns
+        .split_last()
+        .ok_or_else(|| reason("the request has no user turn"))?;
+    if last.role != Role::User {
+        return Err(reason("the interactive request must end with a user turn"));
+    }
+    if !history.is_empty() {
+        text.push_str("<conversation_history>\n");
+        for turn in history {
+            text.push_str(match turn.role {
+                Role::User => "User:\n",
+                Role::Assistant => "Assistant:\n",
+            });
+            append(&mut text, &turn.parts)?;
+        }
+        text.push_str("</conversation_history>\n\n");
+    }
+    text.push_str("Respond to the following user message:\n\n");
+    append(&mut text, &last.parts)?;
+    Ok(text.trim_end().to_owned())
+}
+
+fn append(out: &mut String, parts: &[moepie_protocol::ir::Part]) -> Result<(), StartError> {
+    for part in parts {
+        match &part.content {
+            Content::Text(text) => {
+                if text
+                    .chars()
+                    .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+                {
+                    return Err(reason(
+                        "the interactive request contains terminal control characters",
+                    ));
+                }
+                if out.len() + text.len() >= PASTE_LIMIT {
+                    return Err(reason(
+                        "the interactive turn is too large for terminal input",
+                    ));
+                }
+                out.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                out.push('\n');
+            }
+            Content::Thinking(_) | Content::Redacted(_) => {}
+            Content::Image { .. } => {
+                return Err(reason(
+                    "the interactive request contains an image that cannot be pasted",
+                ));
+            }
+            _ => {
+                return Err(reason(
+                    "the interactive request contains a non-text block that cannot be pasted",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unavailable(why: &'static str) -> Fault {
+    Fault::Start(reason(why))
+}
+
+fn reason(why: &'static str) -> StartError {
+    StartError::InteractiveUnavailable(why)
+}

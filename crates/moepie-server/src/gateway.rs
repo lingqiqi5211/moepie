@@ -130,7 +130,10 @@ impl Running {
         accounts: Option<Arc<dyn moepie_gateway::live::Accounts>>,
         start: impl FnOnce(Arc<Runtime>) -> crate::refresh::Workers,
     ) -> io::Result<Self> {
-        Self::with_claude_host(runtime, sockets, accounts, None, start).await
+        let claude = runtime.claude.as_ref().map(|login| {
+            Arc::new(login.gateway_host()) as Arc<dyn moepie_gateway::claude_bridge::Host>
+        });
+        Self::with_claude_host(runtime, sockets, accounts, claude, start).await
     }
 
     #[doc(hidden)]

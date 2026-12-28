@@ -4,6 +4,9 @@ mod accounts;
 #[cfg(unix)]
 #[path = "claude/bridge.rs"]
 mod bridge;
+#[cfg(unix)]
+#[path = "claude/bridge_native.rs"]
+mod bridge_native;
 #[path = "claude/concurrent.rs"]
 mod concurrent;
 #[path = "claude/legacy.rs"]
