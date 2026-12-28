@@ -53,6 +53,7 @@ pub const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent
 pub const OPENAI_API: &str = "api.openai.com";
 pub const GOOGLE_RETRY_INFO: &str = "type.googleapis.com/google.rpc.RetryInfo";
 // Fixed account endpoints, independent of catalog presets and key relays.
+pub const CLAUDE_MESSAGES: &str = "https://api.anthropic.com/v1/messages";
 pub const CODEX_ISSUER: &str = "https://auth.openai.com";
 pub const CODEX_CLAIMS: &str = "https://api.openai.com/auth";
 pub const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
@@ -92,6 +93,14 @@ pub(crate) fn openai_api_domain(host: &str) -> bool {
 
 pub(crate) fn anthropic_domain(host: &str) -> bool {
     domain(host, "anthropic.com")
+}
+
+/// Official service domains excluded from Claude Code's keyed relay probe.
+pub fn claude_code_official_domain(host: &str) -> bool {
+    anthropic_domain(host)
+        || ["claude.ai", "claude.com", "googleapis.com"]
+            .into_iter()
+            .any(|suffix| domain(host, suffix))
 }
 
 pub(crate) fn deepseek_subdomain(host: &str) -> bool {

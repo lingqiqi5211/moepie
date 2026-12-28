@@ -262,7 +262,8 @@ impl Request {
             return self.relay_attempt(model, c, &local, pending);
         }
         if let Some(attempt) = self.claude_attempt(c, &model.upstream, ask.stream) {
-            return self.prepare_claude(model, &local, c, pending, attempt);
+            let lane = super::passing::Lane { c, ask: &local };
+            return self.prepare_claude(model, lane, pending, attempt);
         }
         if !adapter(&model.provider) {
             return prepare::prepare(&self.g, model, &local, pending, self.wire_options(c));

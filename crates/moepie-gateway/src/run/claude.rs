@@ -73,11 +73,11 @@ impl Request {
     pub(super) fn prepare_claude<'a>(
         &self,
         model: &'a Model,
-        ask: &Ask<'_>,
-        c: &Candidate,
+        lane: super::passing::Lane<'_>,
         pending: Option<Pending>,
         attempt: Attempt,
     ) -> Result<Prepared<'a>, Box<Response>> {
+        let super::passing::Lane { c, ask } = lane;
         let dest = Protocol::Messages;
         if attempt.mode == claude_bridge::Mode::Interactive
             && let Some(why) = interactive_requirement(&self.ir, ask)

@@ -353,14 +353,7 @@ fn claude_target(p: &ProviderSettings, key: &ProviderKey) -> bool {
         && !rules.is_bedrock()
         && preset != "azure"
         && !moepie_protocol::vendor::azure(host)
-        && !["anthropic.com", "claude.ai", "claude.com", "googleapis.com"]
-            .into_iter()
-            .any(|domain| {
-                host == domain
-                    || host
-                        .strip_suffix(domain)
-                        .is_some_and(|prefix| prefix.ends_with('.'))
-            })
+        && !moepie_protocol::vendor::claude_code_official_domain(host)
 }
 
 fn question_body(target: &Provider, api: Protocol, model: &str) -> Option<(reqwest::Url, Value)> {

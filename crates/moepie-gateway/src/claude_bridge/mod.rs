@@ -2,11 +2,8 @@
 
 mod host;
 #[cfg(test)]
-mod limits;
-#[cfg(test)]
-mod runs;
-#[cfg(test)]
-mod turns;
+#[path = "../../../../tests/unit-rust/src/private/claude_bridge.rs"]
+mod tests;
 
 pub(crate) use host::Attempt;
 pub use host::{ChildProxy, Host, Invocation, Mode, Proxy, StartError, endpoint};

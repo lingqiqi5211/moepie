@@ -88,7 +88,7 @@ pub(crate) struct Attempt {
 }
 
 pub fn endpoint() -> reqwest::Url {
-    "https://api.anthropic.com/v1/messages"
+    moepie_protocol::vendor::CLAUDE_MESSAGES
         .parse()
         .expect("Claude Messages endpoint")
 }
