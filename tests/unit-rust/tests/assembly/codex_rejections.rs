@@ -49,6 +49,61 @@ async fn unrelated_unauthorized_does_not_renew_or_mark_sign_in_rejected() {
 }
 
 #[tokio::test]
+async fn revoked_usage_rechecks_once_and_excludes_the_rejected_credential() {
+    let vendor = Vendor::start(false, false, 76).await;
+    *vendor.calls.usage_rejection.lock().unwrap() =
+        Some((StatusCode::UNAUTHORIZED, "token_revoked"));
+    let rig = Rig::start(&vendor, true).await;
+    let key = rig.key(None);
+    let response = rig.turn(&key, None, false).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        *vendor.calls.usage.lock().unwrap(),
+        [
+            ("ws-one".into(), "Bearer stale-one".into()),
+            ("ws-one".into(), "Bearer fresh-one".into())
+        ]
+    );
+    assert_eq!(vendor.calls.oauth.lock().unwrap().len(), 1);
+    {
+        let calls = vendor.calls.posts.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0["chatgpt-account-id"], "ws-two");
+    }
+    let rows = rig.ledger().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].provider_account, "a@example.invalid · ws-two");
+}
+
+#[tokio::test]
+async fn unrelated_usage_errors_keep_the_account_usable_without_oauth() {
+    for (status, code) in [
+        (StatusCode::UNAUTHORIZED, "request_denied"),
+        (StatusCode::FORBIDDEN, "token_revoked"),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limit_exceeded"),
+        (StatusCode::BAD_GATEWAY, "token_revoked"),
+    ] {
+        let vendor = Vendor::start(false, false, 76).await;
+        *vendor.calls.usage_rejection.lock().unwrap() = Some((status, code));
+        let rig = Rig::start(&vendor, true).await;
+        let path = rig.home.path("logins.json");
+        let before = fs::read(&path).unwrap();
+        let key = rig.key(None);
+        assert_eq!(
+            rig.turn(&key, Some("one"), false).await.status(),
+            200,
+            "usage returned {status}"
+        );
+        assert!(vendor.calls.oauth.lock().unwrap().is_empty());
+        assert_eq!(vendor.calls.usage.lock().unwrap().len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let rows = rig.ledger().await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].status, rows[0].tries), (200, 1));
+    }
+}
+
+#[tokio::test]
 async fn ordinary_openai_key_never_uses_subscription_signing_or_account() {
     use moepie_core::providers::ProviderSettings;
 

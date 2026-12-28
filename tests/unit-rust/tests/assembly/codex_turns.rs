@@ -56,6 +56,7 @@ const ANSWER: &str = concat!(
 struct Calls {
     posts: Mutex<Vec<(axum::http::HeaderMap, Bytes)>>,
     usage: Mutex<Vec<(String, String)>>,
+    usage_rejection: Mutex<Option<(StatusCode, &'static str)>>,
     oauth: Mutex<Vec<Value>>,
     models: Mutex<Vec<(String, String)>>,
     empty_models: Mutex<bool>,
@@ -125,6 +126,10 @@ impl Vendor {
                 let token = headers["authorization"].to_str().unwrap().to_owned();
                 let seat = headers["chatgpt-account-id"].to_str().unwrap().to_owned();
                 quotas.usage.lock().unwrap().push((seat.clone(), token.clone()));
+                let failure = *quotas.usage_rejection.lock().unwrap();
+                if seat == "ws-one" && let Some((status, code)) = failure {
+                    return (status, Json(json!({"error":{"code":code}}))).into_response();
+                }
                 if expire_usage && token == "Bearer stale-one" {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"token_expired"}}))).into_response();
                 }
