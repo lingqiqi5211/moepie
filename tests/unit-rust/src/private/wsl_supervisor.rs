@@ -64,11 +64,13 @@ fn guest_fixture() {
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
-            wait_for(|| root.join("detached").is_file());
+            wait_for("detached child ready", || root.join("detached").is_file());
             if scenario == "exits" {
                 process::exit(23);
             }
-            resist_term();
+            let (_runtime, _term) = ignore_term();
+            fs::write(root.join("launcher-ready"), b"TERM registered").unwrap();
+            thread::sleep(Duration::from_secs(8));
         }
         "detached" => {
             assert_eq!(nix::unistd::setsid().unwrap(), nix::unistd::getpid());
@@ -83,9 +85,17 @@ fn guest_fixture() {
 fn supervise(root: &Path, scenario: &str) {
     let mut reaper = Supervisor::enter().unwrap();
     let _pipes = reaper.start(fixture(root, scenario, "launcher")).unwrap();
-    wait_for(|| root.join("detached").is_file());
+    wait_for("detached child ready", || root.join("detached").is_file());
     if scenario == "exits" {
-        wait_for(|| reaper.exited().unwrap());
+        wait_for("launcher exit", || reaper.exited().unwrap());
+    } else {
+        wait_for("launcher TERM handler ready", || {
+            root.join("launcher-ready").is_file()
+        });
+        assert!(
+            !reaper.exited().unwrap(),
+            "launcher exited before cancellation"
+        );
     }
     let grace = Duration::from_millis(100);
     let started = Instant::now();
@@ -95,12 +105,15 @@ fn supervise(root: &Path, scenario: &str) {
         "detached child should resist TERM"
     );
     if scenario == "exits" {
-        assert!(matches!(status, WaitStatus::Exited(_, 23)));
+        assert!(
+            matches!(status, WaitStatus::Exited(_, 23)),
+            "launcher status: {status:?}"
+        );
     } else {
-        assert!(matches!(
-            status,
-            WaitStatus::Signaled(_, Signal::SIGKILL, _)
-        ));
+        assert!(
+            matches!(status, WaitStatus::Signaled(_, Signal::SIGKILL, _)),
+            "launcher status after cancellation with both TERM handlers ready: {status:?}"
+        );
     }
     assert!(wait(None).unwrap() == Wait::Empty);
     assert!(Supervisor::enter().is_err());
@@ -119,17 +132,12 @@ fn ignore_term() -> (tokio::runtime::Runtime, tokio::signal::unix::Signal) {
     (runtime, term)
 }
 
-fn resist_term() {
-    let (_runtime, _term) = ignore_term();
-    thread::sleep(Duration::from_secs(8));
-}
-
-fn wait_for(mut ready: impl FnMut() -> bool) {
+fn wait_for(state: &str, mut ready: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(3);
     while !ready() {
         assert!(
             Instant::now() < until,
-            "guest fixture did not reach its expected state"
+            "guest fixture did not reach {state}"
         );
         thread::sleep(POLL);
     }
