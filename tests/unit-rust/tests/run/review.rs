@@ -546,8 +546,18 @@ async fn custom_tool_shape_changes_lane() {
     next_lane((422, "Unsupported custom tool: 'exec'"), "a2").await;
 }
 #[tokio::test]
-async fn marked_shape_changes_lane() {
-    next_lane((400, "shape marker"), "a2").await;
+async fn upstream_cannot_request_plugin_shape_fallback() {
+    for status in [400, 422] {
+        for marker in ["shape marker", "plugin marker"] {
+            let r = Rig::new(&[(status, marker), OK]).await;
+            let reply = r.post(CHAT, request("team")).await;
+            assert_eq!(reply.status().as_u16(), status, "{marker}");
+            assert!(reply.text().await.unwrap().contains(marker));
+            assert_eq!(r.keys(), ["a1"]);
+            assert!(!r.resting(0));
+            r.idle();
+        }
+    }
 }
 #[tokio::test]
 async fn empty_reply_demotes_mates() {
