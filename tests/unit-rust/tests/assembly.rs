@@ -24,6 +24,8 @@ mod accounts;
 mod boundary;
 #[path = "assembly/caller.rs"]
 mod caller;
+#[path = "assembly/codex_catalog.rs"]
+mod codex_catalog;
 #[path = "assembly/drain.rs"]
 mod drain;
 #[path = "serving/support.rs"]
@@ -189,6 +191,7 @@ async fn every_path_and_both_fallbacks_are_inside_the_guard() {
         "/v1/",
         "/api/hello",
         "/v1/models",
+        "/v1/codex/models",
         "/models",
         "/v1/models/{*id}",
         "/v1beta/models",

@@ -143,6 +143,40 @@ pub(super) fn read_row(
 }
 
 impl SqliteLedger {
+    /// The newest distinct models chosen in Codex by this exact gateway key.
+    /// Failed turns count. Limit the result before reading any detail records.
+    pub fn codex_choices(&self, key: &str, now: jiff::Timestamp) -> Result<Vec<String>, Error> {
+        let (db, _) = self.reader()?;
+        let from = now.saturating_sub(jiff::SignedDuration::from_hours(30 * 24));
+        let sql = format!(
+            "WITH choices AS (
+                SELECT line->>'req' AS requested, sec, nano, id
+                FROM {TABLES}
+                WHERE caller_key=? AND agent='codex' AND source<>'reported'
+                  AND (sec,nano)>=(?,?) AND (sec,nano)<=(?,?)
+                  AND coalesce(line->>'kind','')='' AND line->>'req'<>'' AND {}
+            ), latest AS (
+                SELECT requested,sec,nano,
+                       row_number() OVER(PARTITION BY requested ORDER BY sec DESC,nano DESC,id DESC) AS place
+                FROM choices
+            )
+            SELECT requested FROM latest WHERE place=1 ORDER BY sec DESC,nano DESC,requested LIMIT 100",
+            super::cleared::VISIBLE,
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let args = rusqlite::params![
+            key,
+            from.as_second(),
+            from.subsec_nanosecond(),
+            now.as_second(),
+            now.subsec_nanosecond()
+        ];
+        let choices = stmt
+            .query_map(args, |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(choices)
+    }
+
     /// Stream one ordered statement with one pricing and visibility snapshot.
     /// Pagination in the caller is independent of its totals and facets.
     pub fn visit_requests(
