@@ -346,6 +346,31 @@ impl Runtime {
         Ok(())
     }
 
+    /// Scheduled checks need a managed executable already on disk. Unlike
+    /// `ready`, this neither downloads nor migrates an older cache filename.
+    pub fn upgrade_eligible(&self) -> bool {
+        if self.env.get("MAGPIE_BUN").is_some() {
+            return false;
+        }
+        let root = self.root();
+        let state = read_state(&root);
+        let available = |v: &str| {
+            let dir = root.join(v);
+            match fs::symlink_metadata(dir.join(EXE)) {
+                Ok(file) => file.is_file() && file.len() > 0,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    fs::symlink_metadata(dir.join(EXE.trim_start_matches("magpie-")))
+                        .is_ok_and(|file| file.is_file() && file.len() > 0)
+                }
+                Err(_) => false,
+            }
+        };
+        state["current"]
+            .as_str()
+            .is_some_and(|v| usable(&state, v) && available(v))
+            || available(VERSION)
+    }
+
     /// A running host stays on its current executable until its owner reloads it.
     pub async fn check_upgrade(&self, now: jiff::Timestamp) -> io::Result<Option<String>> {
         if self.env.get("MAGPIE_BUN").is_some() {

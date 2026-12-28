@@ -15,6 +15,8 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
+#[path = "bun_updates.rs"]
+mod bun_updates;
 #[path = "package_updates.rs"]
 mod package_updates;
 
@@ -124,7 +126,7 @@ struct Worker {
     fallback: BTreeSet<(String, String, String)>,
     pending: bool,
     stale: bool,
-    installed: bool,
+    reload_requested: bool,
     next: Instant,
     first: bool,
 }
@@ -208,13 +210,13 @@ impl Worker {
                 .provider_options
                 .clone_from(&files.init.provider_options);
         }
-        let restart = self.installed
+        let restart = self.reload_requested
             || files.init != self.files.init
             || files.disabled != self.files.disabled
             || files.targets != self.files.targets;
         let account_change = self.files.auth != files.auth || self.files.logins != files.logins;
         if restart || options {
-            self.installed = false;
+            self.reload_requested = false;
             self.listing.invalidate(&files.init);
             self.pending = false;
             self.changes = None;
@@ -244,7 +246,7 @@ impl Worker {
         }
     }
 
-    async fn run(&mut self, mut installed: mpsc::Receiver<()>) {
+    async fn run(&mut self, mut installed: mpsc::Receiver<()>, mut upgraded: mpsc::Receiver<()>) {
         if !self.files.init.plugins.is_empty() {
             self.publish();
             self.start();
@@ -255,8 +257,17 @@ impl Worker {
             tokio::select! {
                 _ = beat.tick() => self.poll().await,
                 Some(()) = installed.recv() => {
-                    self.installed = true;
+                    self.reload_requested = true;
                     self.poll().await;
+                }
+                Some(()) = upgraded.recv() => {
+                    if self.listing.current().answered()
+                        && self.host.quiet_in().is_zero()
+                        && self.host.active_calls() == (0, 0)
+                    {
+                        self.reload_requested = true;
+                        self.poll().await;
+                    }
                 }
                 result = self.listing.finish(), if self.pending => {
                     self.pending = false;
@@ -307,22 +318,25 @@ pub(super) async fn listen(
         fallback: Default::default(),
         pending: false,
         stale: false,
-        installed: false,
+        reload_requested: false,
         next: Instant::now() + FIRST,
         first: true,
     };
     let (installed, reload) = mpsc::channel(1);
+    let (upgraded, new_bun) = mpsc::channel(1);
     let packages = package_updates::run(
         worker.store.clone(),
         worker.host.clone(),
         worker.runtime.clock.clone(),
         installed,
     );
+    let bun = bun_updates::run(worker.store.clone(), worker.runtime.clock.clone(), upgraded);
     tokio::select! {
         biased;
         _ = stop.changed() => (),
-        _ = worker.run(reload) => (),
+        _ = worker.run(reload, new_bun) => (),
         _ = packages => (),
+        _ = bun => (),
     }
     worker.runtime.plugins.current.send_replace(None);
     worker.listing.settle();
