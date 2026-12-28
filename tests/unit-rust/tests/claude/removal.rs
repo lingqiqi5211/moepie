@@ -1,5 +1,8 @@
 use super::accounts::{get, key, put, row, setup};
-use moepie_core::accounts::{Error, claude::account_dir};
+use moepie_core::accounts::{
+    Error,
+    claude::{Purpose, account_dir},
+};
 use serde_json::json;
 use std::fs;
 
@@ -50,6 +53,39 @@ async fn removal_switches_first_then_allows_a_new_login_of_the_removed_seat() {
                 .any(|r| r["auth"] == renewed)
         );
     }
+}
+
+#[tokio::test]
+async fn removed_seat_can_be_replaced_without_losing_directory_settings() {
+    let (tmp, h) = setup();
+    let root = tmp.path();
+    let run = h.prepare_run(&key("a"), Purpose::Usage).await.unwrap();
+    let dir = run.directory().to_owned();
+    let profile = dir.join(".claude.json");
+    let mut old = get(&profile);
+    old["custom"] = json!({"source":"user"});
+    put(&profile, &old);
+    fs::write(dir.join("note.txt"), b"user data").unwrap();
+    run.finish(false).await.unwrap();
+    h.forget(&key("a")).await.unwrap();
+    assert!(!dir.join(".credentials.json").exists());
+
+    let path = root.join("logins.json");
+    let mut rows = get(&path);
+    let mut replacement = row("a");
+    replacement["id"] = "new-a".into();
+    replacement["profile"]["accountUuid"] = "replacement-owner".into();
+    replacement["auth"]["claudeAiOauth"]["accessToken"] = "synthetic-replacement".into();
+    rows.as_array_mut().unwrap().push(replacement.clone());
+    put(&path, &rows);
+
+    let run = h.prepare_run(&key("new-a"), Purpose::Usage).await.unwrap();
+    assert_eq!(run.directory(), dir);
+    assert_eq!(get(dir.join(".credentials.json")), replacement["auth"]);
+    assert_eq!(get(&profile)["oauthAccount"], replacement["profile"]);
+    assert_eq!(get(&profile)["custom"], old["custom"]);
+    assert_eq!(fs::read(dir.join("note.txt")).unwrap(), b"user data");
+    run.finish(false).await.unwrap();
 }
 
 #[tokio::test]

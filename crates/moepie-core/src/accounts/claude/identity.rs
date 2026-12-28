@@ -137,6 +137,19 @@ pub(super) fn identity(record: &Value) -> Result<String, Error> {
     Ok(format!("{owner}\n{workspace}"))
 }
 
+/// Called only when the saved and incoming credentials have the same version.
+pub(super) fn fills_account_uuid(saved: &Value, incoming: &Value) -> Result<bool, Error> {
+    let saved = &saved["profile"];
+    let incoming = &incoming["profile"];
+    let email = field(saved, "emailAddress")?;
+    Ok(field(saved, "accountUuid")?.is_empty()
+        && !field(incoming, "accountUuid")?.is_empty()
+        && !email.is_empty()
+        && email.eq_ignore_ascii_case(field(incoming, "emailAddress")?)
+        && field(saved, "organizationUuid")?
+            .eq_ignore_ascii_case(field(incoming, "organizationUuid")?))
+}
+
 pub fn seat(row: &SavedLogin) -> Result<String, logins::Error> {
     let data = record(row)?;
     identity(&data).or_else(|_| Ok(format!("legacy:{}", row.login.key.id)))

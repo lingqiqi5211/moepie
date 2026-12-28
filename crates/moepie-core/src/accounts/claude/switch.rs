@@ -25,6 +25,7 @@ impl Claude {
     }
 
     pub async fn switch(&self, key: &AccountKey) -> Result<(), Error> {
+        let _home_gate = locks::gate(&self.home.dir).await?;
         let row = self.visible(key)?;
         let before = self.home.snapshot().await?.current()?;
         self.handover(row, Expected::Owner(before)).await
@@ -73,6 +74,7 @@ impl Claude {
         let _gate = locks::gate(&dir.dir).await?;
         let _ = self.handed_over.send(row.login.key.clone());
         locks::drain(&dir.dir).await?;
+        locks::drain(&self.home.dir).await?;
         let fresh = self.visible(&row.login.key)?;
         if fresh.login.user != row.login.user || identity(&record(&fresh)?)? != identity(&data)? {
             return Err(Error::Conflict);
@@ -97,9 +99,14 @@ impl Claude {
             let same = identity(&old)? == identity(&target)?;
             if !same || matches!(expected, Expected::Owner(_)) {
                 let rows = self.rows()?;
+                let credential = version(&old["auth"])?;
                 locks.check()?;
-                self.keep(&rows, old)?;
+                // Save the outgoing credential and release its held marker
+                // before installing another seat. If claiming that seat later
+                // fails, a logout cannot be attributed to the outgoing one.
+                self.keep(&rows, old, !same)?;
                 if same {
+                    self.note_home(Some((&row.login.key, &credential)), false)?;
                     drop(locks);
                     self.sync_proxy(Some((&owner, &fresh.login.user))).await;
                     return Ok(());
@@ -114,6 +121,7 @@ impl Claude {
             return Err(Error::Conflict);
         }
         self.home.install(&snapshot, &latest, &locks).await?;
+        self.note_home(Some((&row.login.key, &version(&latest["auth"])?)), false)?;
         drop(locks);
         self.invalidate(&row.login.key);
         self.sync_proxy(Some((&owner, &fresh.login.user))).await;
@@ -155,6 +163,7 @@ impl Activation {
         {
             return Ok(());
         }
+        let _home_gate = locks::gate(&self.host.home.dir).await?;
         self.host
             .handover(row, Expected::Exact(self.original))
             .await

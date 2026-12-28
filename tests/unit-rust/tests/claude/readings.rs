@@ -159,6 +159,78 @@ async fn changed_legacy_owner_does_not_replace_saved_credential() {
 }
 
 #[tokio::test]
+async fn isolated_legacy_reading_is_kept_after_its_verified_refresh() {
+    let (tmp, h) = setup();
+    let root = tmp.path();
+    let path = root.join("logins.json");
+    let mut original = row("a");
+    original["profile"]
+        .as_object_mut()
+        .unwrap()
+        .remove("accountUuid");
+    put(&path, &json!([original, row("b")]));
+    let mut refreshed = original["auth"].clone();
+    refreshed["claudeAiOauth"]["accessToken"] = "synthetic-legacy-access-rotated".into();
+    refreshed["claudeAiOauth"]["expiresAt"] = 500.into();
+    let a = key("a");
+    let reading = h
+        .read_usage(&a, &TimeZone::UTC, |run| async {
+            assert!(!run.active());
+            assert_eq!(
+                get(run.directory().join(".credentials.json")),
+                original["auth"]
+            );
+            put(run.directory().join(".credentials.json"), &refreshed);
+            (run, Ok("Current session: 21% used".into()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(reading.windows[0].used, 21.0);
+    assert_eq!(get(&path)[0]["id"], "a");
+    assert_eq!(get(&path)[0]["auth"], refreshed);
+    assert_eq!(get(&path)[1], row("b"));
+    let kept = h.kept(&a).unwrap();
+    assert_eq!(kept.windows, reading.windows);
+    assert_eq!(kept.sampled, reading.sampled);
+    assert!(h.kept(&key("b")).is_none());
+}
+
+#[tokio::test]
+async fn cleared_credential_preserves_denial_and_expires_its_cached_reading() {
+    for active in [true, false] {
+        let (tmp, h) = setup();
+        let root = tmp.path();
+        let a = key("a");
+        if active {
+            h.switch(&a).await.unwrap();
+        }
+        let reading = h
+            .read_usage(&a, &TimeZone::UTC, |run| async move {
+                assert_eq!(run.active(), active);
+                (run, Ok("Current session: 5% used".into()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(reading.windows[0].used, 5.);
+        let denied = h
+            .read_usage(&a, &TimeZone::UTC, |run| async move {
+                put(
+                    run.directory().join(".credentials.json"),
+                    &json!({"claudeAiOauth":{"accessToken":"","refreshToken":""}}),
+                );
+                (run, Ok("Not logged in · Please run /login".into()))
+            })
+            .await;
+        assert!(matches!(denied, Err(UsageError::Denied)), "active={active}");
+        assert!(h.kept(&a).is_none());
+        let saved = get(root.join("logins.json"));
+        assert!(!saved[0]["lapsed"].as_str().unwrap().is_empty());
+        assert_eq!(saved[0]["auth"], row("a")["auth"]);
+        assert_eq!(saved[1], row("b"));
+    }
+}
+
+#[tokio::test]
 async fn newer_limits_win_and_denial_does_not_serve_a_cached_value() {
     let (_tmp, h) = setup();
     let a = key("a");

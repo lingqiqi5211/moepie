@@ -9,6 +9,50 @@ use tokio::{
 };
 
 #[tokio::test]
+async fn switch_and_forget_wait_for_the_active_home_run() {
+    use super::accounts::setup;
+    for forget in [false, true] {
+        let (tmp, h) = setup();
+        let root = tmp.path();
+        let path = root.join("home/.credentials.json");
+        put(&path, &row("a")["auth"]);
+        put(
+            root.join("home/.claude.json"),
+            &json!({"oauthAccount":row("a")["profile"]}),
+        );
+        let run = h.prepare_run(&key("a"), Purpose::Reply).await.unwrap();
+        assert!(run.active());
+        let other = host(root, None);
+        let mut change = std::pin::pin!(async {
+            if forget {
+                other.forget(&key("a")).await
+            } else {
+                other.switch(&key("b")).await
+            }
+        });
+        assert!(
+            futures_util::poll!(&mut change).is_pending(),
+            "forget={forget}"
+        );
+        assert_eq!(get(&path), row("a")["auth"]);
+        let mut rotated = row("a")["auth"].clone();
+        rotated["claudeAiOauth"]["expiresAt"] = 500.into();
+        rotated["claudeAiOauth"]["accessToken"] = "synthetic-home-rotation".into();
+        put(&path, &rotated);
+        run.finish(false).await.unwrap();
+        change.await.unwrap();
+        assert_eq!(get(&path), row("b")["auth"]);
+        let rows = get(root.join("logins.json"));
+        let saved = rows.as_array().unwrap().iter().find(|r| r["id"] == "a");
+        if forget {
+            assert!(saved.is_none());
+        } else {
+            assert_eq!(saved.unwrap()["auth"], rotated);
+        }
+    }
+}
+
+#[tokio::test]
 async fn other_process() {
     if std::env::var_os("MOEPIE_TEST_ROLE").as_deref()
         != Some(std::ffi::OsStr::new("claude-synthetic-run"))

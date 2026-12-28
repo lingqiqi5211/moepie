@@ -112,6 +112,135 @@ async fn personal_and_two_organizations_drain_refresh_and_switch() {
 }
 
 #[tokio::test]
+async fn older_home_credential_cannot_overwrite_saved_refresh() {
+    for switch in [false, true] {
+        let (tmp, h) = setup();
+        let root = tmp.path();
+        home(root, "a");
+        let mut a = row("a");
+        a["auth"] = auth("newer-a", 500);
+        a["lapsed"] = "synthetic refusal".into();
+        put(root.join("logins.json"), &json!([a, row("b")]));
+        if switch {
+            h.switch(&key("b")).await.unwrap();
+            assert_eq!(get(root.join("home/.credentials.json")), row("b")["auth"]);
+        } else {
+            h.discover().await.unwrap();
+            assert_eq!(get(root.join("home/.credentials.json")), row("a")["auth"]);
+        }
+        assert_eq!(saved(root, "a"), a, "switch={switch}");
+    }
+}
+
+#[tokio::test]
+async fn logout_lapses_only_the_credential_last_seen_at_home() {
+    for newer in [false, true] {
+        let (tmp, h) = setup();
+        let root = tmp.path();
+        home(root, "a");
+        let mut a = row("a");
+        a["seen"] = "2026-01-01T00:00:00Z".into();
+        put(root.join("logins.json"), &json!([a, row("b")]));
+        h.discover().await.unwrap();
+        let credentials = root.join("home/.credentials.json");
+        let before = fs::read(root.join("logins.json")).unwrap();
+        fs::write(&credentials, b"{").unwrap();
+        assert!(matches!(h.discover().await, Err(Error::InvalidData)));
+        assert_eq!(fs::read(root.join("logins.json")).unwrap(), before);
+        if newer {
+            let mut rows = get(root.join("logins.json"));
+            rows[0]["auth"] = auth("another-login-a", 500);
+            put(root.join("logins.json"), &rows);
+        }
+        fs::remove_file(&credentials).unwrap();
+        fs::remove_file(root.join("home/.claude.json")).unwrap();
+        let view = h.discover().await.unwrap();
+        let library =
+            Arc::new(Library::new(root, Arc::new(SystemClock), vec![view.clone()]).unwrap());
+        let rows = library.saved("claude").unwrap();
+        let login_rows = [rows.get(&key("a")).unwrap(), rows.get(&key("b")).unwrap()];
+        let projected = view
+            .logins(&login_rows, moepie_core::clock::Clock::now(&SystemClock))
+            .unwrap();
+        let first = projected.iter().find(|login| login.first).unwrap();
+        let gone = projected
+            .iter()
+            .find(|login| login.key == key("a"))
+            .unwrap();
+        assert_eq!(gone.lapsed.is_some(), !newer);
+        assert_eq!(first.key, key(if newer { "a" } else { "b" }));
+        assert_ne!(saved(root, "a")["held"], true);
+        assert_eq!(
+            saved(root, "a")["auth"],
+            if newer {
+                auth("another-login-a", 500)
+            } else {
+                a["auth"].clone()
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn switching_clears_migrated_held_for_the_outgoing_account() {
+    let (tmp, h) = setup();
+    let root = tmp.path();
+    home(root, "a");
+    let mut a = row("a");
+    a["held"] = true.into();
+    put(root.join("logins.json"), &json!([a, row("b")]));
+    h.switch(&key("b")).await.unwrap();
+    assert_ne!(saved(root, "a")["held"], true);
+    assert_eq!(saved(root, "b")["held"], true);
+    h.forget(&key("b")).await.unwrap();
+    assert_eq!(get(root.join("home/.credentials.json")), a["auth"]);
+    assert_eq!(saved(root, "a")["held"], true);
+}
+
+#[tokio::test]
+async fn legacy_profile_gains_its_uuid_only_with_its_unchanged_credential() {
+    let (tmp, h) = setup();
+    let root = tmp.path();
+    let mut a = row("a");
+    a["profile"].as_object_mut().unwrap().remove("accountUuid");
+    put(root.join("logins.json"), &json!([a, row("b")]));
+    home(root, "a");
+    let profile = root.join("home/.claude.json");
+    let mut mismatched = get(&profile);
+    mismatched["oauthAccount"]["organizationUuid"] = "other-team".into();
+    put(&profile, &mismatched);
+    assert!(matches!(h.discover().await, Err(Error::Conflict)));
+    assert_eq!(saved(root, "a"), a);
+    home(root, "a");
+    let view = h.discover().await.unwrap();
+    assert!(view.present());
+    assert_eq!(get(root.join("logins.json")).as_array().unwrap().len(), 2);
+    assert_eq!(saved(root, "a")["profile"], row("a")["profile"]);
+    assert_eq!(saved(root, "a")["auth"], a["auth"]);
+}
+
+#[tokio::test]
+async fn home_run_accepts_a_known_seats_refresh_but_never_uses_an_older_copy() {
+    let (tmp, h) = setup();
+    let root = tmp.path();
+    home(root, "a");
+    let path = root.join("home/.credentials.json");
+    let refreshed = auth("home-refresh", 300);
+    put(&path, &refreshed);
+    let run = h.prepare_run(&key("a"), Purpose::Usage).await.unwrap();
+    assert!(run.active());
+    assert_eq!(saved(root, "a")["auth"], refreshed);
+    run.finish(false).await.unwrap();
+    put(&path, &row("a")["auth"]);
+    assert!(matches!(
+        h.prepare_run(&key("a"), Purpose::Reply).await,
+        Err(Error::Conflict)
+    ));
+    assert_eq!(saved(root, "a")["auth"], refreshed);
+    assert_eq!(get(path), row("a")["auth"]);
+}
+
+#[tokio::test]
 async fn no_rollback_on_old_directory_or_changed_owner() {
     let (tmp, h) = setup();
     let root = tmp.path();

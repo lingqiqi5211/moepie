@@ -182,12 +182,25 @@ impl Claude {
             return Err(UsageError::Invalid);
         }
         let result = result.and_then(|s| usage::parse(&s, sampled, zone));
-        run.finish(false).await.map_err(|_| UsageError::Invalid)?;
+        let finished = run.finish_with_owner(false).await;
         let mut entries = self.cache.entries();
         let e = entries
             .get_mut(key)
             .filter(|e| e.owner == owner && e.generation == generation)
             .ok_or(UsageError::Invalid)?;
+        if matches!(result, Err(UsageError::Denied)) {
+            e.reading = None;
+            e.heard = None;
+            return Err(UsageError::Denied);
+        }
+        let saved_owner = finished.map_err(|_| UsageError::Invalid)?;
+        if e.owner != saved_owner {
+            // The finished run verified and committed the credential this
+            // result belongs to. Earlier readings cannot follow that change.
+            e.owner = saved_owner;
+            e.reading = None;
+            e.heard = None;
+        }
         match result {
             Ok(windows) => {
                 let reading = Reading {
@@ -197,11 +210,6 @@ impl Claude {
                 };
                 e.reading = Some(reading.clone());
                 Ok(reading)
-            }
-            Err(UsageError::Denied) => {
-                e.reading = None;
-                e.heard = None;
-                Err(UsageError::Denied)
             }
             Err(error)
                 if error == UsageError::Temporary
