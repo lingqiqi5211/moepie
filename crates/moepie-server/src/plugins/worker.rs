@@ -196,6 +196,7 @@ impl Worker {
                 clock: self.runtime.clock.clone(),
                 providers: routing.configured.providers.clone(),
                 global: routing.global.clone(),
+                bridge: crate::signin::child_proxy::for_plugin,
             },
         );
         self.routing = Some(routing);

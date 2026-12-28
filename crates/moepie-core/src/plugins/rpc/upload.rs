@@ -66,6 +66,7 @@ impl Ticket {
             body: (n > 0).then(String::new),
             body_bytes: None,
         };
+        self.channel.relays.prepare(&mut msg);
         let inline = length(&msg)?.checked_add(encoded(n)?).ok_or(Error::Full)?;
         let split = inline > MAX_LINE_BYTES && n > 0;
         let len = if split {

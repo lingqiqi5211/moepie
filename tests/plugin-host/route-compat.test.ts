@@ -57,6 +57,23 @@ test("inherited routes apply protocol, environment and system exceptions, and LA
   await expect(through("socks5://127.0.0.1:1", () => send("https://192.0.2.10"), env)).rejects.toThrow("proxy");
 });
 
+test("SOCKS relays keep literal LAN, loopback, bypass and explicit account decisions", async () => {
+  const seen: string[] = [];
+  const send = routedFetch(Object.assign((_input: Parameters<typeof fetch>[0], init?: RequestInit & { proxy?: string }) => {
+    seen.push(init?.proxy || "direct");
+    return Promise.resolve(new Response());
+  }, fetch));
+  const http = "http://127.0.0.1:4401", https = "http://127.0.0.1:4402";
+  const policy = { http, https, httpSocks: true, httpsSocks: true, bypass: ["except.invalid"] };
+  for (const [choice, target] of [
+    ["", "http://vendor.invalid"], ["", "https://vendor.invalid"], ["", "https://except.invalid"],
+    ["", "http://192.168.10.1"], ["", "http://printer.local"], [https, "http://printer.local"],
+    [https, "http://127.0.0.1"], ["direct", "https://vendor.invalid"],
+  ] as const) await through(choice, () => send(target), policy);
+  await expect(through("", () => send("https://vendor.invalid"), { ...policy, https: "invalid://" })).rejects.toThrow("proxy");
+  expect(seen).toEqual([http, https, "direct", "direct", "direct", https, "direct", "direct"]);
+});
+
 test("NO_PROXY supports CIDR, bracketed IPv6 and exact ports", async () => {
   const send = routedFetch(Object.assign((_input: Parameters<typeof fetch>[0], init?: RequestInit & { proxy?: string }) =>
     Promise.resolve(new Response(init?.proxy || "direct")), fetch));

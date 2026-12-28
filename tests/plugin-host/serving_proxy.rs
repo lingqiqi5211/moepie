@@ -9,6 +9,9 @@ use moepie_core::gateway_settings::GatewayFile;
 use std::sync::Mutex;
 use tokio::sync::Notify;
 
+#[path = "serving_socks.rs"]
+mod socks;
+
 struct Requests {
     name: &'static str,
     hold_listing: bool,

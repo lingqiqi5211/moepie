@@ -2,6 +2,9 @@
 //! receives the temporary Basic credential. The persistent route stays intact.
 
 use crate::outbound::Clients;
+
+#[path = "proxy_http.rs"]
+mod http;
 use axum::http::uri::Authority;
 use moepie_core::{
     logins::{Error, nonce, proxy::Route},
@@ -10,7 +13,7 @@ use moepie_core::{
 use reqwest::Url;
 use std::{io, net::IpAddr, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     task::{JoinHandle, JoinSet},
     time::timeout,
@@ -46,7 +49,11 @@ impl ChildProxy {
                 if !loopback {
                     return Err(Error::Proxy);
                 }
-                Self::bridge(proxy).await
+                let (address, worker) = Self::bridge(proxy)?;
+                Ok(Self {
+                    address: Some(address),
+                    worker: Some(worker),
+                })
             }
             _ => Ok(Self {
                 address,
@@ -55,14 +62,19 @@ impl ChildProxy {
         }
     }
 
-    async fn bridge(proxy: Url) -> Result<Self, Error> {
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
-            .map_err(|_| Error::Proxy)?;
-        let local = listener.local_addr().map_err(|_| Error::Proxy)?;
-        if proxy.port().unwrap_or(1080) == local.port() {
-            return Err(Error::Proxy);
+    fn bridge(proxy: Url) -> Result<(Url, JoinHandle<()>), Error> {
+        let bind = || {
+            std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .map_err(|_| Error::Proxy)
+        };
+        let mut listener = bind()?;
+        if listener.local_addr().map_err(|_| Error::Proxy)?.port() == proxy.port().unwrap_or(1080) {
+            // Keep the first socket until another port is reserved.
+            listener = bind()?;
         }
+        listener.set_nonblocking(true).map_err(|_| Error::Proxy)?;
+        let listener = TcpListener::from_std(listener).map_err(|_| Error::Proxy)?;
+        let local = listener.local_addr().map_err(|_| Error::Proxy)?;
         let key = nonce()?;
         let address =
             Url::parse(&format!("http://child:{key}@{local}")).map_err(|_| Error::Proxy)?;
@@ -89,15 +101,12 @@ impl ChildProxy {
                     next = listener.accept(), if active.len() < 32 => {
                         let Ok((stream, _)) = next else { break };
                         let route = route.clone();
-                        active.spawn(async move { serve(stream, &route.0, &route.1).await });
+                        active.spawn(async move { http::serve(stream, &route.0, &route.1).await });
                     }
                 }
             }
         });
-        Ok(Self {
-            address: Some(address),
-            worker: Some(worker),
-        })
+        Ok((address, worker))
     }
 
     pub fn apply(&self, mut cmd: Command) -> Command {
@@ -138,68 +147,38 @@ impl Drop for ChildProxy {
     }
 }
 
-async fn serve(mut downstream: TcpStream, proxy: &Url, auth: &str) -> io::Result<()> {
-    let handshake = async {
-        let dest = connect_request(&mut downstream, auth).await?;
-        let host = proxy
-            .host_str()
-            .ok_or(io::ErrorKind::InvalidInput)?
-            .trim_matches(['[', ']']);
-        let mut upstream = TcpStream::connect((host, proxy.port().unwrap_or(1080))).await?;
-        negotiate(&mut upstream, proxy, &dest).await?;
-        Ok::<_, io::Error>(upstream)
-    };
-    let Ok(Ok(mut upstream)) = timeout(Duration::from_secs(30), handshake).await else {
-        return downstream
-            .write_all(
-                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            )
-            .await;
-    };
-    downstream
-        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
-        .await?;
-    copy_bidirectional(&mut downstream, &mut upstream).await?;
-    Ok(())
+pub(crate) fn for_plugin(proxy: Url) -> Option<(String, JoinHandle<()>)> {
+    let (address, worker) = ChildProxy::bridge(proxy).ok()?;
+    Some((address.into(), worker))
 }
 
-async fn connect_request(stream: &mut TcpStream, auth: &str) -> io::Result<Authority> {
+async fn dial(proxy: &Url, dest: &Authority) -> io::Result<TcpStream> {
     let bad = io::ErrorKind::InvalidInput;
-    let mut bytes = Vec::new();
-    while !bytes.ends_with(b"\r\n\r\n") {
-        if bytes.len() == 16384 {
-            return Err(bad.into());
-        }
-        bytes.push(stream.read_u8().await?);
-    }
-    let mut lines = std::str::from_utf8(&bytes).map_err(|_| bad)?.split("\r\n");
-    let dest = lines
-        .next()
-        .and_then(|line| line.strip_prefix("CONNECT "))
-        .and_then(|line| line.strip_suffix(" HTTP/1.1"))
-        .ok_or(bad)?;
-    let mut credentials = lines
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(name, _)| name.eq_ignore_ascii_case("proxy-authorization"));
-    if credentials.next().map(|(_, v)| v.trim()) != Some(auth)
-        || credentials.next().is_some()
-        || dest.contains('@')
-    {
+    if dest.as_str().contains('@') {
         return Err(bad.into());
     }
-    let dest = dest.parse::<Authority>().map_err(|_| bad)?;
     let host = dest.host().trim_matches(['[', ']']);
     if dest.port_u16().unwrap_or(0) == 0
         || host.is_empty()
         || host.len() > 255
         || host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
         || host
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+            .ends_with(".localhost")
+        || host
             .parse::<IpAddr>()
             .is_ok_and(|ip| ip.to_canonical().is_loopback() || ip.is_unspecified())
     {
         return Err(bad.into());
     }
-    Ok(dest)
+    let addr = proxy.host_str().ok_or(bad)?.trim_matches(['[', ']']);
+    timeout(Duration::from_secs(30), async {
+        let mut stream = TcpStream::connect((addr, proxy.port().unwrap_or(1080))).await?;
+        negotiate(&mut stream, proxy, dest).await?;
+        Ok(stream)
+    })
+    .await?
 }
 
 fn field(bytes: &mut Vec<u8>, value: &str) -> io::Result<()> {

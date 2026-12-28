@@ -66,6 +66,7 @@ pub struct RoutePlan {
     pub clock: Arc<dyn Clock>,
     pub providers: Arc<ProviderSet>,
     pub global: rpc::ProxyPolicy,
+    pub bridge: rpc::Bridge,
 }
 
 enum Routes {
@@ -80,6 +81,8 @@ impl Routes {
             Self::Plain(proxies) => return host.providers_via(proxies.clone(), timeout()).await,
             Self::Pinned(plan) => plan,
         };
+        let (channel, _) = host.rpc.as_ref().ok_or(Failure::Stopped)?;
+        channel.relays.open.get_or_init(|| plan.bridge);
         let rows = host
             .list(
                 rpc::ListingRoutes {

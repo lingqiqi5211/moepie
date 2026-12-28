@@ -5,7 +5,9 @@ mod facts;
 pub use facts::{Account, Method, Model, Provider, Switch, model_protocol};
 pub mod login;
 mod readings;
+mod relay;
 pub use readings::{Card, Outcome as CheckinOutcome, Reading, Resets, Reward, Target, Window};
+pub use relay::Bridge;
 mod sign_in;
 pub(super) use sign_in::AuthVersion;
 pub use sign_in::{SignInNotice, SignInProof};
@@ -97,6 +99,18 @@ pub struct ProxyPolicy {
     pub bypass: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub system: bool,
+    #[serde(
+        rename = "httpSocks",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub http_socks: bool,
+    #[serde(
+        rename = "httpsSocks",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub https_socks: bool,
 }
 
 pub type ProxyFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ProxyPolicy> + Send>>;
@@ -317,7 +331,8 @@ impl Snapshot {
         decode: impl FnOnce(FromHost) -> Option<T>,
     ) -> Result<T> {
         let mut ticket = self.ticket(false, end).await?;
-        let msg = request(Version::V1, ticket.id);
+        let mut msg = request(Version::V1, ticket.id);
+        ticket.channel.relays.prepare(&mut msg);
         ticket
             .channel
             .open(ticket.id, dispatch::Packet::new(msg)?, None)?;

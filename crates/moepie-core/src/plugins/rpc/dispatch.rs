@@ -223,6 +223,7 @@ impl State {
 
 #[derive(Default)]
 pub(in crate::plugins) struct Channel {
+    pub(in crate::plugins) relays: relay::Relays,
     pub(in crate::plugins) changes: std::sync::OnceLock<tokio::sync::broadcast::Sender<Change>>,
     pub(in crate::plugins) notices: Mutex<super::sign_in::Notices>,
     state: Mutex<State>,

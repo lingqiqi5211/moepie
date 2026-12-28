@@ -35,7 +35,7 @@ impl Clients {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .collect(),
-                system: false,
+                ..Default::default()
             };
         }
         let (address, bypass) = self.system.as_ref().map_or_else(
@@ -47,6 +47,7 @@ impl Clients {
             https: address,
             bypass,
             system: true,
+            ..Default::default()
         }
     }
 

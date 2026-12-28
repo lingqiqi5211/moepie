@@ -286,6 +286,9 @@ impl Session {
 
     pub async fn reap_until(mut self, end: Instant) -> Result<(), Failure> {
         self.child.kill().await.map_err(|_| Failure::Sweep)?;
+        for worker in self.rpc.relays.stop() {
+            let _ = timeout_at(end, worker).await;
+        }
         let _ = timeout_at(end, &mut self.stderr).await;
         Ok(())
     }
@@ -294,6 +297,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.rpc.finish(Failure::Exit);
+        self.rpc.relays.stop();
         for task in &self.tasks {
             task.abort();
         }

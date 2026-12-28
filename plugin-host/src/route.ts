@@ -93,9 +93,10 @@ async function proxyFor(url: URL, { choice, global }: NonNullable<ReturnType<typ
   const candidate = url.protocol === "https:" ? global.https : url.protocol === "http:" ? global.http : "";
   if (!candidate || candidate === "direct") return "";
   const proxy = address(candidate);
-  // Bun cannot use SOCKS natively. Do not look up a remote name for a route
-  // that requires the local relay before it can be attempted.
-  if (socks(proxy)) return proxy;
+  // A relay is an HTTP proxy to Bun, but the SOCKS peer owns DNS. Literal
+  // LAN and .local exemptions still apply without consulting a resolver.
+  const remoteDNS = url.protocol === "https:" ? global.httpsSocks : global.httpSocks;
+  if (socks(proxy) || (remoteDNS && !isIP(name) && !name.endsWith(".local"))) return proxy;
   return await onLAN(name) ? "" : proxy;
 }
 

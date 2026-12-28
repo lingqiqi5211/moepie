@@ -23,7 +23,10 @@ export type Init = {
   heavyMb: number;
 };
 
-export type ProxyPolicy = { http: string; https: string; bypass: string[]; system?: boolean };
+export type ProxyPolicy = {
+  http: string; https: string; bypass: string[]; system?: boolean;
+  httpSocks?: boolean; httpsSocks?: boolean;
+};
 export type Slots = Record<string, Record<string, string>>;
 export type ListingRoutes = { proxies?: Slots; bindings?: Slots; global?: ProxyPolicy; inventory?: boolean };
 export type Target = { provider: string; account: string; binding: string; proxy: string; global?: ProxyPolicy };

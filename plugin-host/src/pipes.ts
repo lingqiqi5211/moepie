@@ -102,7 +102,8 @@ const fields = (x: object, names: string[]) => Object.keys(x).every((k) => names
 const switches = (x: unknown) => object(x) && Object.values(x).every((v) => object(v) && Object.values(v).every((b) => typeof b === "boolean"));
 const choices = (x: unknown) => x === undefined || (object(x) && Object.values(x).every(row =>
   object(row) && Object.values(row).every(v => typeof v === "string")));
-const policy = (x: unknown) => x === undefined || (object(x) && fields(x, ["http", "https", "bypass", "system"])
+const policy = (x: unknown) => x === undefined || (object(x) && fields(x, ["http", "https", "bypass", "system", "httpSocks", "httpsSocks"])
+  && [x.httpSocks, x.httpsSocks].every(v => v === undefined || typeof v === "boolean")
   && typeof x.http === "string" && typeof x.https === "string" && (x.system === undefined || typeof x.system === "boolean")
   && Array.isArray(x.bypass) && x.bypass.every(v => typeof v === "string"));
 

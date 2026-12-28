@@ -95,7 +95,13 @@ The isolated Bun regressions check event ordering and binding changes during mod
 
 The serving worker requests a seat inventory before any model hooks, then projects it using the usual provider owner and account identity rules. The same Bun snapshot verifies the inventory bindings again before selecting any credential. A changed route cancels a pending list, and a late old answer fails the publication check. A seat with a malformed proxy choice falls back without running its hooks. Other seats can still list. Discovery-off inventories contain no saved seats.
 
-`tests/plugin-host/route-compat.test.ts` covers authenticated HTTP proxying on random loopback, scheme selection, bypass, changed bindings, refresh, listing, fetch and login. `tests/plugin-host/serving_proxy.rs` exercises the production gateway with a delayed old list and two distinct account routes. Bun 1.5.0 rejects native SOCKS5 and SOCKS5h before dialing. A selected SOCKS route currently fails explicitly and awaits the shared relay. Package management uses its own environment. Plugin subprocess proxy injection and the reachable `MAGPIE_ADDR` have separate entry points.
+`tests/plugin-host/route-compat.test.ts` covers authenticated HTTP proxying on random loopback, scheme selection, bypass, changed bindings, refresh, listing, fetch and login. `tests/plugin-host/serving_proxy.rs` exercises the production gateway with a delayed old list and two distinct account routes.
+
+Bun 1.5.0 cannot dial SOCKS5 or SOCKS5h. The gateway translates both to an authenticated HTTP listener on loopback when it prepares a private RPC. The original proxy stays in configuration and in the login and publication checks. Each Bun session reuses a listener for each distinct route, up to the RPC call limit. A missing listener or an invalid route fails that choice. Active calls can finish during retirement. When the session ends, the listeners and their connections close even if a reader still holds the old catalog.
+
+As in the gateway's other outbound requests, the SOCKS peer resolves domain names. For inherited routes, literal LAN addresses, `.local`, and the configured exceptions still bypass the proxy. A LAN service with an ordinary DNS name can require an explicit exception. The 0.1.17 plugin host also tried a local DNS lookup for these names. `direct` and loopback retain their usual priority.
+
+`tests/plugin-host/serving_socks.rs` runs Bun against local SOCKS peers. It checks the selected account and global proxy during listing and chat, the login callback, a streaming reply across reload, and cleanup with a pinned catalog. It also distinguishes a rejected SOCKS handshake from a vendor's HTTP 502. The TLS case stops at the ClientHello through CONNECT. Package management and plugin subprocesses have separate environments.
 
 ### Private login implementation and legacy differences
 
