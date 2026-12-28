@@ -303,6 +303,58 @@ async fn drain(a: &mut (impl AsyncRead + Unpin), b: &mut (impl AsyncRead + Unpin
     std::future::pending::<()>().await;
 }
 
+#[derive(Clone, Copy, Default)]
+enum Escape {
+    #[default]
+    Text,
+    Start,
+    Csi,
+    Osc,
+    OscEnd,
+}
+
+#[derive(Default)]
+struct LinkOutput {
+    token: Vec<u8>,
+    escape: Escape,
+}
+
+impl LinkOutput {
+    fn read(&mut self, byte: Option<u8>) -> Result<Option<Link>, Error> {
+        use Escape::*;
+        if let Some(byte) = byte {
+            let next = match (self.escape, byte) {
+                (Text, 0x1b) => Start,
+                (Text, byte) if !byte.is_ascii_whitespace() => {
+                    if self.token.len() >= 16384 {
+                        return Err(Error::Unavailable);
+                    }
+                    self.token.push(byte);
+                    return Ok(None);
+                }
+                (Text, _) => return Ok(self.take_link()),
+                (Start, b'[') => Csi,
+                (Start, b']') => Osc,
+                (Start, _) | (Csi, 0x40..=0x7e) | (Osc, 0x07) | (OscEnd, b'\\') => Text,
+                (Csi, _) => Csi,
+                (Osc | OscEnd, 0x1b) => OscEnd,
+                (Osc | OscEnd, _) => Osc,
+            };
+            self.escape = next;
+            return Ok(None);
+        }
+        Ok(self.take_link())
+    }
+
+    fn take_link(&mut self) -> Option<Link> {
+        let link = std::str::from_utf8(&self.token)
+            .ok()
+            .and_then(|token| Link::parse(token, false).ok());
+        self.token.clear();
+        link
+    }
+}
+
 async fn read_link(
     dir: &SignIn,
     child: &mut Child,
@@ -312,7 +364,7 @@ async fn read_link(
     let mut printed: Option<Link> = None;
     let mut grace = Instant::now();
     let mut pipes: [&mut (dyn AsyncRead + Unpin + Send); 2] = [stdout, stderr];
-    let mut lines = [Vec::new(), Vec::new()];
+    let mut output = [LinkOutput::default(), LinkOutput::default()];
     let mut open = [true, true];
     loop {
         if let Some(link) = dir.opened()? {
@@ -326,30 +378,18 @@ async fn read_link(
         }
         let [out, err] = &mut pipes;
         let (index, byte) = tokio::select! {
-            _ = child.wait() => return Err(Error::Refused),
+            // Read both pipes through EOF so an exit cannot hide a buffered URL.
+            _ = child.wait(), if !open[0] && !open[1] && printed.is_none() => return Err(Error::Refused),
             _ = sleep(Duration::from_millis(50)) => continue,
             b = out.read_u8(), if open[0] => (0,b),
             b = err.read_u8(), if open[1] => (1,b),
         };
-        let line = &mut lines[index];
-        let Ok(b) = byte else {
-            open[index] = false;
-            continue;
-        };
-        if !b.is_ascii_whitespace() && b != 0x1b {
-            if line.len() >= 16384 {
-                return Err(Error::Unavailable);
-            }
-            line.push(b);
-            continue;
-        }
-        if printed.is_none()
-            && let Ok(s) = std::str::from_utf8(line)
-            && let Ok(link) = Link::parse(s, false)
+        open[index] = byte.is_ok();
+        if let Some(link) = output[index].read(byte.ok())?
+            && printed.is_none()
         {
             printed = Some(link);
             grace = Instant::now() + Duration::from_secs(3);
         }
-        line.clear();
     }
 }

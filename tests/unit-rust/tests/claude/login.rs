@@ -70,6 +70,14 @@ base='https://claude.com/cai/oauth/authorize?state=only-this-attempt&redirect_ur
 case MODE in
   silent) exit 0;;
   printed) printf '%s\n' "${base}https://platform.claude.com/oauth/code/callback" >&2;;
+  printed-ansi) printf '\033[36m\033[4m%s\033[24m\033[0m\n' "${base}https://platform.claude.com/oauth/code/callback" >&2;;
+  printed-eof) printf '%s' "${base}https://platform.claude.com/oauth/code/callback" >&2; exec 2>&-;;
+  printed-first)
+    printf '%s\n' "${base}https://platform.claude.com/oauth/code/callback" >&2
+    "$BROWSER" "${base}http://localhost:PORT/callback";;
+  printed-last)
+    "$BROWSER" "${base}http://localhost:PORT/callback"
+    printf '%s\n' "${base}https://platform.claude.com/oauth/code/callback" >&2;;
   *) "$BROWSER" "${base}http://localhost:PORT/callback";;
 esac
 IFS= read -r reply
@@ -106,9 +114,55 @@ printf '%s\n' '{"oauthAccount":{"accountUuid":"synthetic-uuid","emailAddress":"t
     )
 }
 
+async fn printed_challenge(mode: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (host, scope) = fixture(tmp.path(), listener.local_addr().unwrap().port(), mode);
+    let start = host.add(scope.clone(), None).await.unwrap();
+    assert_eq!(start.callback_port, None);
+    assert!(!start.link_only);
+    assert!(start.paste_callback);
+    assert!(
+        host.submit(&scope, &start.login_id, "sample#wrong")
+            .is_err()
+    );
+    host.submit(&scope, &start.login_id, "sample#only-this-attempt")
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        host.wait_done(&scope, &start.login_id),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        host.status(&scope, &start.login_id).unwrap().state,
+        LoginState::Connected
+    ));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn printed_challenge_accepts_ansi_styles() {
+    printed_challenge("printed-ansi").await;
+}
+
+#[tokio::test]
+async fn printed_challenge_accepts_final_token_without_newline() {
+    printed_challenge("printed-eof").await;
+}
+
 #[tokio::test]
 async fn browser_and_printed_code_are_single_use_and_never_fetched() {
-    for mode in ["opened", "printed", "refused", "first", "first-changed"] {
+    for mode in [
+        "opened",
+        "printed",
+        "printed-first",
+        "printed-last",
+        "refused",
+        "first",
+        "first-changed",
+    ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let tmp = tempfile::tempdir().unwrap();
