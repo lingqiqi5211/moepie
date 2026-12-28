@@ -189,12 +189,66 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        if self.unchanged() {
-            drop(self.pin.take());
-            let _ = fs::remove_dir_all(&self.path);
+        if !self.unchanged() {
+            return;
         }
+        #[cfg(windows)]
+        let identity = self.pin.as_ref().and_then(|pin| pin.metadata().ok());
+        drop(self.pin.take());
+        #[cfg(unix)]
+        let retry: Option<fn() -> bool> = None;
+        #[cfg(windows)]
+        let retry = Some(|| {
+            identity
+                .as_ref()
+                .is_some_and(|original| self.still_owned(original))
+        });
+        let _ = remove_when_unshared(|| fs::remove_dir_all(&self.path), retry);
     }
 }
+
+#[cfg(windows)]
+impl Workspace {
+    fn still_owned(&self, original: &fs::Metadata) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        self.path.canonicalize().is_ok_and(|path| path == self.real)
+            && fs::symlink_metadata(&self.path).is_ok_and(|current| {
+                current.is_dir()
+                    && current.file_attributes() & 0x0400 == 0 // FILE_ATTRIBUTE_REPARSE_POINT
+                    && current.len() == original.len()
+                    && original.created().ok().zip(current.created().ok()).is_some_and(|(before, after)| before == after)
+            })
+    }
+}
+
+fn remove_when_unshared(
+    mut remove: impl FnMut() -> io::Result<()>,
+    still_owned: Option<impl Fn() -> bool>,
+) -> io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let mut result = remove();
+    let Some(still_owned) = still_owned else {
+        return result;
+    };
+    // Recursive removal retries a busy file inside the directory, but it can
+    // fail immediately if another handle denies deletion of the directory itself.
+    for _ in 0..20 {
+        if result.as_ref().err().and_then(io::Error::raw_os_error) != Some(ERROR_SHARING_VIOLATION)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        if !still_owned() {
+            break;
+        }
+        result = remove();
+    }
+    result
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/claude_bridge_launch.rs"]
+mod tests;
 
 pub(super) fn print_input(call: &Invocation, resumed: bool) -> io::Result<Vec<u8>> {
     let encoded: Value = serde_json::from_slice(&request::encode_for(
