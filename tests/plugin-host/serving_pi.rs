@@ -14,7 +14,7 @@ async fn serving_reports_verified_pi_incompatibility_without_plugin_text() {
         run_service(&s).await;
         return;
     }
-    let mut cmd = Command::new(&std::env::current_exe().unwrap())
+    let mut cmd = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", TEST, "--nocapture"])
         .current_dir(s.home())
         .env_clear()
