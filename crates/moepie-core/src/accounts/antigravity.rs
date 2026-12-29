@@ -8,15 +8,16 @@ pub use cli::{Cli, Home};
 pub use keyring::{Entry, EntryOp, Location, Platform, Slot, decode_keychain};
 pub use switching::{Desktop, Switch, SwitchNotice};
 
-use super::SavedLogin;
+use super::{SavedLogin, StoredSource, disk::Disk, records::source_rows};
 use crate::{
-    clock::Timestamp,
+    clock::{Clock, Timestamp},
     logins::{Connection, Error, Observed},
     providers::{JsonFields, ProviderSet, ProviderSettings},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::to_raw_value};
+use std::{path::Path, sync::Arc};
 
 pub const ID: &str = "antigravity";
 const UNIFIED: &str = "unified";
@@ -335,6 +336,25 @@ pub fn seat(row: &SavedLogin) -> Result<String, Error> {
         return Err(Error::Storage);
     }
     Ok(row.login.user.to_ascii_lowercase())
+}
+
+/// Discover old standalone logins without opening a keyring or creating config.
+pub fn has_saved(root: &Path, clock: Arc<dyn Clock>) -> Result<bool, super::Error> {
+    let disk = Disk::new(root, clock);
+    if disk.disabled()? {
+        return Ok(false);
+    }
+    let stored = disk.load()?;
+    let source = StoredSource(ID.into());
+    Ok(source_rows(&stored.rows, &source)?.iter().any(|row| {
+        !row.hidden
+            && Saved::read(row).is_ok_and(|saved| {
+                saved.unified.is_some()
+                    || saved
+                        .auth
+                        .is_some_and(|auth| auth.track().is_ok() && !auth.refresh_token.is_empty())
+            })
+    }))
 }
 
 pub fn provider() -> ProviderSettings {

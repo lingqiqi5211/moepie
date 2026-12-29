@@ -134,6 +134,45 @@ impl Home {
         }
     }
 
+    pub async fn check_version(&self) -> Result<(), Error> {
+        let mut child = self
+            .command(&["--version"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| Error::Unavailable)?;
+        let stdout = child.stdout.take().ok_or(Error::Unavailable)?;
+        let mut bytes = Vec::new();
+        let status = timeout(Duration::from_secs(5), async {
+            stdout.take(4097).read_to_end(&mut bytes).await?;
+            child.wait().await
+        })
+        .await;
+        let status = match status {
+            Ok(Ok(status)) => status,
+            Ok(Err(_)) => {
+                child.kill().await.map_err(|_| Error::Unavailable)?;
+                return Err(Error::Unavailable);
+            }
+            Err(_) => {
+                child.kill().await.map_err(|_| Error::Unavailable)?;
+                return Err(Error::Timeout);
+            }
+        };
+        if !status.success() || bytes.len() > 4096 {
+            return Err(Error::Unavailable);
+        }
+        let version = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|text| text.split_ascii_whitespace().find_map(version_triplet))
+            .ok_or(Error::Unavailable)?;
+        if version <= [1, 5, 29] {
+            return Err(Error::AntigravityUpgrade);
+        }
+        Ok(())
+    }
+
     pub fn login(&self) -> Tool {
         self.command(&["login", "--no-browser"])
             .stdin(Stdio::piped())
@@ -217,6 +256,18 @@ async fn usage(command: Tool) -> Result<(), Error> {
             Err(Error::Timeout)
         }
     }
+}
+
+fn version_triplet(word: &str) -> Option<[u32; 3]> {
+    let value = word.strip_prefix('v').unwrap_or(word);
+    let numbers = value.split(['-', '+']).next()?;
+    let mut fields = numbers.split('.');
+    let [major, minor, patch] =
+        [(); 3].map(|()| fields.next().and_then(|field| field.parse().ok()));
+    if fields.next().is_some() {
+        return None;
+    }
+    Some([major?, minor?, patch?])
 }
 
 async fn diagnostic(reader: &mut (impl AsyncReadExt + Unpin)) -> Result<bool, std::io::Error> {

@@ -13,6 +13,11 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod windows;
+
 const SERVICE: &str = "gemini";
 const B64: &str = "go-keyring-base64:";
 const HEX: &str = "go-keyring-encoded:";
@@ -100,6 +105,23 @@ impl Location {
             home: home.into(),
             entry,
             platform: Some(platform),
+        }
+    }
+
+    /// Open the agy store for the active desktop session. Delegated CLI
+    /// sign-in and refresh always use an isolated `files` location instead.
+    #[allow(clippy::unused_async)] // Opening Secret Service is asynchronous on Linux.
+    pub async fn system(home: &Path) -> Result<Self, Error> {
+        #[cfg(target_os = "macos")]
+        return Self::macos(home);
+        #[cfg(windows)]
+        return windows::location(home);
+        #[cfg(target_os = "linux")]
+        return linux::location(home).await;
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        {
+            let _ = home;
+            Err(Error::Unavailable)
         }
     }
 

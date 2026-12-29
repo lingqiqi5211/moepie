@@ -162,6 +162,13 @@ impl Switch {
         }
         check.await?;
         let current = self.location.snapshot().await?;
+        // A selector-only edit may be an explicit choice made in the CLI.
+        if current.selected != self.after.selected
+            && (self.before.selected == self.after.selected
+                || (current.legacy == self.after.legacy && current.unified == self.after.unified))
+        {
+            return Ok(false);
+        }
         // A byte change, even on the other track or with the same refresh
         // token, may be a later sign-in. Only a recognizable replaced login
         // in a slot this switch wrote is eligible for restoration.
@@ -253,6 +260,11 @@ impl Location {
     async fn install(&self, before: &Entries, after: &Entries) -> Result<(), Error> {
         let mut expected = before.clone();
         if let Err(error) = self.change(&mut expected, after).await {
+            // A dispatched OS operation can finish after its deadline. A
+            // read at this point cannot distinguish it from a failed write.
+            if matches!(error, Error::Timeout | Error::Recovery) {
+                return Err(Error::Recovery);
+            }
             // Roll back only a fully known intermediate state. A different
             // snapshot may be the user's new sign-in or an ambiguous OS write.
             return match self.require(&expected).await {

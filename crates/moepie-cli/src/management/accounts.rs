@@ -36,6 +36,15 @@ fn problem(e: Error) -> io::Error {
 }
 pub(super) fn production(root: &Path, args: &[String], home: &Path) -> io::Result<String> {
     let id = agent(args)?;
+    if id == moepie_core::accounts::antigravity::ID
+        && let Some(agy) = crate::startup::host_antigravity(home)
+    {
+        let rt = Runtime::open(root, Arc::new(SystemClock))
+            .map_err(|_| problem(Error::Storage))?
+            .with_antigravity(agy);
+        let registry = moepie_server::signin::Registry::builtins(&rt);
+        return interactive(registry.sign_ins(Arc::new(rt)), args);
+    }
     if id == moepie_core::accounts::claude::ID {
         let rt = crate::startup::host_claude(root, home, None)?;
         let registry = moepie_server::signin::Registry::builtins(&rt);

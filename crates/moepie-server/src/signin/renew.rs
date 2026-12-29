@@ -5,7 +5,9 @@ use super::{
 };
 use crate::live::{Frame, Runtime};
 use moepie_core::{
-    accounts::{AccountKey, Discovery, Error as StoreError, SavedLogin, SavedLogins, Store},
+    accounts::{
+        AccountKey, Discovery, Error as StoreError, SavedLogin, SavedLogins, Store, antigravity,
+    },
     clock::Timestamp,
     logins::{Error, Observed, Secret, proxy::Route, rotation_lock},
 };
@@ -21,9 +23,15 @@ pub struct Credential {
     pub observed: Observed,
     pub access: Secret,
 }
+pub enum Material {
+    Auth {
+        auth: Box<RawValue>,
+        plan: Option<String>,
+    },
+    Antigravity(antigravity::Renewed),
+}
 pub struct Rotation {
-    pub auth: Box<RawValue>,
-    pub plan: Option<String>,
+    pub material: Material,
     pub credential: Credential,
 }
 /// Pure local inspection must reject revoked, held, access-only or otherwise
@@ -174,6 +182,9 @@ fn checkout(rt: &Runtime, key: &AccountKey) -> Result<Checkout, Error> {
     let frame = rt.pin();
     let providers = &frame.generation.providers;
     providers.get(&key.provider).ok_or(Error::Conflict)?;
+    if key.provider == antigravity::ID && !super::antigravity::available(&frame, rt.clock.now()) {
+        return Err(Error::Conflict);
+    }
     let store = frame.accounts.as_ref().ok_or(Error::Storage)?;
     let now = rt.clock.now();
     let before = store.snapshot(providers, now)?;
@@ -232,12 +243,15 @@ async fn rotate(
         .ok_or(Error::Conflict)?;
     let route = Route::choose(provider, Some(&previous.row.login.user), None)?;
     let network = Network::new(frame.connections.clients.clone(), &route);
-    let result = timeout(
-        Duration::from_secs(45),
-        adapter.refresh(&network, &previous.row),
-    )
-    .await
-    .map_err(|_| Error::Timeout)??;
+    let rotation = adapter.refresh(&network, &previous.row);
+    let result = if previous.row.login.key.provider == antigravity::ID {
+        // agy's bounded runner owns process termination and home cleanup.
+        rotation.await?
+    } else {
+        timeout(Duration::from_secs(45), rotation)
+            .await
+            .map_err(|_| Error::Timeout)??
+    };
     if result.credential.observed.seat != observed.seat {
         return Err(Error::Conflict);
     }
@@ -257,9 +271,9 @@ fn persist(
     now: Timestamp,
     adapter: &dyn Refresh,
 ) -> Result<(), Error> {
-    let write = |c: &Checkout| {
-        c.handle
-            .renew(&c.row, &result.auth, result.plan.as_deref(), now)
+    let write = |c: &Checkout| match &result.material {
+        Material::Auth { auth, plan } => c.handle.renew(&c.row, auth, plan.as_deref(), now),
+        Material::Antigravity(next) => c.handle.renew_antigravity(&c.row, next, now),
     };
     match write(old) {
         Err(StoreError::Conflict) if old.discovery == Discovery::Enabled => {}

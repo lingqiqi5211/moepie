@@ -52,6 +52,9 @@ fn domain(host: &str, suffix: &str) -> bool {
 pub const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
 pub const OPENAI_API: &str = "api.openai.com";
 pub const GOOGLE_RETRY_INFO: &str = "type.googleapis.com/google.rpc.RetryInfo";
+pub const GOOGLE_AUTHORIZE_HOST: &str = "accounts.google.com";
+pub const GOOGLE_AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+pub const GOOGLE_AUTHORIZE_PATHS: [&str; 2] = ["/o/oauth2/auth", "/o/oauth2/v2/auth"];
 // Fixed account endpoints, independent of catalog presets and key relays.
 pub const CODEX_ISSUER: &str = "https://auth.openai.com";
 pub const CODEX_CLAIMS: &str = "https://api.openai.com/auth";

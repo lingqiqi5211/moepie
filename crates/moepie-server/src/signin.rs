@@ -1,4 +1,6 @@
 //! Trusted sign-in hosts. No management routes are mounted here.
+#[doc(hidden)]
+pub mod antigravity;
 mod callback;
 #[doc(hidden)]
 pub mod child_proxy;
@@ -12,7 +14,7 @@ use crate::outbound::Clients;
 pub use callback::Loopback;
 pub use flows::{Activation, Adapter, Challenge, Grant, Method, Poll, Scope, SignIns};
 use moepie_core::logins::{Error, proxy::Route};
-pub use renew::{Credential, Refresh, Renewals, Rotation};
+pub use renew::{Credential, Material, Refresh, Renewals, Rotation};
 use std::collections::HashMap;
 use std::{
     future::Future,
@@ -34,6 +36,7 @@ impl Registry {
         let mut registry = Self::default();
         codex::register(&mut registry, rt);
         claude::register(&mut registry, rt);
+        antigravity::register(&mut registry, rt);
         registry
     }
     pub fn register(
@@ -49,6 +52,13 @@ impl Registry {
             self.refresh.remove(id);
         }
     }
+    #[doc(hidden)]
+    pub fn hosts(self, rt: Arc<Runtime>) -> Hosts {
+        Hosts {
+            sign_ins: SignIns::new(rt.clone(), self.adapters),
+            renewals: Renewals::new(rt, self.refresh),
+        }
+    }
     pub fn sign_ins(self, rt: Arc<Runtime>) -> SignIns {
         SignIns::new(rt, self.adapters)
     }
@@ -59,11 +69,7 @@ pub struct Hosts {
 }
 impl Hosts {
     pub(crate) fn new(runtime: Arc<Runtime>) -> Self {
-        let Registry { adapters, refresh } = Registry::builtins(&runtime);
-        Self {
-            sign_ins: SignIns::new(runtime.clone(), adapters),
-            renewals: Renewals::new(runtime, refresh),
-        }
+        Registry::builtins(&runtime).hosts(runtime)
     }
     pub(crate) async fn shutdown(&self) {
         tokio::join!(self.sign_ins.shutdown(), self.renewals.shutdown());

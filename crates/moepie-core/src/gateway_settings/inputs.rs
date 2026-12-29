@@ -140,6 +140,12 @@ impl Inputs {
             File::inspect(group_path.clone())?,
             File::cache(metadata.clone()),
             File::cache(metadata.with_added_extension("bak")),
+            // Standalone 0.1.x sign-ins can first appear before any account
+            // library exists. Watch their inputs without hashing credentials.
+            File::cache(root.join("logins.json")),
+            File::cache(root.join("logins.json.bak")),
+            File::cache(root.join("settings.json")),
+            File::cache(root.join("settings.json.bak")),
         ];
         let settings = Arc::new(GatewayFile::open(root)?.snapshot().settings.clone());
         let mut groups = (*groups::GroupFile::open(&group_path)?.snapshot()).clone();
@@ -147,7 +153,11 @@ impl Inputs {
         let mut listings = HashMap::new();
         let mut listing_problem = false;
         let mut hash = Sha256::new();
-        let mut next: Option<Timestamp> = None;
+        let mut next = settings
+            .provider_off_until
+            .get(crate::accounts::antigravity::ID)
+            .copied()
+            .filter(|at| *at > now);
         let mut source = 0;
         let invalid: HashSet<_> = skipped.iter().copied().collect();
         let mut kept = Vec::new();

@@ -11,6 +11,54 @@ same registry. `Runtime::open`, `Installation::open` and library CLI entry
 points stay isolated. Tests supply a loopback adapter to `accounts::add`.
 Bun owns plugin secrets, renewal and `plugin-auth.json` independently.
 
+The Antigravity adapter is registered when the process entry point finds a
+local `agy` executable. `accounts add antigravity` and the session-scoped
+sign-in host check `agy --version` in a private home and require 1.5.30 or
+later. `agy login --no-browser` runs in the same home with file token storage
+forced and accepts only a unified grant. Old standalone `logins.json` rows
+can supply a virtual provider without writing provider settings. Discovery
+still honors the account setting and provider disable state. Submit the code or its complete callback through the existing
+sign-in host. The callback is checked against the CLI's redirect and state
+when supplied as a URL. The worker drains the child and removes its home
+before the conditional account commit. A returning unified seat keeps the
+older `auth` when the row has usable legacy credentials and updates the
+`agyUnified` sidecar.
+
+Antigravity callers can read eligible unified material with
+`accounts::antigravity::Saved::renewable` and obtain its fingerprint with
+`Token::observed`. Use `Token::live_at` to check for a nonempty access token
+and a parsed expiry strictly after the current time. The renewal adapter
+forces expiry to `2000-01-01T00:00:00Z`, runs `agy usage --json` through the
+account's route, and reads the unified file back. The CLI must exit cleanly
+and supply a live credential for the same seat. The 25-second subprocess
+limit includes output collection, followed by bounded process termination.
+The account writer updates `agyUnified` and any unified `auth` in one
+conditional write.
+
+The native switch entry is `signin::antigravity::switch_system`. Supply the
+home and the observed Desktop state. `signin::antigravity::switch` accepts
+an explicit slot backend for isolated callers. `AppliedSwitch::recheck`
+accepts current liveness of the displaced process. It ends after a newer
+switch, a change to the account or an unfamiliar keyring value, keeping the
+original entries in private recovery copies. A legacy-only switch preserves
+an independently selected Desktop session when Desktop is present or its
+status is unknown. Route integration, live process detection and the caller
+that schedules the guard are separate from the switch entry.
+
+`Cli::wsl` describes an isolated mapping for a trusted launcher. Native WSL
+registration still needs guest discovery and guest process-tree termination.
+Windows Credential Manager writes raw UTF-8 JSON once per changed slot to
+`gemini:antigravity` or `gemini:antigravity-unified` with Local persistence.
+Its native worker keeps the operation gate until the dispatched call ends.
+Linux selects the `login` collection by path or the `default` alias when
+`login` is absent. It uses `service=gemini` and `username=<slot>` with raw
+UTF-8 JSON. The session D-Bus probe allows two seconds and each Secret
+Service operation allows 15 seconds. File fallback requires an absent
+session bus or an absent and non-activatable Secret Service. A locked,
+refused or timed-out service cannot trigger file fallback. A write with an
+unknown outcome stops the switch and retains the recovery copies. Native
+credential semantics still need verification in isolated platform sessions.
+
 ## Calling the hosts
 
 Pass a trusted session and the authorized `AccountKey` in `Scope`. Management
@@ -123,7 +171,23 @@ when starting a network exchange. A confirmed backup can rotate only in its
 own generation. Never repeat the exchange or use `save`
 as a fallback. See [account storage](accounts-coverage.md).
 
+## Antigravity coverage against 0.1.x
+
+| Older cases | Coverage or owner |
+| --- | --- |
+| `TestAgyUnifiedPayloadIsAgysShape`, `TestAgyParseIDTokenFallback`, `TestAgyDecodeAndFileStore` | `antigravity` checks unchanged payloads, expiry conversion, ID-token email fallback and keyring encodings. |
+| `TestAgySignInDelegatesToAgyCLI`, `TestAgyUnifiedSignInBesideTheOneFromBefore` | `antigravity::host` drives a delegated sign-in and checks scope, account identity, proxy, account reuse, cleanup and persistence after reopening. |
+| `TestAgyRefreshUnifiedCLI` | `renewal_is_single_flight_and_commits_only_live_same_seat_readback` checks the injected expiry, on-disk readback and single flight. `late_renewal_cannot_overwrite_external_edit` checks the conditional write. |
+| `TestAgySwitchWritesTheUnifiedSignInItKeeps`, `TestAgySwitchWithoutUnifiedNoAppTakesTheFlag`, `TestAgySwitchWithoutUnifiedLeavesTheAppItsSignIn`, `TestAgyFailedSwitchPutsBackBothEntriesAndTheFlag` | `antigravity::switch` covers the two slots, Desktop preservation, selection, backup and byte-exact rollback. |
+| `TestAntigravityLiveSwitchAndAntiOverwriteGuard`, `TestAgyGuardPutsBackBothEntriesAndTheFlag`, `TestAgyGuardLeavesTheAppsUnifiedSignIn` | The switch tests supply process liveness and exercise reasserting a displaced credential, stopping after a later switch, and leaving an external edit alone. Only a byte-identical displaced credential is eligible for reassertion. |
+| `TestAgyProcKind`, `TestAgyGuardStatZeroPromptBackoffAndCancel` | Live process detection, native diagnostics and scheduled guard calls belong to host integration. |
+| `TestAgySignInFallsBackToLegacyWithoutAgyCLI`, `TestAgySignInChainsLegacyThenAgyCLIWhenAsked`, `TestAgySignInChainedMismatchFails` | New sign-in is unified-only and refuses a CLI through 1.5.29. The adapter checks a targeted sign-in's account identity. Legacy rows still support discovery and switching. |
+| `TestAgyUnifiedOnlyAccountSignsRequests`, `TestAgyUnifiedModelsAndQuotaFromAicode`, `TestAgyUsageQuota`, `TestAgyUsageSpentWeek`, `TestAgyUsageAfterReimport`, `TestAgyUsageFailure`, `TestAntigravityPerAccountSwitchModeAndProxyMode`, `TestAntigravityAutoSwitchWhenSpent` | Request and quota integration own routing, parsing and switch policy. |
+
 ## Offline coverage
+
+Run `cargo test --locked --offline -p moepie-unit-tests --test antigravity` for
+the Antigravity fixtures. The WSL case uses a shell stand-in for the launcher.
 
 Run `cargo test --locked --offline -p moepie-unit-tests --test signin --test signin_security`.
 Also run `cargo test --locked --offline -p moepie-server -p moepie-cli --lib -- signin::callback::transport management::accounts::terminal`.

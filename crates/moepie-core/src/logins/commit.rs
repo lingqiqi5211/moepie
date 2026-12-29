@@ -112,8 +112,23 @@ impl Ticket {
     pub fn add_claude(library: Arc<Library>) -> Result<Self, Error> {
         Self::add_builtin(library, crate::accounts::claude::provider())
     }
-    pub fn add_antigravity(library: Arc<Library>) -> Result<Self, Error> {
-        Self::add_builtin(library, crate::accounts::antigravity::provider())
+    pub fn begin_virtual_antigravity(
+        library: Arc<Library>,
+        target: AccountKey,
+        revision: Option<String>,
+        choice: Option<Choice>,
+    ) -> Result<Self, Error> {
+        let draft = crate::accounts::antigravity::provider();
+        if target.provider != draft.id {
+            return Err(Error::Conflict);
+        }
+        Self::open(
+            library,
+            target,
+            revision.unwrap_or_else(|| draft.revision()),
+            choice,
+            Some(draft),
+        )
     }
     fn add_builtin(library: Arc<Library>, draft: ProviderSettings) -> Result<Self, Error> {
         let target = AccountKey {

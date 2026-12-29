@@ -2,7 +2,7 @@
 use crate::outbound::Clients;
 use moepie_core::{
     accounts::{
-        Discovery, Library, Store,
+        Discovery, Library, Store, antigravity,
         claude::{self, Cli, Location},
         codex::{self, Codex, View},
     },
@@ -52,6 +52,7 @@ pub struct Frame {
     local_views: LocalViews,
     pub(crate) claude_virtual: bool,
     pub(crate) codex_virtual: bool,
+    pub(crate) antigravity_virtual: bool,
     account_problem: Option<Discovery>,
     account_deadline: Option<Timestamp>,
     account_changes: Option<tokio::sync::watch::Receiver<()>>,
@@ -99,6 +100,7 @@ pub struct Runtime {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) codex: Option<Codex>,
     pub(crate) claude: Option<Arc<crate::signin::claude::Login>>,
+    pub(crate) antigravity: Option<Arc<crate::signin::antigravity::Login>>,
     // Set only by the in-crate assembly tests, never loaded from settings.
     pub(crate) codex_fixture: Option<std::net::SocketAddrV4>,
     zone: TimeZone,
@@ -151,6 +153,15 @@ impl Runtime {
             Some(Arc::new(login)),
         )
     }
+    #[doc(hidden)]
+    pub fn with_antigravity(mut self, cli: moepie_core::accounts::antigravity::Cli) -> Self {
+        self.antigravity = Some(Arc::new(crate::signin::antigravity::Login::new(
+            self.root.clone(),
+            cli,
+            self.clock.clone(),
+        )));
+        self
+    }
     pub fn claude_accounts(&self) -> Option<&claude::Claude> {
         self.claude.as_ref().map(|login| &login.accounts)
     }
@@ -167,6 +178,7 @@ impl Runtime {
             let view = LocalViews {
                 claude: discover_claude(&inputs, claude.as_deref(), now, None),
                 codex: discover(&inputs, codex.as_ref(), root, now),
+                antigravity: discover_antigravity(&inputs, root, &clock, now),
             };
             let frame = assemble(inputs, now, &zone, (root, &clock, view), None)?;
             if frame.version.unchanged(clock.now())? {
@@ -175,6 +187,7 @@ impl Runtime {
                     root: root.to_owned(),
                     codex,
                     claude,
+                    antigravity: None,
                     codex_fixture: None,
                     clock,
                     zone,
@@ -233,6 +246,7 @@ impl Runtime {
                     old.local_views.claude.as_ref(),
                 ),
                 codex: discover(&data, self.codex.as_ref(), &self.root, now),
+                antigravity: discover_antigravity(&data, &self.root, &self.clock, now),
             };
             let changed = accounts_changed
                 || !old.version.same_contents(&data.version)
@@ -253,6 +267,7 @@ impl Runtime {
                     local_views: old.local_views.clone(),
                     claude_virtual: old.claude_virtual,
                     codex_virtual: old.codex_virtual,
+                    antigravity_virtual: old.antigravity_virtual,
                     account_problem: old.account_problem,
                     account_deadline: old.account_deadline,
                     account_changes: old.account_changes.clone(),
@@ -291,7 +306,25 @@ impl Runtime {
 struct LocalViews {
     codex: Option<Arc<View>>,
     claude: Option<Arc<claude::View>>,
+    antigravity: bool,
 }
+fn discover_antigravity(
+    data: &Inputs,
+    root: &Path,
+    clock: &Arc<dyn Clock>,
+    now: Timestamp,
+) -> bool {
+    data.skipped.is_empty()
+        && data.providers.get(antigravity::ID).is_none()
+        && antigravity::eligible(&data.providers)
+        && data
+            .settings
+            .provider_off_until
+            .get(antigravity::ID)
+            .is_none_or(|at| *at <= now)
+        && antigravity::has_saved(root, clock.clone()).unwrap_or(false)
+}
+
 fn discover_claude(
     data: &Inputs,
     login: Option<&crate::signin::claude::Login>,
@@ -393,6 +426,12 @@ fn assemble(
             .providers
             .push(codex::provider());
     }
+    let antigravity_virtual = local_views.antigravity;
+    if antigravity_virtual {
+        Arc::make_mut(&mut providers)
+            .providers
+            .push(antigravity::provider());
+    }
     let (catalog, db) = catalog::Snapshot::build_shared(
         &providers,
         prefs,
@@ -459,6 +498,7 @@ fn assemble(
         local_views,
         claude_virtual,
         codex_virtual,
+        antigravity_virtual,
         account_problem,
         account_deadline,
         account_changes: accounts.as_ref().map(|store| store.subscribe()),
