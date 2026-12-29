@@ -55,7 +55,7 @@ function servers(mod: Record<string, unknown>): Factory[] {
 async function load(plugin: Plugin, input: ReturnType<Context["input"]>) {
   const pi = inspectPi(plugin.target);
   if (pi.incompatible) return { incompatible: pi.incompatible };
-  if (pi.pi) return { hooks: await confidential(() => loadPi(plugin.target, input.directory)) };
+  if (pi.pi) return confidential(() => loadPi(plugin.target, input.directory));
   for (const file of entries(plugin.target)) {
     const incompatible = file === plugin.target ? undefined : checkPiEntry(file);
     if (incompatible) return { incompatible };

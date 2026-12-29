@@ -209,6 +209,13 @@ test("known shared-file releases are refused before import, including explicit e
     }
   }
 
+  const redirected = join(box.dir, "redirected");
+  mkdirSync(redirected);
+  writeFileSync(join(redirected, "package.json"), JSON.stringify({ name: "fixture-redirected", pi: {} }));
+  writeFileSync(join(redirected, "fixture-entries.json"), JSON.stringify([join(box.dir, "blocked", "pi-zcode", "src/index.ts")]));
+  box.register("resolved Pi entry", redirected);
+  expected.set("resolved Pi entry", "pi-zcode@0.1.4 requires a shared Pi auth.json. This host cannot isolate its accounts. Saved sign-ins were kept.");
+
   const other = join(box.dir, "other");
   mkdirSync(other);
   writeFileSync(join(other, "package.json"), JSON.stringify({ name: "pi-zcode", version: "0.1.5", main: "index.ts", pi: {} }));

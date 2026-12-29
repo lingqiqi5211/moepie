@@ -156,14 +156,19 @@ export async function loadPi(target: string, directory: string) {
   try {
     const pi: Pi = await import(pathToFileURL(entry).href);
     const ai: Thinking = await import(pathToFileURL(aiEntry).href);
+    const entries = await paths(pi, target, cwd);
+    for (const entry of entries) {
+      const incompatible = checkPiEntry(entry);
+      if (incompatible) return { incompatible };
+    }
     const runtime = await pi.ModelRuntime.create({ credentials, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
-    const found = await pi.discoverAndLoadExtensions(await paths(pi, target, cwd), cwd, cwd, pi.createEventBus());
+    const found = await pi.discoverAndLoadExtensions(entries, cwd, cwd, pi.createEventBus());
     const ids = new Set([...(found.runtime?.pendingProviderRegistrations ?? []).map(x => x.name),
       ...(found.runtime?.pendingNativeProviderRegistrations ?? []).map(x => x.provider.id)]);
     if (!ids.size && !found.extensions?.length) throw new Error();
     const runner = bind(pi, found, runtime, cwd);
     await runner?.emit({ type: "session_start", reason: "startup" });
-    return [...ids].map(id => {
+    return { hooks: [...ids].map(id => {
       let started: Promise<void> | undefined;
       const session = () => started ??= Promise.resolve().then(async () => {
         await runner?.emit({ type: "session_start", reason: "new" });
@@ -172,6 +177,6 @@ export async function loadPi(target: string, directory: string) {
         throw error;
       });
       return hooks({ id, runtime, ai, session });
-    });
+    }) };
   } catch { throw new Error("Pi extension failed"); }
 }
