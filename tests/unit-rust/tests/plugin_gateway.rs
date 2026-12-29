@@ -1,3 +1,5 @@
+#[path = "../../plugin-host/auth_contention.rs"]
+mod auth_contention;
 #[path = "../../plugin-host/gateway.rs"]
 mod gateway;
 #[path = "support/keyed.rs"]
