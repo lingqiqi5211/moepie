@@ -8,6 +8,7 @@ pub mod copilot;
 mod disk;
 pub mod gemini;
 pub mod google_project;
+pub mod import;
 mod library;
 mod preferences;
 mod records;

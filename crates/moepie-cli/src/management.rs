@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+mod account_import;
 #[doc(hidden)]
 pub mod accounts;
 mod controls;
@@ -83,8 +84,11 @@ pub enum Commands {
         #[arg(allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Sign in to a subscription with accounts add <agent>.
-    #[command(alias = "accounts")]
+    /// Sign in to a subscription or import selected account exports.
+    #[command(
+        alias = "accounts",
+        after_help = "accounts add <agent>\naccounts import <codex|claude> <file>... [--yes]\nCodex imports use access tokens only."
+    )]
     Account {
         #[arg(allow_hyphen_values = true)]
         args: Vec<String>,
@@ -168,6 +172,9 @@ impl Commands {
             }
             Self::Account { args } if args.first().is_some_and(|s| s == "project") => {
                 google_project::run(ctx.root, &args)
+            }
+            Self::Account { args } if args.first().is_some_and(|s| s == "import") => {
+                account_import::run(ctx.root, ctx.now, &args, prompt)
             }
             Self::Account { .. } | Self::Quota { .. } => Err(failure(
                 1,

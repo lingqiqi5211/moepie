@@ -477,6 +477,36 @@ impl Library {
         edit: impl FnOnce(&mut Records) -> Result<T, Error>,
         claim: impl FnOnce() -> Result<(), Error>,
     ) -> Result<T, Error> {
+        self.write_modified(
+            now,
+            (renewal, target),
+            |rows| edit(rows).map(|value| (value, true)),
+            claim,
+        )
+    }
+
+    pub(super) fn import_edit<T>(
+        &self,
+        provider: &str,
+        now: Timestamp,
+        edit: impl FnOnce(&dyn Source, &mut Records) -> Result<(T, bool), Error>,
+    ) -> Result<T, Error> {
+        let source = self.source(provider)?;
+        self.write_modified(
+            now,
+            (None, Some(source.agent())),
+            |rows| edit(source.as_ref(), rows),
+            || Ok(()),
+        )
+    }
+
+    fn write_modified<T>(
+        &self,
+        now: Timestamp,
+        (renewal, target): (Option<&SavedLogin>, Option<&str>),
+        edit: impl FnOnce(&mut Records) -> Result<(T, bool), Error>,
+        claim: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<T, Error> {
         let _writer = locked(&self.writers);
         self.check()?;
         let _lock = self.disk.lock()?;
@@ -490,7 +520,10 @@ impl Library {
         } else {
             self.writable()?
         };
-        let result = edit(&mut loaded.rows)?;
+        let (result, changed) = edit(&mut loaded.rows)?;
+        if !changed {
+            return Ok(result);
+        }
         // A gateway rotation only touches the checked row. Running prepare on
         // the whole file would change even the pools we could not project.
         let rotation = renewal.filter(|_| self.gateway);

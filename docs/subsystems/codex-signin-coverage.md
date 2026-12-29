@@ -41,7 +41,9 @@ scheduling, credits and app notifications. F2 can call the blocking `switch`,
 same unexpired access token for its unique saved access-only seat returns the
 existing key without rewriting credentials or clearing a prior rejection. A
 different seat with the same token, conflicting ownership or a home holding the
-seat still prevents import. D4 and F2 own the per-file `exists` status.
+seat still prevents import. The [offline file importer](account-import-coverage.md)
+works directly with saved rows and reports `Exists` at the selected file and
+entry positions.
 
 ## Login, switching and renewal
 
@@ -188,7 +190,7 @@ proxy and locking tests and [account coverage](accounts-coverage.md) for A1.
 | `CodexKeychainAccountIsCodexs`, `CodexSignedInInKeychain`, `CodexKeychainAskedSeldom`, `CodexKeychainPromptWaitedFor`, `CodexKeychainRetry` | `security::keychain_canonical_name_single_prompt_stat_refusal_and_retry` uses four concurrent readers and a delayed fake executable. |
 | `CodexKeychainFallback`, `CodexStoreNotReadIsLeftAlone`, `CodexSignInKnown` | `security::auto_falls_back_only_when_missing_and_keeps_uncertain_files_read_only`, `security::disabled_unreadable_or_conflicting_settings_never_start_security`, `conflicting_provider_and_api_key_do_not_become_chatgpt`. |
 | `CodexKeychainRefreshWritesItem`, `CodexKeychainSwitch`, `CodexKeychainSignOut`, `CodexSignOutLastAccount`, `ForgetAccountSignsCodexOut` | `security::keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable`, `security::keychain_signout_preserves_unconfirmed_fallbacks_without_leaving_recovery_copies`, `security::auto_signout_deletes_the_verified_fallback_and_preserves_a_concurrent_change`, `switching_saves_latest_bytes_and_signing_out_does_not_restore_a_sibling`. |
-| `CodexAccessOnlyNeverRefreshed`, `CodexAccessOnlyRunOutLapses`, `CodexAccessOnlyNotSwitchedTo`, `CodexImportAccessOnly` | `access_only_reimport_keeps_id_and_never_switches_or_steals_a_home`, `access_only_reimport_rejects_unconfirmed_saved_owners`, `workspaces::access_only_expiry_is_inclusive_and_never_spends_an_embedded_refresh_token`. D4 owns ordinary file imports. |
+| `CodexAccessOnlyNeverRefreshed`, `CodexAccessOnlyRunOutLapses`, `CodexAccessOnlyNotSwitchedTo`, `CodexImportAccessOnly` | `access_only_reimport_keeps_id_and_never_switches_or_steals_a_home`, `access_only_reimport_rejects_unconfirmed_saved_owners`, `workspaces::access_only_expiry_is_inclusive_and_never_spends_an_embedded_refresh_token`. See [offline file imports](account-import-coverage.md) for export formats and per-file results. |
 | `CodexRefreshNeverUndoesASwitch`, `SavedRefreshOfCodexOwnRenewsCodexOwn`, `CodexRefreshWaitsForAnotherMagpie`, `CodexRefreshOutlivesItsCaller`, `CodexRefreshSaysWhy` | `late_rotation_keeps_the_new_token_private_without_restoring_the_old_login`, `network::separate_processes_spend_a_local_refresh_token_once`, `network::rotate_once_across_waiters_and_keep_current_on_permanent_failure`, shared `signin::renew`. |
 | `CodexRefreshGoneRule`, token-endpoint portion of `CodexSignInGoneWhenRefusedForGood` | `network::permanent_refusals_follow_the_endpoint_code_and_current_generation` covers 13 status and body combinations, a refusal marker bound to the old credential and checkout after replacement. B2 owns the usage request that triggers renewal. |
 | `CodexUsageRenewsTokenCalledExpired`, `CodexUsageExpiredOnce`, `CodexUsageOther401NotRenewed`, `CodexUsageRevokedRefreshedFirst`, `CodexUsageRevokedSignedOutTillSignedInAgain`, `CodexUsageRevokedAfterRefreshSignedOut`, `CodexUsageOtherFailuresMarkNobody` | B2 classifies usage responses and requests one retry. B1 classifies the token endpoint only. |

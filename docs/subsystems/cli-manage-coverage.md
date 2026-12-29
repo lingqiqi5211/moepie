@@ -42,7 +42,8 @@ interception, direct link dispatch and redaction of parser errors.
 | `provider pool` | id [--accounts csv [--for duration]] [--cap percent/off] [--stop on/off] [--careful on/off] | 0/1 | pool.rs (batch 2), subscription state T2-5 |
 | `provider account-models/account-model`, `account-cap/account-caps`, `account-concurrency/account-limit`, `account-weight/account-weights` | id [account or key [ids/all, percent/off [--window name], n/off/default, weight/default]] | 0/1 | pool.rs (batch 2), subscription state T2-5 |
 | `usage` | [--csv [--account name]] [today/day, 7d/week, 30d/month, all, --days n or --last duration] | 0/1 | usage.rs (batch 2) |
-| `sessions`, `account/accounts`, `quota/quotas` | all forms | 1 pending support | T4-6 sessions, T2-5 subscription accounts and quotas |
+| `accounts import` | codex or claude, selected files, optional `-y` or `--yes`. Codex also accepts `--access-only`. | 0/1 | [Offline account export coverage](account-import-coverage.md) |
+| `sessions`, `quota/quotas` | all forms | 1 pending support | T4-6 sessions, T2-5 subscription quotas |
 
 `providers_cli.go` accepts `id name url/chat/openai responses address anthropic
 gemini decide workspace project location credentials impersonate region/plan key

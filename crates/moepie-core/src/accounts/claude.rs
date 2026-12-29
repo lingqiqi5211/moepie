@@ -36,6 +36,12 @@ pub use switch::Activation;
 
 pub const ID: &str = "claude";
 
+pub(super) fn import_record(auth: Value, profile: Value) -> Result<(Value, String), Error> {
+    let record = identity::login(auth, profile)?;
+    let seat = identity(&record)?;
+    Ok((record, seat))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hold {
     Preserve,
