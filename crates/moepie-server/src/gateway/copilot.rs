@@ -21,7 +21,7 @@ use moepie_gateway::{
         AUTO, Entitlement, ModelList, Session, Turn, auto, cli_endpoint_request, exchange_request,
         usage_request_for,
     },
-    live::{Accounts, Frame, Generation, Subscriptions},
+    live::{Accounts, Frame, Generation},
     plan::{Candidate, Credential, Readings},
 };
 use reqwest::Method;
@@ -602,16 +602,7 @@ impl Accounts for Host {
         generation: &'a Generation,
         now: Timestamp,
     ) -> Work<'a, Option<Readings>> {
-        Box::pin(async move {
-            let current = self.runtime.pin();
-            if !std::ptr::eq(generation, current.generation.as_ref()) {
-                return None;
-            }
-            match &current.accounts {
-                Some(library) => Subscriptions::new(library.clone()).read(generation, now),
-                None => Some(Readings::default()),
-            }
-        })
+        Box::pin(async move { super::current_readings(&self.runtime, generation, now) })
     }
 
     fn frame_readings<'a>(

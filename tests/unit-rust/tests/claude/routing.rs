@@ -105,10 +105,14 @@ async fn check_routing(rt: Arc<Runtime>, root: &Path, with_codex: bool) {
     let now = SystemClock.now();
     let future = now + jiff::SignedDuration::from_secs(3600);
     observe(&rt, "seven_day_sonnet", future).await;
-    let source = running.gateway.services().accounts.as_ref();
-    assert_eq!(source.is_some(), with_codex);
-    if let Some(source) = source {
+    // The shared host also serves Copilot after a reload, even without Codex.
+    let source = running.gateway.services().accounts.as_ref().unwrap();
+    {
         let frame = rt.pin();
+        assert_eq!(
+            frame.generation.providers.get("codex").is_some(),
+            with_codex
+        );
         let projected = source.readings(&frame.generation, now).await.unwrap();
         let limits = &projected.allowances["claude@seata"].limits;
         assert_eq!(limits.len(), 1);

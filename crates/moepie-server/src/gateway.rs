@@ -17,7 +17,8 @@ use moepie_core::{
 use moepie_gateway::{
     Gateway, Services, Sockets,
     codex::Transport,
-    live::{Frame, Network, NetworkError},
+    live::{Frame, Generation, Network, NetworkError, Subscriptions},
+    plan::Readings,
 };
 use std::{
     future::Future,
@@ -268,6 +269,27 @@ impl Running {
     }
 }
 
+fn subscriptions(runtime: &Runtime, active: &crate::live::Frame) -> Option<Subscriptions> {
+    let store = active.accounts.as_ref()?;
+    let usage = runtime.claude_accounts().map(|host| host.cached_usage());
+    Some(Subscriptions::new(store.clone()).with_claude(usage))
+}
+
+fn current_readings(
+    runtime: &Runtime,
+    generation: &Generation,
+    now: Timestamp,
+) -> Option<Readings> {
+    let active = runtime.pin();
+    if !std::ptr::eq(generation, active.generation.as_ref()) {
+        return None;
+    }
+    match subscriptions(runtime, &active) {
+        Some(source) => source.read(generation, now),
+        None => Some(Readings::default()),
+    }
+}
+
 async fn directory_gateway(
     runtime: &Arc<Runtime>,
     sockets: Sockets,
@@ -296,10 +318,7 @@ async fn directory_gateway(
             Some(active.connections.clients.clone()),
         );
         frame.plugins = active.plugins.projection.clone();
-        frame.subscriptions = active.accounts.as_ref().map(|store| {
-            let usage = source.claude_accounts().map(|host| host.cached_usage());
-            Arc::new(moepie_gateway::live::Subscriptions::new(store.clone()).with_claude(usage))
-        });
+        frame.subscriptions = subscriptions(&source, &active).map(Arc::new);
         if let Some(loopback) = child_loopback
             && let Some(provider) = active
                 .generation
