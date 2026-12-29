@@ -1,7 +1,7 @@
 //! The first plugin import and its children need the gateway's bound address.
 use super::*;
 use moepie_core::gateway_settings::GatewayFile;
-use moepie_server::assembly::Control;
+use moepie_server::{assembly::Control, listen::Problem};
 use std::net::{SocketAddr, TcpListener};
 
 fn fixture(s: &TestSandbox) -> String {
@@ -88,7 +88,7 @@ pub(super) async fn change(
     service: &Service,
     control: &Control,
     new: u16,
-) -> bool {
+) -> Result<SocketAddr, Problem> {
     let mut changes = control.changes();
     port(s, new);
     service.runtime.reload().unwrap();
@@ -96,7 +96,7 @@ pub(super) async fn change(
         .await
         .unwrap()
         .unwrap();
-    changes.borrow().is_ok()
+    changes.borrow().clone()
 }
 
 #[tokio::test]
@@ -111,11 +111,14 @@ async fn a_successful_move_restarts_the_plugin_but_a_rejected_port_is_never_publ
     seen(&s, &service, before).await;
     let busy = socket();
     let rejected = busy.local_addr().unwrap().port();
-    assert!(!change(&s, &service, &control, rejected).await);
+    assert!(change(&s, &service, &control, rejected).await.is_err());
     assert_eq!(control.address(), Some(before));
     seen(&s, &service, before).await;
     let after = socket().local_addr().unwrap();
-    assert!(change(&s, &service, &control, after.port()).await);
+    assert_eq!(
+        change(&s, &service, &control, after.port()).await,
+        Ok(after)
+    );
     assert_eq!(control.address(), Some(after));
     service.base = format!("http://{after}/v1");
     seen(&s, &service, after).await;

@@ -41,11 +41,8 @@ async fn busy_notice_during_move(action: AfterMove) {
     if let Some(notice) = initial_notice {
         marker(&s, notice, true);
     }
-    let (first, second) = (socket(), socket());
-    let before = first.local_addr().unwrap();
-    let after = second.local_addr().unwrap();
+    let before = socket().local_addr().unwrap();
     port(&s, before.port());
-    drop(first);
     let runtime = Runtime::open(s.home(), Arc::new(SystemClock)).unwrap();
     let (mut service, control) = Service::serve_at(&s, token, runtime, "").await;
     assert_eq!(control.address(), Some(before));
@@ -65,13 +62,19 @@ async fn busy_notice_during_move(action: AfterMove) {
         assert_eq!(refused(&service).await, 401);
         marker(&s, "http-expired", false);
     }
+    // Only pick the destination once the old listener is live. No child
+    // started for the first listing should inherit the reservation.
+    let after = socket().local_addr().unwrap();
+    assert_ne!(before, after);
     let new_notice = format!("list-expired-{}", after.port());
     if matches!(action, AfterMove::NewNotice) {
         marker(&s, &new_notice, true);
     }
-    drop(second);
     let move_started = Instant::now();
-    assert!(change(&s, &service, &control, after.port()).await);
+    assert_eq!(
+        change(&s, &service, &control, after.port()).await,
+        Ok(after)
+    );
     let listener_moved = move_started.elapsed();
     assert_eq!(control.address(), Some(after));
     service.base = format!("http://{after}/v1");

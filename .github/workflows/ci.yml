@@ -141,7 +141,7 @@ jobs:
               # wake a missed child exit. Keep these tests concurrent.
               exec python3 -I -B /work/workspace/tests/support/idroid.py "$@"
               ;;
-            moepie_server-*|signin-*|signin_security-*|codex_signin-*|claude-*)
+            moepie_server-*|plugin_gateway-*|signin-*|signin_security-*|codex_signin-*|claude-*)
               # A command deadline kills the helper, but waiting for its exit
               # is still asynchronous. Keep its descriptors private and give
               # Tokio the same wakeups as the plugin processes.
