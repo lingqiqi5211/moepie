@@ -288,6 +288,66 @@ mod lapse_handoff {
     }
 
     #[tokio::test]
+    async fn login_rechecks_a_relist_without_following_a_replaced_binding() {
+        use crate::plugins::login::Bound;
+        use moepie_core::{
+            accounts::AccountKey, logins::Error, plugins::rpc::login::ConfigRevision,
+        };
+
+        let mut f = Fixture::new("login-relist", false).await;
+        let runtime = f.worker.runtime.clone();
+        runtime.reload().unwrap();
+        let pinned = runtime.pin();
+        let revision = pinned.generation.providers.get("p").unwrap().revision();
+        let config = ConfigRevision::read(&runtime.root).unwrap();
+        let new = LoginTarget::New("p".into());
+        let existing = LoginTarget::Existing(AccountKey {
+            provider: "p".into(),
+            id: SEAT.into(),
+        });
+        let resolve = |frame: &crate::live::Frame, scope: &LoginTarget| {
+            Bound::resolve(&runtime, frame, scope, &revision, config.clone())
+        };
+        resolve(&pinned, &existing).expect("the original slot must be usable");
+
+        // Complete a listing on the same pipe after the login pinned its frame.
+        f.worker.start().await;
+        Fixture::answer(&mut f.worker).await;
+        assert!(pinned.plugins.changed());
+        let relisted = resolve(&pinned, &new);
+        let unchanged = resolve(&pinned, &existing);
+        runtime.reload().unwrap();
+        let same = runtime.pin();
+
+        // The same public seat now points at a different credential revision.
+        fs::write(runtime.root.join("rotate-binding"), b"rotate").unwrap();
+        f.worker.start().await;
+        Fixture::answer(&mut f.worker).await;
+        assert!(same.plugins.changed());
+        let replaced = resolve(&same, &existing);
+        runtime.reload().unwrap();
+        let rotated = runtime.pin();
+        let fresh = resolve(&rotated, &existing);
+        fs::write(runtime.root.join("change-method"), b"oauth").unwrap();
+        f.worker.start().await;
+        Fixture::answer(&mut f.worker).await;
+        assert!(rotated.plugins.changed());
+        let switched = resolve(&rotated, &new);
+        f.worker.host.shutdown().await.unwrap();
+        relisted.expect("a relist alone must not reject the new sign-in");
+        unchanged.expect("the original seat survived the first relist");
+        assert!(
+            matches!(replaced, Err(Error::Revision)),
+            "a pinned sign-out must not follow a new binding"
+        );
+        fresh.expect("a fresh selection can use the new binding");
+        assert!(
+            matches!(switched, Err(Error::Revision)),
+            "an old method index must not start a different sign-in flow"
+        );
+    }
+
+    #[tokio::test]
     async fn a_busy_retry_cannot_follow_an_unplanned_host_replacement() {
         for mode in ["lapse-crash", "lapse-heavy"] {
             let mut f = Fixture::new(mode, true).await;

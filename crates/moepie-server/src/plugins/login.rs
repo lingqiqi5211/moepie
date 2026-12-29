@@ -54,7 +54,7 @@ pub struct LoginPage {
     pub instructions: String,
 }
 
-struct Bound {
+pub(super) struct Bound {
     host: Arc<Snapshot>,
     target: Target,
     spec: String,
@@ -74,74 +74,7 @@ impl Bound {
             tokio::task::spawn_blocking(move || {
                 let config = ConfigRevision::read(&runtime.root).map_err(|_| Error::Storage)?;
                 runtime.reload().map_err(|_| Error::Revision)?;
-                let frame = runtime.pin();
-                let id = scope.provider();
-                let channel = frame.generation.providers.get(id).ok_or(Error::Missing)?;
-                if channel.revision() != revision || !channel.enabled {
-                    return Err(Error::Revision);
-                }
-                let projection = frame
-                    .plugins
-                    .projection
-                    .as_ref()
-                    .ok_or(Error::Unavailable)?;
-                let (host, raw) = projection.login_provider(id).ok_or(Error::Unavailable)?;
-                let (mut target, user) = match scope.as_ref() {
-                    LoginTarget::New(_) => (
-                        Target {
-                            provider: raw.id.clone(),
-                            account: String::new(),
-                            binding: String::new(),
-                            proxy: String::new(),
-                            global: None,
-                        },
-                        None,
-                    ),
-                    LoginTarget::Existing(key) => {
-                        if key.id.is_empty() {
-                            return Err(Error::Missing);
-                        }
-                        let (owner, target) = projection.target(key).ok_or(Error::Conflict)?;
-                        if !Arc::ptr_eq(host, owner) {
-                            return Err(Error::Conflict);
-                        }
-                        let rows = projection
-                            .accounts()
-                            .and_then(|s| s.accounts.get(id))
-                            .ok_or(Error::Conflict)?;
-                        let login = rows
-                            .iter()
-                            .find(|r| r.login.key == *key)
-                            .ok_or(Error::Conflict)?;
-                        (target, Some(login.login.user.as_str()))
-                    }
-                };
-                let route = Route::choose(channel, user, None)?;
-                target.proxy = route.choice().unwrap_or_default().to_owned();
-                let publication = frame
-                    .plugins
-                    .publication
-                    .as_ref()
-                    .ok_or(Error::Unavailable)?;
-                if !publication
-                    .origin
-                    .current(&runtime.plugins)
-                    .map_err(|_| Error::Storage)?
-                    || frame.plugins.changed()
-                    || ConfigRevision::read(&runtime.root).map_err(|_| Error::Storage)? != config
-                {
-                    return Err(Error::Revision);
-                }
-                Ok((
-                    Self {
-                        host: host.clone(),
-                        target,
-                        spec: raw.spec.clone(),
-                        config,
-                        methods: raw.methods.clone(),
-                    },
-                    frame.connections.clients.clone(),
-                ))
+                Self::resolve(&runtime, &runtime.pin(), &scope, &revision, config)
             }),
         )
         .await
@@ -156,9 +89,106 @@ impl Bound {
         Ok(bound)
     }
 
+    pub(super) fn resolve(
+        runtime: &Runtime,
+        frame: &crate::live::Frame,
+        scope: &LoginTarget,
+        revision: &str,
+        config: ConfigRevision,
+    ) -> Result<(Self, Arc<Clients>), Error> {
+        let original = Self::select(runtime, frame, scope, revision, config)?;
+        if !frame.plugins.changed() {
+            return Ok((original, frame.connections.clients.clone()));
+        }
+
+        // The worker can finish a routine relist after we pin the frame.
+        // Re-read once, before any RPC. Never follow a replacement session,
+        // method or credential, especially when the operation is sign-out.
+        runtime.reload().map_err(|_| Error::Revision)?;
+        let latest = runtime.pin();
+        let current = Self::select(runtime, &latest, scope, revision, original.config.clone())?;
+        if latest.plugins.changed() || !original.same(&current) {
+            return Err(Error::Revision);
+        }
+        Ok((current, latest.connections.clients.clone()))
+    }
+
+    fn select(
+        runtime: &Runtime,
+        frame: &crate::live::Frame,
+        scope: &LoginTarget,
+        revision: &str,
+        config: ConfigRevision,
+    ) -> Result<Self, Error> {
+        let id = scope.provider();
+        let channel = frame.generation.providers.get(id).ok_or(Error::Missing)?;
+        if channel.revision() != revision || !channel.enabled {
+            return Err(Error::Revision);
+        }
+        let projection = frame
+            .plugins
+            .projection
+            .as_ref()
+            .ok_or(Error::Unavailable)?;
+        let (host, raw) = projection.login_provider(id).ok_or(Error::Unavailable)?;
+        let (mut target, user) = match scope {
+            LoginTarget::New(_) => (
+                Target {
+                    provider: raw.id.clone(),
+                    account: String::new(),
+                    binding: String::new(),
+                    proxy: String::new(),
+                    global: None,
+                },
+                None,
+            ),
+            LoginTarget::Existing(key) => {
+                if key.id.is_empty() {
+                    return Err(Error::Missing);
+                }
+                let (owner, target) = projection.target(key).ok_or(Error::Conflict)?;
+                if !Arc::ptr_eq(host, owner) {
+                    return Err(Error::Conflict);
+                }
+                let rows = projection
+                    .accounts()
+                    .and_then(|s| s.accounts.get(id))
+                    .ok_or(Error::Conflict)?;
+                let login = rows
+                    .iter()
+                    .find(|r| r.login.key == *key)
+                    .ok_or(Error::Conflict)?;
+                (target, Some(login.login.user.as_str()))
+            }
+        };
+        let route = Route::choose(channel, user, None)?;
+        target.proxy = route.choice().unwrap_or_default().to_owned();
+        let publication = frame
+            .plugins
+            .publication
+            .as_ref()
+            .ok_or(Error::Unavailable)?;
+        if !publication
+            .origin
+            .current(&runtime.plugins)
+            .map_err(|_| Error::Storage)?
+            || ConfigRevision::read(&runtime.root).map_err(|_| Error::Storage)? != config
+        {
+            return Err(Error::Revision);
+        }
+        Ok(Self {
+            host: host.clone(),
+            target,
+            spec: raw.spec.clone(),
+            config,
+            methods: raw.methods.clone(),
+        })
+    }
+
     fn same(&self, other: &Self) -> bool {
         self.host.same_generation(&other.host)
             && self.spec == other.spec
+            && self.methods == other.methods
             && self.config == other.config
             && self.target.provider == other.target.provider
             && self.target.account == other.target.account

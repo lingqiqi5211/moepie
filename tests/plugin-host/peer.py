@@ -30,12 +30,19 @@ for line in sys.stdin:
                 sys.exit(1)
             emit("progress", id=call, index=i, phase="import", done=True)
         emit("initialized", id=call, plugins=[dict(spec=p["spec"], ok=True, provides=["p"], reason=None) for p in req["params"]["plugins"]])
-    elif method == "providers" and mode in ("lapse-crash", "lapse-heavy"):
+    elif method == "providers" and mode in ("lapse-crash", "lapse-heavy", "login-relist"):
+        binding = f"fixture-{os.getpid()}"
+        methods = []
+        if mode == "login-relist":
+            if os.path.exists("rotate-binding"):
+                binding += "-rotated"
+            kind = "oauth" if os.path.exists("change-method") else "api"
+            methods = [dict(type=kind, label="Synthetic", placeholder="", keyless=False)]
         emit("providers", id=call, providers=[dict(
             id="p", spec=spec["spec"], name="Synthetic", npm="", api="", single=False,
-            icon="", maxConcurrency=0, maxAccounts=0, methods=[], options=[], models=[],
+            icon="", maxConcurrency=0, maxAccounts=0, methods=methods, options=[], models=[],
             usage=False, checkin=False, fellBack=False, decide=False, searches=False,
-            accounts=[dict(key="p", binding=f"fixture-{os.getpid()}", seat="fixture-seat",
+            accounts=[dict(key="p", binding=binding, seat="" if mode == "login-relist" else "fixture-seat",
                            accountId="fixture", type="api", models=None, fellBack=False)],
         )])
     elif method == "setProviderOptions":
