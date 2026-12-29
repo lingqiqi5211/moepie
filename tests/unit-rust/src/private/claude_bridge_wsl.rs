@@ -150,10 +150,14 @@ impl Fixture {
         account_dir(&self.root, USER)
     }
 
-    async fn finish(self) {
+    async fn shutdown(&self) {
         timeout(WAIT, self.host.shutdown()).await.unwrap();
         assert!(!self.directory().join(LOCK_DIR).join(FENCE_FILE).exists());
         assert_eq!(fs::read_dir(self.root.join("v2")).unwrap().count(), 0);
+    }
+
+    async fn finish(self) {
+        self.shutdown().await;
         assert_eq!(fs::read_dir(self.root.join("home")).unwrap().count(), 0);
         fs::remove_dir_all(self.root).unwrap();
     }
@@ -325,6 +329,10 @@ async fn verify_resume(fixture: Fixture) {
         );
         println!("{label} response and guest-bound transcript resume passed");
     }
+    // Only the native attempt below may touch the home gate. Guest runs
+    // must leave even the lock directory absent.
+    let home = fixture.root.join("home");
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
     fs::write(
         fixture.root.join("settings.json"),
         b"{\"noWSLAgents\":true}",
@@ -341,7 +349,16 @@ async fn verify_resume(fixture: Fixture) {
             .await,
         Err(StartError::Unavailable)
     ));
-    fixture.finish().await;
+    fixture.shutdown().await;
+    // Native admission takes the home gate before resolving the missing CLI.
+    let locks = home.join(LOCK_DIR);
+    assert_eq!(fs::read_dir(home).unwrap().count(), 1);
+    assert!(fs::symlink_metadata(&locks).unwrap().is_dir());
+    assert_eq!(fs::read_dir(&locks).unwrap().count(), 1);
+    let gate = locks.join("admit.lock");
+    assert!(fs::symlink_metadata(&gate).unwrap().is_file());
+    fs::File::open(gate).unwrap().try_lock().unwrap();
+    fs::remove_dir_all(fixture.root).unwrap();
 }
 
 #[tokio::test]
