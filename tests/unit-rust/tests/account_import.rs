@@ -464,7 +464,7 @@ fn corrupt_store_recovers_only_with_a_private_good_backup() {
 fn reserves_named_providers_and_bounds_the_entire_batch_before_writing() {
     let s = sandbox();
     let entry = json!({"tokens":codex_tokens("new@example.test","new",FRESH,"new")}).to_string();
-    let count = json!(vec![Value::Null; 201]).to_string();
+    let count = json!(vec![Value::Null; 200]).to_string();
     assert_eq!(
         run(
             &s,
