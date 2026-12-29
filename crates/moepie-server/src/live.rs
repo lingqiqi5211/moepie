@@ -9,7 +9,10 @@ use moepie_core::{
     catalog::{self, tariff::PriceBook},
     clock::{Clock, TimeZone, Timestamp},
     gateway_settings::{GatewaySettings, Inputs, Problem, Version},
-    providers::vertex::{CredentialPaths, VertexClient},
+    providers::{
+        ProviderSet,
+        vertex::{CredentialPaths, VertexClient},
+    },
     routes::groups,
 };
 use moepie_gateway::live::{Generation, Live, Subscriptions};
@@ -402,6 +405,29 @@ fn group_accounts(
     (signed_in, deadline, problem)
 }
 
+fn add_virtual_providers(
+    providers: &mut Arc<ProviderSet>,
+    local_views: &LocalViews,
+) -> (bool, bool, bool) {
+    let claude_virtual = providers.get(claude::ID).is_none()
+        && local_views.claude.as_ref().is_some_and(|v| v.present());
+    if claude_virtual {
+        Arc::make_mut(providers).providers.push(claude::provider());
+    }
+    let codex_virtual = providers.get(codex::ID).is_none()
+        && local_views.codex.as_ref().is_some_and(|v| v.present());
+    if codex_virtual {
+        Arc::make_mut(providers).providers.push(codex::provider());
+    }
+    let antigravity_virtual = local_views.antigravity;
+    if antigravity_virtual {
+        Arc::make_mut(providers)
+            .providers
+            .push(antigravity::provider());
+    }
+    (claude_virtual, codex_virtual, antigravity_virtual)
+}
+
 fn assemble(
     data: Inputs,
     now: Timestamp,
@@ -412,26 +438,8 @@ fn assemble(
     let settings = data.settings;
     let prefs = &settings.preferences;
     let mut providers = data.providers;
-    let claude_virtual = providers.get(claude::ID).is_none()
-        && local_views.claude.as_ref().is_some_and(|v| v.present());
-    if claude_virtual {
-        Arc::make_mut(&mut providers)
-            .providers
-            .push(claude::provider());
-    }
-    let codex_virtual = providers.get(codex::ID).is_none()
-        && local_views.codex.as_ref().is_some_and(|v| v.present());
-    if codex_virtual {
-        Arc::make_mut(&mut providers)
-            .providers
-            .push(codex::provider());
-    }
-    let antigravity_virtual = local_views.antigravity;
-    if antigravity_virtual {
-        Arc::make_mut(&mut providers)
-            .providers
-            .push(antigravity::provider());
-    }
+    let (claude_virtual, codex_virtual, antigravity_virtual) =
+        add_virtual_providers(&mut providers, &local_views);
     let (catalog, db) = catalog::Snapshot::build_shared(
         &providers,
         prefs,
