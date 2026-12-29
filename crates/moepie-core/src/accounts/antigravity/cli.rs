@@ -197,9 +197,10 @@ impl Home {
         now: impl FnOnce() -> Timestamp,
     ) -> Result<Token, Error> {
         let slots = Location::files(&self.directory);
-        let seed = token.force_refresh()?;
+        let seed = slots.encode(&token.force_refresh()?);
+        let previous = slots.read_entry(Slot::Unified).await?;
         slots
-            .write_entry(Slot::Unified, Some(&slots.encode(&seed)))
+            .change_entry(Slot::Unified, previous.as_ref(), Some(&seed))
             .await?;
         slots.select(true)?;
         let command = self.command(&["usage", "--json"]);

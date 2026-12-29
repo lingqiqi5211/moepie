@@ -265,7 +265,7 @@ async fn transient_damage_keeps_virtual_provider_until_an_empty_primary_is_confi
             .snapshot(&frame.generation.providers, Fixed.now())
             .unwrap();
         assert_eq!(snapshot.discovery, Discovery::Stale);
-        assert_eq!(snapshot.accounts[antigravity::ID][0].key, key("old"));
+        assert_eq!(snapshot.accounts[antigravity::ID][0].login.key, key("old"));
         assert_eq!(fs::read_to_string(&rows).unwrap(), "[incomplete");
         fs::write(&rows, &original).unwrap();
         assert!(rt.poll().unwrap());
