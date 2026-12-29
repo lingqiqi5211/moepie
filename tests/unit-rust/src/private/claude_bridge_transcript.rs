@@ -48,6 +48,9 @@ fn pasted_image_markers_must_match_both_the_screen_and_the_actual_blocks() {
         pasted::Check::default().user(&user_row(content, ids), &expected, Some(&paste))
     };
     assert!(accepts(&shown, &[2, 10]));
+    let mut extra = shown.clone();
+    extra[0]["text"] = json!(format!("{text} and more"));
+    assert!(!accepts(&extra, &[2, 10]));
     for ids in [&[2, 3][..], &[2], &[10, 2], &[]] {
         assert!(!accepts(&shown, ids));
     }
