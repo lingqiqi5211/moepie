@@ -43,17 +43,21 @@ fn relay(
 ) -> io::Result<u8> {
     // Each direction can block independently. The outer process owns these
     // threads and can terminate the entire helper even if a pipe is full.
-    thread::Builder::new().spawn(move || {
+    let input_pump = thread::Builder::new().spawn(move || {
         let _ = pump(&mut io::stdin().lock(), &mut input);
+        // ConPTY closes the console when it loses the last input writer.
+        // Keep the writer in the thread result until the supervised child
+        // exits, even if the gateway has already closed its end of stdin.
+        #[cfg(windows)]
+        input
     })?;
     let (done, received) = mpsc::sync_channel(1);
     thread::Builder::new().spawn(move || {
         let result = pump(&mut output, &mut io::stdout().lock());
         // The gateway can close both pipes as soon as it has the transcript.
-        // Dropping the last PTY master then sends SIGHUP to the foreground
-        // group. Drain shutdown output until the CLI releases its locks and
-        // exits. The supervisor still enforces the process group's deadline.
-        #[cfg(unix)]
+        // Keep draining so a final write cannot block ConPTY or lose the last
+        // Unix PTY master and send SIGHUP during account cleanup. The outer
+        // supervisor still enforces the process tree's shutdown deadline.
         let result = match result {
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                 pump(&mut output, &mut io::sink())
@@ -63,6 +67,8 @@ fn relay(
         let _ = done.send(result);
     })?;
     let code = wait()?;
+    // Never join a pump that can still be blocked reading the parent pipe.
+    drop(input_pump);
     received.recv_timeout(DRAIN).map_err(|_| {
         io::Error::new(
             io::ErrorKind::TimedOut,

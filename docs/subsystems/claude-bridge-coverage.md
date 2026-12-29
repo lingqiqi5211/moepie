@@ -79,7 +79,18 @@ private directory behind.
 ## Windows and WSL
 
 Windows prefers the native executable. Interactive requests run under a
-ConPTY helper in the Windows job. If the configured command is `claude` and
+ConPTY helper in the Windows job. The helper keeps the last input writer
+until the child exits and drains output after the gateway closes its pipes.
+The [terminal regression](../../tests/unit-rust/tests/proc/terminal.rs) checks
+that the child can still write 512 KiB before cancellation and that the
+helper and descendants exit before the account lease changes hands.
+
+On Unix the gateway sends SIGTERM and allows five seconds for cleanup.
+On Windows `stop_claude` terminates the job immediately. Cancellation can
+interrupt the CLI while it saves account data or removes a refresh lock.
+Keeping the console open until termination cannot guarantee a completed save.
+
+If the configured command is `claude` and
 there is no native program, the gateway checks `noWSLAgents` before listing
 running distributions. A missing settings file allows discovery. A disabled
 or unreadable configuration blocks it.

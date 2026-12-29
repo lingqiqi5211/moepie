@@ -115,6 +115,13 @@ fn family(case: &str, address: &str) {
     line.read_exact(&mut [0]).unwrap();
     if case == "closed" {
         println!("synthetic output after pipe closure");
+        // Exceed both pipe buffers before acknowledging the write. A relay
+        // that unregisters its reader on BrokenPipe must fail this case.
+        let mut stdout = io::stdout().lock();
+        for _ in 0..64 {
+            stdout.write_all(&[b'x'; 8192]).unwrap();
+        }
+        stdout.flush().unwrap();
         line.write_all(b"W").unwrap();
     }
     if matches!(case, "blocked" | "closed") {
@@ -281,6 +288,17 @@ async fn terminal_cancellation_reaps_descendants_even_if_the_wrapper_exited_or_o
                 !status.success(),
                 "the live terminal helper must be stopped"
             );
+            // The helper owns both pump threads. Waiting for the helper and
+            // its last diagnostic writer catches a surviving process or a
+            // pipe handle inherited past the end of the supervised job.
+            let mut diagnostics = Vec::new();
+            let mut stderr = child.stderr.take().unwrap();
+            timeout(SOON, stderr.read_to_end(&mut diagnostics))
+                .await
+                .expect("helper pipe still open after stop")
+                .unwrap();
+            assert!(diagnostics.is_empty(), "helper failed: {diagnostics:?}");
+            assert_eq!(child.wait().await.unwrap(), status);
         }
         family.assert_gone();
         assert!(
