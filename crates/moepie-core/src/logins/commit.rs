@@ -121,6 +121,24 @@ impl Ticket {
     pub fn add_copilot(library: Arc<Library>) -> Result<Self, Error> {
         Self::add_builtin(library, crate::accounts::copilot::provider())
     }
+    pub fn begin_virtual_antigravity(
+        library: Arc<Library>,
+        target: AccountKey,
+        revision: Option<String>,
+        choice: Option<Choice>,
+    ) -> Result<Self, Error> {
+        let draft = crate::accounts::antigravity::provider();
+        if target.provider != draft.id {
+            return Err(Error::Conflict);
+        }
+        Self::open(
+            library,
+            target,
+            revision.unwrap_or_else(|| draft.revision()),
+            choice,
+            Some(draft),
+        )
+    }
     fn add_builtin(library: Arc<Library>, draft: ProviderSettings) -> Result<Self, Error> {
         let target = AccountKey {
             provider: draft.id.clone(),
@@ -152,6 +170,12 @@ impl Ticket {
         }
         if target.provider == crate::accounts::copilot::ID
             && (!crate::accounts::copilot::eligible(&set)
+                || (pending.is_some() && set.get(&target.provider).is_some()))
+        {
+            return Err(Error::Revision);
+        }
+        if target.provider == crate::accounts::antigravity::ID
+            && (!crate::accounts::antigravity::eligible(&set)
                 || (pending.is_some() && set.get(&target.provider).is_some()))
         {
             return Err(Error::Revision);
@@ -390,7 +414,12 @@ impl Ticket {
             }
         }
         let different_seat = !self.target.id.is_empty() && index.is_none();
-        if different_seat && matches!(agent, crate::accounts::claude::ID | copilot::ID) {
+        if different_seat
+            && matches!(
+                agent,
+                crate::accounts::claude::ID | copilot::ID | crate::accounts::antigravity::ID
+            )
+        {
             return Err(Error::Conflict);
         }
         if different_seat && agent == crate::accounts::codex::ID {
@@ -447,6 +476,11 @@ impl Ticket {
         }
         let index = self.match_target((agent, rows), &existing, &new.seat, &name)?;
         let fields = &mut new.fields;
+        if agent == crate::accounts::antigravity::ID
+            && let Some(i) = index
+        {
+            crate::accounts::antigravity::merge_login(&rows[i], fields)?;
+        }
         for (key, value) in [("agent", agent), ("user", new.user.as_str())] {
             fields.insert(key.into(), to_raw_value(value).map_err(|_| Error::Storage)?);
         }

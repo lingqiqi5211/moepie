@@ -71,6 +71,10 @@ impl Work {
             )?;
             let activation = adapter.prepare_activation(&runtime.root, &target)?;
             (ticket, None, activation)
+        } else if target.provider == moepie_core::accounts::antigravity::ID
+            && let Some(agy) = &runtime.antigravity
+        {
+            (agy.ticket(&frame, target, revision, choice)?, None, None)
         } else if target.provider == copilot::ID {
             let ticket = super::super::copilot::ticket(&runtime, &frame, target, revision, choice)?;
             (ticket, None, None)

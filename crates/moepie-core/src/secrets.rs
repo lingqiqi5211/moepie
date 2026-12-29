@@ -4,7 +4,12 @@ use crate::{logins::Secret, proc::Command as Tool};
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
+    process::Stdio,
     time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::timeout,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -65,6 +70,18 @@ impl Security {
         let text = out.trim_ascii();
         Ok(Secret(decode(text).unwrap_or_else(|| text.to_vec())))
     }
+    pub(crate) async fn find_printed(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<Vec<u8>, Error> {
+        let mut out = self.execute(service, account, Action::Find).await?;
+        // `security -w` appends a line terminator to the printed value.
+        if out.last() == Some(&b'\n') {
+            out.pop();
+        }
+        Ok(out)
+    }
     /// Read attributes only. Asking for the password here would trigger UI.
     pub async fn stat(&self, service: &str, account: &str) -> Result<String, Error> {
         let out = self.execute(service, account, Action::Stat).await?;
@@ -81,6 +98,79 @@ impl Security {
         self.execute(service, account, Action::Put(value))
             .await
             .map(drop)
+    }
+    pub(crate) fn interactive_put_line(
+        &self,
+        (service, account): (&str, &str),
+        bytes: &[u8],
+        update: bool,
+    ) -> Result<String, Error> {
+        fn word(value: &str) -> bool {
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:+/=".contains(&b))
+        }
+        use std::fmt::Write as _;
+        if ![service, account].into_iter().all(word) {
+            return Err(Error::Unavailable);
+        }
+        let flag = if update { " -U" } else { "" };
+        let mut line = format!("add-generic-password{flag} -s {service} -a {account}");
+        if let Some(value) = std::str::from_utf8(bytes).ok().filter(|text| word(text)) {
+            write!(&mut line, " -w {value}").map_err(|_| Error::Unavailable)?;
+        } else {
+            line.push_str(" -X ");
+            for byte in bytes {
+                write!(&mut line, "{byte:02x}").map_err(|_| Error::Unavailable)?;
+            }
+        }
+        if let Some(path) = &self.keychain {
+            let path = path
+                .to_str()
+                .filter(|path| word(path))
+                .ok_or(Error::Unavailable)?;
+            write!(&mut line, " {path}").map_err(|_| Error::Unavailable)?;
+        }
+        line.push('\n');
+        // The interactive reader uses a 4096-byte buffer including its NUL.
+        if line.len() > 4095 {
+            return Err(Error::Unavailable);
+        }
+        Ok(line)
+    }
+
+    /// `security -i` can exit zero after reporting a command failure.
+    pub(crate) async fn run_interactive(&self, line: String) -> Result<(), Error> {
+        let mut child = Tool::new(&self.program)
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .map_err(|_| Error::Unavailable)?;
+        let mut stdin = child.stdin.take().ok_or(Error::Unavailable)?;
+        let stderr = child.stderr.take().ok_or(Error::Unavailable)?;
+        let mut diagnostic = Vec::new();
+        let write = async move { stdin.write_all(line.as_bytes()).await };
+        let read = async { stderr.take(16384).read_to_end(&mut diagnostic).await };
+        let result = timeout(self.wait, async {
+            tokio::try_join!(child.wait(), write, read)
+        })
+        .await;
+        match result {
+            Ok(Ok((status, (), _))) if status.success() && !interactive_error(&diagnostic) => {
+                Ok(())
+            }
+            Ok(_) => {
+                let _ = child.kill().await;
+                Err(Error::Unavailable)
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                Err(Error::Timeout)
+            }
+        }
     }
     pub async fn remove(&self, service: &str, account: &str) -> Result<(), Error> {
         match self.execute(service, account, Action::Remove).await {
@@ -131,6 +221,16 @@ impl Security {
         }
     }
 }
+fn interactive_error(diagnostic: &[u8]) -> bool {
+    String::from_utf8_lossy(diagnostic).lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("security:")
+            || ["SecKeychain", "SecItem", "OSStatus", "errSec"]
+                .iter()
+                .any(|mark| line.contains(mark))
+    })
+}
+
 enum Action<'a> {
     Find,
     Stat,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::signin::renew::Request;
+use crate::signin::{Material, renew::Request};
 use moepie_core::{
     accounts::{Discovery, Store},
     fs_store::FileLock,
@@ -162,9 +162,11 @@ impl Refresh for ChatGpt {
             let old = codex::renewable(row)?;
             let next = self.renew_token(net, &old, Reason::Expiry.wire()).await?;
             Ok(Rotation {
-                auth: next.record()?,
                 credential: credential(&next)?,
-                plan: Some(next.plan),
+                material: Material::Auth {
+                    auth: next.record()?,
+                    plan: Some(next.plan),
+                },
             })
         })
     }

@@ -30,6 +30,15 @@ pub(crate) fn host_codex(
     )))
 }
 
+pub(crate) fn host_antigravity(
+    home: &std::path::Path,
+) -> Option<moepie_core::accounts::antigravity::Cli> {
+    if std::env::var_os("MOEPIE_TEST_NO_HOST_ACCOUNTS").is_some() {
+        return None;
+    }
+    moepie_core::accounts::antigravity::Cli::find_local(home)
+}
+
 pub(crate) fn host_claude(
     root: &std::path::Path,
     home: &std::path::Path,
@@ -125,14 +134,16 @@ impl Installation<'_> {
         output(report.map_err(io::Error::other)?)
     }
     pub fn open(&self) -> io::Result<(Arc<Runtime>, Lease)> {
-        self.open_with(None)
+        self.open_with(None, None)
     }
     pub fn open_production(&self) -> io::Result<(Arc<Runtime>, Lease)> {
-        self.open_with(host_codex(&self.paths.home)?)
+        let home = &self.paths.home;
+        self.open_with(host_codex(home)?, host_antigravity(home))
     }
     fn open_with(
         &self,
         local: Option<moepie_core::accounts::codex::Codex>,
+        agy: Option<moepie_core::accounts::antigravity::Cli>,
     ) -> io::Result<(Arc<Runtime>, Lease)> {
         let job = self.migration();
         if job.recover().map_err(io::Error::other)? {
@@ -173,6 +184,10 @@ impl Installation<'_> {
                 .map_err(io::Error::other)?;
             job.complete_setup(&root).map_err(io::Error::other)?;
         }
+        let runtime = match agy {
+            Some(cli) => runtime.with_antigravity(cli),
+            None => runtime,
+        };
         Ok((Arc::new(runtime), lease))
     }
 }

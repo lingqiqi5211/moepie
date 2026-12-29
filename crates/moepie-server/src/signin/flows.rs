@@ -1,7 +1,9 @@
+mod challenge;
 mod target;
+
 use super::{
     Network, Operation, blocking,
-    callback::{self, Browser, Destination, Loopback},
+    callback::{self, Destination, Loopback},
     lock,
 };
 use crate::{
@@ -51,6 +53,8 @@ pub enum Poll {
 pub enum Challenge {
     #[doc(hidden)]
     External(super::claude::External),
+    #[doc(hidden)]
+    Antigravity(super::antigravity::External),
     Bound {
         url: String,
         redirect: String,
@@ -135,7 +139,6 @@ fn proxy(input: LoginProxy) -> Choice {
         LoginProxy::Custom { url } => Choice::Custom(url),
     }
 }
-const BROWSER_TIMEOUT: Duration = Duration::from_secs(600);
 const LIMIT: Duration = Duration::from_secs(900);
 const OPEN: u8 = 0;
 const COMMIT: u8 = 1;
@@ -149,7 +152,26 @@ struct Pending {
     port: Option<u16>,
     blocked: Option<CallbackBlocked>,
     destination: Option<Arc<Destination>>,
-    external: Option<Arc<super::claude::Paste>>,
+    external: Option<Paste>,
+}
+#[derive(Clone)]
+enum Paste {
+    Claude(Arc<super::claude::Paste>),
+    Antigravity(Arc<super::antigravity::Paste>),
+}
+impl Paste {
+    fn accept(&self, text: &str) -> Result<(), Error> {
+        match self {
+            Self::Claude(paste) => paste.accept(text),
+            Self::Antigravity(paste) => paste.accept(text),
+        }
+    }
+    fn waiting(&self) -> bool {
+        match self {
+            Self::Claude(paste) => paste.waiting(),
+            Self::Antigravity(paste) => paste.waiting(),
+        }
+    }
 }
 impl Pending {
     fn validate_display(&self) -> Result<(), Error> {
@@ -191,6 +213,7 @@ struct Work {
 }
 enum Input {
     External(super::claude::External),
+    Antigravity(super::antigravity::External),
     Browser {
         receive: oneshot::Receiver<Result<String, Error>>,
         verifier: Secret,
@@ -422,107 +445,6 @@ impl From<Method> for LoginMethod {
         }
     }
 }
-impl Challenge {
-    fn prepare(
-        self,
-        method: Method,
-        state: String,
-        bind: callback::Bind,
-    ) -> Result<(Pending, Input, Duration), Error> {
-        let (challenge, reserved) = match self {
-            Self::Bound {
-                url,
-                redirect,
-                link_only,
-                verifier,
-                listener,
-            } => (
-                Self::Browser {
-                    url,
-                    redirect,
-                    link_only,
-                    verifier,
-                    paste_only: false,
-                },
-                Some(listener),
-            ),
-            other => (other, None),
-        };
-        let (public, source, ttl) = match challenge {
-            Self::External(flow) if method == Method::Browser => {
-                let public = Pending {
-                    url: flow.paste.link.address.clone(),
-                    code: None,
-                    link_only: false,
-                    port: flow.paste.link.port(),
-                    blocked: None,
-                    destination: None,
-                    external: Some(flow.paste.clone()),
-                };
-                (public, Input::External(flow), BROWSER_TIMEOUT)
-            }
-            Self::Device {
-                url,
-                code,
-                poll,
-                interval,
-                expires,
-            } if method == Method::Device && !poll.0.is_empty() && !code.is_empty() => {
-                let public = Pending {
-                    url,
-                    code: Some(code),
-                    link_only: true,
-                    port: None,
-                    blocked: None,
-                    destination: None,
-                    external: None,
-                };
-                (
-                    public,
-                    Input::Device {
-                        poll,
-                        interval: interval.max(Duration::from_secs(1)),
-                    },
-                    expires.min(LIMIT),
-                )
-            }
-            Self::Browser {
-                url,
-                redirect,
-                link_only,
-                paste_only,
-                verifier,
-            } if method == Method::Browser => {
-                let b = Browser::prepare(redirect, state, paste_only, bind, reserved)?;
-                let destination = Arc::new(b.destination);
-                let public = Pending {
-                    url,
-                    code: None,
-                    link_only,
-                    port: b.port,
-                    blocked: b.blocked,
-                    destination: Some(destination.clone()),
-                    external: None,
-                };
-                (
-                    public,
-                    Input::Browser {
-                        receive: b.receive,
-                        verifier,
-                        destination,
-                    },
-                    BROWSER_TIMEOUT,
-                )
-            }
-            _ => return Err(Error::Unavailable),
-        };
-        if ttl.is_zero() {
-            return Err(Error::Expired);
-        }
-        public.validate_display()?;
-        Ok((public, source, ttl))
-    }
-}
 impl Attempt {
     fn stop(&self, reason: u8) {
         if self
@@ -622,6 +544,7 @@ impl Attempt {
     async fn execute(self: Arc<Self>, work: Work, input: Input) -> Result<Receipt, Error> {
         let connection = match input {
             Input::External(flow) => flow.finish(&self.stop, self.deadline).await?,
+            Input::Antigravity(flow) => flow.finish(&self.stop, self.deadline).await?,
             other => tokio::select! {
                 biased;
                 _=self.stop.notified()=>return Err(Error::Canceled),
@@ -661,7 +584,7 @@ impl Attempt {
 impl Work {
     async fn connect(&self, input: Input) -> Result<Connection, Error> {
         let token = match input {
-            Input::External(_) => return Err(Error::Unavailable),
+            Input::External(_) | Input::Antigravity(_) => return Err(Error::Unavailable),
             Input::Browser {
                 mut receive,
                 verifier,

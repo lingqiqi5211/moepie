@@ -79,6 +79,24 @@ pub fn write_atomic(path: &Path, data: &[u8], access: Access) -> io::Result<()> 
     Ok(())
 }
 
+/// Publish a complete private file only while the destination is absent.
+/// A hard link fails atomically if another writer created it first.
+pub(crate) fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let (mut file, temp) = Temp::create(path)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+    patiently(|| fs::hard_link(&temp.0, path))?;
+    #[cfg(unix)]
+    let _ = File::open(dir).and_then(|dir| dir.sync_all());
+    Ok(())
+}
+
 /// Check the prerequisites for an atomic replacement without touching the
 /// target or following a backup link. Only a later rename can prove success.
 pub(crate) fn probe_replace(path: &Path) -> io::Result<()> {

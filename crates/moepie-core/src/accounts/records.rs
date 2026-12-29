@@ -200,6 +200,24 @@ impl Row {
         })
     }
 
+    pub(super) fn renew_antigravity(
+        &mut self,
+        next: &antigravity::Renewed,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        self.patch(|fields| {
+            put(fields, "agyUnified", &next.sidecar)?;
+            if let Some(auth) = &next.auth {
+                put(fields, "auth", auth)?;
+                if !next.plan.is_empty() {
+                    put(fields, "plan", &next.plan)?;
+                }
+                fields.remove("lapsed");
+            }
+            put(fields, "renewed", now.to_string())
+        })
+    }
+
     pub(super) fn stored_on(&self) -> bool {
         self.data.on
     }

@@ -5,7 +5,9 @@ use moepie_core::{
     fs_store::FileLock,
     logins::{Observed, Secret, rotation_lock},
 };
-use moepie_server::signin::{Credential, Network, Operation, Refresh, Renewals, Rotation};
+use moepie_server::signin::{
+    Credential, Material, Network, Operation, Refresh, Renewals, Rotation,
+};
 use std::{
     future::IntoFuture,
     process::Stdio,
@@ -49,8 +51,10 @@ impl Refresh for Fake {
                 return Err(Error::Refused);
             }
             Ok(Rotation {
-                auth: to_raw_value(&json!({"seat":"alpha","token":"fresh"})).unwrap(),
-                plan: Some("Team".into()),
+                material: Material::Auth {
+                    auth: to_raw_value(&json!({"seat":"alpha","token":"fresh"})).unwrap(),
+                    plan: Some("Team".into()),
+                },
                 credential: Credential {
                     observed: Observed::new("alpha".into(), &bytes)?,
                     access: Secret(bytes),

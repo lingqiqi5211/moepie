@@ -91,6 +91,8 @@ async fn fake_security_exits_and_deadlines_are_distinct_and_redacted() {
 #[tokio::test]
 #[ignore = "GitHub-hosted macOS only, with an isolated temporary keychain"]
 async fn github_temporary_keychain() {
+    use moepie_core::accounts::antigravity::{Entry, Slot};
+
     assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
     assert_eq!(
         std::env::var("RUNNER_ENVIRONMENT").as_deref(),
@@ -125,10 +127,19 @@ async fn github_temporary_keychain() {
         let token = k.find("fixture", "row").await.ok()?;
         let date = k.stat("fixture", "row").await.ok()?;
         k.remove("fixture", "row").await.ok()?;
+        let slot = Slot::Unified;
+        let first = b"go-keyring-base64:e30=";
+        let exact = b"go-keyring-base64:e30=\n";
+        k.change(slot, None, Some(first)).await.ok()?;
+        k.change(slot, Some(first), Some(exact)).await.ok()?;
+        let readback = k.read(slot).await.ok()??;
+        k.change(slot, Some(exact), None).await.ok()?;
         Some(
             token.0 == b"dummy"
                 && !date.is_empty()
-                && k.find("fixture", "row").await.err() == Some(Error::Missing),
+                && k.find("fixture", "row").await.err() == Some(Error::Missing)
+                && readback.0 == exact
+                && k.read(slot).await.ok()?.is_none(),
         )
     }
     .await;
