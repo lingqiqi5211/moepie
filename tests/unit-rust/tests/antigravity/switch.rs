@@ -1,4 +1,6 @@
 use super::PAYLOAD;
+#[path = "host_switch.rs"]
+mod host_switch;
 #[cfg(unix)]
 #[path = "mac.rs"]
 mod mac;

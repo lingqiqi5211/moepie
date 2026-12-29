@@ -24,6 +24,18 @@ pub enum SwitchNotice {
     DesktopKeepsItsLogin { agy_also_keeps_its_login: bool },
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub struct LoginChange {
+    pub prev: String,
+    pub user: String,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum GuardStatus {
+    Watching,
+    Stopped(Option<LoginChange>),
+}
+
 #[derive(Clone, Eq, PartialEq)]
 struct Entries {
     legacy: Option<EntryValue>,
@@ -58,6 +70,16 @@ impl Entries {
             Slot::Unified => self.unified = value,
         }
     }
+    fn change_to(&self, next: &Self) -> Option<LoginChange> {
+        let user = Token::parse(&next.active()?.raw).ok()?.user().to_owned();
+        let prev = self
+            .active()
+            .and_then(|entry| Token::parse(&entry.raw).ok())
+            .map(|token| token.user().to_owned())
+            .unwrap_or_default();
+        (!prev.eq_ignore_ascii_case(&user)).then_some(LoginChange { prev, user })
+    }
+
     fn active(&self) -> Option<&EntryValue> {
         let (first, second) = if self.selected {
             (Slot::Unified, Slot::Legacy)
@@ -241,6 +263,15 @@ impl Switch {
         Ok(())
     }
 
+    /// The applied switch read both slots and the selection back under the lock.
+    pub fn confirmed_login_change(&self) -> Option<LoginChange> {
+        self.before.change_to(&self.after)
+    }
+
+    pub fn has_displaced_logins(&self) -> bool {
+        self.displaced.iter().any(|logins| !logins.is_empty())
+    }
+
     /// Reassert a completed switch only while a previously observed process is
     /// alive. Return false when the caller must stop watching.
     pub async fn recheck(
@@ -248,12 +279,21 @@ impl Switch {
         previously_running: bool,
         check: impl Future<Output = Result<(), Error>>,
     ) -> Result<bool, Error> {
-        if !previously_running || self.displaced.iter().all(Vec::is_empty) {
-            return Ok(false);
+        Ok(self.recheck_observed(previously_running, check).await? == GuardStatus::Watching)
+    }
+
+    /// Report an external login only from the snapshot that ends this guard.
+    pub async fn recheck_observed(
+        &mut self,
+        previously_running: bool,
+        check: impl Future<Output = Result<(), Error>>,
+    ) -> Result<GuardStatus, Error> {
+        if !previously_running || !self.has_displaced_logins() {
+            return Ok(GuardStatus::Stopped(None));
         }
         let _lock = self.lock().await?;
         if !self.is_current()? {
-            return Ok(false);
+            return Ok(GuardStatus::Stopped(None));
         }
         check.await?;
         let current = self.location.snapshot().await?;
@@ -264,7 +304,7 @@ impl Switch {
                 continue;
             }
             if !actual.is_some_and(|login| self.displaced[slot as usize].contains(&login)) {
-                return Ok(false);
+                return Ok(GuardStatus::Stopped(self.after.change_to(&current)));
             }
             target.set(slot, self.after.get(slot).cloned());
         }
@@ -272,7 +312,7 @@ impl Switch {
         if current.selected != self.after.selected
             && (self.before.selected == self.after.selected || target == current)
         {
-            return Ok(false);
+            return Ok(GuardStatus::Stopped(self.after.change_to(&current)));
         }
         target.selected = self.after.selected;
         if target != current {
@@ -281,7 +321,7 @@ impl Switch {
         // The selected account can renew as well. Use its latest bytes if a
         // displaced process later writes back over it.
         self.after = target;
-        Ok(true)
+        Ok(GuardStatus::Watching)
     }
 
     fn is_current(&self) -> Result<bool, Error> {

@@ -1,5 +1,6 @@
 //! Version 2 management contract. No handlers are mounted here. Use the
 //! operation's scope to select a backend before resolving its path.
+pub mod account_switch;
 pub mod events;
 pub mod login;
 mod registry;

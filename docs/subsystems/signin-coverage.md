@@ -54,8 +54,22 @@ forward in changed slots. Carry them only while the prior selection still
 matches. A clean rollback leaves the previous generation active. Original
 credentials remain in private recovery copies. A legacy-only switch
 preserves the independent Desktop session when Desktop is present or its
-status is unknown. Route integration, process observation and guard
-scheduling are separate from the switch entry.
+status is unknown.
+
+F2 can own one `management::account_switch::SwitchHost` per local store and
+supply a `ProcessProbe` with the observed Desktop state and each possible
+writer's PID and start identity. After local authorization, `switch` makes
+one explicit C1 switch. The host polls every 30 seconds while an observed
+writer is still alive. A refused or timed-out store recheck backs off for ten
+minutes, and an ambiguous write stops observation. `shutdown` waits for the
+current operation and stops polling. F2 supplies the native process probe and
+route authorization.
+
+The host records timeline events using the actual selected agy login confirmed
+by readback, including an external change confirmed when a guard ends. A
+Desktop preservation outcome records a change only when agy's active login
+changed. A write failure in the timeline is reported through the receipt or
+watch status and leaves the confirmed system switch in effect.
 
 `Cli::wsl` describes an isolated mapping for a trusted launcher. Native WSL
 registration still needs guest discovery and guest process-tree termination.
@@ -202,6 +216,7 @@ as a fallback. See [account storage](accounts-coverage.md).
 | `TestAgyRefreshUnifiedCLI` | The host tests cover single-flight renewal, live readback, revocation on the primary grant, an independent sidecar and a late renewal racing an external edit. |
 | `TestAgySwitchWritesTheUnifiedSignInItKeeps`, `TestAgySwitchWithoutUnifiedNoAppTakesTheFlag`, `TestAgySwitchWithoutUnifiedLeavesTheAppItsSignIn`, `TestAgyFailedSwitchPutsBackBothEntriesAndTheFlag` | `antigravity::switch` covers the two slots, Desktop preservation, selection, backup and byte-exact rollback. |
 | `TestAntigravityLiveSwitchAndAntiOverwriteGuard`, `TestAgyGuardPutsBackBothEntriesAndTheFlag`, `TestAgyGuardLeavesTheAppsUnifiedSignIn` | The switch tests supply process liveness and exercise refreshed displaced credentials, successive switches, current-account renewal, selector-only edits, external grants and preservation of the previous guard after clean rollback. |
+| `TestSwitchAgyLoginAndGuardRecordActiveTimeline`, `TestAgyGuardStatZeroPromptBackoffAndCancel` | `antigravity/host_switch.rs` exercises explicit switch readback, displaced writers, external timeline records, PID reuse, denied-write backoff, Desktop selection and timeline write failure. The native process probe belongs to F2. |
 | `TestAgyMacKeychainRead`, macOS interactive write boundary | `antigravity::switch::mac` uses a fake `security` executable to verify hex readback, byte-exact rollback via stdin and preflight refusal for an oversized command. The hosted temporary keychain test additionally exercises a named keychain. |
 | Legacy Linux file selection and standalone discovery recovery | `antigravity_linux` tests address and WSL marker selection without opening a bus. `transient_damage_keeps_virtual_provider_until_an_empty_primary_is_confirmed` covers failures with and without a valid empty backup. |
 | `TestAgyProcKind`, `TestAgyGuardStatZeroPromptBackoffAndCancel` | Live process detection, native diagnostics and scheduled guard calls belong to host integration. |
@@ -253,7 +268,7 @@ The following references use 0.1.17 and the device and proxy changes in
 
 | Reference | Owner and reason |
 | --- | --- |
-| `ImportBoxFinishesThePastedSignIn`, `ImportBoxFinishesAPastedClaudeCode`, `ImportTellsAddressesFromAccounts` | D4, the management UI and D1 choose the input type. This host accepts only the callback for the named attempt. |
+| `ImportBoxFinishesThePastedSignIn`, `ImportBoxFinishesAPastedClaudeCode`, `ImportTellsAddressesFromAccounts` | The [offline importer](account-import-coverage.md) accepts selected account export files. This host accepts the callback for the named attempt. |
 | `SignInRevokedWords`, `RevokedSideLoginMarkedTillSignedInAgain`, `RevokedSignInLeavesOthersMarks`, `UpsertLoginKeepsRevokedMarkForTheSameSignIn` | Vendor adapters own refusal classification, imported credential comparison and lapse reporting. The host checks changed rows and clears prior marks on verified sign-in. |
 | `CodexSignInSignsInWhenSignedOut`, `CodexLoginSavedBeforeWorkspaces` | See [Codex login and storage](codex-signin-coverage.md). |
 | `ChatGPTSignOutGoesThroughItsProxy` | The SIWC account adapter owns the remote revoke. The 0.1.17 caller dispatches `ChatGPTAPIID` in `logins.go` to `chatgpt_api.go`. Codex removes the verified local login. |

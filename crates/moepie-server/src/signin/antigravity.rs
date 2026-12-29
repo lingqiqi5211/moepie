@@ -11,7 +11,8 @@ use moepie_core::{
     accounts::{
         AccountKey, Discovery, Library, SavedLogin, Store, StoredSource,
         antigravity::{
-            self, Cli, Desktop, Home, Location, Saved, Switch, SwitchNotice, Token, Track,
+            self, Cli, Desktop, GuardStatus, Home, Location, LoginChange, Saved, Switch,
+            SwitchNotice, Token, Track,
         },
     },
     clock::Clock,
@@ -320,6 +321,20 @@ impl AppliedSwitch {
             Some(&self.change),
         )
         .await
+    }
+
+    pub fn confirmed_login_change(&self) -> Option<LoginChange> {
+        self.change.confirmed_login_change()
+    }
+
+    pub fn has_displaced_logins(&self) -> bool {
+        self.change.has_displaced_logins()
+    }
+
+    /// Retain the guard across a temporary keyring access error.
+    pub async fn recheck_observed(&mut self) -> Result<GuardStatus, Error> {
+        let check = self.check();
+        self.change.recheck_observed(true, check).await
     }
 
     /// A false process probe or a changed external login ends this guard.

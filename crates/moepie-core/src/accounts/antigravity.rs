@@ -11,7 +11,7 @@ pub mod timeline;
 pub use cli::{Cli, Home};
 pub use keyring::{Entry, EntryOp, Location, Platform, Slot, decode_keychain};
 pub use legacy::LegacyGrant;
-pub use switching::{Desktop, Switch, SwitchNotice};
+pub use switching::{Desktop, GuardStatus, LoginChange, Switch, SwitchNotice};
 
 use super::{SavedLogin, StoredSource, disk::Disk, records::source_rows};
 use crate::{
