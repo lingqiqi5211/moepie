@@ -242,6 +242,22 @@ async fn malformed_credits_policy_cannot_reopen_a_held_account() {
 }
 
 #[tokio::test]
+async fn malformed_credits_field_suspends_an_otherwise_healthy_codex_route() {
+    let vendor = Vendor::start(Expiry::None, 0).await;
+    let rig = Rig::start(&vendor, false).await;
+    let key = rig.key(Some("one"));
+    settings(&rig, json!({"codexNoCredits":[MAIL]}));
+    usage(&vendor, 100, 100, 0);
+    assert_eq!(rig.turn_before_quota_deadline(&key).await.status(), 429);
+    settings(&rig, json!({"codexNoCredits":false}));
+    assert_eq!(rig.turn(&key, None, false).await.status(), 503);
+    assert!(vendor.calls.posts.lock().unwrap().is_empty());
+    settings(&rig, json!({}));
+    assert_eq!(rig.turn_before_quota_deadline(&key).await.status(), 200);
+    assert_eq!(vendor.calls.posts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn an_unread_quota_does_not_route_a_seat_with_paid_credits_disabled() {
     let vendor = Vendor::start(Expiry::None, 0).await;
     let rig = Rig::start(&vendor, false).await;
