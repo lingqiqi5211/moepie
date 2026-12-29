@@ -39,7 +39,16 @@ fn only_complete_image_markers_can_be_mistaken_for_attachment_echoes() {
     screen.receive(b"\x1b[H\r\x1b[2C\x1b[37B[Pasted\x1b[11Gtext\x1b[16G#1\x1b[19G+3\x1b[22Glines]");
     screen.receive(b"\x1b[H\r\x1b[27C\x1b[37B[Image\x1b[35G#2]");
     assert_eq!(screen.paste_markers(), (vec![2], vec![1]));
-    screen.receive(b"\x1b[H\r\x1b[2C\x1b[37B[Image\x1b[10G#10]\x1b[K");
+    // A column jump leaves the old 'd' from "[Pasted" in place. The
+    // resulting "[Imaged#10]" must not count as an attachment.
+    let next = b"\x1b[H\r\x1b[2C\x1b[37B[Image\x1b[10G#10]\x1b[7m \x1b[27m\x1b[40;1H\x1b[38;14H";
+    screen.receive(next);
+    // The previous attachment is still on the right of the same row.
+    assert_eq!(screen.paste_markers(), (vec![2], vec![]));
+
+    // ConPTY clears row 38 after moving the previous text to row 37.
+    screen.receive(b"\x1b[37;1H\r\x1b[1B  \x1b[7m \x1b[27m\x1b[K\x1b[40;1H\x1b[38;3H");
+    screen.receive(next);
     assert_eq!(screen.paste_markers(), (vec![10], vec![]));
 }
 
