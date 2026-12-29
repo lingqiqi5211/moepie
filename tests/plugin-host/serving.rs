@@ -21,6 +21,8 @@ use tokio::{
 
 #[path = "serving_address.rs"]
 mod address;
+#[path = "serving_agy.rs"]
+mod agy;
 #[path = "serving_lapse.rs"]
 mod lapse;
 #[path = "serving_limits.rs"]

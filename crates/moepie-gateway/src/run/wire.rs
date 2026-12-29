@@ -30,7 +30,7 @@ pub(super) fn configure(request: &Request, c: &Candidate) -> bool {
     let Ok(limits) = Limits::checked(
         moepie_core::routes::admission::Concurrency {
             provider: plan::setting(p, "maxConcurrency"),
-            plugin: crate::plugins::route(&request.frame, c)
+            plugin: crate::plugins::route(&request.frame, c, request.now())
                 .map_or(0, |r| r.max_concurrency as i32),
             account,
         },
@@ -62,13 +62,8 @@ impl Request {
             Provider::selected(p, key, self.frame.signatures.clone())?
         };
         provider.hide_identity = self.g.identity.as_ref().is_some_and(|who| who.restricted());
-        let upstream = if self
-            .frame
-            .plugins
-            .as_ref()
-            .is_some_and(|p| p.owns(&c.provider.id))
-        {
-            crate::plugins::route(&self.frame, c)?
+        let upstream = if crate::plugins::uses(&self.frame, c, self.now()) {
+            crate::plugins::route(&self.frame, c, self.now())?
                 .model
                 .native_id()
                 .to_owned()
@@ -240,12 +235,12 @@ impl Request {
         let mut order = Order::new(&self);
         // An account fallback may use another tokenizer. Keep mixed plans
         // on the requested provider/model, even if it can only estimate.
-        let pinned = self.frame.plugins.as_ref().and_then(|directory| {
+        let pinned = self.frame.plugins.as_ref().and_then(|_| {
             let first = self.plan.order.first()?;
             self.plan
                 .order
                 .iter()
-                .any(|c| directory.owns(&c.provider.id))
+                .any(|c| crate::plugins::uses(&self.frame, c, self.now()))
                 .then(|| {
                     self.frame
                         .generation
@@ -270,13 +265,9 @@ impl Request {
             if model.provider.anthropic.is_none() {
                 continue;
             }
-            let plugin = if self
-                .frame
-                .plugins
-                .as_ref()
-                .is_some_and(|p| p.owns(&c.provider.id))
-            {
-                let Some(call) = crate::plugins::Call::count(&self.frame, &c, &self.session.id)
+            let plugin = if crate::plugins::is_endpoint(&model.provider) {
+                let Some(call) =
+                    crate::plugins::Call::count(&self.frame, &c, &self.session.id, self.now())
                 else {
                     continue;
                 };

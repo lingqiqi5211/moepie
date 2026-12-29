@@ -72,13 +72,8 @@ impl Request {
         if self.relaying() {
             return Some(Provider::account(&c.provider, None));
         }
-        if self
-            .frame
-            .plugins
-            .as_ref()
-            .is_some_and(|p| p.owns(&c.provider.id))
-        {
-            return crate::plugins::provider(&self.frame, c);
+        if crate::plugins::uses(&self.frame, c, self.now()) {
+            return crate::plugins::provider(&self.frame, c, self.now());
         }
         if let Some(provider) = self.claude_provider(c) {
             return Some(provider);
@@ -288,21 +283,17 @@ impl Request {
         if !adapter(&model.provider) {
             let mut prepared =
                 prepare::prepare(&self.g, model, &local, pending, self.wire_options(c))?;
-            if self
-                .frame
-                .plugins
-                .as_ref()
-                .is_some_and(|p| p.owns(&c.provider.id))
-            {
-                prepared.backend = crate::plugins::Call::new(&self.frame, c, &self.session.id)
-                    .and_then(|call| call.prepare(prepared.backend))
-                    .ok_or_else(|| {
-                        Box::new(crate::failure(
-                            StatusCode::BAD_GATEWAY,
-                            "plugin route unavailable",
-                            ask.protocol,
-                        ))
-                    })?;
+            if crate::plugins::is_endpoint(&model.provider) {
+                prepared.backend =
+                    crate::plugins::Call::new(&self.frame, c, &self.session.id, self.now())
+                        .and_then(|call| call.prepare(prepared.backend))
+                        .ok_or_else(|| {
+                            Box::new(crate::failure(
+                                StatusCode::BAD_GATEWAY,
+                                "plugin route unavailable",
+                                ask.protocol,
+                            ))
+                        })?;
                 prepared.delta = None;
             }
             return Ok(prepared);

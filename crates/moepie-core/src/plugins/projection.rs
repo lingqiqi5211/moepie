@@ -344,6 +344,30 @@ impl Projection {
             .serving(&self.publication.providers[seats.index].id)
     }
 
+    /// Resolve an existing plugin seat by its published identity. An
+    /// ambiguous or disabled seat cannot back a built-in account route.
+    pub fn account_by_user(&self, provider: &str, user: &str) -> Option<&AccountKey> {
+        let (id, _) = self
+            .channels
+            .iter()
+            .find(|(_, seats)| self.publication.providers[seats.index].id == provider)?;
+        let snapshot = self.accounts.as_ref()?;
+        if !matches!(
+            snapshot.discovery,
+            accounts::Discovery::Enabled | accounts::Discovery::Recovered
+        ) || snapshot.unavailable.contains(id)
+        {
+            return None;
+        }
+        let mut candidates = snapshot
+            .accounts
+            .get(id)?
+            .iter()
+            .filter(|row| row.login.user.trim().eq_ignore_ascii_case(user.trim()));
+        let seat = candidates.next()?;
+        (seat.login.enabled() && candidates.next().is_none()).then_some(&seat.login.key)
+    }
+
     pub fn max_accounts(&self, id: &str) -> Option<usize> {
         let (_, provider) = self.serving(id)?;
         (provider.max_accounts != 0).then_some(provider.max_accounts as usize)
