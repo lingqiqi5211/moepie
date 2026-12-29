@@ -95,6 +95,14 @@ pub struct PlanRow {
     probes: Vec<(String, bool)>,
 }
 
+impl PlanRow {
+    pub fn reset_allowance(&mut self) {
+        self.rest = None;
+        self.full_until = None;
+        self.seat.credits = false;
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct Plan {
     pub routing: String,

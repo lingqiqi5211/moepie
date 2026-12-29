@@ -6,8 +6,14 @@ mod tests;
 use super::{Authorized, Checkout, Host, Ready, Reason, RoutePolicy, expired_reply};
 use crate::signin::codex::RouteScope;
 use moepie_core::{
-    accounts::{AccountKey, Discovery, Snapshot, Store, codex::ID},
-    allowance::{Allowance, Limit},
+    accounts::{
+        AccountKey, Discovery, Snapshot, Store,
+        codex::{
+            ID,
+            maintenance::{Credits, ResetReason, Settings, expiry_allowance},
+        },
+    },
+    allowance::Limit,
     clock::Timestamp,
     logins::{Error, Observed},
 };
@@ -80,10 +86,30 @@ struct Entry {
     credential: Option<Credential>,
     windows: HashMap<(Duration, String), (Instant, Limit)>,
     plan: Option<(Instant, String)>,
+    resets: Option<(Instant, Option<Timestamp>)>,
+    week: Option<Instant>,
+    expiry_check: Option<ExpiryCheck>,
+    changed: Option<Instant>,
     used: Instant,
     tried: Option<Instant>,
     pending: Option<(Weak<Snapshot>, Instant)>,
 }
+struct ExpiryCheck {
+    tick: Instant,
+    wall: Timestamp,
+    lead: Duration,
+}
+
+impl ExpiryCheck {
+    fn next((tick, now): (Instant, Timestamp), lead: Duration, delay: Duration) -> Self {
+        Self {
+            tick: tick + delay,
+            wall: now.checked_add(delay).unwrap_or(Timestamp::MAX),
+            lead,
+        }
+    }
+}
+
 struct Credential {
     since: Instant,
     checked_at: Instant,
@@ -124,6 +150,10 @@ impl Entry {
             credential: None,
             windows: HashMap::new(),
             plan: None,
+            resets: None,
+            week: None,
+            expiry_check: None,
+            changed: None,
             used: now,
             tried: None,
             pending: None,
@@ -159,6 +189,10 @@ impl Cache {
             } else {
                 row.windows.clear();
                 row.plan = None;
+                row.resets = None;
+                row.week = None;
+                row.expiry_check = None;
+                row.changed = None;
                 row.tried = None;
             }
         }
@@ -241,7 +275,7 @@ impl Cache {
         let Some(entry) = state
             .entries
             .get_mut(&checkout.key)
-            .filter(|e| e.accepts(checkout))
+            .filter(|e| e.accepts(checkout) && e.changed.is_none_or(|at| sent >= at))
         else {
             return;
         };
@@ -266,6 +300,109 @@ impl Cache {
         }
     }
 
+    pub(super) fn start_week(&self, checkout: &Checkout) -> bool {
+        let mut state = self.lock();
+        let Some(row) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|r| r.accepts(checkout))
+        else {
+            return false;
+        };
+        let now = Instant::now();
+        if row.week.is_some_and(|next| next > now) {
+            return false;
+        }
+        row.week = Some(now + Duration::from_secs(600));
+        true
+    }
+
+    pub(super) fn week_available(&self, checkout: &Checkout) {
+        let mut state = self.lock();
+        if let Some(row) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|r| r.accepts(checkout))
+        {
+            row.week = Some(Instant::now() + Duration::from_secs(60));
+        }
+    }
+
+    pub(super) fn start_expiry(
+        &self,
+        checkout: &Checkout,
+        (tick, wall): (Instant, Timestamp),
+        lead: Duration,
+    ) -> bool {
+        let mut state = self.lock();
+        let Some(row) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|r| r.accepts(checkout))
+        else {
+            return false;
+        };
+        if row
+            .expiry_check
+            .as_ref()
+            .is_some_and(|next| next.lead == lead && next.tick > tick && next.wall > wall)
+        {
+            return false;
+        }
+        row.expiry_check = Some(ExpiryCheck::next(
+            (tick, wall),
+            lead,
+            Duration::from_secs(300),
+        ));
+        true
+    }
+
+    pub(super) fn defer_expiry(
+        &self,
+        checkout: &Checkout,
+        tick: (Instant, Timestamp),
+        lead: Duration,
+        delay: Duration,
+    ) {
+        let mut state = self.lock();
+        if let Some(row) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|r| r.accepts(checkout))
+        {
+            row.expiry_check = Some(ExpiryCheck::next(tick, lead, delay));
+        }
+    }
+
+    pub(super) fn reset_expiry(
+        &self,
+        checkout: &Checkout,
+        sent: Instant,
+        until: Option<Timestamp>,
+    ) {
+        if let Some(entry) = self.lock().entries.get_mut(&checkout.key).filter(|entry| {
+            entry.accepts(checkout)
+                && entry.changed.is_none_or(|at| sent >= at)
+                && entry.resets.is_none_or(|(at, _)| sent >= at)
+        }) {
+            entry.resets = Some((sent, until));
+        }
+    }
+
+    pub(super) fn restarted(&self, checkout: &Checkout, completed: Instant) {
+        if let Some(entry) = self
+            .lock()
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|e| e.accepts(checkout))
+        {
+            entry.changed = Some(completed);
+            entry.windows.retain(|_, (sent, _)| *sent >= completed);
+            entry.resets = None;
+            entry.tried = None;
+        }
+    }
+
     async fn drain(&self) {
         let reads = {
             let mut state = self.lock();
@@ -280,7 +417,7 @@ impl Cache {
         readings: &mut Readings,
         snapshot: &Snapshot,
         policy: &RoutePolicy,
-        now: Timestamp,
+        (now, settings): (Timestamp, &Settings),
     ) {
         let state = self.lock();
         let tick = Instant::now();
@@ -293,6 +430,19 @@ impl Cache {
                 let Some(current) = snapshot.codex_credentials.get(&key) else {
                     continue;
                 };
+                let lane = format!("{ID}@{}", row.id.to_ascii_lowercase());
+                if settings.resets(&row.user, ResetReason::Week) {
+                    readings.codex_week_resets.insert(lane.clone());
+                }
+                match settings.credits(&row.user) {
+                    Credits::Off => {
+                        readings.caps.entry(lane.clone()).or_default().no_credits = true
+                    }
+                    Credits::Last => {
+                        readings.credits_last.insert(lane.clone());
+                    }
+                    Credits::On => (),
+                }
                 // An expired or rejected credential must be rechecked after
                 // rotation before the seat can take another turn.
                 if state.flights.iter().any(|p| {
@@ -328,13 +478,17 @@ impl Cache {
                     .map(|(_, limit)| limit.clone())
                     .collect();
                 if !limits.is_empty() {
-                    readings.allowances.insert(
-                        format!("{ID}@{}", row.id.to_ascii_lowercase()),
-                        Allowance {
-                            limits,
-                            ..Default::default()
-                        },
-                    );
+                    let expiry = entry
+                        .resets
+                        .filter(|(sent, _)| {
+                            settings.resets(&row.user, ResetReason::Expiring)
+                                && tick.saturating_duration_since(*sent)
+                                    < Duration::from_secs(35 * 60)
+                        })
+                        .and_then(|(_, until)| until);
+                    readings
+                        .allowances
+                        .insert(lane, expiry_allowance(limits, expiry, settings.lead(), now));
                 }
             }
         }
@@ -461,10 +615,15 @@ impl Host {
             return Some(without_codex(readings));
         }
         let policy = Arc::new(RoutePolicy::new(&frame.generation, provider));
+        let settings = self.maintenance_settings().await.unwrap_or_default();
         let mut reads = Vec::new();
         if let Some(rows) = snapshot.accounts.get(ID) {
             for row in rows.iter().filter(|row| {
-                row.login.enabled() && (row.caps.percent != 0 || !row.caps.windows.is_empty())
+                row.login.enabled()
+                    && (row.caps.percent != 0
+                        || !row.caps.windows.is_empty()
+                        || settings.credits(&row.login.user) != Credits::On
+                        || settings.resets(&row.login.user, ResetReason::Week))
             }) {
                 let Some(seat) = snapshot.codex_credentials.get(&row.login.key) else {
                     continue;
@@ -514,7 +673,9 @@ impl Host {
         if !Arc::ptr_eq(&snapshot, &current) {
             update_pool(&mut readings, &snapshot, &current, &active.generation);
         }
-        self.quotas.project(&mut readings, &current, &policy, now);
+        let settings = self.maintenance_settings().await.unwrap_or_default();
+        self.quotas
+            .project(&mut readings, &current, &policy, (now, &settings));
         Some(readings)
     }
 
@@ -610,7 +771,7 @@ fn without_codex(mut readings: Readings) -> Readings {
     readings
 }
 
-fn rejected(reply: &(u16, Vec<u8>)) -> bool {
+pub(super) fn rejected(reply: &(u16, Vec<u8>)) -> bool {
     reply.0 == 401
         && (expired_reply(&reply.1) || moepie_core::outage::revoked_sign_in(reply.0, &reply.1))
 }

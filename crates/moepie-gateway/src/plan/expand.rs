@@ -150,6 +150,7 @@ pub(super) struct Expansion<'a> {
     pub denied: bool,
     pub paused: Vec<Paused>,
     pub strict_held: bool,
+    pub recover_credits: Option<&'a HashSet<String>>,
 }
 
 fn direct_member(provider: String, model: String) -> Member {
@@ -186,6 +187,7 @@ impl<'a> Expansion<'a> {
             denied: false,
             paused: vec![],
             strict_held: false,
+            recover_credits: None,
         }
     }
     pub fn decision(&self, m: &Member) -> bool {
@@ -376,7 +378,10 @@ impl<'a> Expansion<'a> {
             slot.exclude(Skip::Held, "barred");
         } else if let Some(cap) = self.view.readings.caps.get(&slot.key) {
             let allowance = self.view.readings.allowances.get(&slot.key);
-            cap.check(&mut slot, allowance, &m.model, now);
+            let recover = self
+                .recover_credits
+                .is_some_and(|keys| keys.contains(&slot.key));
+            cap.check(&mut slot, allowance, (&m.model, now), recover);
         }
         if slot.skip.is_none() && a.listed.as_ref().is_some_and(|ids| !ids.contains(own)) {
             slot.exclude(Skip::Unlisted, "not listed");
@@ -397,12 +402,7 @@ impl<'a> Expansion<'a> {
         for id in &ids[..own] {
             self.fallback(scheduler, id, &mut seen);
         }
-        let ordinary_cap = self
-            .output
-            .left
-            .iter()
-            .any(|l| l.reason == Skip::Capped && l.detail != "credits");
-        if ordinary_cap && self.output.core.rows.is_empty() {
+        if self.output.core.rows.is_empty() && super::ordinary_cap(&self.output.left) {
             for id in self.generation.groups.groups_after(&m.id) {
                 self.fallback(scheduler, &id, &mut seen);
             }
@@ -738,10 +738,17 @@ fn patience(n: i32, default: i32) -> u32 {
 }
 
 impl Cap {
-    fn check(&self, slot: &mut Slot, allowance: Option<&Allowance>, model: &str, now: Timestamp) {
+    fn check(
+        &self,
+        slot: &mut Slot,
+        allowance: Option<&Allowance>,
+        (model, now): (&str, Timestamp),
+        recover: bool,
+    ) {
         let limited =
             (1..100).contains(&self.percent) || self.windows.values().any(|n| (1..100).contains(n));
-        if !self.no_credits && (!limited || slot.free) {
+        let no_credits = self.no_credits && !recover;
+        if !no_credits && (!limited || slot.free) {
             return;
         }
         let mut unknown = false;
@@ -755,7 +762,7 @@ impl Cap {
                 .filter(|n| *n > 0)
                 .unwrap_or(self.percent);
             let credits = slot.free || !(1..100).contains(&percent);
-            if credits && !self.no_credits {
+            if credits && !no_credits {
                 continue;
             }
             let threshold = if credits { 100 } else { percent };

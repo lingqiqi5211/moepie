@@ -26,7 +26,7 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
         "native_quota" | "native_limit" | "native_seal" | "native_partial" if !first => {
             reply((200, SEALED))
         }
-        "native" | "cut" | "drop" | "own" => reply((200, SEALED)),
+        "native" | "cut" | "drop" | "own" | "relay-isolation" => reply((200, SEALED)),
         "retry" if first => reply((400, "unsupported_input_item")),
         _ => return None,
     })
@@ -362,6 +362,44 @@ async fn relay_and_scoped_denials() {
     assert_eq!(a.network.urls.lock().unwrap().len(), 2);
     r.gateway.services().shutdown().await.unwrap();
 }
+#[tokio::test]
+async fn client_codex_credential_does_not_reset_or_charge_a_saved_account() {
+    let a = AccountRig::new(CHATGPT, "relay-isolation").await;
+    let r = &a.rig;
+    let reply = r
+        .client
+        .post(format!("{}{POST}/compact", r.url))
+        .bearer_auth("fake-client")
+        .header("chatgpt-account-id", "client-only")
+        .json(&json!({"model":"m","stream":true,"input":"ok"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.text().await.unwrap(), SEALED);
+    assert_eq!(r.keys(), ["fake-client"]);
+    assert_eq!(*a.network.seats.lock().unwrap(), ["client-only"]);
+    assert!(a.host.refreshed.lock().unwrap().is_empty());
+    assert!(a.host.week_resets.lock().unwrap().is_empty());
+    assert!(
+        a.host
+            .observations
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(key, _)| key == "codex@client")
+    );
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let rows = db
+        .requests(&Default::default(), &Default::default())
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].record.provider_account.is_empty());
+    db.close().unwrap();
+}
+
 #[tokio::test]
 async fn merged_and_restricted_lists() {
     let mut a = AccountRig::new(CHATGPT, "models").await;

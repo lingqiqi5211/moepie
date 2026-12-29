@@ -99,6 +99,10 @@ impl Order {
         self.earliest = None;
         self.cooling_round = true;
     }
+    pub fn retry_reset(&mut self, mut lane: Candidate) {
+        lane.row.reset_allowance();
+        self.queue.push_front(lane);
+    }
     // Only queued lanes can take a slow start or refusal. Unlisted accounts
     // join the queue only once a listed account reports Unserved.
     pub fn last(&self) -> bool {

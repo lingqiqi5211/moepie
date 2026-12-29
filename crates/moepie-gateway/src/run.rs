@@ -47,7 +47,7 @@ use moepie_protocol::{
 };
 use order::Order;
 use outcome::Failure;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 struct Request {
@@ -246,6 +246,95 @@ impl Request {
         Ok(())
     }
 
+    async fn codex_week_reset(&mut self, c: &Candidate) -> bool {
+        if self.plan.test_off
+            || !self.readings.codex_week_resets.contains(&c.row.key)
+            || !matches!(&c.credential, Credential::Account { agent, .. } if agent == "codex")
+        {
+            return false;
+        }
+        let now = self.now();
+        let target = outcome::target(c, Vendor::Other);
+        let services = self.g.services();
+        let other_rest = services.with(|table, _| {
+            table
+                .active(target, now)
+                .is_some_and(|r| !matches!(r.reason, Reason::Quota | Reason::Credit))
+        });
+        if other_rest {
+            return false;
+        }
+        let Some(host) = &services.accounts else {
+            return false;
+        };
+        if !host.codex_reset_week(&self.frame, c).await {
+            return false;
+        }
+        let now = self.now();
+        services.with(|table, _| table.lift_quota(target, now));
+        self.readings.allowances.remove(&c.row.key);
+        true
+    }
+
+    async fn reset_before_paid(&mut self, c: &Candidate, checked: &mut HashSet<String>) {
+        if c.row.seat.credits
+            && self
+                .readings
+                .allowances
+                .get(&c.row.key)
+                .is_some_and(|a| a.week_used_up(self.now()))
+            && checked.insert(c.row.key.clone())
+        {
+            self.codex_week_reset(c).await;
+        }
+    }
+
+    async fn next_candidate(
+        &mut self,
+        order: &mut Order,
+        alive: &mut hold::KeepAlive,
+        ask: &Ask<'_>,
+        (scheduled, last): (&mut Option<patience::Round>, &mut Option<Response>),
+    ) -> Result<Option<Candidate>, Response> {
+        loop {
+            if let Some(candidate) = order.next(self) {
+                return Ok(Some(candidate));
+            }
+            let Some(round) = scheduled
+                .take()
+                .or_else(|| order.patience.next(alive, ask.protocol))
+            else {
+                if order.resort(self, last) {
+                    continue;
+                }
+                return Ok(None);
+            };
+            order.resume(round.wait(self, ask, alive).await?);
+        }
+    }
+
+    async fn admit_model(
+        &mut self,
+        candidate: &Candidate,
+        ask: &Ask<'_>,
+        order: &mut Order,
+        local: &mut Option<Response>,
+    ) -> Option<moepie_core::providers::Model> {
+        let model = self.queued_model(candidate, order);
+        if let Err(reply) = self.admit(candidate, ask, order).await {
+            self.skip(candidate, trace::Skip::Budget);
+            order.expand(candidate);
+            local.get_or_insert(reply);
+            return None;
+        }
+        if model.is_none() {
+            self.skip(candidate, trace::Skip::Unavailable);
+            order.expand(candidate);
+            self.release();
+        }
+        model
+    }
+
     async fn attempts(
         mut self,
         ask: Ask<'_>,
@@ -256,39 +345,25 @@ impl Request {
         let mut last = None;
         let mut local = None;
         let mut scheduled = None;
+        let mut reset_checked = HashSet::new();
         loop {
-            let Some(c) = order.next(&mut self) else {
-                let Some(round) = scheduled
-                    .take()
-                    .or_else(|| order.patience.next(&alive, ask.protocol))
-                else {
-                    if order.resort(&self, &mut last) {
-                        continue;
-                    }
-                    break;
-                };
-                match round.wait(&mut self, &ask, &mut alive).await {
-                    Ok(lanes) => order.resume(lanes),
-                    Err(reply) => return self.stop(reply, trace::Failure::Http),
-                }
-                continue;
+            let c = match self
+                .next_candidate(&mut order, &mut alive, &ask, (&mut scheduled, &mut last))
+                .await
+            {
+                Ok(Some(candidate)) => candidate,
+                Ok(None) => break,
+                Err(reply) => return self.stop(reply, trace::Failure::Http),
             };
             if self.g.full_trail(&c) {
                 return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
             }
-            let model = self.queued_model(&c, &mut order);
-            if let Err(reply) = self.admit(&c, &ask, &mut order).await {
-                self.skip(&c, trace::Skip::Budget);
-                order.expand(&c);
-                local.get_or_insert(reply);
-                continue;
-            }
-            let Some(model) = model else {
-                self.skip(&c, trace::Skip::Unavailable);
-                order.expand(&c);
-                self.release();
+            let Some(model) = self.admit_model(&c, &ask, &mut order, &mut local).await else {
                 continue;
             };
+            if ask.purpose == Purpose::Generate {
+                self.reset_before_paid(&c, &mut reset_checked).await;
+            }
             let prepared = match self
                 .prepare_attempt(&model, &ask, &c, pending.clone())
                 .await
@@ -330,9 +405,21 @@ impl Request {
                 self.failed(&failure, false);
                 break;
             }
-            let mut retry = order.failed(&self, &c, &failure);
+            let generate = ask.purpose == Purpose::Generate;
+            let reset = generate
+                && failure.quota()
+                && order.last()
+                && reset_checked.insert(c.row.key.clone())
+                && self.codex_week_reset(&c).await;
+            let retry = reset || order.failed(&self, &c, &failure);
             Self::remember_reply(&mut failure, &mut last, &model);
-            if ask.purpose == Purpose::Generate {
+            if reset {
+                self.failed(&failure, true);
+                order.retry_reset(c);
+                continue;
+            }
+            let mut retry = retry;
+            if generate {
                 order.patience.note(&self, &c, &failure, !retry);
             }
             if !retry && order.last() {

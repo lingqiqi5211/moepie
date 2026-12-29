@@ -240,6 +240,7 @@ pub struct Readings {
     /// Stable outage key to the latest usage and lane observations.
     pub allowances: HashMap<String, Allowance>,
     pub credits_last: std::collections::HashSet<String>,
+    pub codex_week_resets: std::collections::HashSet<String>,
     pub busy: std::collections::HashSet<String>,
     pub budgets: HashMap<String, Budget>,
     pub caps: HashMap<String, Cap>,
@@ -330,14 +331,21 @@ pub fn plan(
             eligible: &|_| true,
             writer: None,
             legacy_compact: false,
+            recover_credits: None,
         },
     )
+}
+
+fn ordinary_cap(left: &[LeftOut]) -> bool {
+    left.iter()
+        .any(|row| row.reason == Skip::Capped && row.detail != "credits")
 }
 
 pub(crate) struct Filter<'a> {
     pub eligible: &'a dyn Fn(&Candidate) -> bool,
     pub writer: Option<&'a crate::codex::seals::Writer>,
     pub legacy_compact: bool,
+    pub recover_credits: Option<&'a std::collections::HashSet<String>>,
 }
 
 pub(crate) fn filtered(
@@ -356,6 +364,7 @@ pub(crate) fn filtered(
     let groups = &generation.groups;
     let facts = rules::facts(view, ask);
     let mut work = Expansion::new(generation, view, ask.protocol, facts);
+    work.recover_credits = filter.recover_credits;
     work.pin = pin::Pin::new(ask.pin, generation, view);
     let mut result = Plan {
         asked_effort: effort,

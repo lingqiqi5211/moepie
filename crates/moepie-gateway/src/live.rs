@@ -351,6 +351,13 @@ pub trait Accounts: Send + Sync {
                 .map(|login| crate::codex::host::Signed { login, codex: None })
         })
     }
+    fn codex_reset_week<'a>(
+        &'a self,
+        _frame: &'a Frame,
+        _candidate: &'a crate::plan::Candidate,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
     /// Recovery of a rejected attempt only prepares a future request.
     fn codex_unauthorized<'a>(
         &'a self,

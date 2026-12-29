@@ -112,6 +112,10 @@ impl Live for Runtime {
 }
 
 impl Runtime {
+    pub(crate) fn zone(&self) -> &TimeZone {
+        &self.zone
+    }
+
     /// Explicit first setup. Never called as recovery for an open error.
     pub fn create(
         root: &Path,

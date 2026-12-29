@@ -1,4 +1,5 @@
 //! Production signing for the built-in Codex subscription provider.
+pub(super) mod maintenance;
 mod models;
 mod quota;
 
@@ -48,12 +49,12 @@ impl Host {
         }
     }
 
-    async fn issue(
+    fn authorization(
         &self,
         frame: &Frame,
         candidate: &Candidate,
         test_off: bool,
-    ) -> Result<Signed, Error> {
+    ) -> Result<Authorized, Error> {
         let Credential::Account { id, agent, user } = &candidate.credential else {
             return Err(Error::Conflict);
         };
@@ -73,7 +74,7 @@ impl Host {
             .codex_credentials
             .get(&key)
             .ok_or(Error::Conflict)?;
-        let ask = Authorized {
+        Ok(Authorized {
             generation: frame.generation.clone(),
             policy: Arc::new(RoutePolicy::new(&frame.generation, &candidate.provider)),
             key,
@@ -82,7 +83,16 @@ impl Host {
             access_only: seat.access_only,
             model: Some(candidate.row.member.model.clone()),
             test_off,
-        };
+        })
+    }
+
+    async fn issue(
+        &self,
+        frame: &Frame,
+        candidate: &Candidate,
+        test_off: bool,
+    ) -> Result<Signed, Error> {
+        let ask = self.authorization(frame, candidate, test_off)?;
         let mut actual = self.ready(&ask, None).await?;
         let model = ask
             .generation
@@ -105,7 +115,7 @@ impl Host {
         let access = String::from_utf8(actual.auth.access().0).map_err(|_| Error::Unavailable)?;
         Ok(Signed {
             login: Login::ChatGpt {
-                id: id.clone(),
+                id: ask.key.id,
                 token: access,
                 account: actual.auth.account_id,
                 version: VERSION.to_owned(),
@@ -268,6 +278,14 @@ impl Accounts for Host {
                     _ => Refresh::Unavailable,
                 })
         })
+    }
+
+    fn codex_reset_week<'a>(
+        &'a self,
+        frame: &'a Frame,
+        candidate: &'a Candidate,
+    ) -> Work<'a, bool> {
+        Box::pin(self.reset_week(frame, candidate))
     }
 
     fn codex_unauthorized<'a>(&'a self, checkout: &'a Checkout, body: &'a [u8]) -> Work<'a, bool> {

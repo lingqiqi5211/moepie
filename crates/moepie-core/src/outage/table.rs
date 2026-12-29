@@ -348,6 +348,16 @@ impl RestTable {
             }
         }
     }
+    pub fn lift_quota(&mut self, t: Target<'_>, now: Timestamp) {
+        for key in [t.key, &t.model_key()] {
+            if self
+                .get(key, now)
+                .is_some_and(|r| matches!(r.reason, Reason::Quota | Reason::Credit))
+            {
+                self.lift(key, now);
+            }
+        }
+    }
     pub fn success(&mut self, t: Target<'_>, now: Timestamp) {
         self.sweep(now);
         remember(&mut self.answered, provider(t.key), now, MOST);

@@ -244,7 +244,7 @@ fn projected(cache: &Cache, who: &Checkout) -> (bool, bool) {
         &mut readings,
         &home,
         &RoutePolicy::new(&frame.generation, &codex::provider()),
-        SystemClock.now(),
+        (SystemClock.now(), &Settings::default()),
     );
     let seat = &readings.accounts[ID][0];
     (seat.disabled, seat.test_off)
