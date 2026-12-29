@@ -347,9 +347,15 @@ async fn admitted_stream_finishes_through_the_retiring_socks_relay() {
 
 async fn relay_socket(service: &Service, version: usize) -> TcpStream {
     let prefix = format!("example-local/relay-{version}-");
+    let mut last = Vec::new();
     timeout(Duration::from_secs(15), async {
         loop {
             let rows = service.list("models", &service.token).await;
+            last = rows
+                .iter()
+                .filter_map(|row| row["id"].as_str()?.strip_prefix("example-local/relay-"))
+                .map(str::to_owned)
+                .collect();
             if let Some(port) = rows
                 .iter()
                 .find_map(|row| row["id"].as_str()?.strip_prefix(&prefix))
@@ -364,14 +370,14 @@ async fn relay_socket(service: &Service, version: usize) -> TcpStream {
         }
     })
     .await
-    .unwrap()
+    .unwrap_or_else(|_| panic!("relay {version} not published, last relay IDs: {last:?}"))
 }
 
-async fn assert_retired(mut socket: TcpStream) {
+async fn assert_retired(mut socket: TcpStream, stage: &str) {
     let address = socket.peer_addr().unwrap();
     let result = timeout(Duration::from_secs(5), socket.read_u8())
         .await
-        .unwrap();
+        .unwrap_or_else(|_| panic!("relay {address} kept an idle client open after {stage}"));
     assert!(
         matches!(result, Err(e) if matches!(e.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted))
     );
@@ -414,10 +420,10 @@ async fn retired_socks_listener_and_idle_clients_close_even_with_a_pinned_frame(
     let pinned = service.runtime.pin();
     install(&sandbox, 2, false);
     let next = relay_socket(&service, 2).await;
-    assert_retired(first).await;
+    assert_retired(first, "replacement").await;
     let current = service.runtime.pin();
     service.close().await;
-    assert_retired(next).await;
+    assert_retired(next, "shutdown").await;
     assert!(futures_util::poll!(Box::pin(upstream.accept())).is_pending());
     drop((pinned, current));
 }
