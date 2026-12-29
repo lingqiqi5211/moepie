@@ -7,13 +7,13 @@ for the lifetime of the child process. A local subscription model probe uses
 the same gateway and ledger. `provider test --as claude-code` exercises a
 keyed Messages relay with Claude Code request characteristics.
 
-## Status of the integration candidate
+## Verification scope
 
-The sections below describe the implementation and its test cases. The
-combined Rust build, the three-platform regression suite and the opt-in
-Windows-to-WSL tests are pending. The terminal observations below came from
-Claude Code 2.1.358 on Windows using a synthetic login and a loopback server.
-Live subscriptions have not been exercised.
+The Windows integration tests used a real ConPTY and a running Ubuntu-26.04
+WSL distribution with a stand-in CLI. Both the tool and proxy fixtures reached
+the private Windows loopback listener. Separate terminal observations used
+Claude Code 2.1.358 on Windows with a synthetic login and a loopback server.
+Live subscriptions and discovery across multiple distributions remain untested.
 
 ## Request modes
 
