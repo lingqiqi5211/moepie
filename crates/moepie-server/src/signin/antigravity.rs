@@ -49,7 +49,7 @@ impl Login {
         if !available(frame, self.clock.now()) {
             return Err(Error::Revision);
         }
-        if let Some(provider) = frame.generation.providers.get(antigravity::ID) {
+        if let Some(provider) = frame.generation.local_inputs.get(antigravity::ID) {
             let library = frame.accounts.clone().ok_or(Error::Storage)?;
             if frame.antigravity_virtual {
                 return Ticket::begin_virtual_antigravity(library, target, revision, proxy);
@@ -230,7 +230,7 @@ impl AppliedSwitch {
     ) -> Result<(Self, SwitchNotice), Error> {
         let revision = frame
             .generation
-            .providers
+            .local_inputs
             .get(antigravity::ID)
             .ok_or(Error::Missing)?
             .revision();
@@ -287,7 +287,7 @@ impl AppliedSwitch {
             let (frame, fresh) = checkout(&rt, &key)?;
             let provider = frame
                 .generation
-                .providers
+                .local_inputs
                 .get(antigravity::ID)
                 .ok_or(Error::Missing)?;
             if provider.revision() != revision || fresh.record.get() != expected.get() {
@@ -304,7 +304,7 @@ fn checkout(runtime: &Runtime, key: &AccountKey) -> Result<(Arc<Frame>, SavedLog
     }
     runtime.reload().map_err(|_| Error::Storage)?;
     let frame = runtime.pin();
-    let providers = &frame.generation.providers;
+    let providers = &frame.generation.local_inputs;
     if !available(&frame, runtime.clock.now()) {
         return Err(Error::Conflict);
     }
@@ -324,7 +324,7 @@ fn checkout(runtime: &Runtime, key: &AccountKey) -> Result<(Arc<Frame>, SavedLog
 
 pub(super) fn available(frame: &Frame, now: moepie_core::clock::Timestamp) -> bool {
     frame.skipped.is_empty()
-        && antigravity::eligible(&frame.generation.providers)
+        && antigravity::eligible(&frame.generation.local_inputs)
         && frame
             .generation
             .settings

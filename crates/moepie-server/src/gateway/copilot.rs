@@ -97,10 +97,10 @@ impl Check {
         runtime.poll().map_err(|_| Error::Storage)?;
         let frame = runtime.pin();
         let generation = &frame.generation;
-        let provider = generation.providers.get(ID).ok_or(Error::Missing)?;
-        let original = self.generation.providers.get(ID).ok_or(Error::Missing)?;
+        let provider = generation.local_inputs.get(ID).ok_or(Error::Missing)?;
+        let original = self.generation.local_inputs.get(ID).ok_or(Error::Missing)?;
         if !frame.skipped.is_empty()
-            || !copilot::eligible(&generation.providers)
+            || !copilot::eligible(&generation.local_inputs)
             || provider.revision() != original.revision()
             || generation.settings.proxy != self.generation.settings.proxy
             || generation
@@ -125,7 +125,7 @@ impl Check {
             }
         }
         let library = frame.accounts.as_ref().ok_or(Error::Storage)?;
-        let snapshot = library.snapshot(&generation.providers, now)?;
+        let snapshot = library.snapshot(&generation.local_inputs, now)?;
         if !matches!(
             snapshot.discovery,
             Discovery::Enabled | Discovery::Recovered
@@ -565,7 +565,7 @@ pub async fn read_usage(runtime: &Arc<Runtime>, key: &AccountKey) -> Option<Read
         let snapshot = frame
             .accounts
             .as_ref()?
-            .snapshot(&frame.generation.providers, runtime.clock.now())
+            .snapshot(&frame.generation.local_inputs, runtime.clock.now())
             .ok()?;
         let row = snapshot
             .accounts
@@ -703,7 +703,7 @@ pub(crate) fn listing_ready(frame: &ServerFrame, p: &ProviderSettings, now: Time
     frame
         .accounts
         .as_ref()
-        .and_then(|db| db.snapshot(&frame.generation.providers, now).ok())
+        .and_then(|db| db.snapshot(&frame.generation.local_inputs, now).ok())
         .and_then(|readings| {
             readings
                 .accounts
@@ -717,7 +717,7 @@ pub(crate) async fn listing(runtime: &Runtime, frame: &ServerFrame) -> Result<Re
     let now = runtime.clock.now();
     let db = frame.accounts.as_ref().ok_or(FetchError::Empty)?;
     let snapshot = db
-        .snapshot(&frame.generation.providers, now)
+        .snapshot(&frame.generation.local_inputs, now)
         .map_err(|_| FetchError::Cache)?;
     let rows = snapshot.accounts.get(ID).ok_or(FetchError::Empty)?;
     let mut models = Vec::new();

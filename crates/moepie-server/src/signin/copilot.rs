@@ -44,7 +44,7 @@ pub(super) fn ticket(
 ) -> Result<Ticket, Error> {
     let generation = &frame.generation;
     if !frame.skipped.is_empty()
-        || !copilot::eligible(&generation.providers)
+        || !copilot::eligible(&generation.local_inputs)
         || generation
             .settings
             .provider_off_until
@@ -53,7 +53,7 @@ pub(super) fn ticket(
     {
         return Err(Error::Revision);
     }
-    match generation.providers.get(ID) {
+    match generation.local_inputs.get(ID) {
         Some(provider) => Ticket::begin(
             frame.accounts.clone().ok_or(Error::Storage)?,
             target,
