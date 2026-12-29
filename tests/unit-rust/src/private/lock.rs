@@ -7,6 +7,17 @@ use std::{
 
 use super::{ExclusiveMarker, FileLock, StaleMarker};
 
+#[cfg(windows)]
+#[test]
+fn only_windows_contention_keeps_a_failed_marker_attempt_pending() {
+    for code in [32, 33] {
+        let error = io::Error::from_raw_os_error(code);
+        assert!(ExclusiveMarker::is_busy(&error));
+    }
+    assert!(!ExclusiveMarker::is_busy(&io::Error::from_raw_os_error(5)));
+    assert!(ExclusiveMarker::is_busy(&ErrorKind::AlreadyExists.into()));
+}
+
 #[test]
 fn a_fresh_auth_marker_is_left_for_its_writer() {
     let temp = tempfile::tempdir().unwrap();

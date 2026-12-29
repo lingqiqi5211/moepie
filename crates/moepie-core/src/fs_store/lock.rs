@@ -209,6 +209,16 @@ pub(crate) struct ExclusiveMarker {
 }
 
 impl ExclusiveMarker {
+    /// Contention is retried by the sign-in worker, outside the logins lock.
+    /// Access denied can be permanent and must remain a write failure.
+    pub fn is_busy(error: &io::Error) -> bool {
+        #[cfg(windows)]
+        if matches!(error.raw_os_error(), Some(32 | 33)) {
+            return true; // ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION
+        }
+        error.kind() == ErrorKind::AlreadyExists
+    }
+
     pub fn try_take(path: PathBuf) -> io::Result<Self> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(io::Error::other)?;

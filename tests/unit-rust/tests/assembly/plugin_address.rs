@@ -357,6 +357,49 @@ mod lapse_handoff {
         check_normal_retry(true).await;
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_shared_or_locked_stale_marker_preserves_the_pending_notification() {
+        for share_delete in [false, true] {
+            let mut f = Fixture::new("lapse-crash", false).await;
+            let path = f.marker();
+            let before = f.prefs();
+            let owner = b"old writer";
+            fs::write(&path, owner).unwrap();
+            let writer = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            writer
+                .set_modified(SystemTime::now() - Duration::from_secs(11))
+                .unwrap();
+            drop(writer);
+            let handle = if share_delete {
+                let file = fs::File::open(&path).unwrap();
+                file.lock().unwrap();
+                assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(33));
+                file
+            } else {
+                let file = moepie_core::fs_store::pin_file_for_read(&path).unwrap();
+                assert_eq!(fs::remove_file(&path).unwrap_err().raw_os_error(), Some(32));
+                file
+            };
+            f.notice(SignIn::Expired);
+            at_fixed_time(async {
+                assert!(!f.worker.apply_lapses().await);
+                assert_eq!(f.prefs(), before);
+                drop(handle);
+                assert_eq!(fs::read(&path).unwrap(), owner);
+                tokio::time::advance(Duration::from_secs(1)).await;
+                assert!(
+                    f.worker.apply_lapses().await,
+                    "lost the notice after Windows contention (share_delete={share_delete})"
+                );
+            })
+            .await;
+            f.worker.host.shutdown().await.unwrap();
+            assert_eq!(f.prefs()[0]["lapsed"], "Sign in again");
+            assert!(!path.try_exists().unwrap());
+        }
+    }
+
     #[tokio::test]
     async fn a_stale_auth_marker_cannot_block_sign_in_without_a_bun_writer() {
         for (expired, owner) in [(true, ""), (false, "ab7db74e-aaa0-4be2-8e5a-c275f1d38a96")] {

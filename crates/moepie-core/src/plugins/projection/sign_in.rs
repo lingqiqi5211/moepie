@@ -2,7 +2,6 @@ use super::*;
 use crate::{accounts::PluginLapse, fs_store::ExclusiveMarker, plugins::SignIn};
 use std::{
     fs::Metadata,
-    io::ErrorKind,
     time::{SystemTime, UNIX_EPOCH},
 };
 struct Lapse<'a> {
@@ -224,7 +223,7 @@ impl Published {
                 match ExclusiveMarker::try_take(root.join("plugin-auth.json.lock")) {
                     Ok(owned) => owned,
                     Err(error) => {
-                        busy = error.kind() == ErrorKind::AlreadyExists;
+                        busy = ExclusiveMarker::is_busy(&error);
                         return Err(accounts::Error::Conflict);
                     }
                 },
