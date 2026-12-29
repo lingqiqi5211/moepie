@@ -1,0 +1,285 @@
+use super::{Location, Slot, Token, Track};
+use crate::{
+    clock::Timestamp,
+    logins::{Error, nonce},
+    proc::Command as Tool,
+};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{io::AsyncReadExt, time::timeout};
+
+const FILE_STORAGE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+const HOME_VARS: [&str; 4] = ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"];
+
+#[derive(Clone)]
+pub struct Cli {
+    program: PathBuf,
+    mode: Launch,
+}
+
+#[derive(Clone)]
+enum Launch {
+    Local,
+    /// An already-resolved distribution and absolute executable path. The
+    /// caller owns availability discovery and guest process supervision.
+    Wsl {
+        distro: String,
+        executable: String,
+    },
+}
+
+impl Cli {
+    pub fn local(program: PathBuf) -> Result<Self, Error> {
+        if !program.is_absolute() {
+            return Err(Error::Unavailable);
+        }
+        Ok(Self {
+            program,
+            mode: Launch::Local,
+        })
+    }
+
+    /// Resolve paths only. Nothing is executed during discovery.
+    pub fn find_local(home: &Path) -> Option<Self> {
+        let path = std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>());
+        let fallback = if cfg!(windows) {
+            std::env::var_os("LOCALAPPDATA")
+                .map(|p| PathBuf::from(p).join("agy/bin"))
+                .into_iter()
+                .collect()
+        } else {
+            vec![home.join(".local/bin"), "/usr/local/bin".into()]
+        };
+        let name = if cfg!(windows) { "agy.exe" } else { "agy" };
+        path.chain(fallback)
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join(name))
+            .find(|p| p.is_file())
+            .and_then(|p| Self::local(p).ok())
+    }
+
+    /// A mapping for a supervised WSL host. Opt into this only when the
+    /// caller can terminate and drain a guest process tree.
+    pub fn wsl(program: PathBuf, distro: String, executable: String) -> Result<Self, Error> {
+        if !program.is_absolute()
+            || distro.is_empty()
+            || distro.starts_with('-')
+            || distro.chars().any(char::is_control)
+            || !executable.starts_with('/')
+            || executable.chars().any(char::is_control)
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(Self {
+            program,
+            mode: Launch::Wsl { distro, executable },
+        })
+    }
+
+    pub fn shares_loopback(&self) -> bool {
+        matches!(self.mode, Launch::Local)
+    }
+
+    pub fn home(&self, root: &Path) -> Result<Home, Error> {
+        let directory = root.join(format!(".agy-{}", nonce()?));
+        let builder = &mut std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
+        builder.create(&directory).map_err(|_| Error::Storage)?;
+        let home = Home {
+            directory,
+            cli: self.clone(),
+        };
+        for path in [
+            ".config",
+            ".cache",
+            ".local/share",
+            "AppData/Roaming",
+            "AppData/Local",
+            "tmp",
+        ] {
+            std::fs::create_dir_all(home.directory.join(path)).map_err(|_| Error::Storage)?;
+        }
+        Ok(home)
+    }
+}
+
+pub struct Home {
+    directory: PathBuf,
+    cli: Cli,
+}
+
+impl Home {
+    fn command(&self, args: &[&str]) -> Tool {
+        let home = self.directory.as_path();
+        let command = Tool::new(&self.cli.program).current_dir(home).env_clear();
+        let command = pass_host_environment(command)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env(FILE_STORAGE, "1");
+        match &self.cli.mode {
+            Launch::Local => local_home(command, home).args(args),
+            Launch::Wsl { distro, executable } => command
+                .env("WSLENV", wsl_environment())
+                .args(["--distribution", distro, "--exec", executable])
+                .args(args),
+        }
+    }
+
+    pub fn login(&self) -> Tool {
+        self.command(&["login", "--no-browser"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+    }
+
+    pub async fn unified(&self) -> Result<Token, Error> {
+        let slots = Location::files(&self.directory);
+        let raw = slots.read(Slot::Unified).await?.ok_or(Error::Missing)?;
+        let token = Token::parse(&raw)?;
+        if token.track() != Track::Unified {
+            return Err(Error::Refused);
+        }
+        Ok(token)
+    }
+
+    pub async fn renew(
+        &self,
+        token: &Token,
+        apply: impl FnOnce(Tool) -> Tool,
+        now: impl FnOnce() -> Timestamp,
+    ) -> Result<Token, Error> {
+        let slots = Location::files(&self.directory);
+        let seed = token.force_refresh()?;
+        slots
+            .write_entry(Slot::Unified, Some(&slots.encode(&seed)))
+            .await?;
+        slots.select(true)?;
+        let command = self.command(&["usage", "--json"]);
+        usage(apply(command)).await?;
+        let fresh = self.unified().await?;
+        if !fresh.user().eq_ignore_ascii_case(token.user()) || !fresh.live_at(now()) {
+            return Err(Error::Refused);
+        }
+        Ok(fresh)
+    }
+
+    pub fn close(mut self) -> Result<(), Error> {
+        std::fs::remove_dir_all(&self.directory).map_err(|_| Error::Storage)?;
+        self.directory.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        if !self.directory.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+}
+
+async fn usage(command: Tool) -> Result<(), Error> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| Error::Unavailable)?;
+    let mut stdout = child.stdout.take().ok_or(Error::Unavailable)?;
+    let mut stderr = child.stderr.take().ok_or(Error::Unavailable)?;
+    let result = timeout(Duration::from_secs(25), async {
+        tokio::try_join!(
+            child.wait(),
+            diagnostic(&mut stdout),
+            diagnostic(&mut stderr)
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok((status, _, _))) if status.success() => Ok(()),
+        Ok(Ok((_, output, stderr))) if output || stderr => Err(Error::Refused),
+        Ok(Ok(_)) => Err(Error::Unavailable),
+        Ok(Err(_)) => {
+            child.kill().await.map_err(|_| Error::Unavailable)?;
+            Err(Error::Unavailable)
+        }
+        Err(_) => {
+            child.kill().await.map_err(|_| Error::Unavailable)?;
+            Err(Error::Timeout)
+        }
+    }
+}
+
+async fn diagnostic(reader: &mut (impl AsyncReadExt + Unpin)) -> Result<bool, std::io::Error> {
+    let mut bytes = Vec::new();
+    reader.take(16_384).read_to_end(&mut bytes).await?;
+    let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+    tokio::io::copy(reader, &mut tokio::io::sink()).await?;
+    Ok(text.contains("invalid_grant") || text.contains("expired or revoked"))
+}
+
+pub fn wsl_environment() -> String {
+    let mut keys = HOME_VARS.map(|k| format!("{k}/p")).to_vec();
+    keys.extend(
+        [
+            FILE_STORAGE,
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "NO_PROXY",
+        ]
+        .map(str::to_owned),
+    );
+    keys.join(":")
+}
+
+fn pass_host_environment(mut command: Tool) -> Tool {
+    const ALLOW: &[&str] = &[
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "ComSpec",
+        "PATHEXT",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TERM",
+        "TZ",
+    ];
+    for key in ALLOW {
+        if let Some(value) = std::env::var_os(key) {
+            command = command.env(key, value);
+        }
+    }
+    command
+}
+
+fn local_home(command: Tool, home: &Path) -> Tool {
+    let command = command
+        .env("USERPROFILE", home)
+        .env("TMPDIR", home.join("tmp"))
+        .env("TMP", home.join("tmp"))
+        .env("TEMP", home.join("tmp"));
+    if !cfg!(windows) {
+        return command;
+    }
+    let mut parts = home.components();
+    let drive = parts
+        .next()
+        .map_or_else(|| OsStr::new(""), |p| p.as_os_str());
+    command
+        .env("HOMEDRIVE", drive)
+        .env("HOMEPATH", parts.as_path())
+        .env("APPDATA", home.join("AppData/Roaming"))
+        .env("LOCALAPPDATA", home.join("AppData/Local"))
+}
