@@ -17,9 +17,10 @@ const badReleases = new Map<PiIncompatibility, { entries: string[]; capability: 
   ["@rahularya01/pi-cursor@1.4.39", { entries: ["dist/index.js", "src/index.ts"], capability: "uses shared Pi auth.json and system credentials" }],
 ]);
 type Incompatibility = { release: PiIncompatibility; reason: string };
-function checkPackage(pkg: ObjectMap, entry?: string): Incompatibility | undefined {
+function checkPackage(pkg: ObjectMap, entry?: string, directory = false): Incompatibility | undefined {
   for (const [release, known] of badReleases) {
-    if (release === `${text(pkg.name)}@${text(pkg.version)}` && (!entry || known.entries.includes(entry))) {
+    if (release === `${text(pkg.name)}@${text(pkg.version)}` &&
+        (!entry || known.entries.some(path => path === entry || (directory && path.startsWith(`${entry}/`))))) {
       return { release, reason: `${release} ${known.capability}. This host cannot isolate its accounts. Saved sign-ins were kept.` };
     }
   }
@@ -28,14 +29,15 @@ function checkPackage(pkg: ObjectMap, entry?: string): Incompatibility | undefin
 export function checkPiEntry(target: string): Incompatibility | undefined {
   let file = resolve(target);
   try { file = realpathSync(file); } catch { /* Let the loader resolve missing or extensionless paths. */ }
-  for (let dir = dirname(file); ; dir = dirname(dir)) {
+  const directory = statSync(file, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  for (let dir = directory ? file : dirname(file); ; dir = dirname(dir)) {
     const manifest = join(dir, "package.json");
     if (existsSync(manifest)) {
       let pkg: ObjectMap;
       try { pkg = object(JSON.parse(readFileSync(manifest, "utf8"))); }
       catch { return; } // A loose script does not need a package manifest.
       const entry = relative(dir, file).replaceAll("\\", "/");
-      return checkPackage(pkg, process.platform === "win32" ? entry.toLowerCase() : entry);
+      return checkPackage(pkg, process.platform === "win32" ? entry.toLowerCase() : entry, directory);
     }
     if (dir === dirname(dir)) return;
   }
