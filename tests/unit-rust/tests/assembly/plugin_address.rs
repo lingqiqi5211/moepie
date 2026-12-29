@@ -100,7 +100,11 @@ async fn moving_during_login_invalidates_the_origin_even_when_the_files_match() 
     assert!(!origin.current(&runtime.plugins).unwrap());
 }
 
+#[path = "../../../plugin-host/active_writer.rs"]
+mod active_writer;
+
 mod lapse_handoff {
+    use super::active_writer::ActiveWriter;
     use super::*;
     use moepie_core::{
         clock::SystemClock,
@@ -440,7 +444,7 @@ mod lapse_handoff {
         for expired in [true, false] {
             let mut f = Fixture::new("lapse-crash", !expired).await;
             at_fixed_time(async {
-                fs::write(f.marker(), b"synthetic writer").unwrap();
+                let writer = ActiveWriter::hold(f.marker(), b"synthetic writer");
                 let before = f.prefs();
                 f.notice(if expired {
                     SignIn::Expired
@@ -454,7 +458,7 @@ mod lapse_handoff {
                 assert!(!f.worker.apply_moved_lapses().await);
                 assert_eq!(f.prefs(), before);
                 assert!(f.worker.lapses.has_moved(), "lost evidence after relisting");
-                fs::remove_file(f.marker()).unwrap();
+                writer.release();
                 assert!(f.worker.apply_moved_lapses().await);
                 assert_eq!(f.prefs()[0]["lapsed"].is_string(), expired);
                 assert!(!f.worker.lapses.has_moved());
@@ -468,7 +472,7 @@ mod lapse_handoff {
     async fn delayed_disk_work_rechecks_identity_instead_of_elapsed_time() {
         let mut f = Fixture::new("lapse-crash", false).await;
         at_fixed_time(async {
-            fs::write(f.marker(), b"synthetic writer").unwrap();
+            let writer = ActiveWriter::hold(f.marker(), b"synthetic writer");
             f.notice(SignIn::Expired);
             assert!(!f.worker.apply_lapses().await);
             let mut batch = Vec::new();
@@ -487,7 +491,7 @@ mod lapse_handoff {
             assert_eq!(write().unwrap(), None);
             // A batch already selected by the worker is delayed before committing.
             tokio::time::advance(Duration::from_secs(120)).await;
-            fs::remove_file(f.marker()).unwrap();
+            writer.release();
             assert_eq!(write().unwrap(), Some(true));
             assert_eq!(f.prefs()[0]["lapsed"], "Sign in again");
         })
@@ -499,7 +503,7 @@ mod lapse_handoff {
     async fn shutdown_discards_the_retry_without_waiting_for_the_writer() {
         let mut f = Fixture::new("lapse-crash", true).await;
         let before = f.prefs();
-        fs::write(f.marker(), b"synthetic writer").unwrap();
+        let writer = ActiveWriter::hold(f.marker(), b"synthetic writer");
         f.notice(SignIn::Renewed);
         f.move_listener().await;
         Fixture::answer(&mut f.worker).await;
@@ -515,7 +519,7 @@ mod lapse_handoff {
         .expect("shutdown waited for the auth writer")
         .unwrap();
         assert_eq!(fs::read(f.marker()).unwrap(), b"synthetic writer");
-        fs::remove_file(f.marker()).unwrap();
+        writer.release();
         assert_eq!(f.prefs(), before);
     }
 
@@ -524,7 +528,7 @@ mod lapse_handoff {
         for mode in ["lapse-crash", "lapse-heavy"] {
             let mut f = Fixture::new(mode, true).await;
             at_fixed_time(async {
-                fs::write(f.marker(), b"synthetic writer").unwrap();
+                let writer = ActiveWriter::hold(f.marker(), b"synthetic writer");
                 let before = f.prefs();
                 f.notice(SignIn::Renewed);
                 assert!(!f.worker.apply_lapses().await);
@@ -538,7 +542,7 @@ mod lapse_handoff {
                 assert_eq!(result.is_ok(), mode == "lapse-heavy");
                 let replacement = f.worker.host.get().await.unwrap();
                 assert!(!replacement.same_generation(&old));
-                fs::remove_file(f.marker()).unwrap();
+                writer.release();
                 // Let the new answer arrive before any periodic retirement poll.
                 Fixture::answer(&mut f.worker).await;
                 assert_eq!(f.prefs(), before, "{mode} let the old renewal replay");
@@ -554,9 +558,7 @@ mod lapse_handoff {
         for busy in [false, true] {
             let mut f = Fixture::new("lapse-crash", false).await;
             at_fixed_time(async {
-                if busy {
-                    fs::write(f.marker(), b"synthetic writer").unwrap();
-                }
+                let writer = busy.then(|| ActiveWriter::hold(f.marker(), b"synthetic writer"));
                 let before = f.prefs();
                 f.notice(SignIn::Expired);
                 // The worker sees the address event before consuming the notice.
@@ -568,9 +570,9 @@ mod lapse_handoff {
                     assert_eq!(f.prefs()[0]["lapsed"], "Sign in again", "before relisting");
                 }
                 Fixture::answer(&mut f.worker).await;
-                if busy {
+                if let Some(writer) = writer {
                     assert_eq!(f.prefs(), before);
-                    fs::remove_file(f.marker()).unwrap();
+                    writer.release();
                     f.worker.apply_moved_lapses().await;
                 }
                 assert_eq!(

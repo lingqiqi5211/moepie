@@ -37,7 +37,7 @@ async fn busy_notice_during_move(action: AfterMove) {
     };
     fs::write(&logins, original.to_string()).unwrap();
     let marker_path = s.path("plugin-auth.json.lock");
-    fs::write(&marker_path, b"synthetic active writer").unwrap();
+    let writer = ActiveWriter::hold(marker_path.clone(), b"synthetic active writer");
     if let Some(notice) = initial_notice {
         marker(&s, notice, true);
     }
@@ -119,7 +119,7 @@ async fn busy_notice_during_move(action: AfterMove) {
         AfterMove::Close => {
             let token = service.token.clone();
             service.close().await;
-            fs::remove_file(marker_path).unwrap();
+            writer.release();
             service = Service::open(&s, token).await;
             assert_availability(&service, false).await;
             assert_eq!(fs::read_to_string(logins).unwrap(), original.to_string());
@@ -149,7 +149,7 @@ async fn busy_notice_during_move(action: AfterMove) {
             write_atomic(&auth, next.to_string().as_bytes(), Access::Private).unwrap();
         }
     }
-    fs::remove_file(marker_path).unwrap();
+    writer.release();
     let released = move_started.elapsed();
     if matches!(action, AfterMove::Retry) {
         let mut expected = original;

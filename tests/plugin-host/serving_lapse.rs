@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "active_writer.rs"]
+mod active_writer;
+use active_writer::ActiveWriter;
+
 #[path = "serving_lapse_move.rs"]
 mod moving;
 #[path = "serving_lapse_races.rs"]
@@ -191,7 +195,7 @@ async fn plugin_lapse_worker_retries_after_a_busy_auth_marker_without_a_new_noti
     let original = json!([{"id":left.id,"agent":"plugin:example-local","home":SEAT,
         "user":"person","on":true,"lapsed":"Sign in again","future":[1,2]}]);
     fs::write(&logins, original.to_string()).unwrap();
-    fs::write(s.path("plugin-auth.json.lock"), b"synthetic active writer").unwrap();
+    let writer = ActiveWriter::hold(s.path("plugin-auth.json.lock"), b"synthetic active writer");
     marker(&s, "list-renewed", true);
     let service = Service::open(&s, token).await;
     assert_availability(&service, false).await;
@@ -202,7 +206,7 @@ async fn plugin_lapse_worker_retries_after_a_busy_auth_marker_without_a_new_noti
         b"synthetic active writer"
     );
     marker(&s, "list-renewed", false);
-    fs::remove_file(s.path("plugin-auth.json.lock")).unwrap();
+    writer.release();
     let mut expected = original;
     expected[0].as_object_mut().unwrap().remove("lapsed");
     timeout(Duration::from_secs(5), async {
