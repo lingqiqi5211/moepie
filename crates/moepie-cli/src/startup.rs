@@ -57,7 +57,14 @@ pub(crate) fn host_claude(
         security,
         loopback: true,
     };
-    Runtime::with_local_accounts(root, clock, codex, location, cli).map_err(io::Error::other)
+    let copilot = std::env::var_os("COPILOT_HOME")
+        .filter(|s| !s.is_empty())
+        .map(std::path::absolute)
+        .transpose()?
+        .unwrap_or_else(|| home.join(".copilot"));
+    Runtime::with_local_accounts(root, clock, codex, location, cli)
+        .map(|runtime| runtime.with_copilot_cli(copilot))
+        .map_err(io::Error::other)
 }
 
 pub struct Console;

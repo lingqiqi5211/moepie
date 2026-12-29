@@ -38,6 +38,24 @@ impl Dispatch<'_> {
         request: reqwest::Request,
         envelope: Option<moepie_protocol::quirks::Envelope>,
     ) -> Result<Response, SendError> {
+        self.execute_with(client, request, envelope, false).await
+    }
+
+    pub async fn execute_fixed(
+        &self,
+        client: &reqwest::Client,
+        request: reqwest::Request,
+    ) -> Result<Response, SendError> {
+        self.execute_with(client, request, None, true).await
+    }
+
+    async fn execute_with(
+        &self,
+        client: &reqwest::Client,
+        request: reqwest::Request,
+        envelope: Option<moepie_protocol::quirks::Envelope>,
+        fixed: bool,
+    ) -> Result<Response, SendError> {
         use crate::live::NetworkError;
         if let Some((permit, id, who)) = self.permit {
             permit
@@ -46,14 +64,17 @@ impl Dispatch<'_> {
                 .map_err(|_| SendError::Transport)?;
         }
         let r = if let Some(pool) = self.network {
-            match pool
-                .send_for(request, self.proxy, self.tls, self.deadline)
-                .await
-            {
+            let outbound = if fixed {
+                pool.send_fixed(request, self.proxy, self.deadline)
+            } else {
+                pool.send_for(request, self.proxy, self.tls, self.deadline)
+            };
+            match outbound.await {
                 Ok(r) => r,
                 Err(NetworkError::Connect) => return Err(SendError::Connect),
                 Err(NetworkError::Proxy) => return Err(SendError::Proxy),
                 Err(NetworkError::Timeout) => return Err(SendError::Timeout),
+                Err(NetworkError::Redirect(_)) if fixed => return Err(SendError::Blocked),
                 Err(NetworkError::Redirect(code)) => axum::http::Response::builder()
                     .status(code)
                     .body(reqwest::Body::default())
@@ -61,6 +82,8 @@ impl Dispatch<'_> {
                     .into(),
                 Err(_) => return Err(SendError::Transport),
             }
+        } else if fixed {
+            return Err(SendError::Transport);
         } else {
             match tokio::time::timeout_at(self.deadline, client.execute(request)).await {
                 Ok(Ok(r)) => r,

@@ -2,6 +2,7 @@
 #[doc(hidden)]
 pub mod claude;
 pub mod codex;
+pub mod copilot;
 mod disk;
 mod library;
 mod preferences;

@@ -15,6 +15,11 @@ pub(crate) enum Attempt {
     Codex(upstream::Prepared, String, Option<Box<Checkout>>),
     Http(Request),
     Google(Request),
+    Copilot(
+        Request,
+        Box<crate::copilot::Turn>,
+        moepie_protocol::Protocol,
+    ),
     Refresh(Url, Refresh),
 }
 
@@ -22,7 +27,7 @@ impl Attempt {
     pub fn url(&self) -> &Url {
         match self {
             Self::Codex(p, ..) => p.request.url(),
-            Self::Google(r) | Self::Http(r) => r.url(),
+            Self::Google(r) | Self::Http(r) | Self::Copilot(r, ..) => r.url(),
             Self::Refresh(url, _) => url,
         }
     }
@@ -63,6 +68,17 @@ impl Attempt {
                 *current = signed.codex;
                 return Ok(());
             }
+            (Self::Copilot(req, prior, dest), Login::Copilot(turn))
+                if c.provider.id == crate::copilot::ID
+                    && prior.model == turn.model
+                    && turn.apis.contains(dest) =>
+            {
+                *req = turn
+                    .request(*dest, body.to_vec())
+                    .map_err(|_| upstream::Error::Credential)?;
+                **prior = turn;
+                return Ok(());
+            }
             (Self::Http(req), Login::OpenAi { id, token })
                 if upstream::agent(c, &id)? == "codex" =>
             {
@@ -94,7 +110,7 @@ impl Attempt {
                 }
                 &p.request
             }
-            Self::Http(r) | Self::Google(r) => r,
+            Self::Http(r) | Self::Google(r) | Self::Copilot(r, ..) => r,
             Self::Refresh(..) => return &[],
         };
         req.body()
@@ -121,6 +137,7 @@ impl Attempt {
                 // Signing failed before dispatch. Only a sent request can
                 // consume the provider's first-token budget.
                 Refresh::Timeout | Refresh::Unavailable => Err(SendError::Transport),
+                Refresh::Blocked => Err(SendError::Blocked),
             },
             Self::Http(r) => {
                 let mut req = replace(r)?;
@@ -130,6 +147,22 @@ impl Attempt {
                 d.execute(&g.client, req, None).await
             }
             Self::Google(r) => google(d.execute(&g.client, replace(r)?, None).await?),
+            Self::Copilot(r, turn, _) => {
+                if turn.session.rejected() {
+                    return Err(SendError::Transport);
+                }
+                let mut req = replace(r)?;
+                crate::copilot::turn_headers(req.headers_mut(), &body);
+                if let Some(lines) = betas {
+                    crate::send::set_betas(&mut req, lines)?;
+                }
+                let policy = Dispatch { proxy: turn.proxy.as_deref(), ..*d };
+                let reply = policy.execute_fixed(&g.client, req).await?;
+                if reply.status() == StatusCode::UNAUTHORIZED {
+                    turn.session.refuse();
+                }
+                Ok(turn.error_reply(reply).await)
+            }
             Self::Codex(p, key, checkout) => {
                 let mut p = p.with_body(&body).map_err(|_| SendError::Transport)?;
                 if let Some(local) = checkout.as_ref().and_then(|c| c.loopback) {

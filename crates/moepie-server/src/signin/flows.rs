@@ -1,3 +1,4 @@
+mod target;
 use super::{
     Network, Operation, blocking,
     callback::{self, Browser, Destination, Loopback},
@@ -95,6 +96,17 @@ pub trait Adapter: Send + Sync {
     fn preferred(&self) -> Method {
         Method::Device
     }
+    /// Bind any vendor-specific site to this attempt before making a request.
+    fn for_attempt(
+        &self,
+        _ticket: &Ticket,
+        host: Option<&str>,
+    ) -> Result<Option<Arc<dyn Adapter>>, Error> {
+        if host.is_some() {
+            return Err(Error::Unavailable);
+        }
+        Ok(None)
+    }
     fn begin<'a>(
         &'a self,
         net: &'a Network,
@@ -177,57 +189,6 @@ struct Work {
     adapter: Arc<dyn Adapter>,
     runtime: Arc<Runtime>,
 }
-impl Work {
-    fn prepare(
-        runtime: Arc<Runtime>,
-        adapter: Arc<dyn Adapter>,
-        target: AccountKey,
-        revision: Option<String>,
-        choice: Option<LoginProxy>,
-    ) -> Result<Self, Error> {
-        runtime.reload().map_err(|_| Error::Storage)?;
-        let frame = runtime.pin();
-        let (ticket, local, activation) = if let Some(codex) = adapter.local_codex() {
-            let (ticket, local) =
-                super::codex::prepare(&runtime, codex, target, revision, choice.map(proxy))?;
-            (ticket, local, None)
-        } else if target.provider == moepie_core::accounts::claude::ID
-            && let Some(claude) = &runtime.claude
-        {
-            let ticket = claude.ticket(
-                &frame,
-                target.clone(),
-                (revision, choice.map(proxy)),
-                runtime.clock.now(),
-            )?;
-            let activation = adapter.prepare_activation(&runtime.root, &target)?;
-            (ticket, None, activation)
-        } else {
-            let library = frame.accounts.clone().ok_or(Error::Storage)?;
-            let revision = match revision {
-                Some(explicit) => explicit,
-                None => frame
-                    .generation
-                    .providers
-                    .get(&target.provider)
-                    .ok_or(Error::Missing)?
-                    .revision(),
-            };
-            let ticket = Ticket::begin(library, target.clone(), revision, choice.map(proxy))?;
-            let activation = adapter.prepare_activation(&runtime.root, &target)?;
-            (ticket, None, activation)
-        };
-        let net = Network::new(frame.connections.clients.clone(), ticket.route());
-        Ok(Self {
-            activation,
-            local,
-            ticket,
-            net,
-            adapter,
-            runtime,
-        })
-    }
-}
 enum Input {
     External(super::claude::External),
     Browser {
@@ -288,36 +249,18 @@ impl SignIns {
         revision: String,
         input: LoginInput,
     ) -> Result<AccountLogin, Error> {
-        if scope.target.id.is_empty() {
-            return Err(Error::Missing);
-        }
-        self.launch(scope, Some(revision), input).await
+        self.start_with_host(scope, revision, input, None).await
     }
     /// Only the local CLI may add without an existing management account.
     pub async fn add(&self, scope: Scope, method: Option<Method>) -> Result<AccountLogin, Error> {
-        if !scope.target.id.is_empty() {
-            return Err(Error::Conflict);
-        }
-        let adapter = self
-            .adapters
-            .get(&scope.target.provider)
-            .ok_or(Error::Unavailable)?;
-        let method = method.unwrap_or_else(|| adapter.preferred()).into();
-        self.launch(
-            scope,
-            None,
-            LoginInput {
-                method,
-                proxy: None,
-            },
-        )
-        .await
+        self.add_with_host(scope, method, None).await
     }
     async fn launch(
         &self,
         scope: Scope,
         revision: Option<String>,
         input: LoginInput,
+        host: Option<String>,
     ) -> Result<AccountLogin, Error> {
         if scope.session.is_empty() {
             return Err(Error::Missing);
@@ -330,9 +273,10 @@ impl SignIns {
             .ok_or(Error::Unavailable)?;
         let runtime = self.runtime.clone();
         let target = scope.target.clone();
-        let mut work =
-            blocking(move || Work::prepare(runtime, adapter, target, revision, input.proxy))
-                .await?;
+        let mut work = blocking(move || {
+            Work::prepare(runtime, adapter, target, revision, (input.proxy, host))
+        })
+        .await?;
         let method = match input.method {
             LoginMethod::Browser => Method::Browser,
             LoginMethod::Device => Method::Device,

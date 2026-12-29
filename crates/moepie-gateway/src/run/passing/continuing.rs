@@ -117,6 +117,10 @@ struct Reply {
 pub(super) fn eligible(ready: &Ready<'_>, ask: &Ask<'_>) -> bool {
     let p = &ready.prepared;
     ask.stream
+        && !matches!(
+            p.backend,
+            Backend::Account(crate::codex::dispatch::Attempt::Copilot(..))
+        )
         && ready.pass.streaming
         && p.delivery.translated()
         && !p.encoding.known.contains(&Fact::Prefill)

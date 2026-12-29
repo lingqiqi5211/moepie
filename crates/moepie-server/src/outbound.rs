@@ -569,7 +569,7 @@ impl Clients {
         request: Request,
         choice: Option<&str>,
     ) -> Result<Response, SendError> {
-        self.send_inner(request, choice, ProviderTls::default(), None)
+        self.send_inner(request, choice, ProviderTls::default(), None, false)
             .await
     }
 
@@ -582,8 +582,14 @@ impl Clients {
         choice: Option<&str>,
         deadline: Instant,
     ) -> Result<Response, SendError> {
-        self.send_inner(request, choice, ProviderTls::default(), Some(deadline))
-            .await
+        self.send_inner(
+            request,
+            choice,
+            ProviderTls::default(),
+            Some(deadline),
+            false,
+        )
+        .await
     }
     pub(super) async fn send_inner(
         &self,
@@ -591,6 +597,7 @@ impl Clients {
         choice: Option<&str>,
         tls: ProviderTls<'_>,
         deadline: Option<Instant>,
+        fixed: bool,
     ) -> Result<Response, SendError> {
         let started = Instant::now();
         // The gateway strips inbound trails and sets one only on a checked
@@ -641,6 +648,9 @@ impl Clients {
                 }
             };
             let code = response.status().as_u16();
+            if fixed && response.status().is_redirection() {
+                return Err(SendError::Redirect(code));
+            }
             if peer || !matches!(code, 301 | 302 | 303 | 307 | 308) {
                 return Ok(response);
             }

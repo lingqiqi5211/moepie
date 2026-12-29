@@ -6,6 +6,7 @@ mod body;
 pub mod code_assist;
 #[doc(hidden)]
 pub mod codex;
+pub mod copilot;
 mod envelope;
 #[doc(hidden)]
 pub mod vertex;

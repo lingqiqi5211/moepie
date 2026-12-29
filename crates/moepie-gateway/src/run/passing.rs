@@ -220,6 +220,7 @@ impl Request {
         let Lane { c, ask } = lane;
         let mut edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
         let mut visited = vec![];
+        let mut retried_copilot = false;
         loop {
             let dest = prepared.delivery.dest;
             let target = prepared.backend.url();
@@ -246,6 +247,34 @@ impl Request {
                 }
                 Err(f) => *f,
             };
+            if !f.in_band
+                && !retried_copilot
+                && let crate::send::Backend::Account(crate::codex::dispatch::Attempt::Copilot(
+                    _,
+                    turn,
+                    _,
+                )) = &prepared.backend
+                && (f.status == 401 || f.status == 400 && turn.auto_refusal(&f.body))
+            {
+                retried_copilot = true;
+                if let Err(end) = self.resend(&lane, order, f).await {
+                    return end;
+                }
+                match self
+                    .prepare_attempt(model, ask, c, prepared.delivery.pending.clone())
+                    .await
+                {
+                    Ok(next) => {
+                        prepared = next;
+                        edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
+                        continue;
+                    }
+                    Err(reply) => {
+                        self.release();
+                        return ResultOf::Skip(*reply);
+                    }
+                }
+            }
             let checkout = match &prepared.backend {
                 crate::send::Backend::Account(attempt) => attempt.checkout(),
                 _ => None,

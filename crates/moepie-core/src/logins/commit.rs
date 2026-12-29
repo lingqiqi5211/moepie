@@ -112,6 +112,9 @@ impl Ticket {
     pub fn add_claude(library: Arc<Library>) -> Result<Self, Error> {
         Self::add_builtin(library, crate::accounts::claude::provider())
     }
+    pub fn add_copilot(library: Arc<Library>) -> Result<Self, Error> {
+        Self::add_builtin(library, crate::accounts::copilot::provider())
+    }
     fn add_builtin(library: Arc<Library>, draft: ProviderSettings) -> Result<Self, Error> {
         let target = AccountKey {
             provider: draft.id.clone(),
@@ -137,6 +140,12 @@ impl Ticket {
         }
         if target.provider == crate::accounts::claude::ID
             && (!crate::accounts::claude::eligible(&set)
+                || (pending.is_some() && set.get(&target.provider).is_some()))
+        {
+            return Err(Error::Revision);
+        }
+        if target.provider == crate::accounts::copilot::ID
+            && (!crate::accounts::copilot::eligible(&set)
                 || (pending.is_some() && set.get(&target.provider).is_some()))
         {
             return Err(Error::Revision);
@@ -177,6 +186,20 @@ impl Ticket {
 
     pub fn route(&self) -> &Route {
         &self.route
+    }
+
+    pub fn saved_target(&self) -> Result<Option<SavedLogin>, Error> {
+        if self.target.id.is_empty() {
+            return Ok(None);
+        }
+        let rows = self.library.sign_in_rows(&self.target.provider)?;
+        if digest(&rows) != self.original {
+            return Err(Error::Conflict);
+        }
+        rows.into_iter()
+            .find(|r| r.login.key == self.target)
+            .map(Some)
+            .ok_or(Error::Conflict)
     }
 
     /// Both callbacks run under the account lock: pure local identity decoding
@@ -333,7 +356,12 @@ impl Ticket {
             }
         }
         let different_seat = !self.target.id.is_empty() && index.is_none();
-        if different_seat && agent == crate::accounts::claude::ID {
+        if different_seat
+            && matches!(
+                agent,
+                crate::accounts::claude::ID | crate::accounts::copilot::ID
+            )
+        {
             return Err(Error::Conflict);
         }
         if different_seat && agent == crate::accounts::codex::ID {

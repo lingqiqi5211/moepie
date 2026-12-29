@@ -14,6 +14,7 @@ pub mod code_assist;
 #[doc(hidden)]
 pub mod codex;
 mod completion;
+pub mod copilot;
 mod deliver;
 mod run;
 #[doc(hidden)]

@@ -71,6 +71,10 @@ pub(super) async fn start(
                     return a.reject(Failed::Limit, None, alive);
                 }
                 let (e, problem) = a.observe(&b);
+                let b = a.copilot_chunk(&e, b);
+                if b.len() > a.rules.whole_limit.saturating_sub(a.output.len()) {
+                    return a.reject(Failed::Limit, None, alive);
+                }
                 a.output.extend_from_slice(&b);
                 // Forward normal frames (including relay comments and successful
                 // safety stops) immediately. Explicit errors still need routing.
@@ -194,6 +198,16 @@ impl Attempt {
         // Releasing reasoning does not make an empty or failed answer usable.
         Event::read(b, &self.rules, &mut self.usage, self.visible)
     }
+    fn copilot_chunk(&self, event: &Event, raw: Bytes) -> Bytes {
+        if self.rules.vendor == moepie_core::outage::Vendor::Copilot
+            && self.rules.protocol == Protocol::Chat
+        {
+            return moepie_protocol::quirks::copilot::with_chunk_object(&raw, &event.value)
+                .map_or(raw, Bytes::from);
+        }
+        raw
+    }
+
     fn observe(&mut self, b: &[u8]) -> (Event, Option<Failed>) {
         let e = self.read_event(b);
         // EOF can flush one last event without a blank line. A preamble or
@@ -528,6 +542,7 @@ impl Delivery {
                 } else if let Some(k) = problem {
                     return self.fail(k, Some(e), b);
                 }
+                let b = a.copilot_chunk(&e, b);
                 let bytes = a.join.forward(&e, b);
                 if e.has_data && !bytes.is_empty() {
                     a.join.sent();
