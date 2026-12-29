@@ -3,7 +3,7 @@ use crate::{
     accounts::SavedLogin,
     clock::Timestamp,
     fs_store::{self, Access, FileLock},
-    logins::{Error, nonce},
+    logins::{Error, Observed, nonce},
 };
 use std::{
     future::Future,
@@ -31,7 +31,21 @@ struct Entries {
     selected: bool,
 }
 
+const SLOTS: [Slot; 2] = [Slot::Legacy, Slot::Unified];
+
 impl Entries {
+    fn login(&self, slot: Slot) -> Result<Option<Observed>, Error> {
+        self.get(slot)
+            .map(|value| {
+                let token = Token::parse(&value.raw)?;
+                Observed::new(
+                    token.user().to_ascii_lowercase(),
+                    token.auth().refresh_token.as_bytes(),
+                )
+            })
+            .transpose()
+    }
+
     fn get(&self, slot: Slot) -> Option<&EntryValue> {
         match slot {
             Slot::Legacy => self.legacy.as_ref(),
@@ -59,6 +73,7 @@ pub struct Switch {
     root: PathBuf,
     before: Entries,
     after: Entries,
+    displaced: [Vec<Observed>; 2],
     notice: SwitchNotice,
     marker: String,
 }
@@ -112,76 +127,166 @@ impl Switch {
             SwitchNotice::Legacy
         } else {
             SwitchNotice::DesktopKeepsItsLogin {
-                agy_also_keeps_its_login: before.selected,
+                agy_also_keeps_its_login: before.selected && before.unified.is_some(),
             }
         };
+        let mut displaced = [Vec::new(), Vec::new()];
+        for slot in SLOTS {
+            if before.get(slot) != after.get(slot)
+                && let Some(login) = before.login(slot)?
+            {
+                displaced[slot as usize].push(login);
+            }
+        }
         Ok(Self {
             location,
             root: root.into(),
             before,
             after,
+            displaced,
             notice,
             marker: nonce()?,
         })
     }
 
+    /// Snapshot a new switch for the same store as the caller's live guard.
+    pub async fn prepare_next(
+        &self,
+        row: &SavedLogin,
+        desktop: Desktop,
+        now: Timestamp,
+    ) -> Result<Self, Error> {
+        Self::prepare(&self.root, self.location.clone(), row, desktop, now).await
+    }
+
     /// The caller rechecks its A1 record while this switch excludes other moepie
     /// switches. The agy process itself does not participate in this lock.
     pub async fn apply(
-        &self,
+        &mut self,
+        check: impl Future<Output = Result<(), Error>>,
+    ) -> Result<SwitchNotice, Error> {
+        self.apply_after(None, check).await
+    }
+
+    /// Inherit displaced logins only from the caller's still-watched guard.
+    /// The observations stay with that guard and are dropped when it ends.
+    pub async fn apply_after(
+        &mut self,
+        previous: Option<&Self>,
         check: impl Future<Output = Result<(), Error>>,
     ) -> Result<SwitchNotice, Error> {
         let _lock = self.lock().await?;
         check.await?;
         self.location.require(&self.before).await?;
-        if self.after != self.before {
-            self.backup()?;
+        if let Some(previous) = previous {
+            self.inherit(previous)?;
         }
-        fs_store::write_atomic(&self.marker_path(), self.marker.as_bytes(), Access::Private)
-            .map_err(|_| Error::Storage)?;
-        if self.after != self.before {
-            self.location.install(&self.before, &self.after).await?;
+        let marker = self.marker_path();
+        fs_store::probe_replace(&marker).map_err(|_| Error::Storage)?;
+        if self.after == self.before {
+            self.publish_marker()?;
+            return Ok(self.notice);
+        }
+        self.backup()?;
+        if let Err(error) = self.location.install(&self.before, &self.after).await {
+            if error == Error::Recovery {
+                // The old guard must stop when we cannot establish the store's state.
+                let _ = self.publish_marker();
+            }
+            return Err(error);
+        }
+        if let Err(error) = self.publish_marker() {
+            // The same exact preconditions apply to compensation after a
+            // failed marker write as after a failed credential write.
+            let mut installed = self.after.clone();
+            self.location
+                .change(&mut installed, &self.before)
+                .await
+                .map_err(|_| Error::Recovery)?;
+            return Err(error);
         }
         Ok(self.notice)
+    }
+
+    fn publish_marker(&self) -> Result<(), Error> {
+        fs_store::write_atomic(&self.marker_path(), self.marker.as_bytes(), Access::Private)
+            .map_err(|_| Error::Storage)
+    }
+
+    fn inherit(&mut self, previous: &Self) -> Result<(), Error> {
+        if self.root != previous.root
+            || !self.location.same_store(&previous.location)
+            || self.before.selected != previous.after.selected
+            || !previous.is_current()?
+        {
+            return Ok(());
+        }
+        for slot in SLOTS {
+            if self.before.login(slot)? != previous.after.login(slot)? {
+                return Ok(());
+            }
+        }
+        for slot in SLOTS {
+            if self.before.get(slot) == self.after.get(slot) {
+                continue;
+            }
+            let chosen = self.after.login(slot)?;
+            let logins = &mut self.displaced[slot as usize];
+            for login in &previous.displaced[slot as usize] {
+                if Some(login) != chosen.as_ref() && !logins.contains(login) {
+                    logins.push(login.clone());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Reassert a completed switch only while a previously observed process is
     /// alive. Return false when the caller must stop watching.
     pub async fn recheck(
-        &self,
+        &mut self,
         previously_running: bool,
         check: impl Future<Output = Result<(), Error>>,
     ) -> Result<bool, Error> {
-        if !previously_running || self.before == self.after {
+        if !previously_running || self.displaced.iter().all(Vec::is_empty) {
             return Ok(false);
         }
         let _lock = self.lock().await?;
-        let marker = fs_store::read(&self.marker_path()).map_err(|_| Error::Storage)?;
-        if marker.as_deref() != Some(self.marker.as_bytes()) {
+        if !self.is_current()? {
             return Ok(false);
         }
         check.await?;
         let current = self.location.snapshot().await?;
+        let mut target = current.clone();
+        for slot in SLOTS {
+            let actual = current.login(slot)?;
+            if actual == self.after.login(slot)? {
+                continue;
+            }
+            if !actual.is_some_and(|login| self.displaced[slot as usize].contains(&login)) {
+                return Ok(false);
+            }
+            target.set(slot, self.after.get(slot).cloned());
+        }
         // A selector-only edit may be an explicit choice made in the CLI.
         if current.selected != self.after.selected
-            && (self.before.selected == self.after.selected
-                || (current.legacy == self.after.legacy && current.unified == self.after.unified))
+            && (self.before.selected == self.after.selected || target == current)
         {
             return Ok(false);
         }
-        // A byte change, even on the other track or with the same refresh
-        // token, may be a later sign-in. Only a recognizable replaced login
-        // in a slot this switch wrote is eligible for restoration.
-        for slot in [Slot::Legacy, Slot::Unified] {
-            let actual = current.get(slot);
-            let after = self.after.get(slot);
-            let before = self.before.get(slot);
-            if actual != after && (before == after || actual.is_none() || actual != before) {
-                return Ok(false);
-            }
+        target.selected = self.after.selected;
+        if target != current {
+            self.location.install(&current, &target).await?;
         }
-        self.location.install(&current, &self.after).await?;
+        // The selected account can renew as well. Use its latest bytes if a
+        // displaced process later writes back over it.
+        self.after = target;
         Ok(true)
+    }
+
+    fn is_current(&self) -> Result<bool, Error> {
+        let marker = fs_store::read(&self.marker_path()).map_err(|_| Error::Storage)?;
+        Ok(marker.as_deref() == Some(self.marker.as_bytes()))
     }
 
     async fn lock(&self) -> Result<FileLock, Error> {
@@ -258,6 +363,13 @@ impl Location {
     }
 
     async fn install(&self, before: &Entries, after: &Entries) -> Result<(), Error> {
+        for slot in SLOTS {
+            let (old, new) = (before.get(slot), after.get(slot));
+            if old != new {
+                self.check_write(slot, old, new)?;
+                self.check_write(slot, new, old)?;
+            }
+        }
         let mut expected = before.clone();
         if let Err(error) = self.change(&mut expected, after).await {
             // A dispatched OS operation can finish after its deadline. A
@@ -273,7 +385,9 @@ impl Location {
                     .await
                     .map_or(Err(Error::Recovery), |()| Err(error)),
                 Ok(()) => Err(error),
-                Err(Error::Conflict) if error == Error::Conflict => Err(Error::Conflict),
+                Err(Error::Conflict) if error == Error::Conflict && &expected == before => {
+                    Err(Error::Conflict)
+                }
                 Err(_) => Err(Error::Recovery),
             };
         }
@@ -281,11 +395,11 @@ impl Location {
     }
 
     async fn change(&self, expected: &mut Entries, target: &Entries) -> Result<(), Error> {
-        for slot in [Slot::Legacy, Slot::Unified] {
+        for slot in SLOTS {
             let value = target.get(slot);
             if expected.get(slot) != value {
                 self.require(expected).await?;
-                self.write_entry(slot, value).await?;
+                self.change_entry(slot, expected.get(slot), value).await?;
                 expected.set(slot, value.cloned());
             }
         }

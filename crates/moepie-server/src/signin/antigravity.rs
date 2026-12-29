@@ -16,6 +16,7 @@ use moepie_core::{
 use moepie_protocol::vendor;
 use reqwest::Url;
 use std::{
+    future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -208,21 +209,7 @@ async fn apply_switch(
         runtime.clock.now(),
     )
     .await?;
-    let revision = frame
-        .generation
-        .providers
-        .get(antigravity::ID)
-        .ok_or(Error::Missing)?
-        .revision();
-    let applied = AppliedSwitch {
-        change,
-        runtime,
-        key,
-        saved,
-        revision,
-    };
-    let notice = applied.change.apply(applied.check()).await?;
-    Ok((applied, notice))
+    AppliedSwitch::commit(runtime, key, (frame, saved), change, None).await
 }
 
 pub struct AppliedSwitch {
@@ -234,20 +221,64 @@ pub struct AppliedSwitch {
 }
 
 impl AppliedSwitch {
-    /// A false process probe or a changed external login ends this guard.
-    pub async fn recheck(self, displaced_process_alive: bool) -> Result<Option<Self>, Error> {
-        if self
+    async fn commit(
+        runtime: Arc<Runtime>,
+        key: AccountKey,
+        (frame, saved): (Arc<Frame>, SavedLogin),
+        change: Switch,
+        previous: Option<&Switch>,
+    ) -> Result<(Self, SwitchNotice), Error> {
+        let revision = frame
+            .generation
+            .providers
+            .get(antigravity::ID)
+            .ok_or(Error::Missing)?
+            .revision();
+        let mut applied = Self {
+            change,
+            runtime,
+            key,
+            saved,
+            revision,
+        };
+        let check = applied.check();
+        let notice = applied.change.apply_after(previous, check).await?;
+        Ok((applied, notice))
+    }
+
+    /// Carry the live guard into a new switch on the same store. Keep this
+    /// guard if the new switch fails and the old credential state is restored.
+    pub async fn switch_next(
+        &self,
+        key: AccountKey,
+        desktop: Desktop,
+    ) -> Result<(Self, SwitchNotice), Error> {
+        let target = switch_target(&self.runtime, &key).await?;
+        let change = self
             .change
-            .recheck(displaced_process_alive, self.check())
-            .await?
-        {
+            .prepare_next(&target.1, desktop, self.runtime.clock.now())
+            .await?;
+        Self::commit(
+            self.runtime.clone(),
+            key,
+            target,
+            change,
+            Some(&self.change),
+        )
+        .await
+    }
+
+    /// A false process probe or a changed external login ends this guard.
+    pub async fn recheck(mut self, displaced_process_alive: bool) -> Result<Option<Self>, Error> {
+        let check = self.check();
+        if self.change.recheck(displaced_process_alive, check).await? {
             Ok(Some(self))
         } else {
             Ok(None)
         }
     }
 
-    async fn check(&self) -> Result<(), Error> {
+    fn check(&self) -> impl Future<Output = Result<(), Error>> + use<> {
         let rt = self.runtime.clone();
         let key = self.key.clone();
         let expected = self.saved.record.clone();
@@ -264,7 +295,6 @@ impl AppliedSwitch {
             }
             Ok(())
         })
-        .await
     }
 }
 

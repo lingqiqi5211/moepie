@@ -70,6 +70,18 @@ impl Security {
         let text = out.trim_ascii();
         Ok(Secret(decode(text).unwrap_or_else(|| text.to_vec())))
     }
+    pub(crate) async fn find_printed(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<Vec<u8>, Error> {
+        let mut out = self.execute(service, account, Action::Find).await?;
+        // `security -w` appends a line terminator to the printed value.
+        if out.last() == Some(&b'\n') {
+            out.pop();
+        }
+        Ok(out)
+    }
     /// Read attributes only. Asking for the password here would trigger UI.
     pub async fn stat(&self, service: &str, account: &str) -> Result<String, Error> {
         let out = self.execute(service, account, Action::Stat).await?;
@@ -87,40 +99,49 @@ impl Security {
             .await
             .map(drop)
     }
-    /// Send a go-keyring value over stdin. `security -i` can exit zero
-    /// after reporting a command failure and cannot accept a 4096-byte line.
-    pub(crate) async fn put_interactive(
+    pub(crate) fn interactive_put_line(
         &self,
-        service: &str,
-        account: &str,
-        secret: &Secret,
-    ) -> Result<(), Error> {
+        (service, account): (&str, &str),
+        bytes: &[u8],
+        update: bool,
+    ) -> Result<String, Error> {
         fn word(value: &str) -> bool {
             !value.is_empty()
                 && value
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_:+/=".contains(&b))
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:+/=".contains(&b))
         }
         use std::fmt::Write as _;
-        if self.keychain.is_some() || ![service, account].into_iter().all(word) {
+        if ![service, account].into_iter().all(word) {
             return Err(Error::Unavailable);
         }
-        let mut line = format!("add-generic-password -U -s {service} -a {account}");
-        if let Some(value) = std::str::from_utf8(&secret.0)
-            .ok()
-            .filter(|text| word(text))
-        {
+        let flag = if update { " -U" } else { "" };
+        let mut line = format!("add-generic-password{flag} -s {service} -a {account}");
+        if let Some(value) = std::str::from_utf8(bytes).ok().filter(|text| word(text)) {
             write!(&mut line, " -w {value}").map_err(|_| Error::Unavailable)?;
         } else {
             line.push_str(" -X ");
-            for byte in &secret.0 {
+            for byte in bytes {
                 write!(&mut line, "{byte:02x}").map_err(|_| Error::Unavailable)?;
             }
         }
+        if let Some(path) = &self.keychain {
+            let path = path
+                .to_str()
+                .filter(|path| word(path))
+                .ok_or(Error::Unavailable)?;
+            write!(&mut line, " {path}").map_err(|_| Error::Unavailable)?;
+        }
         line.push('\n');
+        // The interactive reader uses a 4096-byte buffer including its NUL.
         if line.len() > 4095 {
             return Err(Error::Unavailable);
         }
+        Ok(line)
+    }
+
+    /// `security -i` can exit zero after reporting a command failure.
+    pub(crate) async fn run_interactive(&self, line: String) -> Result<(), Error> {
         let mut child = Tool::new(&self.program)
             .arg("-i")
             .stdin(Stdio::piped())

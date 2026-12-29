@@ -55,16 +55,33 @@ impl Entry for Windows {
         }))
     }
 
-    fn write<'a>(&'a self, slot: Slot, bytes: &'a Secret) -> EntryOp<'a, ()> {
-        let bytes = Secret(bytes.0.clone());
-        Box::pin(self.run(slot, move |entry| entry.set_secret(&bytes.0)))
-    }
-
-    fn remove(&self, slot: Slot) -> EntryOp<'_, ()> {
-        Box::pin(self.run(slot, |entry| match entry.delete_credential() {
-            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
-            Err(error) => Err(error),
-        }))
+    fn change<'a>(
+        &'a self,
+        slot: Slot,
+        expected: Option<&'a [u8]>,
+        replacement: Option<&'a [u8]>,
+    ) -> EntryOp<'a, ()> {
+        let expected = expected.map(<[u8]>::to_vec);
+        let replacement = replacement.map(<[u8]>::to_vec);
+        Box::pin(async move {
+            self.run(slot, move |entry| {
+                let actual = match entry.get_secret() {
+                    Ok(bytes) => Some(bytes),
+                    Err(KeyringError::NoEntry) => None,
+                    Err(error) => return Err(error),
+                };
+                if actual != expected {
+                    return Ok(Err(Error::Conflict));
+                }
+                match replacement {
+                    Some(bytes) => entry.set_secret(&bytes),
+                    None if actual.is_some() => entry.delete_credential(),
+                    None => Ok(()),
+                }
+                .map(Ok)
+            })
+            .await?
+        })
     }
 }
 

@@ -66,8 +66,15 @@ pub type EntryOp<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send +
 /// A write error after dispatch can represent an unknown external state.
 pub trait Entry: Send + Sync {
     fn read(&self, slot: Slot) -> EntryOp<'_, Option<Secret>>;
-    fn write<'a>(&'a self, slot: Slot, bytes: &'a Secret) -> EntryOp<'a, ()>;
-    fn remove(&self, slot: Slot) -> EntryOp<'_, ()>;
+    fn check_write(&self, _slot: Slot, _bytes: &[u8], _update: bool) -> Result<(), Error> {
+        Ok(())
+    }
+    fn change<'a>(
+        &'a self,
+        slot: Slot,
+        expected: Option<&'a [u8]>,
+        replacement: Option<&'a [u8]>,
+    ) -> EntryOp<'a, ()>;
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -90,6 +97,12 @@ pub(super) struct EntryValue {
     pub raw: String,
 }
 
+impl EntryValue {
+    fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 impl Location {
     pub fn files(home: &Path) -> Self {
         Self {
@@ -106,6 +119,10 @@ impl Location {
             entry,
             platform: Some(platform),
         }
+    }
+
+    pub(super) fn same_store(&self, other: &Self) -> bool {
+        self.home == other.home && Arc::ptr_eq(&self.entry, &other.entry)
     }
 
     /// Open the agy store for the active desktop session. Delegated CLI
@@ -170,15 +187,32 @@ impl Location {
         }
     }
 
-    pub(super) async fn write_entry(
+    pub(super) fn check_write(
         &self,
         slot: Slot,
-        value: Option<&EntryValue>,
+        before: Option<&EntryValue>,
+        after: Option<&EntryValue>,
     ) -> Result<(), Error> {
-        match value {
-            Some(value) => self.entry.write(slot, &Secret(value.bytes.clone())).await,
-            None => self.entry.remove(slot).await,
+        if let Some(after) = after {
+            self.entry
+                .check_write(slot, &after.bytes, before.is_some())?;
         }
+        Ok(())
+    }
+
+    pub(super) async fn change_entry(
+        &self,
+        slot: Slot,
+        before: Option<&EntryValue>,
+        after: Option<&EntryValue>,
+    ) -> Result<(), Error> {
+        self.entry
+            .change(
+                slot,
+                before.map(EntryValue::bytes),
+                after.map(EntryValue::bytes),
+            )
+            .await
     }
 
     fn selector(&self) -> PathBuf {
@@ -226,15 +260,29 @@ impl Entry for Files {
             }
         })
     }
-    fn write<'a>(&'a self, slot: Slot, bytes: &'a Secret) -> EntryOp<'a, ()> {
+    fn change<'a>(
+        &'a self,
+        slot: Slot,
+        expected: Option<&'a [u8]>,
+        replacement: Option<&'a [u8]>,
+    ) -> EntryOp<'a, ()> {
         Box::pin(async move {
+            require_value(self.read(slot).await?, expected)?;
             let path = self.0.join(slot.file());
-            exists(&path)?;
-            fs_store::write_atomic(&path, &bytes.0, Access::Private).map_err(|_| Error::Storage)
+            match replacement {
+                Some(bytes) if expected.is_none() => fs_store::create_private(&path, bytes)
+                    .map_err(|e| {
+                        if e.kind() == ErrorKind::AlreadyExists {
+                            Error::Conflict
+                        } else {
+                            Error::Storage
+                        }
+                    }),
+                Some(bytes) => fs_store::write_atomic(&path, bytes, Access::Private)
+                    .map_err(|_| Error::Storage),
+                None => remove_file(&path),
+            }
         })
-    }
-    fn remove(&self, slot: Slot) -> EntryOp<'_, ()> {
-        Box::pin(async move { remove_file(&self.0.join(slot.file())) })
     }
 }
 
@@ -257,26 +305,49 @@ fn remove_file(path: &Path) -> Result<(), Error> {
 impl Entry for Security {
     fn read(&self, slot: Slot) -> EntryOp<'_, Option<Secret>> {
         Box::pin(async move {
-            match self.find(SERVICE, slot.account()).await {
-                Ok(value) => Ok(Some(value)),
+            match self.find_printed(SERVICE, slot.account()).await {
+                Ok(value) => {
+                    let bytes = storage_hex(&value).unwrap_or(value);
+                    Ok(Some(Secret(bytes)))
+                }
                 Err(crate::secrets::Error::Missing) => Ok(None),
                 Err(error) => Err(secret_error(error)),
             }
         })
     }
-    fn write<'a>(&'a self, slot: Slot, bytes: &'a Secret) -> EntryOp<'a, ()> {
+    fn check_write(&self, slot: Slot, bytes: &[u8], update: bool) -> Result<(), Error> {
+        self.interactive_put_line((SERVICE, slot.account()), bytes, update)
+            .map(drop)
+            .map_err(secret_error)
+    }
+
+    fn change<'a>(
+        &'a self,
+        slot: Slot,
+        expected: Option<&'a [u8]>,
+        replacement: Option<&'a [u8]>,
+    ) -> EntryOp<'a, ()> {
         Box::pin(async move {
-            self.put_interactive(SERVICE, slot.account(), bytes)
-                .await
-                .map_err(secret_error)
+            require_value(self.read(slot).await?, expected)?;
+            if let Some(bytes) = replacement {
+                let line = self
+                    .interactive_put_line((SERVICE, slot.account()), bytes, expected.is_some())
+                    .map_err(secret_error)?;
+                self.run_interactive(line).await.map_err(secret_error)
+            } else {
+                self.remove(SERVICE, slot.account())
+                    .await
+                    .map_err(secret_error)
+            }
         })
     }
-    fn remove(&self, slot: Slot) -> EntryOp<'_, ()> {
-        Box::pin(async move {
-            self.remove(SERVICE, slot.account())
-                .await
-                .map_err(secret_error)
-        })
+}
+
+fn require_value(actual: Option<Secret>, expected: Option<&[u8]>) -> Result<(), Error> {
+    if actual.as_ref().map(|value| value.0.as_slice()) == expected {
+        Ok(())
+    } else {
+        Err(Error::Conflict)
     }
 }
 
@@ -291,15 +362,11 @@ fn secret_error(error: crate::secrets::Error) -> Error {
 
 pub fn decode_keychain(bytes: &[u8]) -> Result<String, Error> {
     let text = std::str::from_utf8(bytes).map_err(|_| Error::Storage)?;
-    let trimmed = text.trim();
-    let unwrapped = decode_hex(trimmed).and_then(|decoded| {
-        let text = String::from_utf8(decoded).ok()?;
-        (text.trim_start().starts_with('{')
-            || text.trim_start().starts_with(B64)
-            || text.trim_start().starts_with(HEX))
-        .then_some(text)
-    });
-    let decoded = unwrapped.as_deref().unwrap_or(trimmed).trim();
+    let unwrapped = storage_hex(bytes)
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(|_| Error::Storage)?;
+    let decoded = unwrapped.as_deref().unwrap_or(text).trim();
     let bytes = if let Some(value) = decoded.strip_prefix(B64) {
         STANDARD.decode(value).map_err(|_| Error::Storage)?
     } else if let Some(value) = decoded.strip_prefix(HEX) {
@@ -308,6 +375,15 @@ pub fn decode_keychain(bytes: &[u8]) -> Result<String, Error> {
         return Ok(unwrapped.unwrap_or_else(|| text.to_owned()));
     };
     String::from_utf8(bytes).map_err(|_| Error::Storage)
+}
+
+// On macOS the outer hex is the printer's representation, not the item
+// bytes. Keep any whitespace inside it for byte-exact comparisons and writes.
+fn storage_hex(printed: &[u8]) -> Option<Vec<u8>> {
+    let encoded = std::str::from_utf8(printed).ok()?.trim();
+    let bytes = decode_hex(encoded)?;
+    let text = std::str::from_utf8(&bytes).ok()?.trim_start();
+    (text.starts_with('{') || text.starts_with(B64) || text.starts_with(HEX)).then_some(bytes)
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {

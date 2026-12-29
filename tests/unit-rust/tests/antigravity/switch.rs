@@ -1,4 +1,8 @@
 use super::PAYLOAD;
+#[cfg(unix)]
+#[path = "mac.rs"]
+mod mac;
+
 use moepie_core::{
     accounts::{
         AccountKey,
@@ -94,10 +98,22 @@ async fn dual_switch_backs_up_both_displaced_slots_and_stops_on_external_change(
     put(&h, UNIFIED, &live);
     let guard = guard.recheck(true).await.unwrap().unwrap();
     assert_eq!(location.active().await.unwrap().unwrap().raw(), PAYLOAD);
-    let changed = live.replace("access-fixture", "external-refresh");
+    let newest = PAYLOAD.replace("access-fixture", "selected-refresh");
+    put(&h, UNIFIED, &newest);
+    let guard = guard.recheck(true).await.unwrap().unwrap();
+    assert_eq!(location.active().await.unwrap().unwrap().raw(), newest);
+    let changed = live
+        .replace("access-fixture", "displaced-refresh")
+        .replace("2030-01-01", "2030-01-02");
     put(&h, UNIFIED, &changed);
+    let guard = guard.recheck(true).await.unwrap().unwrap();
+    assert_eq!(location.active().await.unwrap().unwrap().raw(), newest);
+    let outside = live.replace("old-unified", "new-external-grant");
+    put(&h, UNIFIED, &outside);
+    put(&h, LEGACY, OLD);
     assert!(guard.recheck(true).await.unwrap().is_none());
-    assert_eq!(location.active().await.unwrap().unwrap().raw(), changed);
+    assert_eq!(location.active().await.unwrap().unwrap().raw(), outside);
+    assert_eq!(fs::read_to_string(h.path(LEGACY)).unwrap(), OLD);
 }
 
 #[tokio::test]
@@ -143,6 +159,83 @@ async fn legacy_switch_can_keep_the_selected_unified_session_and_obeys_a_later_p
 }
 
 #[tokio::test]
+async fn chained_switch_recognizes_both_displaced_sign_ins() {
+    let (h, rt, key) = scene(true);
+    let first = PAYLOAD
+        .replace("Seat@", "First@")
+        .replace("refresh-fixture", "first-grant");
+    put(&h, UNIFIED, &first);
+    put(&h, SELECTOR, "");
+    let location = Location::files(h.home());
+    let (guard, _) = switch(rt, key, location.clone(), Desktop::Absent)
+        .await
+        .unwrap();
+    let chosen = PAYLOAD
+        .replace("Seat@", "Chosen@")
+        .replace("refresh-fixture", "chosen-grant");
+    let key = add_choice(&h, &chosen);
+    let (new, _) = guard.switch_next(key, Desktop::Absent).await.unwrap();
+    assert!(guard.recheck(true).await.unwrap().is_none());
+    put(
+        &h,
+        UNIFIED,
+        first.replace("access-fixture", "first-refresh"),
+    );
+    let new = new.recheck(true).await.unwrap().unwrap();
+    assert_eq!(location.active().await.unwrap().unwrap().raw(), chosen);
+    put(
+        &h,
+        UNIFIED,
+        PAYLOAD.replace("access-fixture", "second-refresh"),
+    );
+    assert!(new.recheck(true).await.unwrap().is_some());
+    assert_eq!(location.active().await.unwrap().unwrap().raw(), chosen);
+}
+
+fn add_choice(h: &TestSandbox, unified: &str) -> AccountKey {
+    let key = AccountKey {
+        provider: antigravity::ID.into(),
+        id: "next".into(),
+    };
+    let mut rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(h.path("logins.json")).unwrap()).unwrap();
+    rows.push(
+        json!({"id":key.id,"agent":antigravity::ID,"user":"chosen@example.invalid","on":true,
+        "auth":{"refresh_token":"chosen-legacy"},"agyUnified":unified}),
+    );
+    put(h, "logins.json", serde_json::to_vec(&rows).unwrap());
+    key
+}
+
+#[tokio::test]
+async fn desktop_notice_requires_a_populated_unified_slot() {
+    let (h, rt, key) = scene(false);
+    put(&h, LEGACY, OLD);
+    put(&h, SELECTOR, "");
+    let location = Location::files(h.home());
+    let (_, notice) = switch(rt, key, location.clone(), Desktop::PresentOrUnknown)
+        .await
+        .unwrap();
+    assert_eq!(
+        notice,
+        SwitchNotice::DesktopKeepsItsLogin {
+            agy_also_keeps_its_login: false
+        }
+    );
+    assert!(h.path(SELECTOR).exists());
+    assert_eq!(
+        location
+            .active()
+            .await
+            .unwrap()
+            .unwrap()
+            .auth()
+            .refresh_token,
+        "saved-legacy"
+    );
+}
+
+#[tokio::test]
 async fn a_legacy_switch_without_desktop_selects_legacy_and_keeps_unified() {
     let (h, rt, key) = scene(false);
     put(&h, LEGACY, OLD);
@@ -170,7 +263,8 @@ async fn a_legacy_switch_without_desktop_selects_legacy_and_keeps_unified() {
 #[derive(Default)]
 struct Memory {
     slots: Mutex<[Option<Vec<u8>>; 2]>,
-    fail: Option<Error>,
+    fail: Mutex<Option<Error>>,
+    external_create: Mutex<Option<Vec<u8>>>,
 }
 
 impl Entry for Memory {
@@ -181,18 +275,27 @@ impl Entry for Memory {
                 .map(Secret))
         })
     }
-    fn write<'a>(&'a self, slot: Slot, secret: &'a Secret) -> antigravity::EntryOp<'a, ()> {
+    fn change<'a>(
+        &'a self,
+        slot: Slot,
+        expected: Option<&'a [u8]>,
+        replacement: Option<&'a [u8]>,
+    ) -> antigravity::EntryOp<'a, ()> {
         Box::pin(async move {
-            if let Some(error) = self.fail.filter(|_| slot == Slot::Unified) {
-                return Err(error);
+            let mut slots = self.slots.lock().unwrap();
+            let item = &mut slots[slot as usize];
+            if slot == Slot::Unified {
+                if let Some(bytes) = self.external_create.lock().unwrap().take() {
+                    *item = Some(bytes);
+                }
+                if let Some(error) = *self.fail.lock().unwrap() {
+                    return Err(error);
+                }
             }
-            self.slots.lock().unwrap()[slot as usize] = Some(secret.0.clone());
-            Ok(())
-        })
-    }
-    fn remove(&self, slot: Slot) -> antigravity::EntryOp<'_, ()> {
-        Box::pin(async move {
-            self.slots.lock().unwrap()[slot as usize] = None;
+            if item.as_deref() != expected {
+                return Err(Error::Conflict);
+            }
+            *item = replacement.map(<[u8]>::to_vec);
             Ok(())
         })
     }
@@ -214,10 +317,11 @@ async fn a_known_partial_write_rolls_back_and_mac_slot_bytes_round_trip() {
         .unwrap();
     let failing = Arc::new(Memory {
         slots: Mutex::new(expected.clone()),
-        fail: Some(Error::Storage),
+        fail: Mutex::new(Some(Error::Storage)),
+        ..Memory::default()
     });
     let location = Location::keyring(h.home(), Platform::Mac, failing.clone());
-    let change = Switch::prepare(h.home(), location, &row, Desktop::Absent, until)
+    let mut change = Switch::prepare(h.home(), location, &row, Desktop::Absent, until)
         .await
         .unwrap();
     assert_eq!(change.apply(async { Ok(()) }).await, Err(Error::Storage));
@@ -246,7 +350,8 @@ async fn an_unknown_native_write_stops_without_issuing_rollback_writes() {
     let (h, rt, key) = scene(true);
     let backend = Arc::new(Memory {
         slots: Mutex::new([Some(OLD.as_bytes().to_vec()), None]),
-        fail: Some(Error::Timeout),
+        fail: Mutex::new(Some(Error::Timeout)),
+        ..Memory::default()
     });
     let location = Location::keyring(h.home(), Platform::Windows, backend.clone());
     assert!(matches!(
@@ -261,6 +366,69 @@ async fn an_unknown_native_write_stops_without_issuing_rollback_writes() {
             .contains("saved-legacy")
     );
     assert!(slots[Slot::Unified as usize].is_none());
+    assert!(!h.path(SYSTEM_SELECTOR).exists());
+    assert_eq!(
+        fs::read_to_string(h.path("agy-keyring-backup.json")).unwrap(),
+        OLD
+    );
+}
+
+#[tokio::test]
+async fn a_clean_rollback_preserves_the_previous_guard_generation() {
+    let (h, rt, key) = scene(true);
+    let old = PAYLOAD
+        .replace("Seat@", "Old@")
+        .replace("refresh-fixture", "old-unified");
+    let backend = Arc::new(Memory {
+        slots: Mutex::new([Some(OLD.as_bytes().to_vec()), Some(old.as_bytes().to_vec())]),
+        ..Memory::default()
+    });
+    let location = Location::keyring(h.home(), Platform::Linux, backend.clone());
+    let (first, _) = switch(rt, key, location.clone(), Desktop::Absent)
+        .await
+        .unwrap();
+    let generation = fs::read(h.path("agy-switch-generation")).unwrap();
+    let after_first = backend.slots.lock().unwrap().clone();
+    let chosen = PAYLOAD
+        .replace("Seat@", "Chosen@")
+        .replace("refresh-fixture", "chosen-grant");
+    let next = add_choice(&h, &chosen);
+    *backend.fail.lock().unwrap() = Some(Error::Storage);
+    assert!(matches!(
+        first.switch_next(next, Desktop::Absent).await,
+        Err(Error::Storage)
+    ));
+    *backend.fail.lock().unwrap() = None;
+    assert_eq!(*backend.slots.lock().unwrap(), after_first);
+    assert_eq!(
+        fs::read(h.path("agy-switch-generation")).unwrap(),
+        generation
+    );
+    backend.slots.lock().unwrap()[Slot::Unified as usize] = Some(old.into_bytes());
+    assert!(first.recheck(true).await.unwrap().is_some());
+    assert_eq!(location.active().await.unwrap().unwrap().raw(), PAYLOAD);
+}
+
+#[tokio::test]
+async fn external_creation_during_switch_preserves_the_external_grant() {
+    let (h, rt, key) = scene(true);
+    let external = PAYLOAD
+        .replace("Seat@", "Outside@")
+        .replace("refresh-fixture", "outside-grant");
+    let backend = Arc::new(Memory {
+        slots: Mutex::new([Some(OLD.as_bytes().to_vec()), None]),
+        external_create: Mutex::new(Some(external.as_bytes().to_vec())),
+        ..Memory::default()
+    });
+    let location = Location::keyring(h.home(), Platform::Linux, backend.clone());
+    assert!(matches!(
+        switch(rt, key, location, Desktop::Absent).await,
+        Err(Error::Recovery)
+    ));
+    assert_eq!(
+        backend.slots.lock().unwrap()[Slot::Unified as usize].as_deref(),
+        Some(external.as_bytes())
+    );
     assert!(!h.path(SYSTEM_SELECTOR).exists());
     assert_eq!(
         fs::read_to_string(h.path("agy-keyring-backup.json")).unwrap(),

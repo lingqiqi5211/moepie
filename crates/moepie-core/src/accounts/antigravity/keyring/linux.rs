@@ -1,8 +1,26 @@
-use super::{Entry, EntryOp, Error, Files, Location, Platform, SERVICE, Secret, Slot};
+use super::{
+    Entry, EntryOp, Error, Files, Location, Platform, SERVICE, Secret, Slot, require_value,
+};
 use secret_service::{Collection, EncryptionType, Item, SecretService};
-use std::{io::ErrorKind, path::Path, sync::Arc, time::Duration};
+use std::{
+    env,
+    ffi::OsStr,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::time::timeout;
-use zbus::{Connection, fdo::DBusProxy, zvariant::OwnedObjectPath};
+use zbus::{
+    Address, Connection,
+    address::{
+        Transport,
+        transport::{Unix, UnixSocket},
+    },
+    connection::Builder,
+    fdo::DBusProxy,
+    zvariant::OwnedObjectPath,
+};
 
 const NAME: &str = "org.freedesktop.secrets";
 const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
@@ -11,6 +29,13 @@ const PROBE: Duration = Duration::from_secs(2);
 const REQUEST: Duration = Duration::from_secs(15);
 
 pub(super) async fn location(home: &Path) -> Result<Location, Error> {
+    if uses_wsl_files(
+        env::var_os("WSL_DISTRO_NAME").as_deref(),
+        env::var_os("WSL_INTEROP").as_deref(),
+        Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists(),
+    ) {
+        return Ok(Location::files(home));
+    }
     let Some(conn) = probe().await? else {
         return Ok(Location {
             home: home.into(),
@@ -30,12 +55,54 @@ pub(super) async fn location(home: &Path) -> Result<Location, Error> {
     Ok(Location::keyring(home, Platform::Linux, Arc::new(store)))
 }
 
+fn uses_wsl_files(distro: Option<&OsStr>, interop: Option<&OsStr>, registered: bool) -> bool {
+    registered
+        || [distro, interop]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_empty())
+}
+
+fn default_socket() -> Result<Address, Error> {
+    let dir = if let Some(dir) = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
+        PathBuf::from(dir)
+    } else {
+        let status = std::fs::read_to_string("/proc/self/status").map_err(|_| Error::Storage)?;
+        let uid = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Uid:"))
+            .and_then(|line| line.split_ascii_whitespace().nth(1))
+            .and_then(|uid| uid.parse::<u32>().ok())
+            .ok_or(Error::Storage)?;
+        Path::new("/run/user").join(uid.to_string())
+    };
+    Ok(Address::new(Transport::Unix(Unix::new(UnixSocket::File(
+        dir.join("bus"),
+    )))))
+}
+
+fn session_address(
+    configured: Option<&OsStr>,
+    default: impl FnOnce() -> Result<Address, Error>,
+) -> Result<(Address, bool), Error> {
+    match configured.filter(|addr| !addr.is_empty()) {
+        Some(addr) => {
+            let addr = addr.to_str().ok_or(Error::Storage)?;
+            Ok((addr.parse().map_err(|_| Error::Storage)?, false))
+        }
+        None => Ok((default()?, true)),
+    }
+}
+
 async fn probe() -> Result<Option<Connection>, Error> {
+    let configured = env::var_os("DBUS_SESSION_BUS_ADDRESS");
+    let (address, implicit) = session_address(configured.as_deref(), default_socket)?;
+    let builder = Builder::address(address).map_err(|_| Error::Storage)?;
     timeout(PROBE, async {
-        let conn = match Connection::session().await {
+        let conn = match builder.build().await {
             Ok(conn) => conn,
             Err(zbus::Error::InputOutput(error))
-                if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
+                if implicit
                     && matches!(
                         error.kind(),
                         ErrorKind::NotFound | ErrorKind::ConnectionRefused
@@ -86,17 +153,15 @@ impl Entry for Fallback {
         })
     }
 
-    fn write<'a>(&'a self, slot: Slot, bytes: &'a Secret) -> EntryOp<'a, ()> {
+    fn change<'a>(
+        &'a self,
+        slot: Slot,
+        expected: Option<&'a [u8]>,
+        replacement: Option<&'a [u8]>,
+    ) -> EntryOp<'a, ()> {
         Box::pin(async move {
             self.check().await?;
-            self.0.write(slot, bytes).await
-        })
-    }
-
-    fn remove(&self, slot: Slot) -> EntryOp<'_, ()> {
-        Box::pin(async move {
-            self.check().await?;
-            self.0.remove(slot).await
+            self.0.change(slot, expected, replacement).await
         })
     }
 }
@@ -168,41 +233,36 @@ impl Entry for Linux {
         })
     }
 
-    fn write<'a>(&'a self, slot: Slot, bytes: &'a Secret) -> EntryOp<'a, ()> {
+    fn change<'a>(
+        &'a self,
+        slot: Slot,
+        expected: Option<&'a [u8]>,
+        replacement: Option<&'a [u8]>,
+    ) -> EntryOp<'a, ()> {
         Box::pin(async move {
             timeout(REQUEST, async {
                 let collection = self.collection().await?;
                 if let Some(item) = find(&collection, slot).await? {
-                    return item
-                        .set_secret(&bytes.0, MIME)
-                        .await
-                        .map_err(|_| Error::Recovery);
+                    let bytes = item.get_secret().await.map_err(service_error)?;
+                    require_value(Some(Secret(bytes)), expected)?;
+                    return match replacement {
+                        Some(bytes) => item.set_secret(bytes, MIME).await,
+                        None => item.delete().await,
+                    }
+                    .map_err(|_| Error::Recovery);
                 }
+                require_value(None, expected)?;
+                let Some(bytes) = replacement else {
+                    return Ok(());
+                };
+                // Secret Service has no create-if-absent. Replacing here can
+                // destroy an external sign-in created since the search. Keep
+                // both items if they race, and let switch readback stop safely.
                 collection
-                    .create_item(
-                        SERVICE,
-                        slot.linux_attributes().into(),
-                        &bytes.0,
-                        false,
-                        MIME,
-                    )
+                    .create_item(SERVICE, slot.linux_attributes().into(), bytes, false, MIME)
                     .await
                     .map(|_| ())
                     .map_err(|_| Error::Recovery)
-            })
-            .await
-            .map_err(|_| Error::Timeout)?
-        })
-    }
-
-    fn remove(&self, slot: Slot) -> EntryOp<'_, ()> {
-        Box::pin(async move {
-            timeout(REQUEST, async {
-                let collection = self.collection().await?;
-                if let Some(item) = find(&collection, slot).await? {
-                    item.delete().await.map_err(|_| Error::Recovery)?;
-                }
-                Ok(())
             })
             .await
             .map_err(|_| Error::Timeout)?
@@ -216,3 +276,7 @@ fn service_error(error: secret_service::Error) -> Error {
         _ => Error::Storage,
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../../tests/unit-rust/src/private/antigravity_linux.rs"]
+mod tests;
