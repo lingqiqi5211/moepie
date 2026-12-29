@@ -226,6 +226,22 @@ impl Row {
         self.data.hidden.is_empty()
     }
 
+    pub(super) fn set_google_project(&mut self, project: &str) -> Result<(), Error> {
+        self.patch(|fields| {
+            if !project.is_empty() {
+                return put(fields, "project", project);
+            }
+            fields.remove("project");
+            if let Some(raw) = fields.get("auth").filter(|raw| raw.get() != "null") {
+                let mut auth: Fields = decode(raw)?;
+                if auth.remove("project").is_some() {
+                    put(fields, "auth", &auth)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn patch(&mut self, edit: impl FnOnce(&mut Fields) -> Result<(), Error>) -> Result<(), Error> {
         let mut fields = decode(&self.raw)?;
         edit(&mut fields)?;

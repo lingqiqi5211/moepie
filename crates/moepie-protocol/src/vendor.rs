@@ -99,6 +99,12 @@ pub const GOOGLE_RETRY_INFO: &str = "type.googleapis.com/google.rpc.RetryInfo";
 pub const GOOGLE_AUTHORIZE_HOST: &str = "accounts.google.com";
 pub const GOOGLE_AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const GOOGLE_AUTHORIZE_PATHS: [&str; 2] = ["/o/oauth2/auth", "/o/oauth2/v2/auth"];
+pub const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
+pub const GOOGLE_USER_INFO: &str = "https://www.googleapis.com/oauth2/v2/userinfo?alt=json";
+// Installed-app registration used by Gemini CLI.
+pub const GEMINI_OAUTH_CLIENT: &str =
+    "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com";
+pub const GEMINI_SIGNIN_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile";
 // Fixed account endpoints, independent of catalog presets and key relays.
 pub const CLAUDE_MESSAGES: &str = "https://api.anthropic.com/v1/messages";
 pub const CODEX_ISSUER: &str = "https://auth.openai.com";

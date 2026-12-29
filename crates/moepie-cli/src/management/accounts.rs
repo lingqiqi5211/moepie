@@ -45,6 +45,11 @@ pub(super) fn production(root: &Path, args: &[String], home: &Path) -> io::Resul
         let registry = moepie_server::signin::Registry::builtins(&rt);
         return interactive(registry.sign_ins(Arc::new(rt)), args);
     }
+    if id == moepie_core::accounts::gemini::ID {
+        let rt = Runtime::open(root, Arc::new(SystemClock)).map_err(|_| problem(Error::Storage))?;
+        let registry = moepie_server::signin::Registry::builtins(&rt);
+        return interactive(registry.sign_ins(Arc::new(rt)), args);
+    }
     if id == moepie_core::accounts::claude::ID {
         let rt = crate::startup::host_claude(root, home, None)?;
         let registry = moepie_server::signin::Registry::builtins(&rt);

@@ -17,6 +17,7 @@ use std::{
 pub mod accounts;
 mod controls;
 mod fields;
+mod google_project;
 mod groups;
 mod import;
 mod keys;
@@ -164,6 +165,9 @@ impl Commands {
             Self::Sessions { .. } => Err(failure(1, "Sessions are not available in this release.")),
             Self::Account { args } if args.first().is_some_and(|s| s == "add") => {
                 accounts::run(ctx.root, &args)
+            }
+            Self::Account { args } if args.first().is_some_and(|s| s == "project") => {
+                google_project::run(ctx.root, &args)
             }
             Self::Account { .. } | Self::Quota { .. } => Err(failure(
                 1,
