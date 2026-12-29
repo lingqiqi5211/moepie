@@ -63,7 +63,7 @@ fn synthetic_terminal_program() {
     );
     match case {
         "dialogue" => dialogue(),
-        "early" | "blocked" => family(case, address),
+        "early" | "blocked" | "closed" => family(case, address),
         _ => panic!("unexpected terminal case"),
     }
 }
@@ -113,7 +113,11 @@ fn family(case: &str, address: &str) {
     // The supervisor reaps the descendant after this program exits or blocks.
     let _leaf = command.spawn().unwrap();
     line.read_exact(&mut [0]).unwrap();
-    if case == "blocked" {
+    if case == "closed" {
+        println!("synthetic output after pipe closure");
+        line.write_all(b"W").unwrap();
+    }
+    if matches!(case, "blocked" | "closed") {
         let mut stdout = io::stdout().lock();
         loop {
             stdout.write_all(&[b'x'; 8192]).unwrap();
@@ -218,7 +222,7 @@ async fn terminal_supplies_a_real_terminal_and_preserves_its_environment() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn terminal_cancellation_reaps_descendants_even_if_the_wrapper_exited_or_output_blocked() {
-    for case in ["early", "blocked"] {
+    for case in ["early", "blocked", "closed"] {
         let home = TestSandbox::new();
         let mut family = Family::new();
         let address = family.address();
@@ -243,7 +247,18 @@ async fn terminal_cancellation_reaps_descendants_even_if_the_wrapper_exited_or_o
         )
         .await
         .unwrap();
-        tokio::task::block_in_place(|| family.meet_since(started));
+        if case == "closed" {
+            drop(child.stdin.take());
+            drop(output);
+        }
+        tokio::task::block_in_place(|| {
+            family.meet_since(started);
+            if case == "closed" {
+                let mut written = [0];
+                family.lines[0].read_exact(&mut written).unwrap();
+                assert_eq!(written, *b"W", "terminal must write after both pipes close");
+            }
+        });
         let mut handovers = claude.handovers();
         let switch = tokio::spawn({
             let (claude, key) = (claude.clone(), key.clone());
@@ -254,13 +269,19 @@ async fn terminal_cancellation_reaps_descendants_even_if_the_wrapper_exited_or_o
         if case == "early" {
             Family::assert_closed(&mut family.lines[0]);
         }
-        timeout(
+        let status = timeout(
             SOON,
             child.stop_claude(std::time::Duration::from_millis(50)),
         )
         .await
         .unwrap()
         .unwrap();
+        if case == "closed" {
+            assert!(
+                !status.success(),
+                "the live terminal helper must be stopped"
+            );
+        }
         family.assert_gone();
         assert!(
             !switch.is_finished(),

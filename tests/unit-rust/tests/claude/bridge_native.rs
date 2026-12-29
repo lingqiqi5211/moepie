@@ -20,6 +20,9 @@ use std::{
     time::Duration,
 };
 
+#[path = "bridge_native_drain.rs"]
+mod drain;
+
 const MODEL: &str = "claude-sonnet-4-6";
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -35,6 +38,7 @@ enum Scenario {
     InteractiveFollowup,
     InteractiveLimit,
     InteractiveCleanup,
+    InteractiveFlood,
     StructuredDeadline { print: bool, text: bool },
     LoginPrompt,
 }
@@ -121,6 +125,11 @@ async fn native_interactive_stores_its_limit_sample_before_returning_the_error()
 #[tokio::test]
 async fn native_interactive_gives_the_terminal_child_time_to_remove_its_lock() {
     native_requests(Scenario::InteractiveCleanup).await;
+}
+
+#[tokio::test]
+async fn native_interactive_drains_shutdown_output_and_reaps_the_group_at_its_deadline() {
+    native_requests(Scenario::InteractiveFlood).await;
 }
 
 #[tokio::test]
@@ -253,6 +262,11 @@ async fn native_requests(scenario: Scenario) {
     };
     let program = root.join("synthetic-claude");
     let helper = root.join("synthetic-terminal-helper");
+    let flood = if matches!(scenario, Scenario::InteractiveFlood) {
+        Some(drain::Flood::bind().await)
+    } else {
+        None
+    };
     match scenario {
         Scenario::Print => script(&program, PRINT),
         Scenario::PrintFollowup | Scenario::PrintPressure | Scenario::PrintBoundary(_) => {
@@ -266,7 +280,7 @@ async fn native_requests(scenario: Scenario) {
                 &BUFFERED_PRINT.replace("emit=0", if text { "emit=1" } else { "emit=0" }),
             );
         }
-        _ => terminal_program(root, &program, &helper, scenario),
+        _ => terminal_program(root, &program, &helper, scenario, flood.as_ref()),
     }
     let cli = Cli {
         root: root.into(),
@@ -316,6 +330,7 @@ async fn native_requests(scenario: Scenario) {
         | Scenario::PrintAfterFirstDeadline
         | Scenario::InteractiveLimit
         | Scenario::InteractiveCleanup
+        | Scenario::InteractiveFlood
         | Scenario::StructuredDeadline { .. } => &[(true, RequestTurn::First)],
         Scenario::PrintBoundary(boundary) => &[
             (false, RequestTurn::First),
@@ -368,9 +383,14 @@ async fn native_requests(scenario: Scenario) {
             check_first_byte(request, root, text).await;
             continue;
         }
-        let response = request.send().await.unwrap();
-        let status = response.status();
-        let body = response.text().await.unwrap();
+        let reply = async {
+            let response = request.send().await.unwrap();
+            (response.status(), response.text().await.unwrap())
+        };
+        let (status, body) = match &flood {
+            Some(flood) => flood.verify(root, reply).await,
+            None => reply.await,
+        };
         if matches!(scenario, Scenario::InteractiveLimit) {
             assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{body}");
             continue;
@@ -618,7 +638,13 @@ fn script(path: &Path, text: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-fn terminal_program(root: &Path, program: &Path, helper: &Path, scenario: Scenario) {
+fn terminal_program(
+    root: &Path,
+    program: &Path,
+    helper: &Path,
+    scenario: Scenario,
+    flood: Option<&drain::Flood>,
+) {
     fn literal(value: &Path) -> String {
         format!("'{}'", value.to_str().unwrap().replace('\'', "'\\''"))
     }
@@ -656,11 +682,17 @@ exec {exe} --exact bridge_native::pty_helper --nocapture
         }
         _ => String::new(),
     };
-    let cleanup = if matches!(scenario, Scenario::InteractiveCleanup) {
+    let cleanup = if matches!(
+        scenario,
+        Scenario::InteractiveCleanup | Scenario::InteractiveFlood
+    ) {
         format!("export SYNTHETIC_D2_CLEANUP={}\n", literal(root))
     } else {
         String::new()
     };
+    let flood = flood.map_or_else(String::new, |flood| {
+        format!("export SYNTHETIC_D2_FLOOD={}\n", flood.address())
+    });
     let blocked = if matches!(scenario, Scenario::LoginPrompt) {
         "1"
     } else {
@@ -683,7 +715,7 @@ while [ "$#" -gt 0 ]; do
 done
 export SYNTHETIC_D2_BLOCKED={blocked}
 export SYNTHETIC_D2_LIMIT={limit}
-{deadline}{cleanup}exec {exe} --exact bridge_native::fake_interactive --nocapture
+{deadline}{cleanup}{flood}exec {exe} --exact bridge_native::fake_interactive --nocapture
 "#
         ),
     );
@@ -731,7 +763,9 @@ fn fake_interactive() {
     let cleanup = env::var_os("SYNTHETIC_D2_CLEANUP").map(|root| {
         let root = PathBuf::from(root);
         let lock = root.join("synthetic-oauth-refresh.lock");
-        fs::write(&lock, b"synthetic").unwrap();
+        if !drain::Writer::enabled() {
+            fs::write(&lock, b"synthetic").unwrap();
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .build()
@@ -833,9 +867,13 @@ fn fake_interactive() {
     } else {
         writeln!(transcript, "{assistant}").unwrap();
     }
+    let writer = drain::Writer::before_shutdown(&config);
     writeln!(transcript, "{done}").unwrap();
     if let Some((root, lock, runtime, mut signal)) = cleanup {
         assert_eq!(runtime.block_on(signal.recv()), Some(()));
+        if let Some(writer) = writer {
+            writer.write_through_shutdown();
+        }
         // The caller has the reply and closed its pipes. A real CLI can still
         // repaint or log during shutdown, before releasing its account lock.
         io::stderr().write_all(&vec![b'.'; 256 * 1024]).unwrap();
