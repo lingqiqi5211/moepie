@@ -302,7 +302,12 @@ fn check_provider_probes(s: &TestSandbox) {
         &["provider", "test", "relay", "--as", "claude-code"],
     )
     .unwrap_err();
-    assert!(err.to_string().contains("no Claude Code request"));
+    // A Chat-only relay fails protocol selection before client features are read.
+    assert_eq!(
+        err.to_string(),
+        "Claude Code tests require a Messages relay with an enabled provider key"
+    );
+    assert!(!s.path("client-shapes.json").exists());
     let default = invoke(s, "provider test relay");
     assert!(default.contains("✓") && default.contains("alpha"));
     assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), before);

@@ -68,11 +68,13 @@ same record, read it again before retrying the change.
   Imported icon URLs are never fetched. After saving, both add and import try
   to fetch models from the provider for up to 15 seconds. A failed fetch
   leaves the saved provider in place. Retry with `provider refresh ID`.
-- `provider test --as claude-code` exits with an error until the gateway can
-  capture sanitized client headers. Codex simulation uses the built-in client
-  defaults until the same capture feature is available. Neither reads 0.1
-  client data. Provider refresh saves any change in model selection before
-  publishing the cache. A cache error can leave the new selection in place.
+- `provider test --as claude-code` requires a Messages relay with an active
+  provider key. It can reuse compatible Claude Code headers saved in the 0.1
+  `client-shapes.json` after filtering them. If the sample is missing, send a
+  Claude Code request through the gateway before retrying. Codex simulation
+  uses built-in client defaults. Provider refresh saves any change in model
+  selection before publishing the cache. A cache error can leave the new
+  selection in place.
 - `gateway-key oidc list` shows the reason an invalid rule cannot be used.
   Copy its full `@` identifier to `gateway-key oidc remove` to delete it. The
   identifier expires whenever the rule file changes. List the rules again
