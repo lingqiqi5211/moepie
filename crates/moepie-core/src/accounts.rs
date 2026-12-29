@@ -271,6 +271,12 @@ pub struct LoginState {
     pub off_until: Option<Timestamp>,
 }
 
+pub(crate) struct SignInEdit {
+    pub existing: Option<usize>,
+    pub record: Box<RawValue>,
+    pub rename: Option<(usize, Box<RawValue>)>,
+}
+
 pub struct Replacement<'a> {
     /// None inserts only. Updates require the exact previously read record.
     pub previous: Option<&'a SavedLogin>,

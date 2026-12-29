@@ -1,5 +1,7 @@
 //! Copilot's private GitHub credential and 0.1.x login record.
 pub mod cli;
+pub(crate) mod legacy;
+pub use legacy::route;
 
 use super::{Error, Lapse, Login, Replacement, SavedLogin, SavedLogins, Source};
 use crate::{
@@ -284,8 +286,7 @@ pub fn saved_seat(row: &SavedLogin) -> Result<String, logins::Error> {
     Ok(super::normalized(&user))
 }
 
-/// Keep a pre-qualified legacy record's name on reauthorization. Its stable
-/// key and the settings indexed by the old name continue to refer to it.
+/// Preserve the verified workspace spelling on reauthorization.
 pub fn naming(rows: &[Workspace<'_>], seat: &str, name: &str) -> Result<String, logins::Error> {
     Ok(rows
         .iter()

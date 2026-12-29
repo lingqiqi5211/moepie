@@ -12,7 +12,7 @@ use moepie_core::{
     allowance::{Allowance, Limit, Window},
     catalog::{FetchError, Live, Refresh},
     clock::Timestamp,
-    logins::{Error, proxy::Route},
+    logins::Error,
     providers::ProviderSettings,
 };
 use moepie_gateway::{
@@ -159,10 +159,7 @@ impl Check {
         }
         let store = library.saved(ID)?;
         let row = store.get(&self.key)?;
-        if row.hidden
-            || row.login.user != self.user
-            || !Arc::ptr_eq(generation, &runtime.pin().generation)
-        {
+        if row.hidden || !Arc::ptr_eq(generation, &runtime.pin().generation) {
             return Err(Error::Conflict);
         }
         let auth = Auth::saved(&row)?;
@@ -172,7 +169,7 @@ impl Check {
             .filter(|_| snapshot.discovery == Discovery::Enabled)
             .and_then(|dir| copilot::cli::matching(dir, auth.host(), &self.user))
             .filter(|other| *other != auth);
-        let route = Route::choose(provider, Some(&self.user), None)?;
+        let route = copilot::route(provider, &row, &self.user)?;
         let network = Network::new(frame.connections.clients.clone(), &route);
         let identity = Identity {
             auth,
@@ -552,8 +549,17 @@ pub async fn read_usage(runtime: &Arc<Runtime>, key: &AccountKey) -> Option<Read
     let runtime = runtime.clone();
     let (generation, user) = tokio::task::spawn_blocking(move || {
         let frame = runtime.pin();
-        let row = frame.accounts.as_ref()?.saved(ID).ok()?.get(&query).ok()?;
-        Some((frame.generation.clone(), row.login.user))
+        let snapshot = frame
+            .accounts
+            .as_ref()?
+            .snapshot(&frame.generation.providers, runtime.clock.now())
+            .ok()?;
+        let row = snapshot
+            .accounts
+            .get(ID)?
+            .iter()
+            .find(|row| row.login.key == query)?;
+        Some((frame.generation.clone(), row.login.user.clone()))
     })
     .await
     .ok()??;

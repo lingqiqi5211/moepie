@@ -20,10 +20,11 @@ pub struct ProviderFile {
     current: Mutex<Arc<ProviderSet>>,
 }
 
+type SaveBeforeLogin<'a> = dyn FnMut(&mut ProviderSettings) -> Result<(), ProviderError> + 'a;
+
 enum Write {
     Changed,
     Replace,
-    Unchanged,
 }
 
 impl ProviderFile {
@@ -85,7 +86,6 @@ impl ProviderFile {
         match edit(&mut set)? {
             Write::Changed => save(&self.path, Some(&bytes), &set)?,
             Write::Replace => replace(&self.path, Some(&bytes), &bytes)?,
-            Write::Unchanged => {}
         }
         Ok(self.publish(set))
     }
@@ -97,7 +97,11 @@ impl ProviderFile {
         id: &str,
         revision: &str,
         pending: Option<ProviderSettings>,
-        edit: impl FnOnce(&mut ProviderSettings, usize) -> Result<(), ProviderError>,
+        edit: impl FnOnce(
+            &mut ProviderSettings,
+            usize,
+            &mut SaveBeforeLogin<'_>,
+        ) -> Result<(), ProviderError>,
     ) -> Result<(), ProviderError> {
         if let Some(mut draft) = pending {
             self.change(|set| {
@@ -112,13 +116,36 @@ impl ProviderFile {
                 let index = set.providers.len();
                 draft.validate_update(index)?;
                 draft.generation = fresh_id()?;
-                edit(&mut draft, index)?;
+                edit(&mut draft, index, &mut |_| Err(ProviderError::Conflict))?;
                 set.providers.push(draft);
                 Ok(Write::Changed)
             })?;
             return Ok(());
         }
-        self.update_inner(id, revision, Write::Unchanged, edit)?;
+        let _lock = lock(&self.path)?;
+        let (mut set, bytes) = load(&self.path)?;
+        let index = checked_index(&set, id, revision)?;
+        let mut provider = set.providers[index].clone();
+        let mut current = revision.to_owned();
+        // A Copilot rename can save its preferences under both locks before
+        // publishing the login rows. Repeating the same save is a no-op.
+        let mut persist = |p: &mut ProviderSettings| {
+            if p.id != id {
+                return Err(ProviderError::Conflict);
+            }
+            if p.revision() == current {
+                return Ok(());
+            }
+            p.validate_update(index)?;
+            p.generation = fresh_id()?;
+            set.providers[index] = p.clone();
+            save(&self.path, Some(&bytes), &set)?;
+            current = p.revision();
+            Ok(())
+        };
+        edit(&mut provider, index, &mut persist)?;
+        persist(&mut provider)?;
+        self.publish(set);
         Ok(())
     }
 
@@ -126,7 +153,6 @@ impl ProviderFile {
         &self,
         id: &str,
         revision: &str,
-        unchanged: Write,
         edit: impl FnOnce(&mut ProviderSettings, usize) -> Result<(), ProviderError>,
     ) -> Result<Arc<ProviderSet>, ProviderError> {
         self.change(|set| {
@@ -136,12 +162,9 @@ impl ProviderFile {
             if p.id != id {
                 return Err(ProviderError::Id.at(format!("providers[{index}].id")));
             }
-            if matches!(unchanged, Write::Unchanged) && p.revision() == revision {
-                return Ok(Write::Unchanged);
-            }
             p.validate_update(index)?;
             if p.revision() == revision {
-                return Ok(unchanged);
+                return Ok(Write::Replace);
             }
             p.generation = fresh_id()?;
             Ok(Write::Changed)
@@ -191,7 +214,7 @@ impl ProviderStore for ProviderFile {
         revision: &str,
         edit: impl FnOnce(&mut ProviderSettings) -> Result<(), ProviderError>,
     ) -> Result<Arc<ProviderSet>, ProviderError> {
-        self.update_inner(id, revision, Write::Replace, |p, _| edit(p))
+        self.update_inner(id, revision, |p, _| edit(p))
     }
 
     fn delete(&self, id: &str, revision: &str) -> Result<Arc<ProviderSet>, ProviderError> {

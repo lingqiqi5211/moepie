@@ -79,7 +79,71 @@ impl Drop for Fixture {
     }
 }
 
+async fn chat_turn(
+    turns: Arc<Vendor>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> axum::response::Response {
+    let body = serde_json::from_slice(&body).unwrap();
+    let refused = turns.refuse_pick.load(Relaxed)
+        && headers
+            .get("copilot-session-token")
+            .is_some_and(|value| value == "fixture-auto");
+    if turns.echo_error.load(Relaxed) {
+        let bearer = headers["authorization"]
+            .to_str()
+            .unwrap()
+            .strip_prefix("Bearer ")
+            .unwrap();
+        let session = headers["copilot-session-token"].to_str().unwrap();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":{"message":format!("fixture upstream error {bearer} {session}")}})),
+        )
+            .into_response();
+    }
+    turns.turns.lock().unwrap().push((headers, body));
+    if refused {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"model_not_supported","message":"The requested model is not supported."}}))).into_response();
+    }
+    if turns.redirect.load(Relaxed) {
+        return (StatusCode::TEMPORARY_REDIRECT, [("location", "/leak")]).into_response();
+    }
+    if turns.expired_turn.swap(false, Relaxed) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":{"message":"session expired"}})),
+        )
+            .into_response();
+    }
+    if turns.cut_turn.load(Relaxed) {
+        let head = TURN.split_once("\n\n").unwrap().0;
+        let body = axum::body::Body::from_stream(futures_util::stream::unfold(
+            0,
+            move |index| async move {
+                match index {
+                    0 => Some((
+                        Ok::<_, std::io::Error>(Bytes::from(format!("{head}\n\n"))),
+                        1,
+                    )),
+                    1 => {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        Some((Err(std::io::Error::other("fixture cut")), 2))
+                    }
+                    _ => None,
+                }
+            },
+        ));
+        return ([("content-type", "text/event-stream")], body).into_response();
+    }
+    ([("content-type", "text/event-stream")], TURN).into_response()
+}
+
 async fn vendor() -> Fixture {
+    vendor_for("octocat").await
+}
+
+async fn vendor_for(login: &'static str) -> Fixture {
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let SocketAddr::V4(addr) = socket.local_addr().unwrap() else {
         unreachable!()
@@ -105,9 +169,9 @@ async fn vendor() -> Fixture {
             if poll.pending.load(Relaxed) { Json(json!({"error":"authorization_pending"})) }
             else { Json(json!({"access_token":"synthetic-github"})) }
         }))
-        .route("/user", get(|headers: HeaderMap| async move {
+        .route("/user", get(move |headers: HeaderMap| async move {
             assert_eq!(headers["authorization"], "token synthetic-github");
-            Json(json!({"login":"octocat"}))
+            Json(json!({"login":login}))
         }))
         .route("/copilot_internal/user", get(move |headers: HeaderMap| async move {
             let auth = headers["authorization"].to_str().unwrap().to_owned();
@@ -143,40 +207,7 @@ async fn vendor() -> Fixture {
             }
             Json(json!({"session_token":"fixture-auto","selected_model":{"id":MODEL,"supported_endpoints":["/chat/completions"]}}))
         }))
-        .route("/chat/completions", post(move |headers: HeaderMap, body: Bytes| async move {
-            let body = serde_json::from_slice(&body).unwrap();
-            let refused = turns.refuse_pick.load(Relaxed) && headers.get("copilot-session-token").is_some_and(|value| value == "fixture-auto");
-            if turns.echo_error.load(Relaxed) {
-                let bearer = headers["authorization"].to_str().unwrap().strip_prefix("Bearer ").unwrap();
-                let session = headers["copilot-session-token"].to_str().unwrap();
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":{"message":format!("fixture upstream error {bearer} {session}")}}))).into_response();
-            }
-            turns.turns.lock().unwrap().push((headers, body));
-            if refused {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"model_not_supported","message":"The requested model is not supported."}}))).into_response();
-            }
-            if turns.redirect.load(Relaxed) {
-                return (StatusCode::TEMPORARY_REDIRECT, [("location", "/leak")]).into_response();
-            }
-            if turns.expired_turn.swap(false, Relaxed) {
-                return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"message":"session expired"}}))).into_response();
-            }
-            if turns.cut_turn.load(Relaxed) {
-                let head = TURN.split_once("\n\n").unwrap().0;
-                let body = axum::body::Body::from_stream(futures_util::stream::unfold(0, move |index| async move {
-                    match index {
-                        0 => Some((Ok::<_, std::io::Error>(Bytes::from(format!("{head}\n\n"))), 1)),
-                        1 => {
-                            tokio::time::sleep(Duration::from_millis(200)).await;
-                            Some((Err(std::io::Error::other("fixture cut")), 2))
-                        }
-                        _ => None,
-                    }
-                }));
-                return ([("content-type", "text/event-stream")], body).into_response();
-            }
-            ([("content-type", "text/event-stream")], TURN).into_response()
-        }))
+        .route("/chat/completions", post(move |headers, body| chat_turn(turns, headers, body)))
         .route("/key/chat/completions", post(move |headers: HeaderMap, body: Bytes| async move {
             assert_eq!(headers["authorization"], "Bearer normal-key");
             assert!(!headers.contains_key("copilot-integration-id"));
@@ -344,6 +375,475 @@ async fn enterprise_device_login_uses_the_existing_host_field_and_keeps_its_seat
     assert_eq!(saved[0]["user"], "octocat@acme.ghe.com");
     assert_eq!(saved[0]["auth"]["host"], "acme.ghe.com");
     assert_eq!(saved[0]["auth"]["oauth_token"], "synthetic-github");
+    sign.shutdown().await;
+}
+
+#[tokio::test]
+async fn first_personal_device_login_publishes_the_builtin_on_confirmation() {
+    let fixture = vendor().await;
+    let tmp = tempfile::tempdir().unwrap();
+    Inputs::initialize(
+        tmp.path(),
+        GatewaySettings {
+            proxy: "direct".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    write_logins(tmp.path(), json!([]));
+    let runtime = runtime(tmp.path(), fixture.local);
+    let sign = Registry::builtins(&runtime).sign_ins(runtime.clone());
+    let attempt = sign.add(scope(""), None).await.unwrap();
+    assert_eq!(
+        attempt.sign_in_url.as_deref(),
+        Some("https://github.com/login/device")
+    );
+    let providers = ProviderFile::open(&tmp.path().join("v2/providers.json")).unwrap();
+    assert!(providers.snapshot().get("copilot").is_none());
+    let id = connected(&sign, &scope(""), &attempt.login_id).await;
+    runtime.reload().unwrap();
+    let frame = runtime.pin();
+    assert!(
+        frame
+            .generation
+            .providers
+            .get("copilot")
+            .unwrap()
+            .account_only
+    );
+    let snapshot = frame
+        .accounts
+        .as_ref()
+        .unwrap()
+        .snapshot(&frame.generation.providers, SystemClock.now())
+        .unwrap();
+    assert_eq!(snapshot.accounts["copilot"][0].login.key.id, id);
+    assert_eq!(snapshot.accounts["copilot"][0].login.user, "octocat");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(tmp.path().join("logins.json")).unwrap()).unwrap();
+    assert_eq!(saved[0]["auth"], json!({"oauth_token":"synthetic-github"}));
+    sign.shutdown().await;
+}
+
+#[tokio::test]
+async fn old_login_rows_and_two_tenants_keep_distinct_accounts() {
+    let fixture = vendor().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let sibling = row(
+        "sibling",
+        "octocat@other.ghe.com",
+        "other-github",
+        "other.ghe.com",
+    );
+    let personal = json!({"agent":"copilot","id":"personal","user":"hubot","plan":"Pro","on":true,
+        "auth":{"oauth_token":"hubot-github"}});
+    set_up(
+        tmp.path(),
+        json!([
+            row("legacy", "octocat", "legacy-github", "acme.ghe.com"),
+            sibling,
+            personal
+        ]),
+    );
+    let runtime = runtime(tmp.path(), fixture.local);
+    let frame = runtime.pin();
+    let snapshot = frame
+        .accounts
+        .as_ref()
+        .unwrap()
+        .snapshot(&frame.generation.providers, SystemClock.now())
+        .unwrap();
+    let mut ids: Vec<_> = snapshot.accounts["copilot"]
+        .iter()
+        .map(|row| row.login.key.id.as_str())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["legacy", "personal", "sibling"]);
+    let sign = Registry::builtins(&runtime).sign_ins(runtime);
+    let revision = frame
+        .generation
+        .providers
+        .get("copilot")
+        .unwrap()
+        .revision();
+    let target = scope("legacy");
+    let attempt = sign
+        .start(
+            target.clone(),
+            revision,
+            LoginInput {
+                method: LoginMethod::Device,
+                proxy: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        attempt.sign_in_url.as_deref(),
+        Some("https://acme.ghe.com/login/device")
+    );
+    assert_eq!(connected(&sign, &target, &attempt.login_id).await, "legacy");
+    let saved: Vec<Value> =
+        serde_json::from_slice(&fs::read(tmp.path().join("logins.json")).unwrap()).unwrap();
+    let saved = |id: &str| saved.iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(
+        saved("legacy")["auth"],
+        json!({"host":"acme.ghe.com","oauth_token":"synthetic-github"})
+    );
+    assert_eq!(saved("sibling"), &sibling);
+    assert_eq!(saved("personal"), &personal);
+    sign.shutdown().await;
+}
+
+#[tokio::test]
+async fn old_enterprise_login_and_same_named_personal_login_can_coexist() {
+    let fixture = vendor().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut legacy = row("legacy", "octocat", "legacy-github", "acme.ghe.com");
+    legacy["on"] = false.into();
+    let hidden = json!({"agent":"copilot","id":"hidden","user":"unrelated","plan":"Enterprise","auth":null,"hidden":"hidden"});
+    set_up(tmp.path(), json!([legacy, hidden]));
+    let path = tmp.path().join("v2/providers.json");
+    let file = ProviderFile::open(&path).unwrap();
+    let revision = file.snapshot().get("copilot").unwrap().revision();
+    file.update("copilot", &revision, |p| {
+        p.accounts.insert(
+            "accountProxies".into(),
+            to_raw_value(&json!({"octocat":"direct"})).unwrap(),
+        );
+        p.accounts.insert(
+            "accountModels".into(),
+            to_raw_value(&json!({"octocat":[MODEL]})).unwrap(),
+        );
+        p.billing.insert(
+            "accountCaps".into(),
+            to_raw_value(&json!({"octocat":70})).unwrap(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    let logins_path = tmp.path().join("logins.json");
+    let original = fs::read(&logins_path).unwrap();
+    let original_provider = fs::read(&path).unwrap();
+    let runtime = runtime(tmp.path(), fixture.local);
+    let frame = runtime.pin();
+    let before = frame
+        .accounts
+        .as_ref()
+        .unwrap()
+        .snapshot(&frame.generation.providers, SystemClock.now())
+        .unwrap();
+    assert_eq!(fs::read(&logins_path).unwrap(), original);
+    assert_eq!(fs::read(&path).unwrap(), original_provider);
+
+    let sign = Registry::builtins(&runtime).sign_ins(runtime.clone());
+    let attempt = sign.add(scope(""), None).await.unwrap();
+    let id = connected(&sign, &scope(""), &attempt.login_id).await;
+    assert_ne!(id, "legacy");
+    assert_eq!(before.accounts["copilot"].len(), 1);
+    let old = &before.accounts["copilot"][0];
+    assert_eq!(old.login.user, "octocat@acme.ghe.com");
+    assert_eq!(old.login.key.id, "legacy");
+    assert!(!old.login.on);
+    assert_eq!(old.caps.percent, 70);
+    runtime.reload().unwrap();
+    let frame = runtime.pin();
+    let snapshot = frame
+        .accounts
+        .as_ref()
+        .unwrap()
+        .snapshot(&frame.generation.providers, SystemClock.now())
+        .unwrap();
+    let accounts = &snapshot.accounts["copilot"];
+    assert_eq!(accounts.len(), 2);
+    let enterprise = accounts
+        .iter()
+        .find(|row| row.login.key.id == "legacy")
+        .unwrap();
+    let personal = accounts.iter().find(|row| row.login.key.id == id).unwrap();
+    assert_eq!(enterprise.login.user, "octocat@acme.ghe.com");
+    assert!(!enterprise.login.on);
+    assert_eq!(enterprise.caps.percent, 70);
+    assert_eq!(enterprise.models.as_deref().unwrap(), [MODEL]);
+    assert_eq!(personal.login.user, "octocat");
+    assert!(personal.login.on);
+    assert_eq!(personal.caps.percent, 0);
+    assert!(personal.models.is_none());
+    let provider = frame.generation.providers.get("copilot").unwrap();
+    use moepie_core::logins::proxy::Route;
+    assert_eq!(
+        Route::choose(provider, Some(&enterprise.login.user), None)
+            .unwrap()
+            .choice(),
+        Some("direct")
+    );
+    assert_eq!(
+        Route::choose(provider, Some(&personal.login.user), None)
+            .unwrap()
+            .choice(),
+        None
+    );
+    let saved: Vec<Value> = serde_json::from_slice(&fs::read(&logins_path).unwrap()).unwrap();
+    let saved = |id: &str| saved.iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(saved("legacy")["auth"], legacy["auth"]);
+    assert_eq!(saved("legacy")["user"], "octocat@acme.ghe.com");
+    assert_eq!(saved("hidden"), &hidden);
+    sign.shutdown().await;
+}
+
+#[tokio::test]
+async fn qualified_preferences_win_and_confirming_again_leaves_the_migration_unchanged() {
+    let fixture = vendor_for("mona").await;
+    let tmp = tempfile::tempdir().unwrap();
+    let legacy = row("1111111111111111", "mona", "legacy-github", "a.ghe.com");
+    let sibling = row("sibling", "mona@b.ghe.com", "other-github", "b.ghe.com");
+    set_up(tmp.path(), json!([legacy, sibling]));
+    let path = tmp.path().join("v2/providers.json");
+    let file = ProviderFile::open(&path).unwrap();
+    let revision = file.snapshot().get("copilot").unwrap().revision();
+    file.update("copilot", &revision, |p| {
+        p.accounts.insert(
+            "accountProxies".into(),
+            to_raw_value(&json!({"mona":"direct", "mona@b.ghe.com":"http://127.0.0.1:9"})).unwrap(),
+        );
+        p.billing.insert(
+            "accountCaps".into(),
+            to_raw_value(&json!({"mona":70, "mona@a.ghe.com":40, "mona@b.ghe.com":50})).unwrap(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    let runtime = runtime(tmp.path(), fixture.local);
+    let sign = Registry::builtins(&runtime).sign_ins(runtime.clone());
+    let target = scope("");
+    let attempt = sign.add(target.clone(), None).await.unwrap();
+    let id = connected(&sign, &target, &attempt.login_id).await;
+    let migrated = fs::read(&path).unwrap();
+    runtime.reload().unwrap();
+    let frame = runtime.pin();
+    let snapshot = frame
+        .accounts
+        .as_ref()
+        .unwrap()
+        .snapshot(&frame.generation.providers, SystemClock.now())
+        .unwrap();
+    let accounts = &snapshot.accounts["copilot"];
+    let cap = |user: &str| {
+        accounts
+            .iter()
+            .find(|row| row.login.user == user)
+            .unwrap()
+            .caps
+            .percent
+    };
+    assert_eq!(cap("mona@a.ghe.com"), 40);
+    assert_eq!(cap("mona@b.ghe.com"), 50);
+    assert_eq!(cap("mona"), 0);
+    let provider = frame.generation.providers.get("copilot").unwrap();
+    let proxies: Value = serde_json::from_str(provider.accounts["accountProxies"].get()).unwrap();
+    assert_eq!(
+        proxies,
+        json!({"mona@a.ghe.com":"direct", "mona@b.ghe.com":"http://127.0.0.1:9"})
+    );
+    let caps: Value = serde_json::from_str(provider.billing["accountCaps"].get()).unwrap();
+    assert_eq!(caps, json!({"mona@a.ghe.com":40, "mona@b.ghe.com":50}));
+
+    let attempt = sign.add(target.clone(), None).await.unwrap();
+    assert_eq!(connected(&sign, &target, &attempt.login_id).await, id);
+    assert_eq!(fs::read(&path).unwrap(), migrated);
+    let records: Vec<Value> =
+        serde_json::from_slice(&fs::read(tmp.path().join("logins.json")).unwrap()).unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(
+        records
+            .iter()
+            .find(|row| row["id"] == "1111111111111111")
+            .unwrap()["user"],
+        "mona@a.ghe.com"
+    );
+    assert!(records.contains(&sibling));
+    sign.shutdown().await;
+}
+
+#[tokio::test]
+async fn interrupted_enterprise_rename_keeps_its_proxy_and_resumes_after_reopen() {
+    let fixture = vendor().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let legacy = json!({"agent":"copilot","user":"octocat","on":true,
+        "auth":{"oauth_token":"legacy-github","host":"acme.ghe.com"}});
+    set_up(tmp.path(), json!([legacy]));
+    let path = tmp.path().join("v2/providers.json");
+    let file = ProviderFile::open(&path).unwrap();
+    let revision = file.snapshot().get("copilot").unwrap().revision();
+    file.update("copilot", &revision, |p| {
+        p.accounts.insert(
+            "accountProxies".into(),
+            to_raw_value(&json!({"octocat":"direct"})).unwrap(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    let logins = tmp.path().join("logins.json");
+    let original = fs::read(&logins).unwrap();
+    let backup = logins.with_extension("json.bak");
+    fs::create_dir(&backup).unwrap();
+    let first = runtime(tmp.path(), fixture.local);
+    let sign = Registry::builtins(&first).sign_ins(first.clone());
+    let target = scope("");
+    let attempt = sign.add(target.clone(), None).await.unwrap();
+    timeout(
+        Duration::from_secs(8),
+        sign.wait_done(&target, &attempt.login_id),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        sign.status(&target, &attempt.login_id).unwrap().state,
+        LoginState::Failed
+    ));
+    sign.shutdown().await;
+    drop(first);
+    assert_eq!(fs::read(&logins).unwrap(), original);
+    let p = ProviderFile::open(&path).unwrap().snapshot();
+    let p = p.get("copilot").unwrap();
+    let proxies: Value = serde_json::from_str(p.accounts["accountProxies"].get()).unwrap();
+    assert_eq!(proxies, json!({"octocat@acme.ghe.com":"direct"}));
+
+    let reopened = runtime(tmp.path(), fixture.local);
+    let frame = reopened.pin();
+    let library = frame.accounts.as_ref().unwrap();
+    let snapshot = library
+        .snapshot(&frame.generation.providers, SystemClock.now())
+        .unwrap();
+    let login = &snapshot.accounts["copilot"][0].login;
+    let legacy_id = login.key.id.clone();
+    let row = library.saved("copilot").unwrap().get(&login.key).unwrap();
+    assert_eq!(row.login.user, "octocat");
+    assert_eq!(login.user, "octocat@acme.ghe.com");
+    assert_eq!(
+        copilot::route(p, &row, &login.user).unwrap().choice(),
+        Some("direct")
+    );
+    let before = fixture.vendor.usages.lock().unwrap().len();
+    moepie_server::signin::copilot::read_usage(&reopened, &login.key)
+        .await
+        .unwrap();
+    assert_eq!(
+        &fixture.vendor.usages.lock().unwrap()[before..],
+        ["token legacy-github"]
+    );
+    fs::remove_dir(&backup).unwrap();
+
+    let sign = Registry::builtins(&reopened).sign_ins(reopened.clone());
+    let attempt = sign.add(target.clone(), None).await.unwrap();
+    let id = connected(&sign, &target, &attempt.login_id).await;
+    assert_ne!(id, legacy_id);
+    let rows: Vec<Value> = serde_json::from_slice(&fs::read(&logins).unwrap()).unwrap();
+    let enterprise = rows.iter().find(|v| v["id"] == legacy_id).unwrap();
+    let personal = rows.iter().find(|v| v["id"] == id).unwrap();
+    assert_eq!(enterprise["user"], "octocat@acme.ghe.com");
+    assert_eq!(personal["user"], "octocat");
+    assert_eq!(enterprise["auth"]["oauth_token"], "legacy-github");
+    sign.shutdown().await;
+}
+
+#[tokio::test]
+async fn conflicting_enterprise_alias_settings_are_left_untouched() {
+    let fixture = vendor().await;
+    let tmp = tempfile::tempdir().unwrap();
+    set_up(
+        tmp.path(),
+        json!([row("legacy", "octocat", "legacy-github", "acme.ghe.com")]),
+    );
+    let path = tmp.path().join("v2/providers.json");
+    let file = ProviderFile::open(&path).unwrap();
+    let revision = file.snapshot().get("copilot").unwrap().revision();
+    file.update("copilot", &revision, |p| {
+        p.accounts.insert(
+            "accountProxies".into(),
+            to_raw_value(&json!({"octocat":"direct", "octocat@acme.ghe.com":"http://127.0.0.1:1"}))
+                .unwrap(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    let logins = tmp.path().join("logins.json");
+    let before = fs::read(&path).unwrap();
+    let records = fs::read(&logins).unwrap();
+    let runtime = runtime(tmp.path(), fixture.local);
+    let sign = Registry::builtins(&runtime).sign_ins(runtime);
+    assert!(sign.add(scope(""), None).await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&logins).unwrap(), records);
+    sign.shutdown().await;
+}
+
+#[tokio::test]
+async fn two_unqualified_tenants_cannot_claim_the_same_proxy() {
+    let fixture = vendor().await;
+    let tmp = tempfile::tempdir().unwrap();
+    set_up(
+        tmp.path(),
+        json!([
+            row("acme", "octocat", "legacy-github", "acme.ghe.com"),
+            row("other", "octocat", "other-github", "other.ghe.com")
+        ]),
+    );
+    let path = tmp.path().join("v2/providers.json");
+    let file = ProviderFile::open(&path).unwrap();
+    let revision = file.snapshot().get("copilot").unwrap().revision();
+    file.update("copilot", &revision, |p| {
+        p.accounts.insert(
+            "accountProxies".into(),
+            to_raw_value(&json!({"octocat":"direct"})).unwrap(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    let logins = tmp.path().join("logins.json");
+    let before = fs::read(&path).unwrap();
+    let records = fs::read(&logins).unwrap();
+    let runtime = runtime(tmp.path(), fixture.local);
+    let frame = runtime.pin();
+    let snapshot = frame
+        .accounts
+        .as_ref()
+        .unwrap()
+        .snapshot(&frame.generation.providers, SystemClock.now())
+        .unwrap();
+    assert!(snapshot.unavailable.contains("copilot"));
+    let sign = Registry::builtins(&runtime).sign_ins(runtime);
+    assert!(sign.add(scope(""), None).await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&logins).unwrap(), records);
+    sign.shutdown().await;
+}
+
+#[tokio::test]
+async fn hidden_legacy_login_without_a_site_cannot_be_claimed() {
+    let fixture = vendor().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let hidden = json!({"agent":"copilot","user":"octocat","plan":"Enterprise","auth":null,"hidden":"hidden"});
+    set_up(tmp.path(), json!([hidden]));
+    let path = tmp.path().join("logins.json");
+    let before = fs::read(&path).unwrap();
+    let runtime = runtime(tmp.path(), fixture.local);
+    let sign = Registry::builtins(&runtime).sign_ins(runtime);
+    let target = scope("");
+    let attempt = sign.add(target.clone(), None).await.unwrap();
+    timeout(
+        Duration::from_secs(8),
+        sign.wait_done(&target, &attempt.login_id),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        sign.status(&target, &attempt.login_id).unwrap().state,
+        LoginState::Failed
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
     sign.shutdown().await;
 }
 
@@ -707,9 +1207,10 @@ async fn late_exchange_cannot_use_the_old_login_after_replacement() {
 
 #[tokio::test]
 async fn revoked_oauth_uses_only_a_matching_copilot_cli_login() {
-    for (cli_host, accepted) in [
-        ("https://acme.ghe.com", true),
-        ("https://other.ghe.com", false),
+    for (cli_host, login, accepted) in [
+        ("https://acme.ghe.com", "one", true),
+        ("https://other.ghe.com", "one", false),
+        ("https://acme.ghe.com", "another", false),
     ] {
         let fixture = vendor().await;
         fixture.vendor.revoke.store(true, Relaxed);
@@ -728,8 +1229,8 @@ async fn revoked_oauth_uses_only_a_matching_copilot_cli_login() {
         fs::write(
             cli.join("config.json"),
             json!({
-                "lastLoggedInUser":{"host":cli_host,"login":"one"},
-                "copilotTokens":{(format!("{cli_host}:one")):"cli-fixture"}
+                "lastLoggedInUser":{"host":cli_host,"login":login},
+                "copilotTokens":{(format!("{cli_host}:{login}")):"cli-fixture"}
             })
             .to_string(),
         )
