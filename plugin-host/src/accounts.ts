@@ -3,7 +3,7 @@ import { authFile, changeAuth, continuingAuth, editAuthWhenReady, followAuth, ob
 import type { Renewals } from "./lifetime.ts";
 import { send } from "./pipes.ts";
 import { object, text } from "./projection.ts";
-import { forHook, seatBody, seatRef } from "./seat.ts";
+import { forHook, permitsPackage, seatBody, seatRef } from "./seat.ts";
 import { lockRenew } from "./renew-lock.ts";
 import { Refreshes, revision, type Refresh } from "./refresh.ts";
 import type { AuthVersion, ErrorCode, SignIn, SignInProof } from "./wire.ts";
@@ -194,16 +194,17 @@ export class Accounts {
     }
   }
 
-  async select(key: string, hook: Refresh, signal: AbortSignal, expected?: string) {
+  async select(key: string, hook: Refresh, signal: AbortSignal, spec: string, expected?: string) {
     const before = read(key);
     const seen = revision(before);
     const prior = this.bindings.get(key);
-    if (!before || (expected !== undefined && (prior?.id !== expected || prior.seen !== seen))) throw new Refusal("account_changed");
-    const status = await scope.run({ key, seen, readonly: true }, () => this.refreshes.fresh(key, hook, signal));
+    if (!before || !permitsPackage(before, spec) ||
+        (expected !== undefined && (prior?.id !== expected || prior.seen !== seen))) throw new Refusal("account_changed");
+    const status = await scope.run({ key, seen, readonly: true }, () => this.refreshes.fresh(key, hook, signal, seen));
     signal.throwIfAborted();
     if (status === "failed") throw new Refusal("interrupted");
     const observed = observeAuth(), current = own(observed.all, key), after = revision(current);
-    if (!current || (expected !== undefined && after !== seen &&
+    if (!current || !permitsPackage(current, spec) || (expected !== undefined && after !== seen &&
         (status !== "renewed" || this.bindings.get(key)?.seen !== after))) throw new Refusal("account_changed");
     const selected = { key, seen: after, owner: this, lifetime: this.lifetime, signal };
     const get = async () => {

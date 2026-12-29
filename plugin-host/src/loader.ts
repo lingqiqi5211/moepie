@@ -2,6 +2,9 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Context, type Hooks } from "./context.ts";
+import { publicOnly, readAuth } from "./auth.ts";
+import { slots } from "./accounts.ts";
+import { permitsPackage } from "./seat.ts";
 import { confidential, send } from "./pipes.ts";
 import { object } from "./projection.ts";
 import { checkPiEntry, inspectPi, loadPi } from "./pi-loader.ts";
@@ -122,6 +125,10 @@ export class Loader {
     } else await Promise.all(plugins.map(one));
     const manifests = plugins.map(declarations);
     const select = () => {
+      let stored: Record<string, unknown> = {};
+      if (!publicOnly) {
+        try { stored = readAuth(); } catch { /* credential operations will report damaged storage */ }
+      }
       this.context.plugins.length = 0;
       this.context.owners.clear();
       for (const [i, outcome] of outcomes.entries()) {
@@ -131,6 +138,7 @@ export class Loader {
           const id = h.auth?.provider;
           if (typeof id !== "string" || !id) continue;
           if (!outcome.provides.includes(id)) outcome.provides.push(id);
+          if (slots(stored, id).some(key => !permitsPackage(stored[key], outcome.spec))) continue;
           const current = this.context.owners.get(id);
           if (!current || current.spec !== prefer[id] || outcome.spec === prefer[id]) {
             this.context.owners.set(id, { spec: outcome.spec, hooks: h, manifest: manifests[i]! });

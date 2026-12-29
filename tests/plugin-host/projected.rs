@@ -98,6 +98,70 @@ fn collisions_never_displace_users_or_select_an_ambiguous_pin() {
 }
 
 #[test]
+fn retired_provider_keeps_its_id_for_the_community_package_when_free() {
+    let s = TestSandbox::new();
+    for (id, spec, occupied, other, expected) in [
+        (
+            "factory",
+            "@magpie-community/opencode-factory-auth@0.1.77",
+            false,
+            false,
+            Some("factory"),
+        ),
+        (
+            "factory",
+            "@other/factory",
+            false,
+            false,
+            Some("factory-plugin"),
+        ),
+        (
+            "factory",
+            "@magpie-community/opencode-factory-auth@0.1.77",
+            true,
+            false,
+            Some("factory-plugin"),
+        ),
+        (
+            "factory",
+            "@magpie-community/opencode-factory-auth@0.1.77",
+            true,
+            true,
+            None,
+        ),
+        (
+            "claude",
+            "@other/claude",
+            false,
+            false,
+            Some("claude-plugin"),
+        ),
+    ] {
+        let mut publication = Published::default();
+        publication.providers.push(rpc::Provider {
+            id: id.into(),
+            spec: spec.into(),
+            ..Default::default()
+        });
+        let mut config = Vec::new();
+        if occupied {
+            config.push(ProviderSettings::new(id));
+        }
+        if other {
+            config.push(ProviderSettings::new(format!("{id}-plugin")));
+        }
+        let projection = project(&s, &Arc::new(publication), set(config));
+        assert_eq!(
+            projection.providers().count(),
+            usize::from(expected.is_some())
+        );
+        if let Some(channel) = expected {
+            assert!(projection.owns(channel));
+        }
+    }
+}
+
+#[test]
 fn same_default_labels_keep_legacy_and_managed_seats_available() {
     let s = TestSandbox::new();
     let a = "a".repeat(32);

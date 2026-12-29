@@ -121,7 +121,9 @@ export class Logins {
     if (!accounts || this.retired || publicOnly) throw new Refusal("invalid_state");
     signal.throwIfAborted();
     if (request.method === "signOut") {
-      await signOut(accounts, request.params, this.write(signal, request.guard, () => true));
+      const owner = this.context.owners.get(request.params.provider);
+      if (!owner) throw new Refusal("unsupported");
+      await signOut(accounts, request.params, this.write(signal, request.guard, () => true), owner.spec);
       return { type: "ack" };
     }
     if ("handle" in request) {
@@ -154,16 +156,17 @@ export class Logins {
     }
     const { params } = request;
     const { provider, index, inputs, proxy, global } = params;
-    const auth = this.context.owners.get(provider)?.hooks.auth;
+    const owner = this.context.owners.get(provider);
+    const auth = owner?.hooks.auth;
     const m = auth?.methods?.[index];
-    if (!auth || !m) throw new Refusal("unsupported");
+    if (!owner || !auth || !m) throw new Refusal("unsupported");
     const pi = m.type === "oauth" && auth[piLogin]?.();
     if (pi && (request.method === "prompt" || request.method === "authorize")) {
-      return this.dynamic(params, { auth, oauth: pi }, signal, request.method === "authorize");
+      return this.dynamic(params, { auth, oauth: pi, spec: owner.spec }, signal, request.method === "authorize");
     }
     if (params.attempt && this.attempts.has(params.attempt)) throw new Refusal("invalid_state");
     const run = <T>(fn: () => T) => through(proxy, () => signingIn(start.key, fn), global);
-    const start = observe(accounts, auth, params);
+    const start = observe(accounts, auth, params, owner.spec);
     if (request.method === "prompt") return { type: "prompt", question: await run(() => prompt(m, inputs)) };
     if (request.method === "validate") {
       const p = m.prompts?.find(x => x.key === request.field);
@@ -194,14 +197,14 @@ export class Logins {
     finally { signal.removeEventListener("abort", cancel); }
   }
 
-  private async dynamic(form: Form, source: { auth: Auth; oauth: OAuth }, signal: AbortSignal, authorize: boolean): Promise<LoginReply> {
+  private async dynamic(form: Form, source: { auth: Auth; oauth: OAuth; spec: string }, signal: AbortSignal, authorize: boolean): Promise<LoginReply> {
     const handle = form.attempt;
     if (!handle) throw new Refusal("invalid_state");
     let a = this.attempts.get(handle);
     if (!a) {
       if (this.attempts.size >= 192 || Object.keys(form.inputs).length) throw new Refusal("invalid_state");
       const expires = this.issued.begin(handle);
-      const start = observe(this.context.accounts!, source.auth, form);
+      const start = observe(this.context.accounts!, source.auth, form, source.spec);
       const pi = through(form.proxy, () => signingIn(start.key, () => new PiLogin(form, source.oauth)), form.global);
       a = { pi, start, expires, auth: source.auth, route: { proxy: form.proxy, global: form.global },
         timer: setTimeout(() => this.drop(handle), Math.max(0, expires - Date.now())) };

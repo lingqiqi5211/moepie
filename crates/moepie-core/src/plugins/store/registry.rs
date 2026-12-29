@@ -2,8 +2,8 @@ use super::*;
 use std::collections::BTreeSet;
 use url::Url;
 
-/// E2 supplies the marketplace entries and subscription aliases. A failed
-/// listing must never silently install a same-named unscoped npm package.
+/// A failed listing must never silently install a same-named unscoped npm
+/// package. Retired subscription aliases are available offline.
 pub struct Listing {
     pub package: String,
     pub aliases: Vec<String>,
@@ -40,6 +40,11 @@ pub(super) fn resolve_known(
     }
     let name = package(&spec);
     let mut choices = BTreeSet::new();
+    for (id, package, _) in crate::migrate::retired::PACKAGES {
+        if id.eq_ignore_ascii_case(name) {
+            choices.insert(package);
+        }
+    }
     for item in replacements {
         if valid_name(&item.package)
             && item
@@ -47,7 +52,7 @@ pub(super) fn resolve_known(
                 .iter()
                 .any(|a| a.eq_ignore_ascii_case(name.trim()))
         {
-            choices.insert(&item.package);
+            choices.insert(item.package.as_str());
         }
     }
     for item in list {
@@ -63,7 +68,7 @@ pub(super) fn resolve_known(
                     .any(|a| a.eq_ignore_ascii_case(name.trim()))
             })
         {
-            choices.insert(&item.package);
+            choices.insert(item.package.as_str());
         }
     }
     match choices.len() {
@@ -81,11 +86,7 @@ pub(super) fn resolve_known(
         )),
         _ => Err(io::Error::other(format!(
             "ambiguous community name: {}",
-            choices
-                .into_iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
+            choices.into_iter().collect::<Vec<_>>().join(", ")
         ))),
     }
 }

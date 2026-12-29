@@ -51,6 +51,12 @@ pub(super) struct Transaction {
     pub publishing: bool,
     #[serde(default)]
     snapshot: Option<failed::Proof>,
+    #[serde(default)]
+    retired: retired::Publication,
+    #[serde(default)]
+    retired_only: bool,
+    #[serde(default)]
+    retired_committed: bool,
 }
 
 pub(super) fn json(value: &impl Serialize) -> Result<Vec<u8>> {
@@ -182,13 +188,14 @@ struct Preview {
     files: Manifest,
     config: Converted,
     counts: Counts,
+    retired: retired::Plan,
 }
 impl Preview {
     fn report(&self) -> String {
         let c = &self.config;
         let u = &self.counts;
         format!(
-            "Providers: {}. Keys: {}. Isolated: {}.\nUsage: {} records, {} bad lines skipped. Input {}, output {}, cache read {}, cache write {}, recorded cost {} USD ({} priced).\nPreserved in place: public settings, legacy originals, sign-ins (T2-2), plugins (T2-1), agent state, profiles and library (T4), discovery, quotas and other files. Rebuildable caches excluded.\n{}",
+            "Providers: {}. Keys: {}. Isolated: {}.\nUsage: {} records, {} bad lines skipped. Input {}, output {}, cache read {}, cache write {}, recorded cost {} USD ({} priced).\nPreserved: public settings, legacy originals, agent state, profiles and library, discovery, quotas and other files. Retired sign-ins are reported below. Rebuildable caches excluded.\n{}",
             c.providers,
             c.keys,
             c.disabled.len(),
@@ -221,11 +228,14 @@ impl Migration<'_> {
             exists(&root.join(name))?;
         }
         let mut config = provider::convert(root)?;
+        let retired = retired::Plan::read(root, root)?;
+        config.notes.extend(retired.notes.iter().cloned());
         let counts = ledger::scan(root, None, &config, self.progress)?;
         // One full copy, then the log once more and as an indexed database.
         let mut required = tree::size(&files)
             .saturating_add(tree::usage(&files).saturating_mul(4))
             .saturating_add(counts.calls.saturating_mul(2048))
+            .saturating_add(retired.size())
             .saturating_add(16 << 20);
         for step in self.steps {
             required = required.saturating_add(step.preview(root, &mut config.notes)?);
@@ -237,6 +247,7 @@ impl Migration<'_> {
             files,
             config,
             counts,
+            retired,
         })
     }
     pub(super) fn begin(&self, root: &Path, rollback: bool) -> Result<Transaction> {
@@ -256,6 +267,9 @@ impl Migration<'_> {
             log: exists(&root.join(LOG))?,
             publishing: false,
             snapshot: None,
+            retired: Default::default(),
+            retired_only: false,
+            retired_committed: false,
         })
     }
     pub(super) fn stop(&self, root: &Path, tx: &Transaction) -> Result<()> {
@@ -266,7 +280,7 @@ impl Migration<'_> {
         p.checkpoint("startup.disable")?;
         self.host.stop(
             root,
-            if tx.rollback {
+            if tx.rollback || tx.retired_only {
                 Version::Current
             } else {
                 Version::Legacy
@@ -340,6 +354,18 @@ impl Migration<'_> {
         // An old command without a lease could still have written meanwhile.
         if !tree::untouched(root, &plan.files)? {
             return Err(Error::Busy);
+        }
+        let frozen = retired::Plan::read(&snapshot.join("data"), root)?;
+        if frozen != plan.retired {
+            return Err(Error::Verify);
+        }
+        tx.retired = frozen.stage(&snapshot.join("data"), &work, p)?;
+        if !tx.retired.empty() {
+            tree::atomic(&journal(root)?, &json(&tx)?, p)?;
+            tx.retired.apply(root, &work, p)?;
+            if !tree::untouched_with(root, &plan.files, &tx.retired.hashes())? {
+                return Err(Error::Busy);
+            }
         }
         p.stage(Stage::Mark);
         self.mark(root, &work)?;
@@ -506,6 +532,55 @@ impl Migration<'_> {
         Ok(())
     }
 
+    fn retry_retired(&self, root: &Path, check_only: bool) -> Result<String> {
+        let plan = retired::Plan::read(root, root)?;
+        if check_only || plan.size() == 0 {
+            return Ok(retired_report(&plan));
+        }
+        let _lock = lock(root)?;
+        if exists(&journal(root)?)? || !exists(&root.join(MARK))? || !exists(&root.join(PENDING))? {
+            return Err(Error::Busy);
+        }
+        let mut tx = self.begin(root, true)?;
+        tx.rollback = false;
+        tx.retired_only = true;
+        let result = self.publish_retired(root, tx);
+        self.finish(root, result)
+    }
+
+    fn publish_retired(&self, root: &Path, mut tx: Transaction) -> Result<String> {
+        let p = self.progress;
+        self.stop(root, &tx)?;
+        let _gate = self.enter(root)?;
+        validate(&root.join("v2"))?;
+        let plan = retired::Plan::read(root, root)?;
+        let work = adjacent(root, "work", &tx.id)?;
+        p.stage(Stage::Install);
+        tree::directory(&work, p)?;
+        tx.retired = plan.stage(root, &work, p)?;
+        tree::atomic(&journal(root)?, &json(&tx)?, p)?;
+        tx.retired.apply(root, &work, p)?;
+        tx.retired_committed = true;
+        tree::atomic(&journal(root)?, &json(&tx)?, p)?;
+        self.finish_retired(root, &work, &tx)?;
+        remove(&journal(root)?, p)?;
+        Ok(retired_report(&plan))
+    }
+
+    fn finish_retired(&self, root: &Path, work: &Path, tx: &Transaction) -> Result<()> {
+        if !tx.retired_committed {
+            retired::undo(
+                &tx.retired,
+                root,
+                &work.join("retired-previous"),
+                work,
+                self.progress,
+            )?;
+        }
+        cleanup(work, self.progress)?;
+        self.host.restore(root, Version::Current, &tx.startup)
+    }
+
     fn undo(&self, root: &Path) -> Result<bool> {
         let record = journal(root)?;
         if !exists(&record)? {
@@ -519,7 +594,13 @@ impl Migration<'_> {
         validate(&root.join(RUNTIME))?;
         if tx.rollback {
             self.resume_rollback(root, &tx)?;
+        } else if tx.retired_only {
+            self.finish_retired(root, &work, &tx)?;
         } else {
+            if !tx.retired.empty() {
+                let original = adjacent(root, "0.1.x", &tx.id)?.join("data");
+                retired::undo(&tx.retired, root, &original, &work, p)?;
+            }
             if tx.publishing && exists(&root.join("v2"))? {
                 validate(&root.join("v2"))?;
                 let receipt: Receipt = load(&root.join(RECEIPT))?;
@@ -564,6 +645,14 @@ impl Migration<'_> {
     }
 }
 
+fn retired_report(plan: &retired::Plan) -> String {
+    if plan.notes.is_empty() {
+        "Already upgraded.\n".into()
+    } else {
+        format!("Already upgraded.\n{}\n", plan.notes.join("\n"))
+    }
+}
+
 impl Upgrade for Migration<'_> {
     fn import_legacy(&self, check_only: bool) -> Result<String> {
         self.progress.stage(Stage::Locate);
@@ -587,7 +676,7 @@ impl Upgrade for Migration<'_> {
             if !exists(&root.join(PENDING))? {
                 return Err(Error::Conflict);
             }
-            return Ok("Already upgraded.\n".into());
+            return self.retry_retired(&root, check_only);
         }
         let plan = self.preview(&root)?;
         if check_only {

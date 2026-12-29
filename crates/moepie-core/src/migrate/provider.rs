@@ -183,6 +183,11 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
         let mut parsed = serde_json::from_str::<Value>(raw.get())
             .map_err(|_| Error::Config("providers.json"))?;
         clean(&mut parsed);
+        // The retired Kiro adapter used this key as a subscription seat.
+        // Its original provider record remains in the 0.1.x generation.
+        if super::retired::kiro_settings(&parsed) {
+            parsed["key"] = Value::Null;
+        }
         let id = parsed["id"].as_str().unwrap_or_default();
         if has_address(&parsed) {
             own.insert(id.to_owned());

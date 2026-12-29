@@ -82,6 +82,14 @@ async fn community_fallback_requires_the_index_digest() {
 }
 
 async fn registry(s: &TestSandbox, latest: &'static str) -> (Store, tokio::task::JoinHandle<()>) {
+    registry_named(s, latest, "fixture-plugin").await
+}
+
+async fn registry_named(
+    s: &TestSandbox,
+    latest: &'static str,
+    name: &'static str,
+) -> (Store, tokio::task::JoinHandle<()>) {
     let mut env = env(s);
     env.vars
         .push(("MAGPIE_BUN".into(), path().into_os_string()));
@@ -89,8 +97,9 @@ async fn registry(s: &TestSandbox, latest: &'static str) -> (Store, tokio::task:
     let addr = listener.local_addr().unwrap();
     assert!(![3425, 3430].contains(&addr.port()));
     let base = format!("http://{addr}");
-    let manifest = |v: &str| json!({"name":"fixture-plugin","version":v,"dist":{"tarball":format!("{base}/{v}.tgz")}});
-    let mut versions = json!({"name":"fixture-plugin","dist-tags":{"latest":latest},"versions":{}});
+    let manifest =
+        |v: &str| json!({"name":name,"version":v,"dist":{"tarball":format!("{base}/{v}.tgz")}});
+    let mut versions = json!({"name":name,"dist-tags":{"latest":latest},"versions":{}});
     let mut app = Router::new();
     for v in [
         "1.0.0",
@@ -103,16 +112,14 @@ async fn registry(s: &TestSandbox, latest: &'static str) -> (Store, tokio::task:
         versions["versions"][v] = manifest(v);
         app = app.route(
             &format!("/{v}.tgz"),
-            get(move || async move { tar("fixture-plugin", v) }),
+            get(move || async move { tar(name, v) }),
         );
     }
+    let path = format!("/{}", name.replace('/', "%2f"));
     let app = app
+        .route(&path, get(move || async move { Json(versions) }))
         .route(
-            "/fixture-plugin",
-            get(move || async move { Json(versions) }),
-        )
-        .route(
-            "/fixture-plugin/latest",
+            &format!("{path}/latest"),
             get(move || async move { Json(json!({"version":latest})) }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -123,6 +130,22 @@ async fn registry(s: &TestSandbox, latest: &'static str) -> (Store, tokio::task:
     let mut store = Store::new(rt);
     store.registry = Some(base);
     (store, server)
+}
+
+#[tokio::test]
+async fn retired_short_name_installs_and_loads_from_the_local_registry() {
+    let s = TestSandbox::new();
+    let (store, server) =
+        registry_named(&s, "1.0.0", "@magpie-community/opencode-factory-auth").await;
+    let entry = store.add("factory@1.0.0", None).await.unwrap();
+    assert_eq!(entry.spec, "@magpie-community/opencode-factory-auth@1.0.0");
+    assert_eq!(store.installed(&entry.spec).as_deref(), Some("1.0.0"));
+    let init = store.init(s.home(), Default::default()).unwrap();
+    let h = store.host(init, Arc::new(|_| {})).await.unwrap();
+    assert_eq!(h.get().await.unwrap().plugins[0].provides, ["installed"]);
+    h.shutdown().await.unwrap();
+    server.abort();
+    let _ = server.await;
 }
 
 #[tokio::test]

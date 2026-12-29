@@ -1,4 +1,4 @@
-import { seatBody } from "./seat.ts";
+import { packageBound, seatBody } from "./seat.ts";
 import { isUtf8 } from "node:buffer";
 import { closeSync, fstatSync, fsyncSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, type BigIntStats } from "node:fs";
 import type { AuthVersion } from "./wire.ts";
@@ -239,5 +239,10 @@ export function changeAuth(id: string, body?: object) {
   // Plugin objects can implement getters or toJSON. Serialize before taking the lock.
   const copy = body && JSON.parse(JSON.stringify(body));
   if (body && (!copy || typeof copy !== "object")) throw new Error("Invalid sign-in");
-  editAuth(all => ({ id, body: copy && seatBody(copy, Object.hasOwn(all, id) ? all[id] : undefined), result: undefined }));
+  editAuth(all => {
+    const previous = Object.hasOwn(all, id) ? all[id] : undefined;
+    // Imports, config callbacks and detached hooks have no selected seat.
+    if (packageBound(previous)) throw new Error("Select the saved sign-in first");
+    return { id, body: copy && seatBody(copy, previous), result: undefined };
+  });
 }

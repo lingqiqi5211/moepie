@@ -1,0 +1,484 @@
+//! Offline handover of 0.1.x subscription seats to the E1 plugin store.
+mod credentials;
+mod publish;
+
+use super::{Error, Result, engine, locate, tree};
+use crate::plugins::store;
+pub(super) use publish::{Publication, undo};
+use serde::{Deserialize, Serialize};
+use serde_json::{
+    Value, json,
+    value::{RawValue, to_raw_value},
+};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+pub(crate) const PACKAGES: [(&str, &str, &str); 13] = [
+    (
+        "commandcode-plan",
+        "@magpie-community/opencode-commandcode-auth",
+        "0.1.41",
+    ),
+    ("cursor", "@magpie-community/opencode-cursor-auth", "0.2.89"),
+    ("devin", "@magpie-community/opencode-devin-auth", "0.1.60"),
+    (
+        "factory",
+        "@magpie-community/opencode-factory-auth",
+        "0.1.77",
+    ),
+    ("grok", "@magpie-community/opencode-grok-auth", "0.2.19"),
+    ("kiro", "@magpie-community/opencode-kiro-auth", "0.1.62"),
+    ("mimo-app", "@magpie-community/opencode-mimo-auth", "0.1.14"),
+    ("qoder", "@magpie-community/opencode-qoder-auth", "0.2.114"),
+    (
+        "qoder-cn",
+        "@magpie-community/opencode-qoder-auth",
+        "0.2.114",
+    ),
+    (
+        "workbuddy",
+        "@magpie-community/opencode-workbuddy-auth",
+        "0.2.92",
+    ),
+    (
+        "workbuddy-ai",
+        "@magpie-community/opencode-workbuddy-auth",
+        "0.2.92",
+    ),
+    ("zcode", "@magpie-community/opencode-zcode-auth", "0.1.89"),
+    ("zed", "@magpie-community/opencode-zed-auth", "0.1.24"),
+];
+
+fn definition(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    PACKAGES.into_iter().find(|p| p.0 == id)
+}
+
+pub(crate) fn package(id: &str) -> Option<(&'static str, &'static str)> {
+    definition(id).map(|(_, name, version)| (name, version))
+}
+
+type Raw = Box<RawValue>;
+type Fields = BTreeMap<String, Raw>;
+const STATE: &str = "v2/retired-accounts.json";
+const GROK_HOME: &str = "v2/retired-grok-";
+const LOGINS: &str = "logins.json";
+const AUTH: &str = "plugin-auth.json";
+const PLUGINS: &str = "plugins.json";
+const LIMIT: u64 = 32 << 20;
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Completed {
+    seats: BTreeSet<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct Moved {
+    state: String,
+    backup: Option<Vec<Raw>>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Plan {
+    pub notes: Vec<String>,
+    files: BTreeMap<&'static str, Vec<u8>>,
+    grok_homes: BTreeMap<String, Vec<u8>>,
+}
+
+fn read<T: serde::de::DeserializeOwned + Default>(root: &Path, file: &'static str) -> Result<T> {
+    let path = root.join(file);
+    if !locate::exists(&path)? {
+        return Ok(T::default());
+    }
+    if fs::metadata(&path)?.len() > LIMIT {
+        return Err(Error::Config(file));
+    }
+    serde_json::from_slice(&fs::read(path)?).map_err(|_| Error::Config(file))
+}
+
+fn nullable<T: serde::de::DeserializeOwned + Default>(
+    root: &Path,
+    file: &'static str,
+) -> Result<T> {
+    read::<Option<T>>(root, file).map(Option::unwrap_or_default)
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains(['/', '@', '#'])
+        && !id.contains(char::is_whitespace)
+        && !id.contains(char::is_control)
+}
+
+fn hex_hash(s: &str) -> String {
+    format!("{:x}", Sha256::digest(s))
+}
+
+struct Row {
+    agent: &'static str,
+    package: &'static str,
+    version: &'static str,
+    user: String,
+    id: String,
+    home: String,
+    plan: String,
+    auth: Value,
+    raw: Fields,
+}
+
+impl Row {
+    fn parse(raw: &RawValue) -> Option<Self> {
+        let data: Value = serde_json::from_str(raw.get()).ok()?;
+        let (agent, package, version) = definition(text(&data["agent"]))?;
+        let user = text(&data["user"]);
+        let id = text(&data["id"]);
+        let id = if id.is_empty() {
+            hex_hash(&format!(
+                "magpie login\n{agent}\n{}",
+                user.trim().to_lowercase()
+            ))[..16]
+                .into()
+        } else {
+            id.into()
+        };
+        let auth = text(&data["auth"]);
+        let auth = if auth.is_empty() {
+            data["auth"].clone()
+        } else {
+            serde_json::from_str(auth).unwrap_or_default()
+        };
+        Some(Self {
+            agent,
+            package,
+            version,
+            user: user.into(),
+            id,
+            auth,
+            home: text(&data["home"]).into(),
+            plan: text(&data["plan"]).into(),
+            raw: serde_json::from_str(raw.get()).ok()?,
+        })
+    }
+
+    fn key(&self) -> String {
+        hex_hash(&format!("{}\n{}", self.agent, self.id.to_lowercase()))
+    }
+
+    fn seat(mut self, slot: &str) -> Result<Raw> {
+        // Credentials and original paths stay in the original row. E1 sees
+        // only the login state and account references on its new row.
+        self.raw.remove("auth");
+        for (field, value) in [
+            ("agent", format!("plugin:{}", self.agent)),
+            ("home", slot.into()),
+            ("id", self.id),
+        ] {
+            self.raw.insert(
+                field.into(),
+                to_raw_value(&value).map_err(|_| Error::Storage)?,
+            );
+        }
+        to_raw_value(&self.raw).map_err(|_| Error::Storage)
+    }
+}
+
+pub(super) fn kiro_settings(provider: &Value) -> bool {
+    provider["id"] == "kiro"
+        && [
+            "chat",
+            "responses",
+            "anthropic",
+            "gemini",
+            "decide",
+            "preset",
+        ]
+        .into_iter()
+        .all(|k| provider[k].is_null() || provider[k] == "")
+        && !text(&provider["key"]).trim().is_empty()
+}
+
+fn kiro_key(root: &Path) -> Result<Option<Row>> {
+    let config: Value = read(root, "providers.json")?;
+    let Some(provider) = config["providers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| kiro_settings(p))
+    else {
+        return Ok(None);
+    };
+    let raw = json!({"agent":"kiro", "user":"Kiro API key", "first":true, "on":true,
+        "auth":{"key":text(&provider["key"]).trim()}});
+    Ok(Row::parse(&to_raw_value(&raw).map_err(|_| Error::Storage)?))
+}
+
+type Moves = BTreeMap<String, Moved>;
+
+fn candidates(source: &Path, logins: &[Raw], moved: &Moves) -> Result<Vec<Row>> {
+    let mut rows: Vec<_> = logins.iter().filter_map(|raw| Row::parse(raw)).collect();
+    // A completed move or removal must never resurrect backed-up credentials.
+    for (id, entry) in moved {
+        if matches!(entry.state.as_str(), "moving" | "back" | "failed") {
+            rows.extend(
+                entry
+                    .backup
+                    .iter()
+                    .flatten()
+                    .filter_map(|raw| Row::parse(raw).filter(|row| row.agent == id.as_str())),
+            );
+        }
+    }
+    if let Some(key) = kiro_key(source)? {
+        for row in rows.iter_mut().filter(|row| row.agent == "kiro") {
+            for name in ["first", "on"] {
+                row.raw.insert(
+                    name.into(),
+                    to_raw_value(&false).map_err(|_| Error::Storage)?,
+                );
+            }
+        }
+        rows.insert(0, key);
+    }
+    Ok(rows)
+}
+
+fn selected_plugin(list: &store::List, row: &Row) -> std::result::Result<String, &'static str> {
+    let spec = match list
+        .plugins
+        .iter()
+        .find(|p| store::package(&p.spec) == row.package)
+    {
+        Some(entry) if entry.off => return Err("community plugin is off; enable it to retry"),
+        Some(entry) => entry.spec.clone(),
+        None => format!("{}@{}", row.package, row.version),
+    };
+    if list
+        .prefer
+        .get(row.agent)
+        .is_some_and(|choice| choice != &spec)
+    {
+        return Err("a different plugin is preferred; select the community plugin to retry");
+    }
+    Ok(spec)
+}
+
+fn unused_slot(
+    row: &Row,
+    key: &str,
+    body: &Value,
+    auth: &Fields,
+    logins: &[Raw],
+) -> std::result::Result<String, &'static str> {
+    let provider = row.agent;
+    let prefix = format!("{provider}#");
+    if auth
+        .iter()
+        .filter(|(slot, _)| slot.as_str() == provider || slot.starts_with(&prefix))
+        .filter_map(|(_, raw)| serde_json::from_str::<Value>(raw.get()).ok())
+        .any(|old| usable(&old) && same_secret(&old, body))
+    {
+        return Err("matching plugin credential already exists; review the existing plugin seat");
+    }
+    if logins
+        .iter()
+        .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+        .any(|saved| {
+            text(&saved["agent"]).strip_prefix("plugin:") == Some(provider)
+                && (text(&saved["id"]).eq_ignore_ascii_case(&row.id)
+                    || text(&saved["user"])
+                        .trim()
+                        .eq_ignore_ascii_case(row.user.trim()))
+        })
+    {
+        return Err("existing plugin seat uses this identity; review the existing plugin seat");
+    }
+    if !auth.contains_key(provider) {
+        return Ok(provider.into());
+    }
+    let slot = format!("{provider}#{}", &key[..16]);
+    if auth.contains_key(&slot) {
+        return Err("credential slot already occupied; review existing plugin seats");
+    }
+    Ok(slot)
+}
+
+fn usable(value: &Value) -> bool {
+    matches!(text(&value["type"]), "api" | "oauth")
+}
+
+fn same_secret(a: &Value, b: &Value) -> bool {
+    ["key", "access", "refresh"]
+        .into_iter()
+        .any(|k| !text(&a[k]).is_empty() && a[k] == b[k])
+}
+
+type SideHome = (String, Vec<u8>);
+
+fn checked_credentials(
+    source: &Path,
+    live: &Path,
+    row: &Row,
+    key: &str,
+) -> Result<std::result::Result<(Value, Option<SideHome>), &'static str>> {
+    let unavailable = "verifiable sign-in unavailable inside the data directory; sign in to the community plugin or restore the matching saved sign-in and retry";
+    if row.agent == "cursor" {
+        return Ok(Err(
+            "saved row cannot attest to the current CLI identity; use the community plugin’s Cursor CLI sign-in after verifying the account",
+        ));
+    }
+    if row.agent == "grok" {
+        let home = format!("{GROK_HOME}{key}");
+        if locate::exists(&source.join(&home))? {
+            return Ok(Err(
+                "private plugin home already exists; review the existing plugin seat",
+            ));
+        }
+        return Ok(credentials::grok(source, live, row, Path::new(&home))
+            .map(|(body, bytes)| (body, Some((home, bytes))))
+            .ok_or(unavailable));
+    }
+    Ok(credentials::convert(source, live, row, key)
+        .map(|body| (body, None))
+        .ok_or(unavailable))
+}
+
+impl Plan {
+    pub(super) fn read(source: &Path, live: &Path) -> Result<Self> {
+        let mut result = Self {
+            notes: Vec::new(),
+            files: BTreeMap::new(),
+            grok_homes: BTreeMap::new(),
+        };
+        match result.convert(source, live) {
+            // A damaged primary stays byte-for-byte, including its backup.
+            // The user can restore the last good generation and run again.
+            Err(Error::Config(file)) => {
+                result.notes.push(format!("Retired subscriptions skipped. Repair {file} using its last good copy and rerun import-legacy."));
+                Ok(result)
+            }
+            Err(err) => Err(err),
+            Ok(()) => Ok(result),
+        }
+    }
+
+    fn convert(&mut self, source: &Path, live: &Path) -> Result<()> {
+        let mut logins: Vec<Raw> = nullable(source, LOGINS)?;
+        let moved: Moves = nullable(source, "migrations.json")?;
+        let rows = candidates(source, &logins, &moved)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        if super::account_discovery_off(source)? {
+            self.notes.push("Retired subscriptions skipped because account discovery is off. Keep or enable account discovery and rerun import-legacy when ready.".into());
+            return Ok(());
+        }
+        let mut completed: Completed = read(source, STATE)?;
+        let mut auth: Fields = nullable(source, AUTH)?;
+        let mut plugins: store::List = nullable(source, PLUGINS)?;
+        let original_count = logins.len();
+        let mut seen = BTreeSet::new();
+        let mut diagnostics: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for row in rows {
+            let provider = row.agent;
+            let skip = |notes: &mut BTreeMap<_, _>, reason| {
+                *notes.entry((provider, reason)).or_insert(0) += 1
+            };
+            let key = row.key();
+            if completed.seats.contains(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            if moved
+                .get(provider)
+                .is_some_and(|m| matches!(m.state.as_str(), "removed" | "plugin"))
+            {
+                skip(
+                    &mut diagnostics,
+                    "legacy move already completed or plugin removed; review the existing plugin in Plugins",
+                );
+                continue;
+            }
+            if !valid_id(&row.id)
+                || row.user.trim().is_empty()
+                || row.user.contains(char::is_control)
+            {
+                skip(
+                    &mut diagnostics,
+                    "no valid saved account identity; sign in to the community plugin",
+                );
+                continue;
+            }
+            let spec = match selected_plugin(&plugins, &row) {
+                Ok(spec) => spec,
+                Err(reason) => {
+                    skip(&mut diagnostics, reason);
+                    continue;
+                }
+            };
+            let (mut body, side_home) = match checked_credentials(source, live, &row, &key)? {
+                Ok(ready) => ready,
+                Err(reason) => {
+                    skip(&mut diagnostics, reason);
+                    continue;
+                }
+            };
+            let slot = match unused_slot(&row, &key, &body, &auth, &logins) {
+                Ok(slot) => slot,
+                Err(reason) => {
+                    skip(&mut diagnostics, reason);
+                    continue;
+                }
+            };
+            body["__moepiePackage"] = json!(row.package);
+            let body = to_raw_value(&body).map_err(|_| Error::Storage)?;
+            logins.push(row.seat(&slot)?);
+            auth.insert(slot, body);
+            if let Some((home, bytes)) = side_home {
+                self.grok_homes.insert(home, bytes);
+            }
+            if !plugins.plugins.iter().any(|e| e.spec == spec) {
+                plugins.plugins.push(store::Entry {
+                    spec: spec.clone(),
+                    ..Default::default()
+                });
+            }
+            plugins.prefer.entry(provider.into()).or_insert(spec);
+            completed.seats.insert(key);
+        }
+        let count = logins.len() - original_count;
+        for ((id, reason), count) in diagnostics {
+            self.notes
+                .push(format!("Retired {id}: {count} skipped. {reason}."));
+        }
+        if count != 0 {
+            self.notes.push(format!("Retired subscriptions: {count} accounts converted to their community plugins. Install missing packages from Plugins. Original records retained."));
+            self.files.insert(PLUGINS, engine::json(&plugins)?);
+            self.files.insert(LOGINS, engine::json(&logins)?);
+            self.files.insert(AUTH, engine::json(&auth)?);
+            self.files.insert(STATE, engine::json(&completed)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn size(&self) -> u64 {
+        self.files
+            .values()
+            .chain(self.grok_homes.values())
+            .map(|b| b.len() as u64)
+            .sum()
+    }
+}
+
+fn proof(root: &Path, relative: &str) -> Result<Option<String>> {
+    let path = root.join(relative);
+    locate::exists(&path)?
+        .then(|| tree::hash(&path))
+        .transpose()
+}
