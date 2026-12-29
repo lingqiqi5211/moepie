@@ -311,6 +311,93 @@ fn codex_legacy_reset_journals_preserve_spends_and_refuse_unknown_state() {
 }
 
 #[test]
+fn codex_unreadable_week_file_uses_readable_history_and_leaves_a_private_copy() {
+    let home = fixture();
+    let root = home.path("");
+    let now = NOW.parse().unwrap();
+    let journal = Journal::new(&root);
+    let old = root.join("codex-autoreset.json");
+    fs::write(&old, "{").unwrap();
+    assert!(
+        journal
+            .reserve(reset(ResetReason::Week, "unknown", None), now)
+            .is_err()
+    );
+    fs::write(
+        root.join("codex-resets-used.json"),
+        json!([{"user":USER,"why":"week","at":NOW}]).to_string(),
+    )
+    .unwrap();
+    assert!(
+        journal
+            .reserve(reset(ResetReason::Week, "blocked", None), now)
+            .unwrap()
+            .is_none()
+    );
+    let mut other = reset(ResetReason::Week, "unused", None);
+    other.user = "other@example.invalid";
+    other.account = "other@example.invalid\nworkspace";
+    assert!(journal.reserve(other, now).unwrap().is_some());
+    let archived = fs::read_dir(&root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("codex-autoreset.json.bad-")
+        })
+        .unwrap();
+    assert_eq!(fs::read_to_string(archived.path()).unwrap(), "{");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            archived.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(fs::read_to_string(old).unwrap(), "{");
+}
+
+#[test]
+fn codex_distinct_seats_can_reserve_cards_in_the_same_workspace() {
+    let home = fixture();
+    let root = home.path("");
+    let now = NOW.parse().unwrap();
+    let journal = Journal::new(&root);
+    let mut first = reset(ResetReason::Week, "card", None);
+    first.account = "first@example.invalid\nworkspace";
+    let first = journal.reserve(first, now).unwrap().unwrap();
+    let mut second = reset(ResetReason::Week, "card", None);
+    second.account = "other@example.invalid\nworkspace";
+    second.user = "other@example.invalid";
+    assert_eq!(journal.revision(second.account, now).unwrap(), None);
+    let second = journal.reserve(second, now).unwrap().unwrap();
+    assert_ne!(first.id, second.id);
+}
+
+#[test]
+fn codex_workspace_only_reservations_still_protect_each_seat_after_upgrade() {
+    let home = fixture();
+    let root = home.path("");
+    let now = NOW.parse().unwrap();
+    let journal = Journal::new(&root);
+    let prior = journal
+        .reserve(reset(ResetReason::Week, "old", None), now)
+        .unwrap()
+        .unwrap();
+    let seat = format!("{USER}\n{ACCOUNT}");
+    assert_eq!(
+        journal.revision(&seat, now).unwrap(),
+        Some(prior.id.clone())
+    );
+    let mut request = reset(ResetReason::Week, "next", Some(&prior.id));
+    request.account = &seat;
+    assert!(journal.reserve(request, now).unwrap().is_none());
+}
+
+#[test]
 fn codex_confirmed_reset_preserves_legacy_history() {
     let home = fixture();
     let root = home.path("");

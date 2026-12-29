@@ -2,7 +2,20 @@
 mod wire;
 use axum::http::HeaderMap;
 use moepie_core::clock::Timestamp;
-use moepie_gateway::codex::limits;
+use moepie_gateway::codex::{limits, reset};
+
+#[test]
+fn codex_reset_card_list_accepts_a_dated_card_after_an_unreadable_date() {
+    let now = "2026-12-29T06:00:00Z".parse().unwrap();
+    let body = br#"{"credits":[
+        {"id":"no-date","status":"available","expires_at":""},
+        {"id":"expired","status":"available","expires_at":"2026-12-29T05:00:00Z"},
+        {"id":"next","status":"available","expires_at":"2026-12-29T07:00:00Z"}
+    ]}"#;
+    let (card, expires) = reset::Card::earliest(body, now).unwrap();
+    assert_eq!(card.id, "next");
+    assert_eq!(expires, Some("2026-12-29T07:00:00Z".parse().unwrap()));
+}
 
 #[test]
 fn codex_paid_balance_requires_available_credits() {

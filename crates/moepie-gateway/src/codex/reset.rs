@@ -27,10 +27,10 @@ impl Card {
             .into_iter()
             .filter(|c| c.status == "available" && !c.id.is_empty())
         {
-            let expires = match card.expires_at.as_deref() {
-                Some(at) => Some(at.parse::<Timestamp>().ok()?),
-                None => None,
-            };
+            let expires = card
+                .expires_at
+                .as_deref()
+                .and_then(|at| at.parse::<Timestamp>().ok());
             if expires.is_some_and(|at| at <= now) {
                 continue;
             }
@@ -52,7 +52,7 @@ impl Card {
 #[derive(Deserialize)]
 pub struct Reply {
     pub code: ResetOutcome,
-    #[serde(default)]
+    #[serde(default, rename = "windows_reset")]
     pub windows: u32,
 }
 

@@ -95,7 +95,7 @@ impl<'a> Journal<'a> {
             data.resets.retain(|row| row.retained(now));
             if revision(data, request.account, now) != request.revision
                 || data.resets.iter().any(|row| {
-                    row.account == request.account
+                    row.applies_to(request.account)
                         && (row.card == request.card
                             || row.active(now)
                                 && (row.outcome.is_none()
@@ -175,7 +175,7 @@ impl<'a> Journal<'a> {
         let stamp = at.to_string();
         let file = self.root.join("codex-resets-used.json");
         let _lock = lock(&file)?;
-        let mut uses = read_history(&file)?;
+        let mut uses = read_history(&file)?.unwrap_or_default();
         let cutoff = at
             .checked_sub(Duration::from_secs(90 * 86400))
             .unwrap_or(Timestamp::MIN);
@@ -228,6 +228,12 @@ impl Data {
 }
 
 impl Record {
+    fn applies_to(&self, seat: &str) -> bool {
+        self.account == seat
+            // Earlier preview journals could only name the workspace.
+            || seat.split_once('\n').is_some_and(|(_, workspace)| self.account == workspace)
+    }
+
     fn active(&self, now: Timestamp) -> bool {
         self.until > now.as_second()
     }
@@ -246,7 +252,7 @@ fn revision<'a>(data: &'a Data, account: &str, now: Timestamp) -> Option<&'a str
     data.resets
         .iter()
         .rev()
-        .find(|row| row.account == account && row.active(now))
+        .find(|row| row.applies_to(account) && row.active(now))
         .map(|row| row.id.as_str())
 }
 
@@ -276,13 +282,35 @@ fn legacy_blocks(
     struct Spent {
         until: String,
     }
-    let history = root.join("codex-resets-used.json");
-    let used = read_history(&history)?;
+    let used = read_history(&root.join("codex-resets-used.json"))?;
+    let file = root.join("codex-autoreset.json");
+    let spent: Option<BTreeMap<String, Spent>> = if let Some(bytes) = fs_store::read(&file)? {
+        match serde_json::from_slice::<Option<BTreeMap<String, Spent>>>(&bytes) {
+            Ok(rows)
+                if rows
+                    .iter()
+                    .flatten()
+                    .all(|(_, row)| stamp(&row.until).is_ok()) =>
+            {
+                rows
+            }
+            _ => {
+                StateFile::<()>::new(&file, Arc::new(SystemClock)).set_aside(&file, &bytes)?;
+                if used.is_none() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Codex legacy reset state is unreadable",
+                    ));
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
     if request.reason != ResetReason::Week {
-        let _: Option<BTreeMap<String, Spent>> = read(&root.join("codex-autoreset.json"))?;
         return Ok(false);
     }
-    let spent: Option<BTreeMap<String, Spent>> = read(&root.join("codex-autoreset.json"))?;
     if let Some(spent) = spent {
         for (user, row) in spent {
             if (user == "*" || user.eq_ignore_ascii_case(request.user)) && stamp(&row.until)? > now
@@ -292,12 +320,12 @@ fn legacy_blocks(
         }
         return Ok(false);
     }
-    for row in used {
+    for row in used.into_iter().flatten() {
         if row.why == "week"
             && row.user.eq_ignore_ascii_case(request.user)
             && within_week(&row.at, now)?
             && !data.resets.iter().any(|r| {
-                r.account == request.account && r.used_at.as_deref() == Some(row.at.as_str())
+                r.applies_to(request.account) && r.used_at.as_deref() == Some(row.at.as_str())
             })
         {
             return Ok(true);
@@ -306,14 +334,14 @@ fn legacy_blocks(
     Ok(false)
 }
 
-fn read_history(path: &Path) -> io::Result<Vec<LegacyUse>> {
+fn read_history(path: &Path) -> io::Result<Option<Vec<LegacyUse>>> {
     let Some(bytes) = fs_store::read(path)? else {
-        return Ok(vec![]);
+        return Ok(None);
     };
     if let Ok(rows) = serde_json::from_slice::<Option<Vec<LegacyUse>>>(&bytes) {
         let rows = rows.unwrap_or_default();
         if rows.iter().all(|row| stamp(&row.at).is_ok()) {
-            return Ok(rows);
+            return Ok(Some(rows));
         }
     }
     StateFile::<Vec<LegacyUse>>::new(path, Arc::new(SystemClock)).set_aside(path, &bytes)?;
