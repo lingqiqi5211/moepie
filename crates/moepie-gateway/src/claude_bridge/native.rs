@@ -533,12 +533,13 @@ pub(super) async fn drive_reply(
     exchange: &mut Exchange<'_>,
     guest: bool,
 ) -> Result<Vec<u8>, Fault> {
-    // The worker owns the child and transcript even when a client cancels.
+    // Keep the terminal and Print state out of the enclosing lifecycle
+    // futures. A cold error parser also needs room on the Windows stack.
     let cancel = exchange.cancel;
     tokio::select! {
         biased;
         _ = cancel.wait() => Err(Fault::Interrupted),
-        result = child_reply(child, source, exchange, guest) => result,
+        result = Box::pin(child_reply(child, source, exchange, guest)) => result,
     }
 }
 

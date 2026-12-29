@@ -233,8 +233,9 @@ impl Registration {
         let signal = cancel.ticket.stop.clone();
         tokio::spawn(async move {
             {
-                let work = work(cancel);
-                tokio::pin!(work);
+                // Build the process future on the worker. Keeping it inline in
+                // the spawned task can overflow a 1 MiB Windows caller stack.
+                let mut work = Box::pin(work(cancel));
                 let expiry = async {
                     if expires > Instant::now() {
                         sleep_until(expires).await;
