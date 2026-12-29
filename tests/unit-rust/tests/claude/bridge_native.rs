@@ -836,6 +836,9 @@ fn fake_interactive() {
     writeln!(transcript, "{done}").unwrap();
     if let Some((root, lock, runtime, mut signal)) = cleanup {
         assert_eq!(runtime.block_on(signal.recv()), Some(()));
+        // The caller has the reply and closed its pipes. A real CLI can still
+        // repaint or log during shutdown, before releasing its account lock.
+        io::stderr().write_all(&vec![b'.'; 256 * 1024]).unwrap();
         fs::remove_file(lock).unwrap();
         fs::write(root.join("synthetic-cleanup"), b"cleaned\n").unwrap();
         return;

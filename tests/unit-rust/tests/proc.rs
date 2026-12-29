@@ -81,8 +81,11 @@ impl Family {
     }
 
     fn meet(&mut self) {
+        self.meet_since(Instant::now());
+    }
+
+    fn meet_since(&mut self, start: Instant) {
         self.listener.set_nonblocking(true).unwrap();
-        let start = Instant::now();
         while self.lines.len() < 2 {
             match self.listener.accept() {
                 Ok((line, _)) => {
