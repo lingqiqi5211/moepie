@@ -127,9 +127,13 @@ fn prune(node: &mut Value) -> bool {
             }
             changed
         }
-        Value::Array(values) => values
-            .iter_mut()
-            .fold(false, |changed, val| prune(val) || changed),
+        Value::Array(values) => {
+            let mut changed = false;
+            for value in values {
+                changed |= prune(value);
+            }
+            changed
+        }
         _ => false,
     }
 }

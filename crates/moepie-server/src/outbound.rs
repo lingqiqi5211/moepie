@@ -569,7 +569,7 @@ impl Clients {
         request: Request,
         choice: Option<&str>,
     ) -> Result<Response, SendError> {
-        self.send_inner(request, choice, ProviderTls::default(), None, false)
+        self.send_inner(request, (choice, ProviderTls::default()), None, false)
             .await
     }
 
@@ -584,8 +584,7 @@ impl Clients {
     ) -> Result<Response, SendError> {
         self.send_inner(
             request,
-            choice,
-            ProviderTls::default(),
+            (choice, ProviderTls::default()),
             Some(deadline),
             false,
         )
@@ -594,8 +593,7 @@ impl Clients {
     pub(super) async fn send_inner(
         &self,
         mut request: Request,
-        choice: Option<&str>,
-        tls: ProviderTls<'_>,
+        (choice, tls): (Option<&str>, ProviderTls<'_>),
         deadline: Option<Instant>,
         fixed: bool,
     ) -> Result<Response, SendError> {

@@ -17,6 +17,25 @@ pub(super) struct Lane<'a> {
     pub ask: &'a Ask<'a>,
 }
 
+fn copilot_refused(prepared: &Prepared<'_>, failure: &Failure) -> bool {
+    let crate::send::Backend::Account(crate::codex::dispatch::Attempt::Copilot(_, turn, _)) =
+        &prepared.backend
+    else {
+        return false;
+    };
+    !failure.in_band
+        && (failure.status == 401 || failure.status == 400 && turn.auto_refusal(&failure.body))
+}
+
+fn request_proxy<'a>(prepared: &'a Prepared<'_>, candidate: &'a Candidate) -> Option<&'a str> {
+    if let crate::send::Backend::Account(attempt) = &prepared.backend
+        && let Some(account) = attempt.checkout()
+    {
+        return account.proxy.as_deref();
+    }
+    wire::proxy(candidate)
+}
+
 impl Lane<'_> {
     fn vendor(&self, prepared: &Prepared<'_>) -> Vendor {
         if self.c.provider.is_remote() {
@@ -209,6 +228,21 @@ impl Request {
         self.accept(up, rules, alive, (&model.provider, ask.protocol))
             .await
     }
+    async fn retry_copilot<'a>(
+        &mut self,
+        lane: Lane<'_>,
+        model: &'a Model,
+        (order, failure): (&mut Order, Failure),
+        pending: Option<Pending>,
+    ) -> Result<Prepared<'a>, ResultOf<'a>> {
+        self.resend(&lane, order, failure).await?;
+        self.prepare_attempt(model, lane.ask, lane.c, pending)
+            .await
+            .map_err(|reply| {
+                self.release();
+                ResultOf::Skip(*reply)
+            })
+    }
     pub(super) async fn exchange<'a>(
         &mut self,
         lane: Lane<'_>,
@@ -247,41 +281,22 @@ impl Request {
                 }
                 Err(f) => *f,
             };
-            if !f.in_band
-                && !retried_copilot
-                && let crate::send::Backend::Account(crate::codex::dispatch::Attempt::Copilot(
-                    _,
-                    turn,
-                    _,
-                )) = &prepared.backend
-                && (f.status == 401 || f.status == 400 && turn.auto_refusal(&f.body))
-            {
+            if !retried_copilot && copilot_refused(&prepared, &f) {
                 retried_copilot = true;
-                if let Err(end) = self.resend(&lane, order, f).await {
-                    return end;
-                }
-                match self
-                    .prepare_attempt(model, ask, c, prepared.delivery.pending.clone())
+                prepared = match self
+                    .retry_copilot(lane, model, (order, f), prepared.delivery.pending.clone())
                     .await
                 {
-                    Ok(next) => {
-                        prepared = next;
-                        edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
-                        continue;
-                    }
-                    Err(reply) => {
-                        self.release();
-                        return ResultOf::Skip(*reply);
-                    }
-                }
+                    Ok(next) => next,
+                    Err(end) => return end,
+                };
+                edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
+                continue;
             }
-            let checkout = match &prepared.backend {
-                crate::send::Backend::Account(attempt) => attempt.checkout(),
-                _ => None,
-            };
             if f.status == 401
                 && !f.in_band
-                && let Some(checkout) = checkout
+                && let crate::send::Backend::Account(attempt) = &prepared.backend
+                && let Some(checkout) = attempt.checkout()
                 && let Some(host) = &self.g.services().accounts
                 && host.codex_unauthorized(checkout, &f.body).await
             {
@@ -314,13 +329,7 @@ impl Request {
                     if f.reason == Reason::Region
                         && let Some(pool) = &self.frame.network
                     {
-                        let proxy = match &prepared.backend {
-                            crate::send::Backend::Account(a) => {
-                                a.checkout().map(|a| a.proxy.as_deref())
-                            }
-                            _ => None,
-                        };
-                        pool.retire(&target, proxy.unwrap_or_else(|| wire::proxy(c)));
+                        pool.retire(&target, request_proxy(&prepared, c));
                     }
                     return ResultOf::Failed(Box::new(f));
                 }

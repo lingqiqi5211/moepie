@@ -10,7 +10,10 @@ use moepie_core::{
     catalog::{self, tariff::PriceBook},
     clock::{Clock, TimeZone, Timestamp},
     gateway_settings::{GatewaySettings, Inputs, Problem, Version},
-    providers::vertex::{CredentialPaths, VertexClient},
+    providers::{
+        ProviderSet,
+        vertex::{CredentialPaths, VertexClient},
+    },
     routes::groups,
 };
 use moepie_gateway::live::{Generation, Live, Subscriptions};
@@ -386,6 +389,23 @@ fn group_accounts(
     (signed_in, deadline, problem)
 }
 
+fn account_sources(
+    local: &LocalViews,
+    providers: &ProviderSet,
+) -> Vec<Arc<dyn moepie_core::accounts::Source>> {
+    let mut sources: Vec<Arc<dyn moepie_core::accounts::Source>> = Vec::new();
+    if let Some(view) = &local.codex {
+        sources.push(view.clone());
+    }
+    if let Some(view) = &local.claude {
+        sources.push(view.clone());
+    }
+    if providers.get(copilot::ID).is_some() && copilot::eligible(providers) {
+        sources.push(Arc::new(copilot::Stored));
+    }
+    sources
+}
+
 fn assemble(
     data: Inputs,
     now: Timestamp,
@@ -434,16 +454,7 @@ fn assemble(
         now,
         defaults: settings.group_defaults(),
     };
-    let mut views: Vec<Arc<dyn moepie_core::accounts::Source>> = Vec::new();
-    if let Some(view) = &local_views.codex {
-        views.push(view.clone());
-    }
-    if let Some(view) = &local_views.claude {
-        views.push(view.clone());
-    }
-    if providers.get(copilot::ID).is_some() && copilot::eligible(&providers) {
-        views.push(Arc::new(copilot::Stored));
-    }
+    let views = account_sources(&local_views, &providers);
     let accounts = Library::with_views(
         root,
         clock.clone(),

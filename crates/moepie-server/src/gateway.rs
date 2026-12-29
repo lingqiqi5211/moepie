@@ -69,7 +69,7 @@ impl Network for Clients {
         deadline: Instant,
     ) -> Pin<Box<dyn Future<Output = Result<reqwest::Response, NetworkError>> + Send + 'a>> {
         Box::pin(async move {
-            self.send_inner(request, proxy, tls, Some(deadline), false)
+            self.send_inner(request, (proxy, tls), Some(deadline), false)
                 .await
                 .map_err(network_error)
         })
@@ -81,7 +81,7 @@ impl Network for Clients {
         deadline: Instant,
     ) -> Pin<Box<dyn Future<Output = Result<reqwest::Response, NetworkError>> + Send + 'a>> {
         Box::pin(async move {
-            self.send_inner(request, proxy, Default::default(), Some(deadline), true)
+            self.send_inner(request, (proxy, Default::default()), Some(deadline), true)
                 .await
                 .map_err(network_error)
         })
