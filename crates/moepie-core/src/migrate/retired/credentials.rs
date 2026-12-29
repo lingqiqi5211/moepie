@@ -214,16 +214,7 @@ fn zcode(source: &Path, row: &Row, identity: &str) -> Option<Value> {
                 && id.split('-').map(str::len).eq([8, 4, 4, 4, 12])
                 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
         });
-    let device = recorded.unwrap_or_else(|| {
-        format!(
-            "{}-{}-4{}-8{}-{}",
-            &identity[..8],
-            &identity[8..12],
-            &identity[13..16],
-            &identity[17..20],
-            &identity[20..32]
-        )
-    });
+    let device = recorded.unwrap_or_else(|| device_id(identity));
     let mut refresh = json!({"site":site, "device":device, "base":base});
     for (name, value) in [("key", key), ("jwt", jwt), ("plan", &row.plan)] {
         if !value.is_empty() {
@@ -246,6 +237,17 @@ fn zcode(source: &Path, row: &Row, identity: &str) -> Option<Value> {
         &refresh.to_string(),
         expiry,
     ))
+}
+
+pub(super) fn device_id(identity: &str) -> String {
+    format!(
+        "{}-{}-4{}-8{}-{}",
+        &identity[..8],
+        &identity[8..12],
+        &identity[13..16],
+        &identity[17..20],
+        &identity[20..32]
+    )
 }
 
 fn managed_file(source: &Path, live: &Path, row: &Row, leaf: &str) -> Option<Vec<u8>> {

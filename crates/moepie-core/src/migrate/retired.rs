@@ -1,8 +1,9 @@
 //! Offline handover of 0.1.x subscription seats to the E1 plugin store.
+mod candidates;
 mod credentials;
 mod publish;
 
-use super::{Error, Result, engine, locate, tree};
+use super::{Error, Result, engine, locate, provider, tree};
 use crate::plugins::store;
 pub(super) use publish::{Publication, undo};
 use serde::{Deserialize, Serialize};
@@ -172,6 +173,26 @@ impl Row {
         hex_hash(&format!("{}\n{}", self.agent, self.id.to_lowercase()))
     }
 
+    fn set_flag(&mut self, name: &str, value: bool) -> Result<()> {
+        self.raw.insert(
+            name.into(),
+            to_raw_value(&value).map_err(|_| Error::Storage)?,
+        );
+        Ok(())
+    }
+
+    fn flag(&self, name: &str) -> bool {
+        self.raw
+            .get(name)
+            .is_some_and(|value| value.get() == "true")
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.raw
+            .get(name)
+            .is_some_and(|raw| !matches!(raw.get(), "null" | "\"\""))
+    }
+
     fn seat(mut self, slot: &str) -> Result<Raw> {
         // Credentials and original paths stay in the original row. E1 sees
         // only the login state and account references on its new row.
@@ -190,65 +211,7 @@ impl Row {
     }
 }
 
-pub(super) fn kiro_settings(provider: &Value) -> bool {
-    provider["id"] == "kiro"
-        && [
-            "chat",
-            "responses",
-            "anthropic",
-            "gemini",
-            "decide",
-            "preset",
-        ]
-        .into_iter()
-        .all(|k| provider[k].is_null() || provider[k] == "")
-        && !text(&provider["key"]).trim().is_empty()
-}
-
-fn kiro_key(root: &Path) -> Result<Option<Row>> {
-    let config: Value = read(root, "providers.json")?;
-    let Some(provider) = config["providers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|p| kiro_settings(p))
-    else {
-        return Ok(None);
-    };
-    let raw = json!({"agent":"kiro", "user":"Kiro API key", "first":true, "on":true,
-        "auth":{"key":text(&provider["key"]).trim()}});
-    Ok(Row::parse(&to_raw_value(&raw).map_err(|_| Error::Storage)?))
-}
-
 type Moves = BTreeMap<String, Moved>;
-
-fn candidates(source: &Path, logins: &[Raw], moved: &Moves) -> Result<Vec<Row>> {
-    let mut rows: Vec<_> = logins.iter().filter_map(|raw| Row::parse(raw)).collect();
-    // A completed move or removal must never resurrect backed-up credentials.
-    for (id, entry) in moved {
-        if matches!(entry.state.as_str(), "moving" | "back" | "failed") {
-            rows.extend(
-                entry
-                    .backup
-                    .iter()
-                    .flatten()
-                    .filter_map(|raw| Row::parse(raw).filter(|row| row.agent == id.as_str())),
-            );
-        }
-    }
-    if let Some(key) = kiro_key(source)? {
-        for row in rows.iter_mut().filter(|row| row.agent == "kiro") {
-            for name in ["first", "on"] {
-                row.raw.insert(
-                    name.into(),
-                    to_raw_value(&false).map_err(|_| Error::Storage)?,
-                );
-            }
-        }
-        rows.insert(0, key);
-    }
-    Ok(rows)
-}
 
 fn selected_plugin(list: &store::List, row: &Row) -> std::result::Result<String, &'static str> {
     let spec = match list
@@ -279,13 +242,20 @@ fn unused_slot(
 ) -> std::result::Result<String, &'static str> {
     let provider = row.agent;
     let prefix = format!("{provider}#");
-    if auth
+    for old in auth
         .iter()
         .filter(|(slot, _)| slot.as_str() == provider || slot.starts_with(&prefix))
         .filter_map(|(_, raw)| serde_json::from_str::<Value>(raw.get()).ok())
-        .any(|old| usable(&old) && same_secret(&old, body))
+        .filter(usable)
     {
-        return Err("matching plugin credential already exists; review the existing plugin seat");
+        if same_identity(&old, body, &row.user) {
+            return Err("existing plugin seat uses this identity; review the existing plugin seat");
+        }
+        if same_secret(provider, &old, body) {
+            return Err(
+                "matching plugin credential already exists; review the existing plugin seat",
+            );
+        }
     }
     if logins
         .iter()
@@ -314,10 +284,34 @@ fn usable(value: &Value) -> bool {
     matches!(text(&value["type"]), "api" | "oauth")
 }
 
-fn same_secret(a: &Value, b: &Value) -> bool {
-    ["key", "access", "refresh"]
-        .into_iter()
-        .any(|k| !text(&a[k]).is_empty() && a[k] == b[k])
+fn identities(body: &Value) -> impl Iterator<Item = &str> {
+    [
+        &body["accountId"],
+        &body["email"],
+        &body["metadata"]["email"],
+        &body["uid"],
+        &body["userId"],
+        &body["metadata"]["userId"],
+    ]
+    .into_iter()
+    .map(|value| text(value).trim())
+    .filter(|name| !name.is_empty())
+}
+
+fn same_identity(old: &Value, body: &Value, legacy_user: &str) -> bool {
+    let legacy_user = legacy_user.trim().to_lowercase();
+    identities(old).any(|name| {
+        let name = name.to_lowercase();
+        name == legacy_user || identities(body).any(|other| name == other.to_lowercase())
+    })
+}
+
+fn same_secret(provider: &str, a: &Value, b: &Value) -> bool {
+    ["key", "access", "refresh"].into_iter().any(|k| {
+        // MiMo's access field contains cookies, which can be absent in
+        // every seat. The refresh credential carries the account's token.
+        !(provider == "mimo-app" && k == "access") && !text(&a[k]).is_empty() && a[k] == b[k]
+    })
 }
 
 type SideHome = (String, Vec<u8>);
@@ -372,7 +366,7 @@ impl Plan {
     fn convert(&mut self, source: &Path, live: &Path) -> Result<()> {
         let mut logins: Vec<Raw> = nullable(source, LOGINS)?;
         let moved: Moves = nullable(source, "migrations.json")?;
-        let rows = candidates(source, &logins, &moved)?;
+        let rows = candidates::read_rows(source, live, &logins, &moved, &mut self.notes)?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -384,7 +378,6 @@ impl Plan {
         let mut auth: Fields = nullable(source, AUTH)?;
         let mut plugins: store::List = nullable(source, PLUGINS)?;
         let original_count = logins.len();
-        let mut seen = BTreeSet::new();
         let mut diagnostics: BTreeMap<(&str, &str), usize> = BTreeMap::new();
         for row in rows {
             let provider = row.agent;
@@ -392,7 +385,7 @@ impl Plan {
                 *notes.entry((provider, reason)).or_insert(0) += 1
             };
             let key = row.key();
-            if completed.seats.contains(&key) || !seen.insert(key.clone()) {
+            if completed.seats.contains(&key) {
                 continue;
             }
             if moved
@@ -458,6 +451,12 @@ impl Plan {
                 .push(format!("Retired {id}: {count} skipped. {reason}."));
         }
         if count != 0 {
+            #[cfg(windows)]
+            if let Some(file) = publish::protected_file(source)? {
+                self.notes.push(format!("Retired subscriptions skipped. {file} is read-only. Keep it protected or make it writable and rerun import-legacy."));
+                self.grok_homes.clear();
+                return Ok(());
+            }
             self.notes.push(format!("Retired subscriptions: {count} accounts converted to their community plugins. Install missing packages from Plugins. Original records retained."));
             self.files.insert(PLUGINS, engine::json(&plugins)?);
             self.files.insert(LOGINS, engine::json(&logins)?);
@@ -467,12 +466,17 @@ impl Plan {
         Ok(())
     }
 
-    pub(super) fn size(&self) -> u64 {
-        self.files
-            .values()
-            .chain(self.grok_homes.values())
-            .map(|b| b.len() as u64)
-            .sum()
+    pub(super) fn staging_space(&self, root: &Path) -> Result<u64> {
+        let mut bytes: u64 = self.grok_homes.values().map(|b| b.len() as u64).sum();
+        for (name, next) in &self.files {
+            let old = root.join(name);
+            if locate::exists(&old)? {
+                bytes = bytes.saturating_add(fs::metadata(old)?.len());
+            }
+            // One staged generation, plus an atomic replacement beside the target.
+            bytes = bytes.saturating_add((next.len() as u64).saturating_mul(2));
+        }
+        Ok(bytes)
     }
 }
 

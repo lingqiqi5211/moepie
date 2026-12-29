@@ -29,6 +29,17 @@ const FILES: [(&str, &str, &str); 4] = [
     (STATE, "retired.state.before", "retired.state.after"),
 ];
 
+#[cfg(windows)]
+pub(super) fn protected_file(root: &Path) -> Result<Option<&'static str>> {
+    for (name, _, _) in FILES {
+        let path = root.join(name);
+        if locate::exists(&path)? && fs::metadata(path)?.permissions().readonly() {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
 #[derive(Deserialize, Serialize)]
 struct File {
     previous: Option<String>,
@@ -50,6 +61,10 @@ impl Plan {
         let mut publication = Publication::default();
         if self.files.is_empty() {
             return Ok(publication);
+        }
+        #[cfg(windows)]
+        if protected_file(source)?.is_some() {
+            return Err(Error::Conflict);
         }
         let next = work.join("retired-next");
         let previous = work.join("retired-previous");
@@ -139,8 +154,13 @@ impl Publication {
 }
 
 fn copy(from: &Path, to: &Path, progress: &dyn Progress) -> Result<()> {
+    let permissions = fs::metadata(from)?.permissions();
+    #[cfg(windows)]
+    if permissions.readonly() {
+        return Err(Error::Conflict);
+    }
     tree::stream(from, to, progress)?;
-    fs::set_permissions(to, fs::metadata(from)?.permissions())?;
+    fs::set_permissions(to, permissions)?;
     Ok(())
 }
 

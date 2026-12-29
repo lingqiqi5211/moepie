@@ -74,7 +74,7 @@ Extend `plugins.rs`, `plugin-host/src/wire.ts` and both validators together. Kee
 
 ### Retired subscriptions
 
-OpenCode replacements share the E1 package store, preference map and login service. An offline alias resolves to the same community package in the installer and marketplace. Existing npm, path, version and Git selections still apply. Shared packages expose the original regional provider IDs separately.
+OpenCode replacements share the E1 package store, preference map and login service. An offline alias resolves to the same community package in the installer and marketplace. Existing npm, path, version and Git selections still apply. Shared packages expose the original regional provider IDs separately. Automatic transfer uses the reviewed npm package identity. Git and local installs keep their configured selection and can sign in through their own authorization entry.
 
 | Retired ID | `@magpie-community/` package and reviewed version | Offline credential source |
 | --- | --- | --- |
@@ -84,8 +84,8 @@ OpenCode replacements share the E1 package store, preference map and login servi
 | `factory` | `opencode-factory-auth@0.1.77` | Saved API key or OAuth credential with Factory metadata |
 | `grok` | `opencode-grok-auth@0.2.19` | Managed side-home `auth.json` with one matching Grok identity, staged into a new plugin home |
 | `kiro` | `opencode-kiro-auth@0.1.62` | Key from the Kiro subscription settings or managed side-home credential with the client binding when required |
-| `mimo-app` | `opencode-mimo-auth@0.1.14` | Saved Xiaomi account, pass token and cookie jar |
-| `qoder`, `qoder-cn` | `opencode-qoder-auth@0.2.114` | Saved regional identity, tokens and device metadata |
+| `mimo-app` | `opencode-mimo-auth@0.1.14` | Saved Xiaomi account and pass token. A cookie jar can be empty for multiple accounts. |
+| `qoder`, `qoder-cn` | `opencode-qoder-auth@0.2.114` | Saved regional identity, tokens and device metadata. A verifiable older `qoder.json` can supply a global Qoder seat. |
 | `workbuddy`, `workbuddy-ai` | `opencode-workbuddy-auth@0.2.92` | Saved regional identity, tokens and expiry |
 | `zcode` | `opencode-zcode-auth@0.1.89` | Saved key, JWT or team credential and device metadata |
 | `zed` | `opencode-zed-auth@0.1.24` | Saved Zed access token, identity, models and organization |

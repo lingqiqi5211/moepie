@@ -1,11 +1,18 @@
 #[path = "migrate/support.rs"]
 mod support;
 use moepie_core::{
+    clock::{SystemClock, Timestamp},
     migrate::{Error, Locate, Upgrade},
-    plugins::store::{Listing, resolve},
+    plugins::{
+        listed::Published,
+        projection::Projection,
+        rpc::{Account, Provider},
+        store::{Listing, resolve},
+    },
+    providers::{ProviderFile, ProviderStore},
 };
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{collections::HashMap, fs, path::Path, sync::Arc};
 use support::{Control, sandbox};
 
 const FILES: [&str; 4] = [
@@ -177,6 +184,202 @@ fn upgrades_two_seats_and_preserves_old_controls_and_originals() {
     }
 }
 
+fn project(root: &Path) -> Arc<Projection> {
+    let credentials = get(root, "plugin-auth.json");
+    let choices = get(root, "plugins.json");
+    let mut published = Published::default();
+    for (provider, spec) in choices["prefer"].as_object().unwrap() {
+        let accounts = credentials
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter_map(|(slot, body)| {
+                let same = slot.split('#').next() == Some(provider.as_str());
+                same.then(|| Account {
+                    key: slot.clone(),
+                    binding: format!("fixture-{slot}"),
+                    account_id: body["accountId"].as_str().unwrap_or_default().into(),
+                    ..Account::default()
+                })
+            })
+            .collect();
+        published.providers.push(Provider {
+            id: provider.clone(),
+            spec: spec.as_str().unwrap().into(),
+            accounts,
+            ..Provider::default()
+        });
+    }
+    let mut providers = ProviderFile::open(&root.join("v2/providers.json"))
+        .unwrap()
+        .snapshot();
+    Projection::build(
+        Arc::new(published),
+        (root, Arc::new(SystemClock), Timestamp::now()),
+        &mut providers,
+        &mut HashMap::new(),
+        None,
+    )
+}
+
+#[test]
+fn kiro_key_and_other_retired_seats_use_the_same_provider_generation_as_t1() {
+    let normal = r#"{"Providers":[{"id":" KIRO ","key":" fake-kiro "}]}"#;
+    for (primary, backup) in [
+        (normal.to_owned(), None),
+        (
+            r#"{"Providers":[{"ID":" KIRO ","KEY":" fake-kiro "}]}"#.into(),
+            None,
+        ),
+        (format!("\u{feff}{normal}"), None),
+        ("{incomplete".into(), Some(normal)),
+    ] {
+        let (_tmp, env) = sandbox("portable");
+        let root = env.locate().unwrap().unwrap();
+        set_up(&root);
+        put(&root, "providers.json", &primary);
+        if let Some(backup) = backup {
+            put(&root, "providers.json.bak", backup);
+        }
+        let c = Control::default();
+        let job = c.job(&env);
+        for check_only in [true, false] {
+            let report = job.import_legacy(check_only).unwrap();
+            assert!(report.contains("3 accounts converted"), "{report}");
+            if backup.is_some() {
+                assert_eq!(report.matches("Using providers.json.bak").count(), 1);
+            }
+        }
+        assert_eq!(raw(&root, "providers.json"), primary);
+        if let Some(backup) = backup {
+            assert_eq!(raw(&root, "providers.json.bak"), backup);
+        }
+        let auth = get(&root, "plugin-auth.json");
+        assert_eq!(auth["kiro"]["key"], "fake-kiro");
+        assert_eq!(auth["factory"]["access"], "fake-access-one");
+    }
+}
+
+#[test]
+fn an_existing_plugin_identity_with_new_tokens_occupies_its_original_seat() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    set_up(&root);
+    put(&root, "providers.json", "{}");
+    let existing = r#"{ "type":"oauth", "accountId":"ONE@EXAMPLE.INVALID", "access":"fake-new-a", "refresh":"fake-new-r" }"#;
+    put(
+        &root,
+        "plugin-auth.json",
+        format!("{{\"factory\":{existing}}}"),
+    );
+    let c = Control::default();
+    let report = c.job(&env).import_legacy(false).unwrap();
+    assert!(
+        report.contains("existing plugin seat uses this identity"),
+        "{report}"
+    );
+    assert!(raw(&root, "plugin-auth.json").contains(existing));
+    assert_eq!(get(&root, "plugin-auth.json").as_object().unwrap().len(), 2);
+    let directory = project(&root);
+    let snapshot = directory.accounts().unwrap();
+    assert!(!snapshot.unavailable.contains("factory"));
+    let seats = &snapshot.accounts["factory"];
+    assert_eq!(seats.len(), 2);
+    assert!(
+        seats
+            .iter()
+            .any(|s| s.login.user == "ONE@EXAMPLE.INVALID" && s.enabled())
+    );
+}
+
+#[test]
+fn projection_keeps_legacy_primary_and_respects_closed_paused_and_timed_seats() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    set_up(&root);
+    let mut rows = vec![];
+    for (user, flags) in [
+        ("standby", json!({})),
+        (
+            "primary",
+            json!({"first":true,"offUntil":"2099-01-01T00:00:00Z"}),
+        ),
+        ("closed", json!({"on":false})),
+        ("paused", json!({"on":true,"paused":true})),
+        (
+            "timed",
+            json!({"on":false,"offUntil":"2099-01-01T00:00:00Z"}),
+        ),
+        ("enabled", json!({"on":true})),
+    ] {
+        let mut row =
+            json!({"agent":"factory","user":user,"auth":{"accessToken":format!("fixture-{user}")}});
+        row.as_object_mut()
+            .unwrap()
+            .extend(flags.as_object().unwrap().clone());
+        rows.push(row);
+    }
+    rows.extend([
+        json!({"agent":"commandcode-plan","user":"single-default","auth":{"apiKey":"fixture-command"}}),
+        json!({"agent":"zed","user":"single-closed","on":false,"auth":{"accessToken":"fixture-zed","userId":"zed-user"}}),
+        json!({"agent":"workbuddy","user":"primary-paused","first":true,"paused":true,"auth":{"accessToken":"fixture-work","uid":"work-user"}}),
+        json!({"agent":"workbuddy-ai","user":"explicit-primary","first":true,"on":false,"auth":{"accessToken":"fixture-work-ai","uid":"work-ai-user"}}),
+        json!({"agent":"qoder","user":"single-timed","offUntil":"2099-01-01T00:00:00Z","auth":{"token":"fixture-qoder","uid":"qoder-user"}}),
+    ]);
+    put(&root, "logins.json", json!(rows).to_string());
+    Control::default().job(&env).import_legacy(false).unwrap();
+    let directory = project(&root);
+    let snapshot = directory.accounts().unwrap();
+    assert_eq!(snapshot.accounts["factory"][0].login.user, "primary");
+    assert!(snapshot.accounts["factory"][0].login.off_until.is_none());
+    for (provider, user, enabled) in [
+        ("factory", "primary", true),
+        ("factory", "standby", false),
+        ("factory", "closed", false),
+        ("factory", "paused", false),
+        ("factory", "timed", false),
+        ("factory", "enabled", true),
+        ("commandcode-plan", "single-default", true),
+        ("zed", "single-closed", false),
+        ("workbuddy", "primary-paused", false),
+        ("qoder", "single-timed", false),
+        ("workbuddy-ai", "explicit-primary", true),
+    ] {
+        let seat = snapshot.accounts[provider]
+            .iter()
+            .find(|s| s.login.user == user)
+            .unwrap();
+        assert_eq!(seat.login.enabled(), enabled, "{provider}/{user}");
+    }
+}
+
+#[test]
+fn mimo_seats_with_absent_or_empty_cookie_maps_keep_distinct_pass_tokens() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    set_up(&root);
+    put(&root, "logins.json", json!([
+        {"agent":"mimo-app","user":"alpha","on":true,"auth":{"userId":"id-alpha","passToken":"fixture-alpha","base":"https://mimo.invalid"}},
+        {"agent":"mimo-app","user":"beta","on":true,"auth":{"userId":"id-beta","passToken":"fixture-beta","base":"https://mimo.invalid","cookies":{}}}
+    ]).to_string());
+    let report = Control::default().job(&env).import_legacy(false).unwrap();
+    assert!(report.contains("2 accounts converted"), "{report}");
+    let auth = get(&root, "plugin-auth.json");
+    for id in ["alpha", "beta"] {
+        let seat = auth
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|b| b["accountId"] == format!("id-{id}"))
+            .unwrap();
+        assert_eq!(seat["access"], "{}");
+        let refresh: Value = serde_json::from_str(seat["refresh"].as_str().unwrap()).unwrap();
+        assert_eq!(refresh["passToken"], format!("fixture-{id}"));
+    }
+    let directory = project(&root);
+    assert_eq!(directory.accounts().unwrap().accounts["mimo-app"].len(), 2);
+}
+
 #[test]
 fn repeat_import_does_not_restore_removed_or_signed_out_seats() {
     let (_tmp, env) = sandbox("portable");
@@ -286,6 +489,111 @@ fn every_retired_id_uses_its_reviewed_credential_contract() {
     }
     assert!(credentials.get("cursor").is_none());
     assert!(plugins["prefer"].get("cursor").is_none());
+}
+
+#[test]
+fn older_qoder_file_moves_once_and_a_newer_row_keeps_its_token() {
+    let original = r#"{ "uid":"qoder-id", "email":"old@example.invalid", "token":"fixture-old", "refresh_token":"fixture-old-r" }"#;
+    for fresh_row in [false, true] {
+        let (_tmp, env) = sandbox("portable");
+        let root = env.locate().unwrap().unwrap();
+        set_up(&root);
+        put(&root, "qoder.json", original);
+        put(
+            &root,
+            "kiro-auth-token.json",
+            r#"{"accessToken":"fixture-unnamed-kiro"}"#,
+        );
+        if fresh_row {
+            put(
+                &root,
+                "logins.json",
+                json!([{
+                    "agent":"qoder", "user":"new@example.invalid", "on":true,
+                    "auth":{"uid":"qoder-id", "token":"fixture-new", "machine_id":"fixture-device"}
+                }])
+                .to_string(),
+            );
+        } else {
+            put(&root, "logins.json", "[]");
+        }
+        let c = Control::default();
+        let job = c.job(&env);
+        let report = job.import_legacy(false).unwrap();
+        assert!(report.contains("1 accounts converted"), "{report}");
+        assert!(
+            report.contains("kiro-auth-token.json does not identify the account"),
+            "{report}"
+        );
+        let auth = get(&root, "plugin-auth.json");
+        assert_eq!(
+            auth["qoder"]["access"],
+            if fresh_row {
+                "fixture-new"
+            } else {
+                "fixture-old"
+            }
+        );
+        assert!(!auth["qoder"]["machineId"].as_str().unwrap().is_empty());
+        assert!(auth.get("kiro").is_none());
+        assert_eq!(raw(&root, "qoder.json"), original);
+        assert!(
+            !job.import_legacy(false)
+                .unwrap()
+                .contains("accounts converted")
+        );
+    }
+}
+
+#[test]
+fn retry_preserves_the_previous_generation_when_staging_space_is_unavailable() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    let c = Control::default();
+    let job = c.job(&env);
+    job.import_legacy(false).unwrap();
+    set_up(&root);
+    let before = image(&root);
+    c.stopped.set(false);
+    c.full.set(true);
+    assert_eq!(job.import_legacy(false), Err(Error::Space));
+    assert!(!c.stopped.get());
+    assert_eq!(image(&root), before);
+    c.full.set(false);
+    assert!(
+        job.import_legacy(false)
+            .unwrap()
+            .contains("2 accounts converted")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn protected_retired_files_stay_read_only_and_leave_a_retryable_import() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    set_up(&root);
+    let protected = root.join("plugin-auth.json");
+    let writable = fs::metadata(&protected).unwrap().permissions();
+    let mut readonly = writable.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&protected, readonly).unwrap();
+    let original = image(&root);
+    let c = Control::default();
+    let job = c.job(&env);
+    let outcome = job.import_legacy(false);
+    let after = image(&root);
+    let still_protected = fs::metadata(&protected).unwrap().permissions().readonly();
+    fs::set_permissions(&protected, writable).unwrap();
+    let report = outcome.unwrap();
+    assert!(report.contains("plugin-auth.json is read-only"), "{report}");
+    assert_eq!(after, original);
+    assert!(still_protected);
+    assert!(
+        job.import_legacy(false)
+            .unwrap()
+            .contains("2 accounts converted")
+    );
 }
 
 #[test]

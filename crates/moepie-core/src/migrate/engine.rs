@@ -229,13 +229,17 @@ impl Migration<'_> {
         }
         let mut config = provider::convert(root)?;
         let retired = retired::Plan::read(root, root)?;
-        config.notes.extend(retired.notes.iter().cloned());
+        for note in &retired.notes {
+            if !config.notes.contains(note) {
+                config.notes.push(note.clone());
+            }
+        }
         let counts = ledger::scan(root, None, &config, self.progress)?;
         // One full copy, then the log once more and as an indexed database.
         let mut required = tree::size(&files)
             .saturating_add(tree::usage(&files).saturating_mul(4))
             .saturating_add(counts.calls.saturating_mul(2048))
-            .saturating_add(retired.size())
+            .saturating_add(retired.staging_space(root)?)
             .saturating_add(16 << 20);
         for step in self.steps {
             required = required.saturating_add(step.preview(root, &mut config.notes)?);
@@ -534,7 +538,7 @@ impl Migration<'_> {
 
     fn retry_retired(&self, root: &Path, check_only: bool) -> Result<String> {
         let plan = retired::Plan::read(root, root)?;
-        if check_only || plan.size() == 0 {
+        if check_only || self.retired_space(root, &plan)? == 0 {
             return Ok(retired_report(&plan));
         }
         let _lock = lock(root)?;
@@ -548,12 +552,21 @@ impl Migration<'_> {
         self.finish(root, result)
     }
 
+    fn retired_space(&self, root: &Path, plan: &retired::Plan) -> Result<u64> {
+        let needed = plan.staging_space(root)?;
+        if needed != 0 && self.host.available(root)? < needed.saturating_add(16 << 20) {
+            return Err(Error::Space);
+        }
+        Ok(needed)
+    }
+
     fn publish_retired(&self, root: &Path, mut tx: Transaction) -> Result<String> {
         let p = self.progress;
         self.stop(root, &tx)?;
         let _gate = self.enter(root)?;
         validate(&root.join("v2"))?;
         let plan = retired::Plan::read(root, root)?;
+        self.retired_space(root, &plan)?;
         let work = adjacent(root, "work", &tx.id)?;
         p.stage(Stage::Install);
         tree::directory(&work, p)?;
