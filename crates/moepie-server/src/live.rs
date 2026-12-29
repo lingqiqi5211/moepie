@@ -181,7 +181,7 @@ impl Runtime {
             let view = LocalViews {
                 claude: discover_claude(&inputs, claude.as_deref(), now, None),
                 codex: discover(&inputs, codex.as_ref(), root, now),
-                antigravity: discover_antigravity(&inputs, root, &clock, now),
+                antigravity: discover_antigravity(&inputs, root, &clock, now, false),
             };
             let frame = assemble(inputs, now, &zone, (root, &clock, view), None)?;
             if frame.version.unchanged(clock.now())? {
@@ -249,7 +249,13 @@ impl Runtime {
                     old.local_views.claude.as_ref(),
                 ),
                 codex: discover(&data, self.codex.as_ref(), &self.root, now),
-                antigravity: discover_antigravity(&data, &self.root, &self.clock, now),
+                antigravity: discover_antigravity(
+                    &data,
+                    &self.root,
+                    &self.clock,
+                    now,
+                    old.local_views.antigravity,
+                ),
             };
             let changed = accounts_changed
                 || !old.version.same_contents(&data.version)
@@ -316,6 +322,7 @@ fn discover_antigravity(
     root: &Path,
     clock: &Arc<dyn Clock>,
     now: Timestamp,
+    previous: bool,
 ) -> bool {
     data.skipped.is_empty()
         && data.providers.get(antigravity::ID).is_none()
@@ -325,7 +332,7 @@ fn discover_antigravity(
             .provider_off_until
             .get(antigravity::ID)
             .is_none_or(|at| *at <= now)
-        && antigravity::has_saved(root, clock.clone()).unwrap_or(false)
+        && antigravity::has_saved(root, clock.clone(), previous).unwrap_or(previous)
 }
 
 fn discover_claude(

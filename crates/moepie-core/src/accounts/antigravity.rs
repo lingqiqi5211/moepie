@@ -271,9 +271,6 @@ impl Saved {
         {
             return Err(Error::Conflict);
         }
-        if self.refused && self.unified.is_none() {
-            return Err(Error::Refused);
-        }
         self.unified_for(row, now)
     }
 
@@ -300,6 +297,21 @@ impl Saved {
     }
 
     pub fn unified_for(&self, row: &SavedLogin, now: Timestamp) -> Result<Token, Error> {
+        // The old refusal field belongs to auth. A separate unified grant
+        // survives refusal of a legacy grant with its own refresh token.
+        if self.refused
+            && !self
+                .auth
+                .as_ref()
+                .zip(self.unified.as_ref())
+                .is_some_and(|(auth, token)| {
+                    auth.track() == Ok(Track::Legacy)
+                        && !auth.refresh_token.trim().is_empty()
+                        && auth.refresh_token != token.auth().refresh_token
+                })
+        {
+            return Err(Error::Refused);
+        }
         if let Some(token) = &self.unified {
             return Ok(token.clone());
         }
@@ -339,12 +351,24 @@ pub fn seat(row: &SavedLogin) -> Result<String, Error> {
 }
 
 /// Discover old standalone logins without opening a keyring or creating config.
-pub fn has_saved(root: &Path, clock: Arc<dyn Clock>) -> Result<bool, super::Error> {
+pub fn has_saved(
+    root: &Path,
+    clock: Arc<dyn Clock>,
+    previously_found: bool,
+) -> Result<bool, super::Error> {
     let disk = Disk::new(root, clock);
     if disk.disabled()? {
         return Ok(false);
     }
-    let stored = disk.load()?;
+    // A running gateway keeps its last good view. A cold start can discover
+    // accounts from the backup, using the same precedence as the library.
+    let stored = disk.current().or_else(|error| {
+        if previously_found {
+            Err(error)
+        } else {
+            disk.backup()
+        }
+    })?;
     let source = StoredSource(ID.into());
     Ok(source_rows(&stored.rows, &source)?.iter().any(|row| {
         !row.hidden

@@ -1,13 +1,13 @@
 use super::PAYLOAD;
 use moepie_core::{
     accounts::{
-        AccountKey,
+        AccountKey, Discovery, Store,
         antigravity::{self, Cli, Saved, Token},
     },
     clock::{Clock, Timestamp},
     gateway_settings::{GatewaySettings, Inputs},
     logins::Error,
-    providers::{ProviderFile, ProviderStore},
+    providers::{ProviderFile, ProviderSettings, ProviderStore},
 };
 use moepie_server::{
     live::Runtime,
@@ -241,8 +241,58 @@ async fn standalone_legacy_is_discovered_and_switches_without_rewriting_config()
 }
 
 #[tokio::test]
-async fn targeted_relogin_refuses_a_different_account_then_preserves_legacy_auth() {
+async fn transient_damage_keeps_virtual_provider_until_an_empty_primary_is_confirmed() {
+    let (h, rt, hosts) = setup(None);
+    let rows = h.path("logins.json");
+    let mut legacy = row();
+    legacy.as_object_mut().unwrap().remove("agyUnified");
+    let original = json!([legacy]).to_string();
+    fs::write(&rows, &original).unwrap();
+    assert!(rt.poll().unwrap());
+    for backup in [false, true] {
+        // A prior snapshot takes precedence even if a valid backup is empty.
+        if backup {
+            fs::write(h.path("logins.json.bak"), "[]").unwrap();
+        }
+        fs::write(&rows, "[incomplete").unwrap();
+        assert!(rt.poll().unwrap());
+        let frame = rt.pin();
+        assert!(frame.generation.providers.get(antigravity::ID).is_some());
+        let snapshot = frame
+            .accounts
+            .as_ref()
+            .unwrap()
+            .snapshot(&frame.generation.providers, Fixed.now())
+            .unwrap();
+        assert_eq!(snapshot.discovery, Discovery::Stale);
+        assert_eq!(snapshot.accounts[antigravity::ID][0].key, key("old"));
+        assert_eq!(fs::read_to_string(&rows).unwrap(), "[incomplete");
+        fs::write(&rows, &original).unwrap();
+        assert!(rt.poll().unwrap());
+    }
+    fs::write(&rows, "[]").unwrap();
+    assert!(rt.poll().unwrap());
+    assert!(rt.pin().generation.providers.get(antigravity::ID).is_none());
+    shutdown(hosts).await;
+}
+
+#[tokio::test]
+async fn targeted_relogin_preserves_legacy_auth_and_unrelated_raw_rows() {
     let (h, rt, hosts) = setup(Some(json!([row()])));
+    let mut codex = ProviderSettings::new("codex");
+    codex.account_only = true;
+    ProviderFile::open(&h.path("v2/providers.json"))
+        .unwrap()
+        .insert(codex)
+        .unwrap();
+    let sibling = r#"{ "agent":"antigravity", "user":"sibling@example.invalid", "offUntil":"2000-01-01T00:00:00Z", "auth":{"refresh_token":"sibling-fixture"} }"#;
+    let unrelated = r#"{ "agent":"codex", "user":"A · Team", "offUntil":"2000-01-01T00:00:00Z", "auth":{"tokens":{"account_id":"ws-one"}}, "opaque":1e400 }"#;
+    fs::write(
+        h.path("logins.json"),
+        format!("[{}, {sibling}, {unrelated}]", row()),
+    )
+    .unwrap();
+    rt.reload().unwrap();
     let scope = scope("old");
     let before = fs::read(h.path("logins.json")).unwrap();
     let rev = rt
@@ -301,6 +351,9 @@ async fn targeted_relogin_refuses_a_different_account_then_preserves_legacy_auth
     assert_eq!(fields["agyUnified"], PAYLOAD);
     assert_eq!(fields["plan"], "Legacy Plan");
     assert_eq!(fields["extra"], json!([7]));
+    let bytes = fs::read_to_string(h.path("logins.json")).unwrap();
+    assert!(bytes.contains(sibling));
+    assert!(bytes.contains(unrelated));
     shutdown(hosts).await;
 }
 
@@ -319,6 +372,45 @@ async fn cancel_drains_the_credential_home_before_wait_done() {
     assert!(clean(&h));
     assert!(!h.path("logins.json").exists());
     shutdown(hosts).await;
+}
+
+#[tokio::test]
+async fn revoked_primary_blocks_unified_renewal_unless_it_is_an_independent_grant() {
+    for auth in [
+        json!(null),
+        json!({"client":"unified","refresh_token":"refresh-fixture"}),
+        json!({"refresh_token":""}),
+        json!({"refresh_token":"refresh-fixture"}),
+        row()["auth"].clone(),
+    ] {
+        let independent = auth == row()["auth"];
+        let mut input = row();
+        input["auth"] = auth.clone();
+        input["refused"] = json!("revoked:invalid_grant");
+        let (h, rt, hosts) = setup(Some(json!([input])));
+        let key = key("old");
+        let old = Token::parse(PAYLOAD).unwrap().observed().unwrap();
+        let fresh = PAYLOAD.replace("access-fixture", "fresh-fixture");
+        fs::write(h.path("fake-agy.fresh"), &fresh).unwrap();
+        let before = fs::read(h.path("logins.json")).unwrap();
+        let result = hosts.renewals.renew(key.clone(), old).await;
+        if independent {
+            assert!(result.is_ok());
+            let after: Value = serde_json::from_str(saved(&rt, &key).record.get()).unwrap();
+            assert_eq!(after["auth"], auth);
+            assert_eq!(after["refused"], "revoked:invalid_grant");
+            assert_eq!(after["agyUnified"], fresh);
+            assert_eq!(
+                fs::read_to_string(h.path("fake-agy.runs")).unwrap(),
+                "usage\n"
+            );
+        } else {
+            assert!(matches!(result, Err(Error::Refused)));
+            assert!(!h.path("fake-agy.runs").exists());
+            assert_eq!(fs::read(h.path("logins.json")).unwrap(), before);
+        }
+        shutdown(hosts).await;
+    }
 }
 
 #[tokio::test]
