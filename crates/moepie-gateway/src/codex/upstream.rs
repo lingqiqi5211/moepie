@@ -128,7 +128,18 @@ pub fn account(
     if agent(c, login.id)? != "codex" {
         return Err(Error::Credential);
     }
-    let t = target(&c.row.member.model);
+    account_request(&c.row.member.model, login, incoming, body, prompt)
+        .and_then(|(req, body)| prepare(req, body, &c.row.key, true))
+}
+
+fn account_request(
+    model: &str,
+    login: &Login<'_>,
+    incoming: &HeaderMap,
+    body: Vec<u8>,
+    prompt: &str,
+) -> Result<(Request, Vec<u8>), Error> {
+    let t = target(model);
     let body = t
         .for_vendor(body, VendorOptions::default())
         .map_err(|_| Error::Body)?;
@@ -149,7 +160,32 @@ pub fn account(
         }
     }
     sign(h, login, &body)?;
-    prepare(req, body, &c.row.key, true)
+    Ok((req, body))
+}
+
+pub fn warmup(
+    login: &Login<'_>,
+    model: &str,
+    effort: Option<&str>,
+    prompt: &str,
+    local: Option<super::host::Loopback>,
+) -> Result<Request, Error> {
+    let mut body = serde_json::json!({"model": model, "input": "hi"});
+    if let Some(effort) = effort {
+        body["reasoning"] = serde_json::json!({"effort": effort});
+    }
+    let (req, body) = account_request(
+        model,
+        login,
+        &HeaderMap::new(),
+        serde_json::to_vec(&body).map_err(|_| Error::Body)?,
+        prompt,
+    )?;
+    let mut prepared = prepare(req, body, login.id, true)?;
+    if let Some(local) = local {
+        prepared.with_loopback(local);
+    }
+    Ok(prepared.request)
 }
 
 pub fn api_key(h: &HeaderMap) -> bool {

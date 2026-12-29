@@ -3,6 +3,25 @@ mod wire;
 use axum::http::HeaderMap;
 use moepie_core::clock::Timestamp;
 use moepie_gateway::codex::limits;
+
+#[test]
+fn codex_paid_balance_requires_available_credits() {
+    let now = "2026-12-29T06:00:00Z".parse().unwrap();
+    for (claims, can_spend) in [
+        (json!({"has_credits": true, "balance": "1.25"}), true),
+        (json!({"has_credits": true, "balance": "0"}), false),
+        (json!({"has_credits": false, "balance": "1.25"}), false),
+        (json!({"unlimited": true, "balance": "0"}), true),
+        (json!(null), false),
+    ] {
+        let input = json!({
+            "credits": claims,
+            "rate_limit": {"primary_window": {"used_percent": 100, "limit_window_seconds": 18000}}
+        });
+        let usage = limits::usage(input.to_string().as_bytes(), now).unwrap();
+        assert_eq!(usage.limits[0].credits, can_spend, "{claims}");
+    }
+}
 use moepie_unit_tests::ManualClock;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};

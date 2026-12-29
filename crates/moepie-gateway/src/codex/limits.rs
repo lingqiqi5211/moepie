@@ -69,6 +69,26 @@ fn limit(
 pub struct Usage {
     pub plan: Option<String>,
     pub limits: Vec<Limit>,
+    pub reset_cards: u32,
+}
+
+#[derive(Deserialize)]
+struct PaidCredits {
+    #[serde(default)]
+    has_credits: bool,
+    #[serde(default)]
+    unlimited: bool,
+    balance: Option<Value>,
+}
+
+impl PaidCredits {
+    fn available(&self) -> bool {
+        let balance = self.balance.as_ref().and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
+        });
+        self.unlimited || self.has_credits && balance.is_none_or(|n| n > 0.)
+    }
 }
 
 pub fn usage(body: &[u8], now: Timestamp) -> Option<Usage> {
@@ -76,6 +96,12 @@ pub fn usage(body: &[u8], now: Timestamp) -> Option<Usage> {
     struct Snapshot {
         plan_type: Option<String>,
         rate_limit: Windows,
+        credits: Option<PaidCredits>,
+        rate_limit_reset_credits: Option<ResetCards>,
+    }
+    #[derive(Deserialize)]
+    struct ResetCards {
+        available_count: Option<u32>,
     }
     #[derive(Deserialize)]
     struct Windows {
@@ -96,6 +122,7 @@ pub fn usage(body: &[u8], now: Timestamp) -> Option<Usage> {
             && p.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     });
+    let credits = data.credits.is_some_and(|c| c.available());
     let limits = [
         data.rate_limit.primary_window,
         data.rate_limit.secondary_window,
@@ -110,9 +137,20 @@ pub fn usage(body: &[u8], now: Timestamp) -> Option<Usage> {
             w.reset_after_seconds,
             now,
         )
+        .map(|mut limit| {
+            limit.credits = credits;
+            limit
+        })
     })
     .collect();
-    Some(Usage { plan, limits })
+    Some(Usage {
+        plan,
+        limits,
+        reset_cards: data
+            .rate_limit_reset_credits
+            .and_then(|cards| cards.available_count)
+            .unwrap_or_default(),
+    })
 }
 
 pub fn headers(h: &HeaderMap, now: Timestamp) -> Vec<Limit> {

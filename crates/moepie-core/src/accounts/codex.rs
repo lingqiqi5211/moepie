@@ -3,6 +3,7 @@ mod identity;
 pub(crate) mod legacy;
 mod login;
 pub use login::Pending;
+pub mod maintenance;
 mod operations;
 mod projection;
 mod renewal;
