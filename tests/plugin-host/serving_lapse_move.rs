@@ -124,8 +124,20 @@ async fn busy_notice_during_move(action: AfterMove) {
             return;
         }
         AfterMove::SameBytes => {
+            // write_atomic skips identical bytes on an already private file.
+            // Replace it as a peer would, even on coarse timestamp filesystems.
             let bytes = fs::read(&auth).unwrap();
-            write_atomic(&auth, &bytes, Access::Private).unwrap();
+            let before = fs::metadata(&auth).unwrap().modified().unwrap();
+            let replacement = s.path("peer-auth.json");
+            write_atomic(&replacement, &bytes, Access::Private).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&replacement)
+                .unwrap()
+                .set_modified(before + Duration::from_secs(2))
+                .unwrap();
+            fs::rename(replacement, &auth).unwrap();
+            assert_ne!(fs::metadata(&auth).unwrap().modified().unwrap(), before);
             assert_eq!(fs::read(&auth).unwrap(), bytes);
         }
         AfterMove::NewCredential => {
