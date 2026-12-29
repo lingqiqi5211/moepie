@@ -276,6 +276,20 @@ impl Request {
         }
     }
 
+    async fn reject_codex(&self, backend: &crate::send::Backend, failure: &mut Failure) -> bool {
+        if failure.status == 401
+            && !failure.in_band
+            && let crate::send::Backend::Account(attempt) = backend
+            && let Some(checkout) = attempt.checkout()
+            && let Some(host) = &self.g.services().accounts
+            && host.codex_unauthorized(checkout, &failure.body).await
+        {
+            failure.reason = Reason::Auth;
+            return true;
+        }
+        false
+    }
+
     async fn retry_copilot<'a>(
         &mut self,
         lane: Lane<'_>,
@@ -351,15 +365,8 @@ impl Request {
                 edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
                 continue;
             }
-            if f.status == 401
-                && !f.in_band
-                && let crate::send::Backend::Account(attempt) = &prepared.backend
-                && let Some(checkout) = attempt.checkout()
-                && let Some(host) = &self.g.services().accounts
-                && host.codex_unauthorized(checkout, &f.body).await
-            {
+            if self.reject_codex(&prepared.backend, &mut f).await {
                 order.reject_account(c);
-                f.reason = Reason::Auth;
                 return ResultOf::Failed(Box::new(f));
             }
             if f.plugin_decided || !edits.correct(self, &lane, &mut prepared, (order, &mut f)) {
