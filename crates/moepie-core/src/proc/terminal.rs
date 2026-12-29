@@ -49,6 +49,17 @@ fn relay(
     let (done, received) = mpsc::sync_channel(1);
     thread::Builder::new().spawn(move || {
         let result = pump(&mut output, &mut io::stdout().lock());
+        // The gateway can close both pipes as soon as it has the transcript.
+        // Dropping the last PTY master then sends SIGHUP to the foreground
+        // group. Drain shutdown output until the CLI releases its locks and
+        // exits. The supervisor still enforces the process group's deadline.
+        #[cfg(unix)]
+        let result = match result {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                pump(&mut output, &mut io::sink())
+            }
+            other => other,
+        };
         let _ = done.send(result);
     })?;
     let code = wait()?;
