@@ -36,6 +36,8 @@ pub(super) fn refresh_list(
     let fetch = async {
         if p.account_only && p.id == moepie_core::accounts::copilot::ID {
             crate::gateway::copilot::listing(runtime, frame).await
+        } else if p.account_only && crate::gateway::google::owns(&p.id) {
+            crate::gateway::google::listing(runtime, frame, &p.id).await
         } else {
             fetcher.fetch(p, &frame.db, old, runtime.clock.now()).await
         }
@@ -76,6 +78,12 @@ pub(super) fn refresh_list(
         .get(&p.id)
         .is_none_or(|row| row.revision() != p.revision())
     {
+        if crate::gateway::google::owns(&p.id)
+            && p.account_only
+            && file.snapshot().get(&p.id).is_none()
+        {
+            return commit_pair(stop, save, || Ok(()));
+        }
         return Err(FetchError::Conflict.into());
     }
     let pending = Pending {

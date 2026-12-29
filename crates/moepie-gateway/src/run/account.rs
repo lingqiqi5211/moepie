@@ -243,6 +243,14 @@ impl Request {
             .accounts
             .as_ref()
             .ok_or(Refresh::Unavailable)?;
+        let mut selected;
+        let c = if agent(c) == "antigravity" {
+            selected = c.clone();
+            selected.row.member.effort = self.requested_effort(c);
+            &selected
+        } else {
+            c
+        };
         tokio::time::timeout_at(
             self.attempt + Duration::from_secs(30),
             host.sign(&self.frame, c, self.now(), self.plan.test_off),
@@ -662,6 +670,8 @@ impl Turn<'_> {
                 wire,
                 tier,
                 prompt_as_written,
+                proxy,
+                loopback,
             } => {
                 use crate::code_assist::{self, Login, Variant};
                 let login = Login {
@@ -679,7 +689,11 @@ impl Turn<'_> {
                     prompt_as_written,
                     nonce: &nonce,
                 };
-                Attempt::Google(code_assist::prepare(c, &login, &v, request).map_err(|_| bad(ask))?)
+                Attempt::Google(
+                    code_assist::prepare(c, &login, &v, request).map_err(|_| bad(ask))?,
+                    proxy,
+                    loopback,
+                )
             }
             Login::Vertex { token } if c.provider.is_vertex() => {
                 let data = if dest == Protocol::Gemini {

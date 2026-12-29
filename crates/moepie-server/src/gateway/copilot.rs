@@ -2,7 +2,7 @@
 use super::codex;
 use crate::{
     live::{Connections, Frame as ServerFrame, Runtime},
-    signin::Network,
+    signin::{Network, Renewals},
 };
 use moepie_core::{
     accounts::{
@@ -373,11 +373,20 @@ impl State {
 pub(super) struct Host {
     runtime: Arc<Runtime>,
     codex: Option<Arc<codex::Host>>,
+    renewals: Arc<Renewals>,
 }
 
 impl Host {
-    pub(super) fn new(runtime: Arc<Runtime>, codex: Option<Arc<codex::Host>>) -> Self {
-        Self { runtime, codex }
+    pub(super) fn new(
+        runtime: Arc<Runtime>,
+        codex: Option<Arc<codex::Host>>,
+        renewals: Arc<Renewals>,
+    ) -> Self {
+        Self {
+            runtime,
+            codex,
+            renewals,
+        }
     }
 
     async fn sign_turn(
@@ -461,7 +470,7 @@ impl Host {
     }
 
     async fn usage(
-        &self,
+        runtime: &Arc<Runtime>,
         generation: &Arc<Generation>,
         key: AccountKey,
         user: String,
@@ -473,17 +482,17 @@ impl Host {
             model: None,
             test_off: false,
         };
-        let slot = self.runtime.copilot.seat(&check.key);
+        let slot = runtime.copilot.seat(&check.key);
         let mut state = slot.lock().await;
-        let ready = checked(&self.runtime, &check).await.ok()?;
+        let ready = checked(runtime, &check).await.ok()?;
         state.bind(&ready);
         if state
             .usage
             .as_ref()
             .is_none_or(|(until, _, _)| *until <= Instant::now())
         {
-            let sampled = self.runtime.clock.now();
-            let fixture = self.runtime.copilot_fixture;
+            let sampled = runtime.clock.now();
+            let fixture = runtime.copilot_fixture;
             let preferred = state
                 .session
                 .as_ref()
@@ -515,14 +524,14 @@ impl Host {
                 return None;
             }
             let quota = serde_json::from_slice(&bytes).ok()?;
-            if checked(&self.runtime, &check).await.ok()?.identity != ready.identity {
+            if checked(runtime, &check).await.ok()?.identity != ready.identity {
                 return None;
             }
             state.usage = Some((Instant::now() + Duration::from_secs(60), sampled, quota));
         }
         let (_, observed_at, usage) = state.usage.as_ref()?;
         let windows = usage.windows();
-        let mut allowance = Allowance::from_windows(windows.clone(), self.runtime.clock.now());
+        let mut allowance = Allowance::from_windows(windows.clone(), runtime.clock.now());
         let free = state
             .models
             .as_ref()
@@ -556,16 +565,14 @@ pub async fn read_usage(runtime: &Arc<Runtime>, key: &AccountKey) -> Option<Read
     if key.provider != ID {
         return None;
     }
-    let host = Host::new(runtime.clone(), None);
-    let key = key.clone();
     let query = key.clone();
-    let runtime = runtime.clone();
+    let reader = runtime.clone();
     let (generation, user) = tokio::task::spawn_blocking(move || {
-        let frame = runtime.pin();
+        let frame = reader.pin();
         let snapshot = frame
             .accounts
             .as_ref()?
-            .snapshot(&frame.generation.local_inputs, runtime.clock.now())
+            .snapshot(&frame.generation.local_inputs, reader.clock.now())
             .ok()?;
         let row = snapshot
             .accounts
@@ -576,7 +583,7 @@ pub async fn read_usage(runtime: &Arc<Runtime>, key: &AccountKey) -> Option<Read
     })
     .await
     .ok()??;
-    host.usage(&generation, key, user).await
+    Host::usage(runtime, &generation, key.clone(), user).await
 }
 
 async fn reject(runtime: &Arc<Runtime>, check: &Check, ready: Ready) -> Result<(), Error> {
@@ -616,6 +623,7 @@ impl Accounts for Host {
             } else {
                 frame.subscription_readings(now)?
             };
+            super::google::readings(&self.runtime, frame, &mut readings);
             let Some(rows) = readings.accounts.get_mut(ID) else {
                 return Some(readings);
             };
@@ -627,7 +635,8 @@ impl Accounts for Host {
                         provider: ID.into(),
                         id: row.id.clone(),
                     };
-                    if let Some(usage) = self.usage(&frame.generation, key, row.user.clone()).await
+                    if let Some(usage) =
+                        Self::usage(&self.runtime, &frame.generation, key, row.user.clone()).await
                     {
                         if !usage.plan.is_empty() {
                             row.plan = usage.plan;
@@ -651,6 +660,17 @@ impl Accounts for Host {
         test_off: bool,
     ) -> Work<'a, Result<Signed, SignError>> {
         Box::pin(async move {
+            if super::google::owns(&candidate.provider.id) {
+                return super::google::sign(
+                    &self.runtime,
+                    &self.renewals,
+                    frame,
+                    candidate,
+                    test_off,
+                )
+                .await
+                .map_err(sign_error);
+            }
             if candidate.provider.id != ID {
                 return match &self.codex {
                     Some(host) => host.sign(frame, candidate, now, test_off).await,
@@ -659,12 +679,7 @@ impl Accounts for Host {
             }
             self.sign_turn(frame, candidate, test_off)
                 .await
-                .map_err(|err| match err {
-                    Error::Refused => SignError::Revoked,
-                    Error::Conflict | Error::Proxy => SignError::Blocked,
-                    Error::Timeout => SignError::Timeout,
-                    _ => SignError::Unavailable,
-                })
+                .map_err(sign_error)
         })
     }
 
@@ -687,6 +702,15 @@ impl Accounts for Host {
         self.codex
             .as_ref()
             .map_or_else(Catalog::default, |host| host.catalog(key, headers, query))
+    }
+}
+
+fn sign_error(err: Error) -> SignError {
+    match err {
+        Error::Refused => SignError::Revoked,
+        Error::Conflict | Error::Proxy => SignError::Blocked,
+        Error::Timeout => SignError::Timeout,
+        _ => SignError::Unavailable,
     }
 }
 

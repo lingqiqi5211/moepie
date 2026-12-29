@@ -433,7 +433,10 @@ impl Lists {
                 continue;
             }
             let s = self.schedules.entry(p.id.clone()).or_default();
-            let ready = if p.account_only && p.id == moepie_core::accounts::copilot::ID {
+            let ready = if p.account_only
+                && (p.id == moepie_core::accounts::copilot::ID
+                    || crate::gateway::google::owns(&p.id))
+            {
                 crate::gateway::copilot::listing_ready(&frame, p, now)
             } else {
                 p.ready(now)

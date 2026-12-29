@@ -196,20 +196,39 @@ impl Home {
         apply: impl FnOnce(Tool) -> Tool,
         now: impl FnOnce() -> Timestamp,
     ) -> Result<Token, Error> {
-        let slots = Location::files(&self.directory);
-        let seed = slots.encode(&token.force_refresh()?);
-        let previous = slots.read_entry(Slot::Unified).await?;
-        slots
-            .change_entry(Slot::Unified, previous.as_ref(), Some(&seed))
-            .await?;
-        slots.select(true)?;
-        let command = self.command(&["usage", "--json"]);
-        usage(apply(command)).await?;
+        self.usage(&token.force_refresh()?, apply).await?;
         let fresh = self.unified().await?;
         if !fresh.user().eq_ignore_ascii_case(token.user()) || !fresh.live_at(now()) {
             return Err(Error::Refused);
         }
         Ok(fresh)
+    }
+
+    pub async fn report(
+        &self,
+        token: &Token,
+        apply: impl FnOnce(Tool) -> Tool,
+    ) -> Result<Vec<u8>, Error> {
+        let output = self.usage(token.raw(), apply).await?;
+        let fresh = self.unified().await?;
+        if !fresh.same_login(token)
+            || fresh.auth().access_token != token.auth().access_token
+            || fresh.auth().expiry_ms != token.auth().expiry_ms
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(output)
+    }
+
+    async fn usage(&self, raw: &str, apply: impl FnOnce(Tool) -> Tool) -> Result<Vec<u8>, Error> {
+        let slots = Location::files(&self.directory);
+        let seed = slots.encode(raw);
+        let previous = slots.read_entry(Slot::Unified).await?;
+        slots
+            .change_entry(Slot::Unified, previous.as_ref(), Some(&seed))
+            .await?;
+        slots.select(true)?;
+        usage(apply(self.command(&["usage", "--json"]))).await
     }
 
     pub fn close(mut self) -> Result<(), Error> {
@@ -227,7 +246,7 @@ impl Drop for Home {
     }
 }
 
-async fn usage(command: Tool) -> Result<(), Error> {
+async fn usage(command: Tool) -> Result<Vec<u8>, Error> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -239,14 +258,16 @@ async fn usage(command: Tool) -> Result<(), Error> {
     let result = timeout(Duration::from_secs(25), async {
         tokio::try_join!(
             child.wait(),
-            diagnostic(&mut stdout),
-            diagnostic(&mut stderr)
+            capture(&mut stdout, 1 << 20),
+            capture(&mut stderr, 16_384)
         )
     })
     .await;
     match result {
-        Ok(Ok((status, _, _))) if status.success() => Ok(()),
-        Ok(Ok((_, output, stderr))) if output || stderr => Err(Error::Refused),
+        Ok(Ok((status, output, _))) if status.success() => Ok(output),
+        Ok(Ok((_, output, stderr))) if diagnostic(&output) || diagnostic(&stderr) => {
+            Err(Error::Refused)
+        }
         Ok(Ok(_)) => Err(Error::Unavailable),
         Ok(Err(_)) => {
             child.kill().await.map_err(|_| Error::Unavailable)?;
@@ -271,12 +292,19 @@ fn version_triplet(word: &str) -> Option<[u32; 3]> {
     Some([major?, minor?, patch?])
 }
 
-async fn diagnostic(reader: &mut (impl AsyncReadExt + Unpin)) -> Result<bool, std::io::Error> {
+async fn capture(
+    reader: &mut (impl AsyncReadExt + Unpin),
+    limit: u64,
+) -> Result<Vec<u8>, std::io::Error> {
     let mut bytes = Vec::new();
-    reader.take(16_384).read_to_end(&mut bytes).await?;
-    let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+    reader.take(limit).read_to_end(&mut bytes).await?;
     tokio::io::copy(reader, &mut tokio::io::sink()).await?;
-    Ok(text.contains("invalid_grant") || text.contains("expired or revoked"))
+    Ok(bytes)
+}
+
+fn diagnostic(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(16_384)]).to_ascii_lowercase();
+    text.contains("invalid_grant") || text.contains("expired or revoked")
 }
 
 pub fn wsl_environment() -> String {

@@ -1,9 +1,6 @@
 # Google account request and reply coverage
 
-Scope is the pure part of stages 6 (prepare) and 8–9 (interpret a reply).
-There is no gateway hook yet. The reference is `internal/gateway` at
-`53919f2f82` (0.1.17). The destination modules are under
-`moepie-protocol/src/quirks`. Tests below are in `tests/unit-rust/tests`.
+The protocol coverage below maps stage 6 (prepare) and stages 8–9 (interpret a reply) to `moepie-protocol/src/quirks`. The C2 section covers the account and gateway integration. The reference is `53919f2f82` (0.1.17).
 
 ## Function inventory
 
@@ -51,6 +48,21 @@ Names omit the `Test` prefix. The map separates library assertions from HTTP che
 | gemini_level, gemini_image, gemini_function_parts, gemini_gen_config, gemini_image_config, gemini_native_tools — GeminiLaterGenerationsToldALevel, GeminiImageModelReturnsItsImage, GeminiFunctionResponseImageReachesUpstream, GeminiGenConfigReachesTheGeminiAPI, GeminiImageConfigReachesTheGeminiAPI, ChatGoogleTools | Shared Gemini behavior in `gemini_requests::{levels_and_budgets,tools_and_generation_config,result_json_and_image_follow_the_call}`, `gemini_replies::media_between_blocks_keeps_indices_and_order`. Account behavior in `account_levels`, `google_tools`, `grounding_and_media`, `parallel_results`. |
 | gemini_relay_cut, gemini_schema — GeminiRelayEndedShort, GeminiToolTypes | Native relay and API-key rules are covered by `quirks-coverage.md`. |
 | antigravity_turned_away, antigravity_cloak — AntigravityTurnsAwayClaudeCodesSystemPrompt, AntigravityCloakClaudeCode2316, AntigravityCloakRewordsEveryLineItTurnsAway, AntigravityHermesHint, AntigravityAnswersHermesAndCodexByDefault, OnlyAntigravityIsSentThePromptReworded, AntigravityDSHAtPathsGoReworded, AntigravityCloakOmpLine, AntigravityCloakLineWrappedOrWidened, AntigravityCloaksTheLineInAUsersTurn | `prompt_refusal`, `prompt_scope`, `path_instructions_only_change_in_system_text` cover prompt, account and wording together. Foreseen skips and HTTP hints belong to 3c-4. |
+
+## C2 account and gateway integration
+
+| Reference | Implementation and regression coverage |
+| --- | --- |
+| `internal/provider/google.go`, Google OAuth | `accounts/gemini.rs` and server `signin/gemini.rs` use the shared account ticket, callback and refresh host. `google_assist::gemini_independent_login_and_rotation_preserve_project_setting` supplies a synthetic authorization code and checks the rotated grant alongside the saved project. |
+| `internal/cli/accounts_cli.go`, `SetGoogleProject` | `accounts project <gemini\|antigravity> <email> <project-id>` resolves one account in the specified agent. It uses a case-insensitive email and trims both arguments. An empty project restores discovery. `independent_gemini_requests_use_project_edits_and_wire_mapping` checks the three project states on the wire. `project_edits_reject_stale_or_ambiguous_rows_and_preserve_other_agents` checks conflicts and field preservation. |
+| `internal/gateway/codeassist.go`, `internal/provider/agy_aicode.go` | Gateway `code_assist` sends the Gemini project and CLI wire model. AI Code receives the request fields and `aicode.experience`. Server `gateway/google` rechecks the admitted account after metadata or renewal and uses the C1 adapter for unified renewal. `unified_forward_uses_selected_experience_and_acp_never_downgrades_to_http` checks the AI Code request and the failure path when the ACP seat is unavailable. |
+| `internal/provider/agy_usage.go`, AI Code quota reports, `internal/gateway/agy_quota_test.go` | `accounts/antigravity/{models,quota}.rs` joins model variants to the account's windows. An isolated `agy` report supplies the reading when the host has the CLI installed. Otherwise the runtime reads AI Code. `report_keeps_a_live_grant_and_refuses_a_read_after_rotation` checks that this CLI read does not cause or publish a renewal. The Google route tests cover model-specific rest after a first 429, use of the sampled reset, and a request to another pool on the same account. |
+| `internal/provider/agy_acp.go` | Gateway ACP routing binds an existing `agy-cli` plugin seat by email and checks admission again before dispatch. `plugin_gateway::serving::agy` uses the serving plugin fixture to exercise a matching seat and then disable the built-in account. D4 handles explicit import and switch scheduling. |
+| Antigravity switch history | `accounts::antigravity::timeline` reads existing events and records confirmed changes. `antigravity::timeline` covers ordering, retention and a damaged-file write refusal. D4 owns the caller after a confirmed system switch. |
+
+F1 can call `moepie_server::google_usage(&Runtime, &AccountKey).await` for an enabled Gemini or Antigravity proxy account. `GoogleReading` contains its plan, observation time and model windows. A window identifies its pool, covered model IDs, remaining fraction, reset and duration. `None` means the sample is unavailable. The planning cache uses each account's record, provider revision and connection generation, with a 60-second sample lifetime.
+
+The cases above use synthetic home directories and ephemeral loopback services. The production endpoints, Google browser approval and installed `agy` are outside this verification.
 
 ## Differential checks
 

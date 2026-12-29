@@ -374,8 +374,10 @@ pub(super) fn plan(
     }
     r.message = message.into();
     r.remote = remote(t, why, h);
-    let pooled =
-        why == Quota && t.account() && o.allowance.is_some_and(|a| a.pooled(t.model, share, now));
+    let pooled = why == Quota
+        && t.account()
+        && (matches!(t.agent, "gemini" | "antigravity")
+            || o.allowance.is_some_and(|a| a.pooled(t.model, share, now)));
     if r.remote
         || pooled
         || matches!(why, Unserved | Overloaded)

@@ -167,7 +167,7 @@ impl Request {
         }
         self.requested_effort(c)
     }
-    fn requested_effort(&self, c: &Candidate) -> String {
+    pub(super) fn requested_effort(&self, c: &Candidate) -> String {
         let (level, _) = self.override_effort(c);
         if level.is_empty() && self.ir.thinking == Some(false) {
             return "none".into();

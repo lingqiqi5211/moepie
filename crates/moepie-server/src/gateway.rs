@@ -2,6 +2,8 @@
 //! directory is explicit. The CLI never discovers the user's data directory.
 mod codex;
 pub(crate) mod copilot;
+pub(crate) mod google;
+pub use google::{Reading as GoogleReading, read_usage as google_usage};
 
 use crate::{
     live::Runtime,
@@ -174,8 +176,13 @@ impl Running {
             .as_ref()
             .filter(|_| accounts.is_none())
             .map(|_| Arc::new(codex::Host::new(runtime.clone(), sign_in.renewals.clone())));
-        let accounts = accounts
-            .unwrap_or_else(|| Arc::new(copilot::Host::new(runtime.clone(), codex.clone())));
+        let accounts = accounts.unwrap_or_else(|| {
+            Arc::new(copilot::Host::new(
+                runtime.clone(),
+                codex.clone(),
+                sign_in.renewals.clone(),
+            ))
+        });
         let gateway = directory_gateway(
             &runtime,
             sockets,

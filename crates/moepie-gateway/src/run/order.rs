@@ -148,7 +148,10 @@ impl Order {
                 let allowance = matches!(rest.reason, Reason::Quota | Reason::Credit)
                     && matches!(rest.status, 402 | 429)
                     && !rest.message.is_empty()
-                    && (target.agent.is_empty() || target.agent == "copilot" && rest.status == 402);
+                    && (target.agent.is_empty()
+                        || target.agent == "copilot" && rest.status == 402
+                        || matches!(target.agent, "gemini" | "antigravity")
+                            && rest.by == outage::By::Window);
                 let delayed = !rest.remote
                     && rest.asks_at(now) > now
                     && (allowance || rest.vendor_timed() || rest.reason == Reason::Overloaded);

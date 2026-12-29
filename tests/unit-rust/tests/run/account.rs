@@ -226,6 +226,8 @@ impl Accounts for Host {
                     wire: String::new(),
                     tier: None,
                     prompt_as_written: false,
+                    proxy: None,
+                    loopback: None,
                 },
             })
         })
@@ -287,6 +289,14 @@ impl Network for Loopback {
                 .map_err(|_| NetworkError::Timeout)?
                 .map_err(|_| NetworkError::Unreachable)
         })
+    }
+    fn send_fixed<'a>(
+        &'a self,
+        request: reqwest::Request,
+        proxy: Option<&'a str>,
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'a, Result<reqwest::Response, NetworkError>> {
+        self.send_until(request, proxy, deadline)
     }
     fn retire(&self, _: &reqwest::Url, _: Option<&str>) {}
 }

@@ -55,6 +55,15 @@ case "$*" in
 'usage --json')
     [ -f "$slot-session" ]
     IFS= read -r seed < "$slot" || [ -n "$seed" ]
+    if [ -f "$0.report" ]; then
+        case "$seed" in
+            *'"access_token":"access-fixture"'*'"expiry":"2030-01-01T07:30:00+05:30"'*) : ;;
+            *) exit 44 ;;
+        esac
+        if [ -f "$0.fresh" ]; then cp "$0.fresh" "$slot"; fi
+        printf '{"status":"SUCCESS","command":{"name":"usage","data":{}}}\n'
+        exit 0
+    fi
     case "$seed" in
         *'"expiry":"2000-01-01T00:00:00Z"'*) : ;;
         *) exit 42 ;;
@@ -101,6 +110,32 @@ fn setup(rows: Option<Value>) -> (TestSandbox, Arc<Runtime>, Hosts) {
     );
     let hosts = Registry::builtins(&rt).hosts(rt.clone());
     (h, rt, hosts)
+}
+
+#[tokio::test]
+async fn report_keeps_a_live_grant_and_refuses_a_read_after_rotation() {
+    let (h, _, _) = setup(None);
+    fs::write(h.path("fake-agy.report"), "").unwrap();
+    let cli = Cli::local(h.path("fake-agy")).unwrap();
+    let token = Token::parse(PAYLOAD).unwrap();
+    let home = cli.home(h.home()).unwrap();
+    let report = home.report(&token, |command| command).await.unwrap();
+    let report: Value = serde_json::from_slice(&report).unwrap();
+    assert_eq!(report["command"]["name"], "usage");
+    assert_eq!(home.unified().await.unwrap().raw(), token.raw());
+    home.close().unwrap();
+
+    fs::write(
+        h.path("fake-agy.fresh"),
+        PAYLOAD.replace("access-fixture", "rotated-fixture"),
+    )
+    .unwrap();
+    let home = cli.home(h.home()).unwrap();
+    assert!(matches!(
+        home.report(&token, |command| command).await,
+        Err(Error::Conflict)
+    ));
+    home.close().unwrap();
 }
 
 fn key(id: &str) -> AccountKey {

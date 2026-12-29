@@ -69,6 +69,15 @@ impl Login {
         Ticket::begin_virtual_antigravity(Arc::new(library), target, None, None)
     }
 
+    pub(crate) async fn usage(&self, net: &Network, token: &Token) -> Result<Vec<u8>, Error> {
+        let proxy = self.proxy(net).await?;
+        let home = self.cli.home(&self.root)?;
+        let report = home.report(token, |cmd| proxy.apply(cmd)).await;
+        proxy.close().await;
+        home.close()?;
+        report
+    }
+
     async fn proxy(&self, net: &Network) -> Result<ChildProxy, Error> {
         let target = Url::parse(vendor::GOOGLE_AUTHORIZE).map_err(|_| Error::Unavailable)?;
         timeout(

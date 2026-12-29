@@ -66,6 +66,8 @@ pub enum Login {
         wire: String,
         tier: Option<String>,
         prompt_as_written: bool,
+        proxy: Option<String>,
+        loopback: Option<Loopback>,
     },
     Vertex {
         token: String,

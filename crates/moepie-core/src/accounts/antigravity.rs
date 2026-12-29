@@ -2,6 +2,8 @@
 //! credentials retained in 0.1.x logins.json.
 mod cli;
 mod keyring;
+pub mod models;
+pub mod quota;
 mod switching;
 pub mod timeline;
 
@@ -297,6 +299,30 @@ impl Saved {
         })
     }
 
+    pub fn for_gateway(&self, row: &SavedLogin, now: Timestamp) -> Result<(Token, String), Error> {
+        if self.held || self.access_only || row.hidden {
+            return Err(Error::Conflict);
+        }
+        let project = self
+            .auth
+            .as_ref()
+            .map_or_else(String::new, |auth| auth.project.clone());
+        if self.unified.is_some()
+            || self
+                .auth
+                .as_ref()
+                .is_some_and(|auth| auth.track() == Ok(Track::Unified))
+        {
+            return self.unified_for(row, now).map(|token| (token, project));
+        }
+        if self.refused {
+            return Err(Error::Refused);
+        }
+        let auth = self.auth.as_ref().ok_or(Error::Missing)?;
+        auth.as_token(&row.login.user, &row.login.plan, now)
+            .map(|token| (token, project))
+    }
+
     pub fn unified_for(&self, row: &SavedLogin, now: Timestamp) -> Result<Token, Error> {
         // The old refusal field belongs to auth. A separate unified grant
         // survives refusal of a legacy grant with its own refresh token.
@@ -397,7 +423,7 @@ pub fn eligible(set: &ProviderSet) -> bool {
         })
 }
 
-fn valid_user(user: &str) -> bool {
+pub(super) fn valid_user(user: &str) -> bool {
     user.len() <= 254
         && user.contains('@')
         && !user.chars().any(|c| c.is_control() || c.is_whitespace())
