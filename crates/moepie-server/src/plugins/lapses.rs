@@ -42,7 +42,6 @@ impl Lapses {
         runtime: &Runtime,
         serving: impl Fn() -> bool + Send + 'static,
     ) -> bool {
-        self.moved.retain(|notice| !notice.expired());
         if self.moved.is_empty() {
             self.replacement = None;
             return false;
@@ -90,7 +89,12 @@ impl Lapses {
         changed
     }
 
-    pub async fn apply(&mut self, rows: Arc<Published>, runtime: &Runtime) -> bool {
+    pub async fn apply(
+        &mut self,
+        rows: Arc<Published>,
+        runtime: &Runtime,
+        serving: impl Fn() -> bool + Send + 'static,
+    ) -> bool {
         let notices = rows.take_sign_in();
         if notices.is_empty() {
             return false;
@@ -115,7 +119,7 @@ impl Lapses {
                 if state.settled.get(&key) == Some(&notice.said) {
                     continue;
                 }
-                if let Ok(wrote) = rows.note_sign_in(&root, clock.clone(), &notice) {
+                if let Ok(wrote) = rows.note_sign_in(&root, clock.clone(), &notice, &serving) {
                     if wrote {
                         state.settled.clear();
                         changed = true;

@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 mod tests;
 
 const SIGN_IN_SLOTS: usize = 4096;
-const RETRY_WINDOW: Duration = Duration::from_secs(3);
+const RETRY_DELAY: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,13 +48,6 @@ pub struct MovedLapse {
     pub(in crate::plugins) spec: String,
     pub(in crate::plugins) said: SignIn,
     pub(in crate::plugins) version: AuthVersion,
-    until: Instant,
-}
-
-impl MovedLapse {
-    pub fn expired(&self) -> bool {
-        Instant::now() >= self.until
-    }
 }
 
 #[derive(Default)]
@@ -62,12 +55,7 @@ struct Slot {
     order: Option<NonZeroU64>,
     binding: Option<String>,
     pending: Option<SignInNotice>,
-    retry: Option<Retry>,
-}
-
-struct Retry {
-    after: Instant,
-    until: Instant,
+    retry_after: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -119,7 +107,7 @@ impl Notices {
         }
         slot.order = Some(notice.proof.order);
         slot.pending = Some(notice);
-        slot.retry = None;
+        slot.retry_after = None;
         true
     }
 
@@ -131,15 +119,10 @@ impl Notices {
         let Some(slot) = self.slots.get_mut(&key) else {
             return;
         };
-        let after = now + Duration::from_millis(50);
-        let until = slot
-            .retry
-            .as_ref()
-            .map_or(now + RETRY_WINDOW, |retry| retry.until);
-        if after < until {
-            slot.retry = Some(Retry { after, until });
-            slot.pending = Some(notice.clone());
-        }
+        // Throttle contention without losing the latest observation. A newer
+        // observation or a different binding invalidates it, even mid-write.
+        slot.retry_after = Some(now + RETRY_DELAY);
+        slot.pending = Some(notice.clone());
     }
 
     pub fn take(&mut self, matches: impl FnMut(&SignInNotice) -> bool) -> Vec<SignInNotice> {
@@ -154,12 +137,8 @@ impl Notices {
         self.slots
             .values_mut()
             .filter_map(|slot| {
-                if let Some(retry) = &slot.retry {
-                    if now >= retry.until {
-                        slot.pending = None;
-                    } else if now < retry.after {
-                        return None;
-                    }
+                if slot.retry_after.is_some_and(|after| now < after) {
+                    return None;
                 }
                 slot.pending.take_if(|notice| matches(notice))
             })
@@ -168,7 +147,6 @@ impl Notices {
 
     fn take_for_move<'a>(
         &mut self,
-        now: Instant,
         mut owner: impl FnMut(&SignInNotice, Option<&str>) -> Option<&'a str>,
     ) -> Vec<MovedLapse> {
         // Close the sign-in queue at the same boundary as the extraction.
@@ -178,15 +156,7 @@ impl Notices {
             .values_mut()
             .filter_map(|slot| {
                 let notice = slot.pending.take()?;
-                // A notice can arrive after the worker's last drain. Its first
-                // delivery now belongs to the replacement, with the same limit.
-                let until = slot
-                    .retry
-                    .as_ref()
-                    .map_or(now + RETRY_WINDOW, |retry| retry.until);
-                if now >= until {
-                    return None;
-                }
+                // Include first deliveries that arrived after the worker's last drain.
                 let spec = owner(&notice, slot.binding.as_deref())?.to_owned();
                 Some(MovedLapse {
                     provider: notice.provider,
@@ -195,7 +165,6 @@ impl Notices {
                     spec,
                     said: notice.said,
                     version: notice.proof.version,
-                    until,
                 })
             })
             .collect()
@@ -204,14 +173,10 @@ impl Notices {
     fn carry_for_move<'a>(
         &mut self,
         pending: &mut Vec<MovedLapse>,
-        now: Instant,
         mut listed_binding: Option<impl FnMut(&MovedLapse) -> Option<&'a str>>,
         owner: impl FnMut(&SignInNotice, Option<&str>) -> Option<&'a str>,
     ) {
         pending.retain(|moved| {
-            if now >= moved.until {
-                return false;
-            }
             let binding = match &mut listed_binding {
                 Some(find) => match find(moved) {
                     Some(binding) => Some(binding),
@@ -222,7 +187,7 @@ impl Notices {
             };
             self.accepts_carried(&moved.provider, &moved.account, binding)
         });
-        let fresh = self.take_for_move(now, owner);
+        let fresh = self.take_for_move(owner);
         // The current session supersedes old evidence for the same slot.
         // Reserve room for its retries before keeping earlier evidence.
         pending.truncate(SIGN_IN_SLOTS - fresh.len());
@@ -329,7 +294,7 @@ impl Snapshot {
             return false;
         }
         // Resolve carried evidence and freeze the queue under the same guard.
-        notices.carry_for_move(pending, Instant::now(), listed_binding, owner);
+        notices.carry_for_move(pending, listed_binding, owner);
         !channel.retired()
     }
 

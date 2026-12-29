@@ -457,7 +457,7 @@ async fn plugin_sign_in_retries_only_after_the_synthetic_auth_marker_is_released
     let [notice]: [_; 1] = published.take_sign_in().try_into().ok().unwrap();
     assert!(
         published
-            .note_sign_in(&root, Arc::new(SystemClock), &notice)
+            .note_sign_in(&root, Arc::new(SystemClock), &notice, || true)
             .is_err()
     );
     assert_eq!(
@@ -469,7 +469,7 @@ async fn plugin_sign_in_retries_only_after_the_synthetic_auth_marker_is_released
 
     let wrote = next_sign_in(&published).await.map(|retried| {
         assert_eq!(retried.binding(), notice.binding());
-        published.note_sign_in(&root, Arc::new(SystemClock), &retried)
+        published.note_sign_in(&root, Arc::new(SystemClock), &retried, || true)
     });
     host.shutdown().await.unwrap();
     assert_eq!(
@@ -495,7 +495,7 @@ async fn plugin_sign_in_retry_rechecks_the_auth_version_even_with_the_same_bytes
     fs::write(&marker, "synthetic active writer").unwrap();
     let [notice]: [_; 1] = published.take_sign_in().try_into().ok().unwrap();
     assert_eq!(
-        published.note_sign_in(&root, Arc::new(SystemClock), &notice),
+        published.note_sign_in(&root, Arc::new(SystemClock), &notice, || true),
         Err(moepie_core::accounts::Error::Conflict)
     );
     let file = fs::OpenOptions::new().write(true).open(&auth).unwrap();
@@ -506,7 +506,7 @@ async fn plugin_sign_in_retry_rechecks_the_auth_version_even_with_the_same_bytes
     fs::remove_file(marker).unwrap();
     let retried = next_sign_in(&published).await.unwrap();
     assert_eq!(
-        published.note_sign_in(&root, Arc::new(SystemClock), &retried),
+        published.note_sign_in(&root, Arc::new(SystemClock), &retried, || true),
         Err(moepie_core::accounts::Error::Conflict)
     );
     assert!(!root.join("logins.json").exists());
@@ -525,7 +525,7 @@ async fn plugin_sign_in_cannot_insert_a_pin_owned_by_an_unlisted_home() {
     .to_string();
     fs::write(&logins, &original).unwrap();
     let [notice]: [_; 1] = published.take_sign_in().try_into().ok().unwrap();
-    let result = published.note_sign_in(&root, Arc::new(SystemClock), &notice);
+    let result = published.note_sign_in(&root, Arc::new(SystemClock), &notice, || true);
     host.shutdown().await.unwrap();
     assert_eq!(result, Err(moepie_core::accounts::Error::Conflict));
     assert_eq!(fs::read_to_string(&logins).unwrap(), original);

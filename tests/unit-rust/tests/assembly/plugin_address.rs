@@ -110,11 +110,12 @@ mod lapse_handoff {
     use std::{fs, future::Future, net::TcpListener, time::UNIX_EPOCH};
 
     const SEAT: &str = "fixture-seat";
+    const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
     struct Fixture {
         worker: Worker,
         _root: tempfile::TempDir,
-        _stop: watch::Sender<bool>,
+        stop: watch::Sender<bool>,
         address: TcpListener,
     }
 
@@ -173,13 +174,10 @@ mod lapse_handoff {
             let host = Host::new(
                 Launch {
                     command: Arc::new(move || {
-                        env.command(
-                            Path::new(if cfg!(windows) { "python" } else { "python3" }),
-                            &env.root,
-                        )
-                        .arg("-I")
-                        .arg(&peer)
-                        .arg(mode)
+                        env.command(Path::new(PYTHON), &env.root)
+                            .arg("-I")
+                            .arg(&peer)
+                            .arg(mode)
                     }),
                     log: Arc::new(|_| {}),
                     limits: Default::default(),
@@ -211,14 +209,27 @@ mod lapse_handoff {
             Self {
                 worker,
                 _root: dir,
-                _stop: stop,
+                stop,
                 address,
             }
         }
 
         async fn answer(worker: &mut Worker) {
             assert!(worker.pending);
-            worker.listing.finish().await.unwrap();
+            if let Err(error) = worker.listing.finish().await {
+                use moepie_core::plugins::Failure;
+                if matches!(error, listed::Error::Ask(rpc::Error::Host(Failure::Start))) {
+                    let exe = if cfg!(windows) { "python.exe" } else { PYTHON };
+                    let path = worker.store.runtime.env.get("PATH");
+                    assert!(
+                        path.is_some_and(
+                            |path| std::env::split_paths(path).any(|dir| dir.join(exe).is_file())
+                        ),
+                        "缺 python，测试环境不完整 ({exe} missing from the fixture PATH)"
+                    );
+                }
+                panic!("fixture host listing failed: {error:?}");
+            }
             worker.pending = false;
             worker.answered().await;
         }
@@ -285,6 +296,114 @@ mod lapse_handoff {
         }
         tokio::time::resume();
         drop(release);
+    }
+
+    #[tokio::test]
+    async fn repeated_short_writers_cannot_erase_a_pending_renewal() {
+        let mut f = Fixture::new("lapse-crash", true).await;
+        at_fixed_time(async {
+            let before = f.prefs();
+            f.notice(SignIn::Renewed);
+            // Separate writers own the marker on successive worker ticks.
+            for _ in 0..5 {
+                fs::write(f.marker(), b"synthetic writer").unwrap();
+                assert!(!f.worker.apply_lapses().await);
+                assert_eq!(f.prefs(), before);
+                fs::remove_file(f.marker()).unwrap();
+                tokio::time::advance(Duration::from_secs(1)).await;
+            }
+            assert!(
+                f.worker.apply_lapses().await,
+                "lost the renewal between writers"
+            );
+            assert!(f.prefs()[0]["lapsed"].is_null());
+        })
+        .await;
+        f.worker.host.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_slow_listener_move_preserves_both_sign_in_outcomes() {
+        for expired in [true, false] {
+            let mut f = Fixture::new("lapse-crash", !expired).await;
+            at_fixed_time(async {
+                fs::write(f.marker(), b"synthetic writer").unwrap();
+                let before = f.prefs();
+                f.notice(if expired {
+                    SignIn::Expired
+                } else {
+                    SignIn::Renewed
+                });
+                f.move_listener().await;
+                assert!(f.worker.lapses.has_moved());
+                Fixture::answer(&mut f.worker).await;
+                tokio::time::advance(Duration::from_secs(120)).await;
+                assert!(!f.worker.apply_moved_lapses().await);
+                assert_eq!(f.prefs(), before);
+                assert!(f.worker.lapses.has_moved(), "lost evidence after relisting");
+                fs::remove_file(f.marker()).unwrap();
+                assert!(f.worker.apply_moved_lapses().await);
+                assert_eq!(f.prefs()[0]["lapsed"].is_string(), expired);
+                assert!(!f.worker.lapses.has_moved());
+            })
+            .await;
+            f.worker.host.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn delayed_disk_work_rechecks_identity_instead_of_elapsed_time() {
+        let mut f = Fixture::new("lapse-crash", false).await;
+        at_fixed_time(async {
+            fs::write(f.marker(), b"synthetic writer").unwrap();
+            f.notice(SignIn::Expired);
+            assert!(!f.worker.apply_lapses().await);
+            let mut batch = Vec::new();
+            f.worker
+                .listing
+                .current()
+                .carry_sign_in_for_move(&mut batch, None);
+            assert_eq!(batch.len(), 1);
+            f.move_listener().await;
+            Fixture::answer(&mut f.worker).await;
+            let rows = f.worker.listing.current();
+            let runtime = &f.worker.runtime;
+            let write = || {
+                rows.note_moved_sign_in(&runtime.root, runtime.clock.clone(), &batch[0], || true)
+            };
+            assert_eq!(write().unwrap(), None);
+            // A batch already selected by the worker is delayed before committing.
+            tokio::time::advance(Duration::from_secs(120)).await;
+            fs::remove_file(f.marker()).unwrap();
+            assert_eq!(write().unwrap(), Some(true));
+            assert_eq!(f.prefs()[0]["lapsed"], "Sign in again");
+        })
+        .await;
+        f.worker.host.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_discards_the_retry_without_waiting_for_the_writer() {
+        let mut f = Fixture::new("lapse-crash", true).await;
+        let before = f.prefs();
+        fs::write(f.marker(), b"synthetic writer").unwrap();
+        f.notice(SignIn::Renewed);
+        f.move_listener().await;
+        Fixture::answer(&mut f.worker).await;
+        assert!(f.worker.lapses.has_moved());
+        f.stop.send_replace(true);
+        assert!(!f.worker.apply_moved_lapses().await);
+        assert!(!f.worker.lapses.has_moved());
+        tokio::time::timeout(
+            moepie_core::plugins::SHUTDOWN_TIMEOUT,
+            f.worker.host.shutdown(),
+        )
+        .await
+        .expect("shutdown waited for the auth writer")
+        .unwrap();
+        assert_eq!(fs::read(f.marker()).unwrap(), b"synthetic writer");
+        fs::remove_file(f.marker()).unwrap();
+        assert_eq!(f.prefs(), before);
     }
 
     #[tokio::test]

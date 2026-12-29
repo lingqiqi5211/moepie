@@ -33,7 +33,7 @@ fn plugin_sign_in_discards_usage_started_before_definitive_request_evidence() {
 }
 
 #[test]
-fn plugin_sign_in_retry_waits_and_keeps_its_original_deadline() {
+fn plugin_sign_in_throttles_retries_without_discarding_slow_writes() {
     let mut pending = Notices::default();
     let now = Instant::now();
     let old = notice("bound", 1, SignIn::Expired);
@@ -41,14 +41,19 @@ fn plugin_sign_in_retry_waits_and_keeps_its_original_deadline() {
     assert_eq!(pending.take_at(|_| true, now).len(), 1);
     pending.retry(&old, "bound", now);
     assert!(pending.take_at(|_| true, now).is_empty());
-    let later = now + Duration::from_secs(2);
-    assert_eq!(pending.take_at(|_| true, later).len(), 1);
-    pending.retry(&old, "bound", later);
+    let later = now + Duration::from_millis(50);
     assert!(
         pending
-            .take_at(|_| true, now + Duration::from_secs(3))
+            .take_at(|_| true, later - Duration::from_millis(1))
             .is_empty()
     );
+    assert_eq!(pending.take_at(|_| true, later).len(), 1);
+    pending.retry(&old, "bound", later);
+    let delayed = now + Duration::from_secs(120);
+    let [retry]: [_; 1] = pending.take_at(|_| true, delayed).try_into().ok().unwrap();
+    assert_eq!(retry.said, SignIn::Expired);
+    assert!(pending.current(&retry, "bound"));
+    assert!(pending.take_at(|_| true, delayed).is_empty());
 }
 
 #[test]
@@ -74,20 +79,20 @@ fn plugin_sign_in_retry_yields_to_newer_evidence_and_bindings() {
 }
 
 #[test]
-fn listener_move_freezes_admitted_notices_and_keeps_existing_deadlines() {
+fn listener_move_freezes_only_admitted_notices_with_the_same_binding() {
     let mut pending = Notices::default();
     let now = Instant::now();
     let old = notice("bound", 1, SignIn::Expired);
     assert!(pending.note(old.clone()));
     assert_eq!(pending.take_at(|_| true, now).len(), 1);
     pending.retry(&old, "bound", now);
-    let moved = pending.take_for_move(now, |n, _| (n.binding() == "bound").then_some("fixture"));
+    let moved = pending.take_for_move(|n, _| (n.binding() == "bound").then_some("fixture"));
     assert_eq!(moved.len(), 1);
-    assert_eq!(moved[0].until, now + Duration::from_secs(3));
+    assert_eq!(moved[0].said, SignIn::Expired);
     assert!(!pending.current(&old, "bound"));
     assert!(!pending.note(notice("bound", 2, SignIn::Renewed)));
 
-    for discard in ["expired", "rebound", "not-admitted"] {
+    for discard in ["rebound", "not-admitted"] {
         let mut pending = Notices::default();
         assert!(pending.note(old.clone()));
         assert_eq!(pending.take_at(|_| true, now).len(), 1);
@@ -95,14 +100,9 @@ fn listener_move_freezes_admitted_notices_and_keeps_existing_deadlines() {
         if discard == "rebound" {
             pending.bind(&old.provider, &old.account, "new-binding");
         }
-        let cutover = if discard == "expired" {
-            now + Duration::from_secs(3)
-        } else {
-            now
-        };
         assert!(
             pending
-                .take_for_move(cutover, |n, binding| {
+                .take_for_move(|n, binding| {
                     (discard != "not-admitted" && binding.is_none_or(|bound| bound == n.binding()))
                         .then_some("fixture")
                 })
@@ -121,10 +121,10 @@ fn listener_move_delivers_a_new_notice_that_arrived_after_the_last_drain() {
     assert_eq!(pending.take_at(|_| true, now).len(), 1);
     pending.retry(&old, "bound", now);
     assert!(pending.note(notice("bound", 2, SignIn::Renewed)));
-    let moved = pending.take_for_move(now, |_, _| Some("fixture"));
+    let moved = pending.take_for_move(|_, _| Some("fixture"));
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].said, SignIn::Renewed);
-    assert_eq!(moved[0].until, now + Duration::from_secs(3));
+    assert_eq!(moved[0].version.modified, "1000000");
     assert!(!pending.note(notice("bound", 3, SignIn::Expired)));
 }
 
@@ -134,7 +134,7 @@ fn busy_retry(now: Instant) -> Vec<MovedLapse> {
     assert!(first.note(retry.clone()));
     assert_eq!(first.take_at(|_| true, now).len(), 1);
     first.retry(&retry, "first-session", now);
-    first.take_for_move(now, |_, _| Some("fixture"))
+    first.take_for_move(|_, _| Some("fixture"))
 }
 
 fn middle_binding(moved: &MovedLapse) -> Option<&'static str> {
@@ -142,7 +142,7 @@ fn middle_binding(moved: &MovedLapse) -> Option<&'static str> {
 }
 
 #[test]
-fn busy_retry_survives_two_moves_without_extending_its_deadline() {
+fn busy_retry_survives_two_moves_with_or_without_an_intermediate_listing() {
     let now = Instant::now();
     for directory in [
         Some(middle_binding as fn(&MovedLapse) -> Option<&'static str>),
@@ -153,12 +153,7 @@ fn busy_retry_survives_two_moves_without_extending_its_deadline() {
         if directory.is_some() {
             middle.bind("local", "local#a", "middle-session");
         }
-        middle.carry_for_move(
-            &mut carried,
-            now + Duration::from_secs(2),
-            directory,
-            |_, _| None,
-        );
+        middle.carry_for_move(&mut carried, directory, |_, _| None);
         assert_eq!(
             carried.len(),
             1,
@@ -166,20 +161,14 @@ fn busy_retry_survives_two_moves_without_extending_its_deadline() {
         );
         assert_eq!(carried[0].said, SignIn::Renewed);
         assert_eq!(carried[0].version.modified, "1000000");
-        assert_eq!(carried[0].until, now + Duration::from_secs(3));
         assert!(!middle.note(notice("middle-session", 1, SignIn::Expired)));
 
         let mut last = Notices::default();
-        last.carry_for_move(
-            &mut carried,
-            now + Duration::from_secs(3),
-            directory,
-            |_, _| None,
-        );
-        assert!(
-            carried.is_empty(),
-            "a later move extended the original retry"
-        );
+        last.carry_for_move(&mut carried, directory, |_, _| None);
+        assert_eq!(carried.len(), 1);
+        assert_eq!(carried[0].said, SignIn::Renewed);
+        assert_eq!(carried[0].account, "local#a");
+        assert_eq!(carried[0].version.inode.as_deref(), Some("2"));
     }
 }
 
@@ -198,16 +187,13 @@ fn intermediate_observation_supersedes_old_retry_even_when_already_consumed() {
         if retry {
             middle.retry(&newer, "middle-session", cutover);
         }
-        middle.carry_for_move(
-            &mut carried,
-            cutover,
-            answered.then_some(middle_binding),
-            |_, _| answered.then_some("fixture"),
-        );
+        middle.carry_for_move(&mut carried, answered.then_some(middle_binding), |_, _| {
+            answered.then_some("fixture")
+        });
         if retry {
             assert_eq!(carried.len(), 1);
             assert_eq!(carried[0].said, SignIn::Expired);
-            assert_eq!(carried[0].until, cutover + Duration::from_secs(3));
+            assert_eq!(carried[0].spec, "fixture");
         } else {
             assert!(carried.is_empty(), "an older renewal could be replayed");
         }
@@ -223,9 +209,7 @@ fn a_removed_seat_or_changed_binding_cannot_carry_a_retry() {
         if listed.is_some() {
             middle.bind("local", "local#a", "rebound-in-middle");
         }
-        middle.carry_for_move(&mut carried, now, Some(|_: &MovedLapse| listed), |_, _| {
-            None
-        });
+        middle.carry_for_move(&mut carried, Some(|_: &MovedLapse| listed), |_, _| None);
         assert!(carried.is_empty());
     }
 }
@@ -241,14 +225,13 @@ fn carried_retries_leave_room_for_newer_retries_at_the_slot_limit() {
         assert!(first.note(old.clone()));
         first.retry(&old, "first-session", now);
     }
-    let mut carried = first.take_for_move(now, |_, _| Some("fixture"));
+    let mut carried = first.take_for_move(|_, _| Some("fixture"));
     assert_eq!(carried.len(), SIGN_IN_SLOTS);
     let newer = notice("middle-session", 1, SignIn::Expired);
     assert!(middle.note(newer.clone()));
     middle.retry(&newer, "middle-session", now);
     middle.carry_for_move(
         &mut carried,
-        now,
         Some(|_: &MovedLapse| Some("middle-session")),
         |_, _| Some("fixture"),
     );
@@ -285,6 +268,36 @@ fn replacement_session_keeps_priority_after_consuming_its_own_notice() {
     assert!(unlisted.note(notice(&account.binding, 1, SignIn::Expired)));
     assert!(!unlisted.accepts_carried("local", &account.key, None));
     assert!(unlisted.accepts_carried("local", "local#other", None));
+}
+
+#[test]
+fn full_queue_keeps_the_latest_evidence_for_an_admitted_slot() {
+    let now = Instant::now();
+    let mut pending = Notices::default();
+    for i in 0..SIGN_IN_SLOTS {
+        let mut busy = notice("bound", 1, SignIn::Expired);
+        busy.account = format!("local#seat{i}");
+        assert!(pending.note(busy.clone()));
+        pending.retry(&busy, "bound", now);
+    }
+    assert!(!pending.note(notice("bound", 2, SignIn::Expired)));
+    let mut newer = notice("bound", 3, SignIn::Renewed);
+    newer.account = "local#seat0".into();
+    assert!(pending.note(newer.clone()));
+    let mut late = notice("bound", 2, SignIn::Expired);
+    late.account.clone_from(&newer.account);
+    assert!(!pending.note(late.clone()));
+    pending.retry(&late, "bound", now);
+    let [only]: [_; 1] = pending.take_at(|_| true, now).try_into().ok().unwrap();
+    assert_eq!(only.said, SignIn::Renewed);
+    assert_eq!(only.account, newer.account);
+    assert!(pending.current(&newer, "bound"));
+    let rest = pending.take_at(|_| true, now + Duration::from_secs(120));
+    assert_eq!(rest.len(), SIGN_IN_SLOTS - 1);
+    assert!(
+        rest.iter()
+            .all(|n| n.account != newer.account && n.said == SignIn::Expired)
+    );
 }
 
 #[test]

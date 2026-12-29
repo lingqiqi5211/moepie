@@ -225,10 +225,13 @@ impl Worker {
     }
 
     async fn apply_lapses(&mut self) -> bool {
+        let stop = self.stop.clone();
         !self.files.disabled
             && self
                 .lapses
-                .apply(self.listing.current(), &self.runtime)
+                .apply(self.listing.current(), &self.runtime, move || {
+                    !*stop.borrow() && stop.has_changed().is_ok()
+                })
                 .await
     }
 
@@ -236,7 +239,9 @@ impl Worker {
         if !self.lapses.has_moved() {
             return false;
         }
-        if self.files.disabled
+        if *self.stop.borrow()
+            || self.stop.has_changed().is_err()
+            || self.files.disabled
             || self
                 .routing
                 .as_ref()
@@ -250,7 +255,9 @@ impl Worker {
         let gateway = self.files.init.gateway.clone();
         self.lapses
             .apply_moved(self.listing.current(), &self.runtime, move || {
-                !*stop.borrow() && runtime.plugins.serves(gateway.as_deref())
+                !*stop.borrow()
+                    && stop.has_changed().is_ok()
+                    && runtime.plugins.serves(gateway.as_deref())
             })
             .await
     }
@@ -371,7 +378,7 @@ impl Worker {
         }
         let mut beat = tokio::time::interval(Duration::from_secs(1));
         beat.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        // A replacement listing can arrive near the existing retry deadline.
+        // Wake shortly after a writer releases the auth marker during a move.
         let mut moved = tokio::time::interval(Duration::from_millis(100));
         moved.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {

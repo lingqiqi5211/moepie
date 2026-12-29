@@ -81,6 +81,7 @@ impl Published {
         root: &Path,
         clock: Arc<dyn Clock>,
         notice: &rpc::SignInNotice,
+        serving: impl Fn() -> bool,
     ) -> Result<bool, accounts::Error> {
         let (host, provider) = self
             .serving(&notice.provider)
@@ -96,7 +97,7 @@ impl Published {
                 said: notice.said,
                 version: &notice.proof.version,
             },
-            || host.sign_in_current(notice, &slot.binding),
+            || serving() && host.sign_in_current(notice, &slot.binding),
         )?;
         if let Some(wrote) = result {
             return Ok(wrote);
@@ -180,7 +181,7 @@ impl Published {
                 said: moved.said,
                 version: &moved.version,
             },
-            || !moved.expired() && serving() && host.accepts_moved_sign_in(&moved.provider, slot),
+            || serving() && host.accepts_moved_sign_in(&moved.provider, slot),
         )
     }
 
