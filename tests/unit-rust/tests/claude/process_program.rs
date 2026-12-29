@@ -194,6 +194,11 @@ fn conversation(root: &Path, cli: &CliArgs<'_>, account: u8) {
     if text.contains(QUOTA) {
         use moepie_core::clock::{Clock, SystemClock};
         witness.write_all(&[account]).unwrap();
+        witness.set_read_timeout(Some(tools::WAIT)).unwrap();
+        let mut ack = [0];
+        witness.read_exact(&mut ack).unwrap();
+        assert_eq!(ack, [b'!']);
+        witness.set_read_timeout(None).unwrap();
         let resets = SystemClock.now().as_second() + 5 * 3600;
         let info = json!({"rateLimitType":"five_hour", "utilization":0.91, "resetsAt":resets});
         if cli.print {

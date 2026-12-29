@@ -7,7 +7,7 @@ use moepie_core::gateway_settings::GatewaySettings;
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     time::timeout,
 };
@@ -97,7 +97,15 @@ pub(super) async fn quota(print: bool) {
         } else {
             call
         };
-        let mut child = expect_child(&witness, async {
+        // A Windows job teardown can reset the socket and discard unread
+        // bytes. Verify the child's actual account before it reports usage.
+        let identify = async {
+            let (mut child, _) = witness.accept().await.unwrap();
+            assert_eq!(child.read_u8().await.unwrap(), account);
+            child.write_u8(b'!').await.unwrap();
+            child
+        };
+        let reply = async {
             let response = call.send().await.unwrap();
             let status = response.status();
             let body = response.text().await.unwrap();
@@ -105,11 +113,9 @@ pub(super) async fn quota(print: bool) {
             if print {
                 assert_eq!(decode_reply(&body)["content"][0]["text"], FIRST_REPLY);
             }
-        })
-        .await;
-        // The child reports which saved credential it actually opened.
-        let observed = timeout(WAIT, child.read_u8()).await.unwrap().unwrap();
-        assert_eq!(observed, account);
+        };
+        let (child, ()) = tokio::join!(timeout(WAIT, identify), reply);
+        let mut child = child.unwrap();
         gone(&mut child).await;
     }
     let capped = request(&gateway, json!([user(FIRST)]), print)
