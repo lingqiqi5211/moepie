@@ -118,10 +118,16 @@ jobs:
           bun --no-install test tests/plugin-host
           git --version
           python3 --version
+          cc -Wall -Wextra -Werror tests/support/idroid_bun.c -o /work/idroid-bun
           # iDroid forks before closing the child's inherited descriptors. A
           # concurrent spawn can keep another test's listener or file lock alive.
           # Keep the concurrency inside each test, including its child processes.
           cat > /work/test-runner.sh <<'RUNNER'
+          case "${1##*/}" in
+            # Only the guest runs the Bun launcher. Real macOS tests exercise
+            # the OS's own close-on-exec handling, without any intervention.
+            plugin_gateway-*) export MOEPIE_TEST_BUN=/work/idroid-bun ;;
+          esac
           case "${1##*/}" in
             plugin_bun-*)
               # Even serial launches have timed out in this guest. Run each
