@@ -1,3 +1,5 @@
+#[path = "migrate/retired_review.rs"]
+mod review;
 #[path = "migrate/support.rs"]
 mod support;
 use moepie_core::{

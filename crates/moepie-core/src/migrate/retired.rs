@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Read,
     path::Path,
 };
 
@@ -87,18 +88,37 @@ struct Moved {
 pub(super) struct Plan {
     pub notes: Vec<String>,
     files: BTreeMap<&'static str, Vec<u8>>,
+    previous: BTreeMap<&'static str, Option<String>>,
     grok_homes: BTreeMap<String, Vec<u8>>,
 }
 
-fn read<T: serde::de::DeserializeOwned + Default>(root: &Path, file: &'static str) -> Result<T> {
+fn read_bytes(root: &Path, file: &'static str) -> Result<Option<Vec<u8>>> {
     let path = root.join(file);
     if !locate::exists(&path)? {
-        return Ok(T::default());
+        return Ok(None);
     }
-    if fs::metadata(&path)?.len() > LIMIT {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
         return Err(Error::Config(file));
     }
-    serde_json::from_slice(&fs::read(path)?).map_err(|_| Error::Config(file))
+    Ok(Some(bytes))
+}
+
+fn decode<T: serde::de::DeserializeOwned + Default>(
+    file: &'static str,
+    bytes: Option<&[u8]>,
+) -> Result<T> {
+    bytes.map_or_else(
+        || Ok(T::default()),
+        |bytes| serde_json::from_slice(bytes).map_err(|_| Error::Config(file)),
+    )
+}
+
+fn read<T: serde::de::DeserializeOwned + Default>(root: &Path, file: &'static str) -> Result<T> {
+    decode(file, read_bytes(root, file)?.as_deref())
 }
 
 fn nullable<T: serde::de::DeserializeOwned + Default>(
@@ -119,8 +139,12 @@ fn valid_id(id: &str) -> bool {
         && !id.contains(char::is_control)
 }
 
+fn hash_bytes(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 fn hex_hash(s: &str) -> String {
-    format!("{:x}", Sha256::digest(s))
+    hash_bytes(s.as_bytes())
 }
 
 struct Row {
@@ -213,6 +237,21 @@ impl Row {
 
 type Moves = BTreeMap<String, Moved>;
 
+fn candidate_rejection(row: &Row, moved: &Moves) -> Option<&'static str> {
+    if moved
+        .get(row.agent)
+        .is_some_and(|m| matches!(m.state.as_str(), "removed" | "plugin"))
+    {
+        return Some(
+            "legacy move already completed or plugin removed; review the existing plugin in Plugins",
+        );
+    }
+    if !valid_id(&row.id) || row.user.trim().is_empty() || row.user.contains(char::is_control) {
+        return Some("no valid saved account identity; sign in to the community plugin");
+    }
+    None
+}
+
 fn selected_plugin(list: &store::List, row: &Row) -> std::result::Result<String, &'static str> {
     let spec = match list
         .plugins
@@ -257,24 +296,29 @@ fn unused_slot(
             );
         }
     }
-    if logins
+    let mut homes = BTreeSet::new();
+    for saved in logins
         .iter()
         .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
-        .any(|saved| {
-            text(&saved["agent"]).strip_prefix("plugin:") == Some(provider)
-                && (text(&saved["id"]).eq_ignore_ascii_case(&row.id)
-                    || text(&saved["user"])
-                        .trim()
-                        .eq_ignore_ascii_case(row.user.trim()))
-        })
+        .filter(|saved| text(&saved["agent"]).strip_prefix("plugin:") == Some(provider))
     {
-        return Err("existing plugin seat uses this identity; review the existing plugin seat");
+        if text(&saved["id"]).eq_ignore_ascii_case(&row.id)
+            || text(&saved["user"])
+                .trim()
+                .eq_ignore_ascii_case(row.user.trim())
+        {
+            return Err("existing plugin seat uses this identity; review the existing plugin seat");
+        }
+        // Sign-out can leave the login row behind. Projection matches home
+        // before it checks whether that row is hidden.
+        homes.insert(text(&saved["home"]).to_owned());
     }
-    if !auth.contains_key(provider) {
+    let occupied = |slot: &str| auth.contains_key(slot) || homes.contains(slot);
+    if !occupied(provider) {
         return Ok(provider.into());
     }
     let slot = format!("{provider}#{}", &key[..16]);
-    if auth.contains_key(&slot) {
+    if occupied(&slot) {
         return Err("credential slot already occupied; review existing plugin seats");
     }
     Ok(slot)
@@ -349,6 +393,7 @@ impl Plan {
         let mut result = Self {
             notes: Vec::new(),
             files: BTreeMap::new(),
+            previous: BTreeMap::new(),
             grok_homes: BTreeMap::new(),
         };
         match result.convert(source, live) {
@@ -363,20 +408,36 @@ impl Plan {
         }
     }
 
+    fn read_target<T: serde::de::DeserializeOwned + Default>(
+        &mut self,
+        source: &Path,
+        file: &'static str,
+    ) -> Result<T> {
+        let bytes = read_bytes(source, file)?;
+        self.previous.insert(file, bytes.as_deref().map(hash_bytes));
+        decode(file, bytes.as_deref())
+    }
+
     fn convert(&mut self, source: &Path, live: &Path) -> Result<()> {
-        let mut logins: Vec<Raw> = nullable(source, LOGINS)?;
+        if super::account_discovery_off(source)? {
+            self.notes.push("Retired subscriptions skipped because account discovery is off. Enable account discovery and rerun import-legacy when ready.".into());
+            return Ok(());
+        }
+        let mut logins: Vec<Raw> = self
+            .read_target::<Option<_>>(source, LOGINS)?
+            .unwrap_or_default();
         let moved: Moves = nullable(source, "migrations.json")?;
         let rows = candidates::read_rows(source, live, &logins, &moved, &mut self.notes)?;
         if rows.is_empty() {
             return Ok(());
         }
-        if super::account_discovery_off(source)? {
-            self.notes.push("Retired subscriptions skipped because account discovery is off. Keep or enable account discovery and rerun import-legacy when ready.".into());
-            return Ok(());
-        }
-        let mut completed: Completed = read(source, STATE)?;
-        let mut auth: Fields = nullable(source, AUTH)?;
-        let mut plugins: store::List = nullable(source, PLUGINS)?;
+        let mut completed: Completed = self.read_target(source, STATE)?;
+        let mut auth: Fields = self
+            .read_target::<Option<_>>(source, AUTH)?
+            .unwrap_or_default();
+        let mut plugins: store::List = self
+            .read_target::<Option<_>>(source, PLUGINS)?
+            .unwrap_or_default();
         let original_count = logins.len();
         let mut diagnostics: BTreeMap<(&str, &str), usize> = BTreeMap::new();
         for row in rows {
@@ -388,24 +449,8 @@ impl Plan {
             if completed.seats.contains(&key) {
                 continue;
             }
-            if moved
-                .get(provider)
-                .is_some_and(|m| matches!(m.state.as_str(), "removed" | "plugin"))
-            {
-                skip(
-                    &mut diagnostics,
-                    "legacy move already completed or plugin removed; review the existing plugin in Plugins",
-                );
-                continue;
-            }
-            if !valid_id(&row.id)
-                || row.user.trim().is_empty()
-                || row.user.contains(char::is_control)
-            {
-                skip(
-                    &mut diagnostics,
-                    "no valid saved account identity; sign in to the community plugin",
-                );
+            if let Some(reason) = candidate_rejection(&row, &moved) {
+                skip(&mut diagnostics, reason);
                 continue;
             }
             let spec = match selected_plugin(&plugins, &row) {

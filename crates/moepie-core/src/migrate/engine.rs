@@ -538,7 +538,7 @@ impl Migration<'_> {
 
     fn retry_retired(&self, root: &Path, check_only: bool) -> Result<String> {
         let plan = retired::Plan::read(root, root)?;
-        if check_only || self.retired_space(root, &plan)? == 0 {
+        if self.retired_space(root, &plan)? == 0 || check_only {
             return Ok(retired_report(&plan));
         }
         let _lock = lock(root)?;

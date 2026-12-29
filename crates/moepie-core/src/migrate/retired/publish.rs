@@ -1,5 +1,8 @@
-use super::{AUTH, GROK_HOME, LOGINS, PLUGINS, Plan, STATE, proof};
-use crate::migrate::{Error, Progress, Result, engine, locate, tree};
+use super::{AUTH, GROK_HOME, LOGINS, PLUGINS, Plan, STATE, hash_bytes, proof};
+use crate::{
+    fs_store::{self, Access},
+    migrate::{Error, Progress, Result, engine, locate, tree},
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -80,24 +83,35 @@ impl Plan {
                 name.clone(),
                 File {
                     previous: None,
-                    next: grok_proof(&next, name)?.ok_or(Error::Verify)?,
+                    next: hash_bytes(bytes),
                 },
             );
         }
         for (name, bytes) in &self.files {
-            let old = proof(source, name)?;
+            let old = self.previous.get(name).ok_or(Error::Verify)?;
+            if proof(source, name)? != *old {
+                return Err(Error::Conflict);
+            }
             if old.is_some() {
                 copy(&source.join(name), &previous.join(name), progress)?;
+                if proof(&previous, name)? != *old {
+                    return Err(Error::Conflict);
+                }
             }
-            let staged = next.join(name);
-            tree::put(&staged, bytes, progress)?;
+            tree::put(&next.join(name), bytes, progress)?;
             publication.0.insert(
                 (*name).into(),
                 File {
-                    previous: old,
-                    next: tree::hash(&staged)?,
+                    previous: old.clone(),
+                    next: hash_bytes(bytes),
                 },
             );
+        }
+        // Finish staging before recording a transaction that recovery might undo.
+        for (name, file) in &publication.0 {
+            if live_proof(source, name)? != file.previous {
+                return Err(Error::Conflict);
+            }
         }
         Ok(publication)
     }
@@ -124,33 +138,78 @@ impl Publication {
     ) -> Result<()> {
         let staged = work.join("retired-next");
         for (name, file) in self.0.iter().filter(|(name, _)| grok_home(name)) {
-            if grok_proof(root, name)?.is_some()
-                || grok_proof(&staged, name)?.as_ref() != Some(&file.next)
-            {
-                return Err(Error::Conflict);
-            }
             progress.checkpoint("retired.grok.before")?;
-            tree::rename(&staged.join(name), &root.join(name), progress)?;
+            publish_grok(root, &staged, name, file)?;
             progress.checkpoint("retired.grok.after")?;
         }
         for (name, before, after) in FILES {
             let Some(file) = self.0.get(name) else {
                 continue;
             };
-            if proof(root, name)? != file.previous
-                || proof(&staged, name)?.as_ref() != Some(&file.next)
-            {
-                return Err(Error::Conflict);
-            }
             progress.checkpoint(before)?;
-            tree::atomic(&root.join(name), &fs::read(staged.join(name))?, progress)?;
-            if proof(root, name)?.as_ref() != Some(&file.next) {
-                return Err(Error::Verify);
-            }
+            publish_file(root, &staged, name, file, progress)?;
             progress.checkpoint(after)?;
         }
         Ok(())
     }
+}
+
+fn live_proof(root: &Path, name: &str) -> Result<Option<String>> {
+    if grok_home(name) {
+        grok_proof(root, name)
+    } else {
+        proof(root, name)
+    }
+}
+
+fn publish_file(
+    root: &Path,
+    staged: &Path,
+    name: &str,
+    file: &File,
+    progress: &dyn Progress,
+) -> Result<()> {
+    let path = staged.join(name);
+    if !locate::exists(&path)? {
+        return Err(Error::Conflict);
+    }
+    let bytes = fs::read(path)?;
+    if hash_bytes(&bytes) != file.next {
+        return Err(Error::Conflict);
+    }
+    let dest = root.join(name);
+    progress.checkpoint("atomic.before")?;
+    if proof(root, name)? != file.previous {
+        return Err(Error::Conflict);
+    }
+    // Use the normal atomic writer so the replacement is created in the
+    // destination directory, with that directory's permissions on Windows.
+    fs_store::write_atomic(&dest, &bytes, Access::Private)?;
+    tree::sync_parent(&dest)?;
+    progress.checkpoint("atomic.after")?;
+    if proof(root, name)?.as_ref() != Some(&file.next) {
+        return Err(Error::Verify);
+    }
+    Ok(())
+}
+
+fn publish_grok(root: &Path, staged: &Path, name: &str, file: &File) -> Result<()> {
+    if grok_proof(staged, name)?.as_ref() != Some(&file.next)
+        || grok_proof(root, name)? != file.previous
+    {
+        return Err(Error::Conflict);
+    }
+    replace(&staged.join(name), &root.join(name))?;
+    if grok_proof(root, name)?.as_ref() != Some(&file.next) {
+        return Err(Error::Verify);
+    }
+    Ok(())
+}
+
+fn replace(from: &Path, to: &Path) -> Result<()> {
+    fs::rename(from, to)?;
+    tree::sync_parent(to)?;
+    tree::sync_parent(from)
 }
 
 fn copy(from: &Path, to: &Path, progress: &dyn Progress) -> Result<()> {
@@ -171,48 +230,96 @@ pub(in crate::migrate) fn undo(
     work: &Path,
     progress: &dyn Progress,
 ) -> Result<()> {
+    let mut conflict = false;
     for (name, _, _) in FILES.into_iter().rev() {
         let Some(file) = publication.0.get(name) else {
             continue;
         };
-        let actual = proof(root, name)?;
-        if actual == file.previous {
-            continue;
-        }
-        if actual.as_ref() != Some(&file.next) || proof(previous, name)? != file.previous {
-            return Err(Error::Recovery);
-        }
-        let dest = root.join(name);
-        locate::validate(dest.parent().ok_or(Error::Recovery)?)?;
-        if file.previous.is_some() {
-            if !locate::exists(work)? {
-                tree::directory(work, progress)?;
-            }
-            // Recreate the backup in private staging, including mode and
-            // mtime, before a single replacement publishes it.
-            let temp = work.join("retired-restore");
-            engine::remove(&temp, progress)?;
-            copy(&previous.join(name), &temp, progress)?;
-            progress.checkpoint("retired.restore.before")?;
-            fs::rename(&temp, &dest)?;
-            tree::sync_parent(&dest)?;
-            tree::sync_parent(&temp)?;
-            progress.checkpoint("retired.restore.after")?;
-        } else {
-            engine::remove(&dest, progress)?;
+        match restore_file(root, previous, work, (name, file), progress) {
+            Err(Error::Recovery | Error::Conflict) => conflict = true,
+            result => result?,
         }
     }
     for (name, file) in publication.0.iter().filter(|(name, _)| grok_home(name)) {
-        if let Some(actual) = grok_proof(root, name)? {
-            if actual != file.next {
-                return Err(Error::Recovery);
-            }
-            if !locate::exists(work)? {
-                tree::directory(work, progress)?;
-            }
-            let leaf = name.strip_prefix("v2/").ok_or(Error::Recovery)?;
-            tree::rename(&root.join(name), &work.join(leaf), progress)?;
+        match restore_grok(root, work, name, file, progress) {
+            Err(Error::Recovery | Error::Conflict) => conflict = true,
+            result => result?,
         }
     }
+    if conflict {
+        return Err(Error::Recovery);
+    }
     Ok(())
+}
+
+fn restore_file(
+    root: &Path,
+    previous: &Path,
+    work: &Path,
+    (name, file): (&str, &File),
+    progress: &dyn Progress,
+) -> Result<()> {
+    let actual = proof(root, name)?;
+    if actual == file.previous {
+        return Ok(());
+    }
+    if actual.as_ref() != Some(&file.next) || proof(previous, name)? != file.previous {
+        return Err(Error::Recovery);
+    }
+    let dest = root.join(name);
+    locate::validate(dest.parent().ok_or(Error::Recovery)?)?;
+    if file.previous.is_some() {
+        if !locate::exists(work)? {
+            tree::directory(work, progress)?;
+        }
+        // Recreate the backup in private staging, including mode and mtime.
+        let temp = work.join("retired-restore");
+        engine::remove(&temp, progress)?;
+        copy(&previous.join(name), &temp, progress)?;
+        progress.checkpoint("retired.restore.before")?;
+        if proof(work, "retired-restore")? != file.previous
+            || proof(root, name)?.as_ref() != Some(&file.next)
+        {
+            return Err(Error::Recovery);
+        }
+        replace(&temp, &dest)?;
+        progress.checkpoint("retired.restore.after")?;
+    } else {
+        progress.checkpoint("remove.before")?;
+        if proof(root, name)?.as_ref() != Some(&file.next) {
+            return Err(Error::Recovery);
+        }
+        fs::remove_file(&dest)?;
+        tree::sync_parent(&dest)?;
+        progress.checkpoint("remove.after")?;
+    }
+    Ok(())
+}
+
+fn restore_grok(
+    root: &Path,
+    work: &Path,
+    name: &str,
+    file: &File,
+    progress: &dyn Progress,
+) -> Result<()> {
+    // A successful publication moves the staged directory out of work.
+    // While it is still there, a live directory belongs to another writer.
+    let Some(actual) = grok_proof(root, name)? else {
+        return Ok(());
+    };
+    if actual != file.next || locate::exists(&work.join("retired-next").join(name))? {
+        return Err(Error::Recovery);
+    }
+    if !locate::exists(work)? {
+        tree::directory(work, progress)?;
+    }
+    let leaf = name.strip_prefix("v2/").ok_or(Error::Recovery)?;
+    let discard = work.join(leaf);
+    progress.checkpoint("rename.before")?;
+    if locate::exists(&discard)? || grok_proof(root, name)?.as_ref() != Some(&file.next) {
+        return Err(Error::Recovery);
+    }
+    replace(&root.join(name), &discard)?;
+    progress.checkpoint("rename.after")
 }
