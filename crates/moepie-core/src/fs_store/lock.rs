@@ -1,11 +1,11 @@
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions, TryLockError},
-    io::{self, ErrorKind, Write},
+    io::{self, ErrorKind, Read, Write},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Keep separate handles in this process serialized even on a lockless mount.
@@ -152,8 +152,57 @@ impl Drop for FileLock {
     }
 }
 
+// Match the plugin host's ten-second limit for the short auth lock. Legacy
+// hosts leave an empty marker. Current writers use a random owner token.
+struct StaleMarker {
+    owner: Vec<u8>,
+    modified: SystemTime,
+}
+
+impl StaleMarker {
+    fn read(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)?
+        };
+        #[cfg(windows)]
+        let file = super::pin_file_for_read(path)?;
+        let info = file.metadata()?;
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&info) & 0x0400 != 0 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        if !info.is_file() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let modified = info.modified()?;
+        if modified.elapsed().unwrap_or_default() <= Duration::from_secs(10) {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        let mut owner = Vec::new();
+        // Read at most a small token even if another program replaced the file.
+        file.take(129).read_to_end(&mut owner)?;
+        if owner.len() > 128 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(Self { owner, modified })
+    }
+
+    fn remove_if_unchanged(&self, path: &Path) -> io::Result<()> {
+        let current = Self::read(path)?;
+        if current.modified != self.modified || current.owner != self.owner {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        fs::remove_file(path)
+    }
+}
+
 /// Coordinates with the plugin host's existing exclusive-create lock.
-/// A busy marker belongs to its writer and is left untouched.
+/// Only exclusive creation grants ownership, including after stale recovery.
 pub(crate) struct ExclusiveMarker {
     path: PathBuf,
     owner: String,
@@ -168,7 +217,19 @@ impl ExclusiveMarker {
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&path)?;
+        let mut file = match options.open(&path) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                let recovered =
+                    StaleMarker::read(&path).and_then(|marker| marker.remove_if_unchanged(&path));
+                if let Err(error) = recovered
+                    && error.kind() != ErrorKind::NotFound
+                {
+                    return Err(error);
+                }
+                options.open(&path)?
+            }
+            opened => opened?,
+        };
         if let Err(error) = file.write_all(owner.as_bytes()) {
             drop(file);
             let _ = fs::remove_file(&path);

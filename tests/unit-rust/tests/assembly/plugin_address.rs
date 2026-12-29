@@ -322,6 +322,76 @@ mod lapse_handoff {
         f.worker.host.shutdown().await.unwrap();
     }
 
+    async fn check_normal_retry(shutdown: bool) {
+        let mut f = Fixture::new("lapse-crash", true).await;
+        let before = f.prefs();
+        at_fixed_time(async {
+            fs::write(f.marker(), b"active writer").unwrap();
+            f.notice(SignIn::Renewed);
+            assert!(!f.worker.apply_lapses().await);
+            assert_eq!(f.prefs(), before);
+            assert_eq!(fs::read(f.marker()).unwrap(), b"active writer");
+            tokio::time::advance(Duration::from_secs(31)).await;
+            if shutdown {
+                f.stop.send_replace(true);
+            }
+            fs::remove_file(f.marker()).unwrap();
+            assert_eq!(f.worker.apply_lapses().await, !shutdown);
+        })
+        .await;
+        f.worker.host.shutdown().await.unwrap();
+        if shutdown {
+            assert_eq!(f.prefs(), before);
+        } else {
+            assert!(f.prefs()[0]["lapsed"].is_null());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_normal_worker_retries_after_31_seconds() {
+        check_normal_retry(false).await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_invalidates_an_ordinary_worker_retry() {
+        check_normal_retry(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_stale_auth_marker_cannot_block_sign_in_without_a_bun_writer() {
+        for (expired, owner) in [(true, ""), (false, "ab7db74e-aaa0-4be2-8e5a-c275f1d38a96")] {
+            let mut f = Fixture::new("lapse-crash", !expired).await;
+            fs::write(f.marker(), owner).unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(f.marker())
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(11))
+                .unwrap();
+            f.notice(if expired {
+                SignIn::Expired
+            } else {
+                SignIn::Renewed
+            });
+            at_fixed_time(async {
+                for _ in 0..3 {
+                    if f.worker.apply_lapses().await {
+                        break;
+                    }
+                    tokio::time::advance(Duration::from_secs(1)).await;
+                }
+            })
+            .await;
+            f.worker.host.shutdown().await.unwrap();
+            assert_eq!(
+                f.prefs()[0]["lapsed"].is_string(),
+                expired,
+                "stale marker blocked the write"
+            );
+            assert!(!f.marker().try_exists().unwrap());
+        }
+    }
+
     #[tokio::test]
     async fn a_slow_listener_move_preserves_both_sign_in_outcomes() {
         for expired in [true, false] {

@@ -5,7 +5,55 @@ use std::{
     time::Duration,
 };
 
-use super::FileLock;
+use super::{ExclusiveMarker, FileLock, StaleMarker};
+
+#[test]
+fn a_fresh_auth_marker_is_left_for_its_writer() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("plugin-auth.json.lock");
+    for owner in ["", "active"] {
+        fs::write(&path, owner).unwrap();
+        let result = ExclusiveMarker::try_take(path.clone());
+        assert!(matches!(result, Err(ref err) if err.kind() == ErrorKind::AlreadyExists));
+        assert_eq!(fs::read(&path).unwrap(), owner.as_bytes());
+    }
+}
+
+#[test]
+fn a_stale_auth_marker_cannot_remove_a_different_owner_with_the_same_timestamp() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("plugin-auth.json.lock");
+    let old = std::time::SystemTime::now() - Duration::from_secs(11);
+    let write = |owner| {
+        let mut file = fs::File::create(&path).unwrap();
+        std::io::Write::write_all(&mut file, owner).unwrap();
+        file.set_modified(old).unwrap();
+    };
+    write(b"old-owner");
+    let stale = StaleMarker::read(&path).unwrap();
+    write(b"new-owner");
+    assert_eq!(
+        fs::metadata(&path).unwrap().modified().unwrap(),
+        stale.modified
+    );
+    let error = stale.remove_if_unchanged(&path).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&path).unwrap(), b"new-owner");
+}
+
+#[test]
+fn a_touched_auth_marker_is_no_longer_stale() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("plugin-auth.json.lock");
+    let file = fs::File::create(&path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(11))
+        .unwrap();
+    let stale = StaleMarker::read(&path).unwrap();
+    file.set_modified(std::time::SystemTime::now()).unwrap();
+    let error = stale.remove_if_unchanged(&path).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    assert!(path.is_file());
+}
 
 #[test]
 fn a_failed_name_lookup_keeps_the_local_lock() {
