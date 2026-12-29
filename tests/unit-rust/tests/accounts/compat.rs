@@ -32,8 +32,14 @@ fn gateway_modes_follow_the_agent_and_channel() {
             .unwrap()
             .insert(p)
             .unwrap();
-        let row = json!([{"agent":id,"user":"North","on":true,"id":"a"}]);
-        fs::write(home.path("logins.json"), row.to_string()).unwrap();
+        let mut rows = json!([{"agent":id,"user":"North","on":true,"id":"a"}]);
+        if id == "copilot" {
+            rows[0]["auth"] = json!({"oauth_token":"synthetic"});
+            rows.as_array_mut().unwrap().push(json!(
+                {"agent":id,"user":"South","on":true,"id":"b"}
+            ));
+        }
+        fs::write(home.path("logins.json"), rows.to_string()).unwrap();
         let frame = Runtime::open(home.home(), clock()).unwrap().pin();
         let channel = frame.generation.providers.get(id).unwrap();
         let view = frame
@@ -42,7 +48,9 @@ fn gateway_modes_follow_the_agent_and_channel() {
             .unwrap()
             .snapshot(&frame.generation.providers, NOW)
             .unwrap();
+        assert_eq!(view.accounts[id].len(), 1, "{id} eligible logins");
         let row = &view.accounts[id][0];
+        assert_eq!(row.login.key.id, "a");
         assert_eq!(Subscriptions::enabled(channel, row), ready);
         let expected = if !ready {
             Mode::Switch
