@@ -579,6 +579,12 @@ fn only_one_recovering_probe() {
         (Skip::Cooling, Some(60_000))
     );
     assert_eq!(p.order[0].row.rest.as_ref().unwrap().until.as_second(), 30);
+    assert_eq!(p.cooling.len(), 1);
+    assert_eq!(p.cooling[0].provider.id, "a");
+    assert_eq!(
+        p.cooling[0].row.rest.as_ref().unwrap().until.as_second(),
+        60
+    );
 }
 #[test]
 fn provider_fallback_and_key_exclusions() {

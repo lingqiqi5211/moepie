@@ -63,6 +63,9 @@ pub struct Plan {
     pub asked_effort: String,
     /// Context-limited alternatives retained for the attempt loop.
     pub small: Vec<Candidate>,
+    /// Eligible seats held for no credits and ordinary lanes omitted as cooling.
+    pub week_held: Vec<Candidate>,
+    pub cooling: Vec<Candidate>,
     pub affinity: Option<affinity::Decision>,
     pub routing_key: Option<SessionKey>,
     pub rules: Vec<AppliedRule>,
@@ -442,6 +445,7 @@ pub(crate) fn filtered(
     }
     rules::roomy(&mut result, &work);
     work.probe(&mut result);
+    work.week_held(&mut result);
     if view.planning.mode == routes::Mode::Advance
         && let (Some((_, table)), Some(key), Some(decision)) =
             (view.session, result.routing_key, &mut result.affinity)

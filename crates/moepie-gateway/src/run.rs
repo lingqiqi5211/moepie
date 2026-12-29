@@ -47,7 +47,7 @@ use moepie_protocol::{
 };
 use order::Order;
 use outcome::Failure;
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 struct Request {
@@ -267,7 +267,7 @@ impl Request {
         let Some(host) = &services.accounts else {
             return false;
         };
-        if !host.codex_reset_week(&self.frame, c).await {
+        if !host.codex_reset_week(&self.frame, c, self.started).await {
             return false;
         }
         let now = self.now();
@@ -276,16 +276,18 @@ impl Request {
         true
     }
 
-    async fn reset_before_paid(&mut self, c: &Candidate, checked: &mut HashSet<String>) {
-        if c.row.seat.credits
+    async fn reset_before_paid(&mut self, c: &Candidate, order: &mut Order) {
+        if !order.reset_spent
+            && !c.row.seat.free
+            && c.row.seat.credits
             && self
                 .readings
                 .allowances
                 .get(&c.row.key)
                 .is_some_and(|a| a.week_used_up(self.now()))
-            && checked.insert(c.row.key.clone())
+            && order.reset_checked.insert(c.row.key.clone())
         {
-            self.codex_week_reset(c).await;
+            order.reset_spent = self.codex_week_reset(c).await;
         }
     }
 
@@ -306,6 +308,19 @@ impl Request {
             else {
                 if order.resort(self, last) {
                     continue;
+                }
+                if ask.purpose == Purpose::Generate {
+                    for c in order.week_candidates(self) {
+                        if self.codex_week_reset(&c).await {
+                            order.reset_spent = true;
+                            wire::configure(&self.g, &c);
+                            order.retry_reset(c);
+                            break;
+                        }
+                    }
+                    if !order.last() {
+                        continue;
+                    }
                 }
                 return Ok(None);
             };
@@ -345,7 +360,6 @@ impl Request {
         let mut last = None;
         let mut local = None;
         let mut scheduled = None;
-        let mut reset_checked = HashSet::new();
         loop {
             let c = match self
                 .next_candidate(&mut order, &mut alive, &ask, (&mut scheduled, &mut last))
@@ -362,7 +376,7 @@ impl Request {
                 continue;
             };
             if ask.purpose == Purpose::Generate {
-                self.reset_before_paid(&c, &mut reset_checked).await;
+                self.reset_before_paid(&c, &mut order).await;
             }
             let prepared = match self
                 .prepare_attempt(&model, &ask, &c, pending.clone())
@@ -406,19 +420,8 @@ impl Request {
                 break;
             }
             let generate = ask.purpose == Purpose::Generate;
-            let reset = generate
-                && failure.quota()
-                && order.last()
-                && reset_checked.insert(c.row.key.clone())
-                && self.codex_week_reset(&c).await;
-            let retry = reset || order.failed(&self, &c, &failure);
+            let mut retry = order.failed(&self, &c, &failure);
             Self::remember_reply(&mut failure, &mut last, &model);
-            if reset {
-                self.failed(&failure, true);
-                order.retry_reset(c);
-                continue;
-            }
-            let mut retry = retry;
             if generate {
                 order.patience.note(&self, &c, &failure, !retry);
             }
@@ -426,6 +429,7 @@ impl Request {
                 scheduled = order.patience.next(&alive, ask.protocol);
                 retry = scheduled.is_some() || order.resort(&self, &mut last);
             }
+            retry |= generate && order.last() && order.can_check_week(&self);
             self.failed(&failure, retry);
             if !retry {
                 break;

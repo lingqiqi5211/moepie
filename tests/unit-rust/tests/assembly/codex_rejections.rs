@@ -552,6 +552,7 @@ async fn ordinary_openai_key_never_uses_subscription_signing_or_account() {
 
     let vendor = Vendor::start(Expiry::None, 76).await;
     let rig = Rig::start(&vendor, false).await;
+    fs::write(rig.home.path("settings.json"), b"{").unwrap();
     let mut provider = ProviderSettings::new("api-only");
     provider.endpoints.chat = Some(format!("http://{}/v1", vendor.addr));
     provider.models.push(MODEL.into());

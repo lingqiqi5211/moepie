@@ -234,7 +234,12 @@ impl Accounts for Host {
             })
         })
     }
-    fn codex_reset_week<'a>(&'a self, _: &'a Frame, c: &'a Candidate) -> BoxFuture<'a, bool> {
+    fn codex_reset_week<'a>(
+        &'a self,
+        _: &'a Frame,
+        c: &'a Candidate,
+        _: tokio::time::Instant,
+    ) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             self.week_resets.lock().unwrap().push(c.row.key.clone());
             false

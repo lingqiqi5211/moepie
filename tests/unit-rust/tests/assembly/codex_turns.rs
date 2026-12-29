@@ -63,6 +63,7 @@ struct Calls {
     first_usage: Mutex<Option<Value>>,
     reset_cards: Mutex<Vec<String>>,
     reset_card_id: Mutex<Option<&'static str>>,
+    reset_card_remaining: Mutex<Option<Duration>>,
     reset_attempts: Mutex<Vec<(String, Value)>>,
     pause_reset: Mutex<Option<RequestPause>>,
     usage_rejection: Mutex<Option<(StatusCode, &'static str)>>,
@@ -77,6 +78,8 @@ struct Calls {
     hold_turn: AtomicBool,
     reject_second: Mutex<Option<&'static str>>,
     api: Mutex<Vec<(axum::http::HeaderMap, Bytes)>>,
+    reject_api_context: AtomicBool,
+    quota_refusals: Mutex<[usize; 2]>,
 }
 
 struct RequestPause {
@@ -208,9 +211,22 @@ impl Vendor {
                 } else {
                     None
                 };
-                let capped = matches!(expiry, Expiry::Usage) && headers["chatgpt-account-id"] == "ws-one";
+                let first = headers["chatgpt-account-id"] == "ws-one";
+                let capped = matches!(expiry, Expiry::Usage) && first;
                 turns.posts.lock().unwrap().push((headers, body));
-                if let Some(code) = rejected {
+                let quota = {
+                    let mut all = turns.quota_refusals.lock().unwrap();
+                    let left = &mut all[usize::from(!first)];
+                    let quota = *left > 0;
+                    *left = left.saturating_sub(1);
+                    quota
+                };
+                if quota {
+                    if first && let Some(usage) = turns.first_usage.lock().unwrap().as_mut() {
+                        usage["rate_limit"]["secondary_window"]["used_percent"] = 100.into();
+                    }
+                    (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":{"type":"usage_limit_reached"}}))).into_response()
+                } else if let Some(code) = rejected {
                     (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":code}}))).into_response()
                 } else if turns.hold_turn.load(Ordering::Relaxed) {
                     let initial = ANSWER.split("data: {\"type\":\"response.completed\"").next().unwrap();
@@ -244,9 +260,13 @@ impl Vendor {
             }))
             .route("/v1/chat/completions", post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
                 api.api.lock().unwrap().push((headers, body));
-                Json(json!({"id":"chatcmpl-fixture","model":MODEL,
-                    "choices":[{"index":0,"message":{"role":"assistant","content":"api fixture"},"finish_reason":"stop"}],
-                    "usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}))
+                if api.reject_api_context.load(Ordering::Relaxed) {
+                    (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error":{"code":"context_length_exceeded"}}))).into_response()
+                } else {
+                    Json(json!({"id":"chatcmpl-fixture","model":MODEL,
+                        "choices":[{"index":0,"message":{"role":"assistant","content":"api fixture"},"finish_reason":"stop"}],
+                        "usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}})).into_response()
+                }
             }))
             .route("/oauth/token", post(move |Json(body): Json<Value>| async move {
                 oauth.oauth.lock().unwrap().push(body);

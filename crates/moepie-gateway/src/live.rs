@@ -355,6 +355,7 @@ pub trait Accounts: Send + Sync {
         &'a self,
         _frame: &'a Frame,
         _candidate: &'a crate::plan::Candidate,
+        _began: tokio::time::Instant,
     ) -> BoxFuture<'a, bool> {
         Box::pin(async { false })
     }

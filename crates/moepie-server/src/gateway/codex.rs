@@ -284,8 +284,9 @@ impl Accounts for Host {
         &'a self,
         frame: &'a Frame,
         candidate: &'a Candidate,
+        began: tokio::time::Instant,
     ) -> Work<'a, bool> {
-        Box::pin(self.reset_week(frame, candidate))
+        Box::pin(self.reset_week(frame, candidate, began))
     }
 
     fn codex_unauthorized<'a>(&'a self, checkout: &'a Checkout, body: &'a [u8]) -> Work<'a, bool> {

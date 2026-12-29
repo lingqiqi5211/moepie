@@ -215,7 +215,11 @@ impl Request {
                     if let Some(original) = recovery.take() {
                         return Err(original);
                     }
-                    if recovered || mode != Mode::Peek || ask.purpose != Purpose::Generate {
+                    if recovered
+                        || mode != Mode::Peek
+                        || ask.purpose != Purpose::Generate
+                        || !Query::from(ask).pin.trim().is_empty()
+                    {
                         return Err(e);
                     }
                     recoverable = self.week_lanes(&e);

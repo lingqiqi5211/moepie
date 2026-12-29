@@ -21,7 +21,7 @@ use moepie_gateway::{
     plan::Candidate,
 };
 use reqwest::{Method, Request, header};
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 use tokio::{
     sync::watch,
     task::JoinHandle,
@@ -62,22 +62,26 @@ fn stopping(stop: Option<&Stop>) -> bool {
     stop.is_some_and(|signal| signal.has_changed().unwrap_or(true))
 }
 
+async fn until_stop<T>(work: impl Future<Output = T>, stop: Option<Stop>) -> Result<T, Error> {
+    if let Some(mut signal) = stop {
+        tokio::select! { biased;
+            _ = signal.changed() => Err(Error::Unavailable),
+            result = work => Ok(result),
+        }
+    } else {
+        Ok(work.await)
+    }
+}
+
 async fn send(
     ready: &Ready,
     request: Request,
     deadline: Instant,
-    mut stop: Option<Stop>,
+    stop: Option<Stop>,
 ) -> Result<(u16, Vec<u8>), Error> {
-    let network = timeout_at(deadline, ready.network.send(request));
-    let result = if let Some(signal) = stop.as_mut() {
-        tokio::select! { biased;
-            _ = signal.changed() => return Err(Error::Unavailable),
-            reply = network => reply,
-        }
-    } else {
-        network.await
-    };
-    result.map_err(|_| Error::Timeout)?
+    until_stop(timeout_at(deadline, ready.network.send(request)), stop)
+        .await?
+        .map_err(|_| Error::Timeout)?
 }
 
 fn endpoint(path: &str) -> String {
@@ -119,7 +123,7 @@ impl Host {
                     previous,
                 })
                 .await;
-            previous = self.runtime.clock.now();
+            previous = wall;
             let Ok(rows) = rows else {
                 continue;
             };
@@ -225,29 +229,52 @@ impl Host {
         .await
     }
 
-    pub(super) async fn reset_week(&self, frame: &Frame, candidate: &Candidate) -> bool {
-        let result = async {
+    pub(super) async fn reset_week(
+        &self,
+        frame: &Frame,
+        candidate: &Candidate,
+        began: Instant,
+    ) -> bool {
+        let deadline = Instant::now() + TIMEOUT;
+        let begin = async {
             let ask = self.authorization(frame, candidate, false)?;
             let settings = self.maintenance_settings().await?;
             if !settings.resets(&ask.user, ResetReason::Week) {
-                return Ok(false);
+                return Err(Error::Unavailable);
             }
             let current = self.checkout(&ask).await?;
-            if !self.quotas.start_week(&current.checkout) {
-                return Ok(false);
-            }
-            let checked = self.observe(&ask, None).await?;
-            if maintenance::spent_week(&checked.usage.limits, self.runtime.clock.now()).is_none() {
-                if checked.usage.limits.iter().any(maintenance::window) {
-                    self.quotas.week_available(&checked.ready.checkout);
-                }
-                return Ok(false);
-            }
-            self.redeem(&ask, checked, ResetReason::Week, None).await
+            Ok((ask, self.quotas.start_week(&current.checkout, began)))
         };
-        timeout_at(Instant::now() + TIMEOUT, result)
-            .await
-            .is_ok_and(|out| out.unwrap_or(false))
+        let Ok(Ok((ask, flight))) = timeout_at(deadline, begin).await else {
+            return false;
+        };
+        let wait = match flight {
+            quota::Week::Done(reset) => return reset,
+            quota::Week::Wait(wait) => wait,
+            quota::Week::Start(flight, wait) => {
+                let host = self.clone();
+                let owner = ask.clone();
+                tokio::spawn(async move {
+                    let reset = timeout_at(deadline, host.spend_week(&owner))
+                        .await
+                        .is_ok_and(|out| out.unwrap_or(false));
+                    flight.finish(reset);
+                });
+                wait
+            }
+        };
+        quota::wait_week(wait).await && self.checkout(&ask).await.is_ok()
+    }
+
+    async fn spend_week(&self, ask: &Authorized) -> Result<bool, Error> {
+        let checked = self.observe(ask, None).await?;
+        if maintenance::spent_week(&checked.usage.limits, self.runtime.clock.now()).is_none() {
+            if checked.usage.limits.iter().any(maintenance::window) {
+                self.quotas.week_available(&checked.ready.checkout);
+            }
+            return Ok(false);
+        }
+        self.redeem(ask, checked, ResetReason::Week, None).await
     }
 
     async fn maintenance_pass(
@@ -316,8 +343,8 @@ impl Host {
 
     async fn observe(&self, ask: &Authorized, stop: Option<Stop>) -> Result<Reading, Error> {
         let deadline = Instant::now() + TIMEOUT;
-        let prepared = timeout_at(deadline, self.ready(ask, None))
-            .await
+        let prepared = until_stop(timeout_at(deadline, self.ready(ask, None)), stop.clone())
+            .await?
             .map_err(|_| Error::Timeout)??;
         let first = self.read(ask, prepared, deadline, stop.clone()).await?;
         if !quota::rejected(&first.reply) {
@@ -330,12 +357,10 @@ impl Host {
         if stopping(stop.as_ref()) {
             return Err(Error::Unavailable);
         }
-        let ready = timeout_at(
-            deadline,
-            self.renew(ask, &first.ready.checkout, super::Reason::Unauthorized),
-        )
-        .await
-        .map_err(|_| Error::Timeout)??;
+        let renewal = self.renew(ask, &first.ready.checkout, super::Reason::Unauthorized);
+        let ready = until_stop(timeout_at(deadline, renewal), stop.clone())
+            .await?
+            .map_err(|_| Error::Timeout)??;
         let next = self.read(ask, ready, deadline, stop).await?;
         if quota::rejected(&next.reply) {
             self.mark_renewed(next.ready).await?;
@@ -352,7 +377,7 @@ impl Host {
         stop: Option<Stop>,
     ) -> Result<Observation, Error> {
         let rt = self.runtime.clone();
-        let account = ready.auth.account_id.clone();
+        let account = ready.checkout.observed.seat.clone();
         let revision = blocking(move || {
             Journal::new(&rt.root)
                 .revision(&account, rt.clock.now())
@@ -480,7 +505,7 @@ impl Host {
 
         let rt = self.runtime.clone();
         let user = ask.user.clone();
-        let account = ready.auth.account_id.clone();
+        let account = ready.checkout.observed.seat.clone();
         let signal = stop.clone();
         let limits = observed.usage.limits;
         let id = card.id.clone();
@@ -548,14 +573,15 @@ impl Host {
             let outcome = reset::outcome(&body).ok_or(Error::Network)?;
             Some(outcome)
         };
-        self.finish_reset(ask, &ready, claim, outcome).await
+        self.finish_reset(ask, &ready, (claim, reason), outcome)
+            .await
     }
 
     async fn finish_reset(
         &self,
         ask: &Authorized,
         ready: &Ready,
-        claim: Redeem,
+        (claim, reason): (Redeem, ResetReason),
         outcome: Option<reset::Reply>,
     ) -> Result<bool, Error> {
         let rt = self.runtime.clone();
@@ -577,7 +603,8 @@ impl Host {
             })
             .await?;
             let fresh = self.still_current(ask, ready).await?;
-            self.quotas.restarted(&fresh.checkout, Instant::now());
+            self.quotas
+                .restarted(&fresh.checkout, Instant::now(), Some(reason));
             return Ok(true);
         }
         blocking(move || {
@@ -631,7 +658,8 @@ impl Host {
         };
         let mut model_scope = ask.clone();
         model_scope.model = Some(model.model.id.clone());
-        let (prompt, _) = self.models.prompt(&ready, &model.upstream).await;
+        let (prompt, _) =
+            until_stop(self.models.prompt(&ready, &model.upstream), stop.clone()).await?;
         let request = warm_request(&ready, model, &prompt)?;
         self.still_current(&model_scope, &ready).await?;
         let attempt =
@@ -647,9 +675,10 @@ impl Host {
         let success = if current.is_err() || !allowed || stopping(stop.as_ref()) {
             None
         } else {
-            let (status, body) = send(&ready, request, Instant::now() + TIMEOUT, stop).await?;
+            let (status, body) =
+                send(&ready, request, Instant::now() + TIMEOUT, stop.clone()).await?;
             if quota::rejected(&(status, body.clone())) {
-                self.rejected(&ready.checkout, &body).await;
+                let _ = until_stop(self.rejected(&ready.checkout, &body), stop).await;
             }
             Some((200..300).contains(&status))
         };
@@ -662,7 +691,7 @@ impl Host {
         .await?;
         if success == Some(true) {
             let fresh = self.still_current(&model_scope, &ready).await?;
-            self.quotas.restarted(&fresh.checkout, Instant::now());
+            self.quotas.restarted(&fresh.checkout, Instant::now(), None);
         }
         Ok(())
     }
