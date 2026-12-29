@@ -1,9 +1,9 @@
 #[cfg(unix)]
-use moepie_core::accounts::claude::{Claude, Location, Security, directory_service};
+use moepie_core::accounts::claude::{Claude, Location, Security, View, directory_service};
 use moepie_core::{
     accounts::{
         AccountKey, Error, Library, Source,
-        claude::{Link, Purpose, View, account_dir},
+        claude::{Link, Purpose, account_dir},
     },
     clock::SystemClock,
 };
