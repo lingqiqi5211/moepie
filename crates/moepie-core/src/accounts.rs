@@ -2,6 +2,7 @@
 #[doc(hidden)]
 pub mod claude;
 pub mod codex;
+pub mod copilot;
 mod disk;
 mod library;
 mod preferences;
@@ -299,6 +300,12 @@ pub struct LoginState {
     pub on: bool,
     pub paused: bool,
     pub off_until: Option<Timestamp>,
+}
+
+pub(crate) struct SignInEdit {
+    pub existing: Option<usize>,
+    pub record: Box<RawValue>,
+    pub rename: Option<(usize, Box<RawValue>)>,
 }
 
 pub struct Replacement<'a> {

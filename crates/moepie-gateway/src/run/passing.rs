@@ -3,6 +3,9 @@
 //! the whole request.
 mod continuing;
 mod edits;
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/copilot_proxy.rs"]
+mod tests;
 use super::*;
 use crate::{
     prepare::{Prepared, route},
@@ -15,6 +18,30 @@ use moepie_core::providers::Model;
 pub(super) struct Lane<'a> {
     pub c: &'a Candidate,
     pub ask: &'a Ask<'a>,
+}
+
+fn copilot_refused(prepared: &Prepared<'_>, failure: &Failure) -> bool {
+    let crate::send::Backend::Account(crate::codex::dispatch::Attempt::Copilot(_, turn, _)) =
+        &prepared.backend
+    else {
+        return false;
+    };
+    !failure.in_band
+        && (failure.status == 401 || failure.status == 400 && turn.auto_refusal(&failure.body))
+}
+
+fn request_proxy<'a>(
+    backend: &'a crate::send::Backend,
+    fallback: Option<&'a str>,
+) -> Option<&'a str> {
+    use crate::{codex::dispatch::Attempt, send::Backend};
+    match backend {
+        Backend::Account(Attempt::Copilot(_, turn, _)) => turn.proxy.as_deref(),
+        Backend::Account(attempt) => attempt
+            .checkout()
+            .map_or(fallback, |account| account.proxy.as_deref()),
+        _ => fallback,
+    }
 }
 
 impl Lane<'_> {
@@ -245,12 +272,24 @@ impl Request {
         backend: &crate::send::Backend,
     ) {
         if let Some(pool) = &self.frame.network {
-            let proxy = match backend {
-                crate::send::Backend::Account(a) => a.checkout().map(|a| a.proxy.as_deref()),
-                _ => None,
-            };
-            pool.retire(target, proxy.unwrap_or_else(|| wire::proxy(c)));
+            pool.retire(target, request_proxy(backend, wire::proxy(c)));
         }
+    }
+
+    async fn retry_copilot<'a>(
+        &mut self,
+        lane: Lane<'_>,
+        model: &'a Model,
+        (order, failure): (&mut Order, Failure),
+        pending: Option<Pending>,
+    ) -> Result<Prepared<'a>, ResultOf<'a>> {
+        self.resend(&lane, order, failure).await?;
+        self.prepare_attempt(model, lane.ask, lane.c, pending)
+            .await
+            .map_err(|reply| {
+                self.release();
+                ResultOf::Skip(*reply)
+            })
     }
 
     pub(super) async fn exchange<'a>(
@@ -264,6 +303,7 @@ impl Request {
         let Lane { c, ask } = lane;
         let mut edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
         let mut visited = vec![];
+        let mut retried_copilot = false;
         loop {
             let dest = prepared.delivery.dest;
             let target = prepared.backend.url();
@@ -299,13 +339,22 @@ impl Request {
                 }
                 Err(f) => *f,
             };
-            let checkout = match &prepared.backend {
-                crate::send::Backend::Account(attempt) => attempt.checkout(),
-                _ => None,
-            };
+            if !retried_copilot && copilot_refused(&prepared, &f) {
+                retried_copilot = true;
+                prepared = match self
+                    .retry_copilot(lane, model, (order, f), prepared.delivery.pending.clone())
+                    .await
+                {
+                    Ok(next) => next,
+                    Err(end) => return end,
+                };
+                edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
+                continue;
+            }
             if f.status == 401
                 && !f.in_band
-                && let Some(checkout) = checkout
+                && let crate::send::Backend::Account(attempt) = &prepared.backend
+                && let Some(checkout) = attempt.checkout()
                 && let Some(host) = &self.g.services().accounts
                 && host.codex_unauthorized(checkout, &f.body).await
             {

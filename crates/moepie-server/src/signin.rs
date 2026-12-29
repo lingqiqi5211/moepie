@@ -5,6 +5,7 @@ pub mod child_proxy;
 #[doc(hidden)]
 pub mod claude;
 pub mod codex;
+pub mod copilot;
 mod flows;
 mod renew;
 use crate::live::Runtime;
@@ -34,6 +35,7 @@ impl Registry {
         let mut registry = Self::default();
         codex::register(&mut registry, rt);
         claude::register(&mut registry, rt);
+        copilot::register(&mut registry, rt);
         registry
     }
     pub fn register(

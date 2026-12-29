@@ -87,8 +87,9 @@ impl Request {
         if let Some(provider) = host.provider(c) {
             return Some(provider);
         }
-        (c.provider.is_vertex() || matches!(agent(c), "codex" | "gemini" | "antigravity"))
-            .then(|| Provider::account(&c.provider, self.frame.signatures.clone()))
+        (c.provider.is_vertex()
+            || matches!(agent(c), "copilot" | "codex" | "gemini" | "antigravity"))
+        .then(|| Provider::account(&c.provider, self.frame.signatures.clone()))
     }
     pub(super) fn antigravity_turn(&self, c: &Candidate) -> bool {
         agent(c) == "antigravity" && self.ir.instructions.iter().any(|p| {
@@ -98,6 +99,9 @@ impl Request {
     fn route<'a>(&self, c: &'a Candidate) -> Route<'a> {
         let responses = match agent(c) {
             "codex" => true,
+            "copilot" if c.provider.account_only => self.entry(c).is_none_or(|e| {
+                e.model.apis.is_empty() || e.model.apis.contains(&Protocol::Responses)
+            }),
             "" | "copilot" if !c.provider.is_vertex() => self.model(c).is_some_and(|m| {
                 prepare::select(&m, Protocol::Responses, |_| true)
                     .is_some_and(|(d, _, _)| d == Protocol::Responses)
@@ -307,6 +311,7 @@ impl Request {
             Ok(login) => self.signed(model, &local, c, login).await?,
             Err(err) => {
                 let base = match agent(c) {
+                    "copilot" => moepie_protocol::vendor::COPILOT_ORIGIN,
                     "gemini" => moepie_protocol::vendor::CODE_ASSIST,
                     "antigravity" => moepie_protocol::vendor::ANTIGRAVITY,
                     _ => upstream::BASE,
@@ -446,6 +451,9 @@ impl Request {
         c: &Candidate,
         login: Signed,
     ) -> Result<(Protocol, Tools, Attempt), Box<Response>> {
+        if let Login::Copilot(turn) = login.login {
+            return self.copilot(ask, c, turn);
+        }
         let opts = self.wire_options(c);
         let name = &m.upstream;
         let dest = if c.provider.is_vertex() {
@@ -497,6 +505,66 @@ impl Request {
         let attempt = turn.sign(login, request).await?;
         Ok((dest, tools, attempt))
     }
+
+    fn copilot(
+        &self,
+        ask: &Ask<'_>,
+        c: &Candidate,
+        turn: crate::copilot::Turn,
+    ) -> Result<(Protocol, Tools, Attempt), Box<Response>> {
+        let opts = self.wire_options(c);
+        let model = &turn.model;
+        let preferred = if moepie_protocol::claude_model(model) {
+            Protocol::Messages
+        } else if opts.preferred_api == Some(Protocol::Responses) {
+            Protocol::Responses
+        } else {
+            ask.protocol
+        };
+        let dest = [
+            preferred,
+            Protocol::Chat,
+            Protocol::Responses,
+            Protocol::Messages,
+        ]
+        .into_iter()
+        .find(|wire| turn.apis.contains(wire))
+        .ok_or_else(|| bad(ask))?;
+        let (payload, tools) = if ask.protocol == dest && (dest != Protocol::Chat || ask.stream) {
+            let payload = prepare::native(ask, model, &opts);
+            let names = Names::native(dest, &payload);
+            (payload, Tools::Native(names))
+        } else {
+            let mut ir = self
+                .account_input(c, ask, dest, ask.body)
+                .ok_or_else(|| bad(ask))?
+                .0;
+            let payload = moepie_protocol::request::upstream(&ir, dest, model);
+            let tools = Tools::Cross(
+                Names::from_tools(&ir.tools),
+                std::mem::take(&mut ir.aliases),
+            );
+            (payload, tools)
+        };
+        Ok((
+            dest,
+            tools,
+            copilot_attempt(ask, &opts, turn, dest, payload)?,
+        ))
+    }
+}
+
+fn copilot_attempt(
+    ask: &Ask<'_>,
+    opts: &prepare::Options<'_>,
+    turn: crate::copilot::Turn,
+    dest: Protocol,
+    payload: Vec<u8>,
+) -> Result<Attempt, Box<Response>> {
+    let payload = opts.extra(payload, ask.protocol)?;
+    let payload = moepie_protocol::quirks::copilot::tools(dest, &turn.model, payload);
+    let request = turn.request(dest, payload).map_err(|_| bad(ask))?;
+    Ok(Attempt::Copilot(request, Box::new(turn), dest))
 }
 
 struct Turn<'a> {
@@ -562,6 +630,10 @@ impl Turn<'_> {
             }
         };
         let signed = match login.login {
+            Login::Copilot(turn) if agent(c) == "copilot" && turn.apis.contains(&dest) => {
+                let payload = moepie_protocol::request::upstream(&request, dest, &turn.model);
+                copilot_attempt(ask, opts, turn, dest, payload)?
+            }
             Login::ChatGpt {
                 id,
                 token,

@@ -47,11 +47,28 @@ fn map<T: DeserializeOwned>(fields: &JsonFields, key: &str) -> Result<HashMap<St
         .collect())
 }
 
-pub(super) fn apply(
+pub(super) fn project(
     p: &ProviderSettings,
     logins: &[Login],
+    aliases: &HashMap<super::AccountKey, super::copilot::legacy::Alias>,
     now: Timestamp,
 ) -> Result<Vec<Account>, Error> {
+    super::codex::legacy::validate(p, logins)?;
+    if p.id != super::copilot::ID || aliases.is_empty() {
+        return apply(p, logins, now);
+    }
+    let mut p = p.clone();
+    let mut logins = logins.to_vec();
+    for login in &mut logins {
+        if let Some(alias) = aliases.get(&login.key) {
+            alias.qualify(&mut p).map_err(|_| Error::Conflict)?;
+            login.user.clone_from(&alias.qualified);
+        }
+    }
+    apply(&p, &logins, now)
+}
+
+fn apply(p: &ProviderSettings, logins: &[Login], now: Timestamp) -> Result<Vec<Account>, Error> {
     let names = map::<String>(&p.accounts, "accountNames")?;
     let weights = map::<i64>(&p.accounts, "accountWeights")?;
     let lists = map::<Vec<Option<String>>>(&p.accounts, "accountModels")?;
@@ -115,18 +132,27 @@ pub(super) fn apply(
 
 pub(super) fn update<G>(
     root: &Path,
-    login: &Login,
+    (login, alias): (&Login, Option<&super::copilot::legacy::Alias>),
     setting: Setting,
     confirm: impl FnOnce() -> Result<G, Error>,
 ) -> Result<bool, Error> {
     let store = ProviderFile::open(&root.join("v2/providers.json")).map_err(problem)?;
     let before = store.snapshot();
     let id = &login.key.provider;
-    let p = before.get(id).ok_or(Error::NotFound)?;
-    let revision = p.revision();
+    let old = before.get(id).ok_or(Error::NotFound)?;
+    let revision = old.revision();
+    let mut updated = old.clone();
+    if let Some(alias) = alias {
+        alias.qualify(&mut updated).map_err(|_| Error::Conflict)?;
+    }
     let (billing, key, value) = change(&setting)?;
-    let user = normalized(&login.user);
-    let mut entries: JsonFields = field(if billing { &p.billing } else { &p.accounts }, key)?;
+    let user = normalized(alias.map_or(login.user.as_str(), |a| &a.qualified));
+    let fields = if billing {
+        &mut updated.billing
+    } else {
+        &mut updated.accounts
+    };
+    let mut entries: JsonFields = field(fields, key)?;
     let mut value = value;
     if let Setting::WindowCap { window, .. } = setting {
         let mut overrides = match entries.keys().find(|k| normalized(k) == user) {
@@ -141,7 +167,14 @@ pub(super) fn update<G>(
         };
     }
     set(&mut entries, &user, value)?;
-    let encoded = to_raw_value(&entries).map_err(|_| Error::InvalidData)?;
+    if entries.is_empty() {
+        fields.remove(key);
+    } else {
+        fields.insert(
+            key.into(),
+            to_raw_value(&entries).map_err(|_| Error::InvalidData)?,
+        );
+    }
     // ProviderFile persists after its callback returns. Hold the confirmation
     // guard in this outer scope until that write has completed.
     let mut guard = None;
@@ -150,16 +183,8 @@ pub(super) fn update<G>(
         if matches!(guard, Some(Err(_))) {
             return Err(ProviderError::Conflict);
         }
-        let fields = if billing {
-            &mut p.billing
-        } else {
-            &mut p.accounts
-        };
-        if entries.is_empty() {
-            fields.remove(key);
-        } else {
-            fields.insert(key.into(), encoded);
-        }
+        p.accounts = updated.accounts;
+        p.billing = updated.billing;
         Ok(())
     });
     guard.transpose()?;

@@ -16,6 +16,8 @@ use std::{
     },
 };
 
+mod sign_in;
+
 /// A configured subscription with no local sign-in observations yet. A host
 /// adapter replaces this source when it knows more than the saved facts.
 pub struct StoredSource(pub String);
@@ -55,6 +57,7 @@ struct Facts {
     pools: HashMap<String, Vec<Login>>,
     codex_credentials: Arc<HashMap<AccountKey, codex::Observation>>,
     claude_owners: Arc<claude::Owners>,
+    copilot_aliases: HashMap<AccountKey, super::copilot::legacy::Alias>,
 }
 impl Facts {
     fn empty(discovery: Discovery) -> Self {
@@ -64,6 +67,7 @@ impl Facts {
             pools: HashMap::new(),
             codex_credentials: Arc::default(),
             claude_owners: Arc::default(),
+            copilot_aliases: HashMap::new(),
         }
     }
 }
@@ -207,13 +211,21 @@ impl Library {
                     && p.id != "dimagent"
                     && (p.id != codex::ID || codex::eligible(providers))
                     && (p.id != claude::ID || claude::eligible(providers))
+                    && (!p.id.eq_ignore_ascii_case(super::copilot::ID)
+                        || super::copilot::eligible(providers))
             })
             .map(|p| -> Arc<dyn Source> {
                 views
                     .iter()
                     .find(|view| view.provider() == p.id)
                     .cloned()
-                    .unwrap_or_else(|| Arc::new(StoredSource(p.id.clone())))
+                    .unwrap_or_else(|| {
+                        if p.id == super::copilot::ID {
+                            Arc::new(super::copilot::Stored)
+                        } else {
+                            Arc::new(StoredSource(p.id.clone()))
+                        }
+                    })
             })
             .collect();
         if sources.is_empty() {
@@ -378,6 +390,13 @@ impl Library {
         let mut facts = Facts::empty(discovery);
         facts.digest = fingerprint(bytes);
         for source in &self.sources {
+            if source.provider() == super::copilot::ID {
+                match super::copilot::legacy::aliases(&source_rows(rows, source.as_ref())?) {
+                    Ok(aliases) => facts.copilot_aliases = aliases,
+                    Err(_) if self.gateway => continue,
+                    Err(_) => return Err(Error::Conflict),
+                }
+            }
             let logins = match project(rows, source.as_ref(), now) {
                 Ok(logins) => logins,
                 Err(_) if self.gateway => continue,
@@ -446,58 +465,6 @@ impl Library {
         self.write_checked(now, (renewal, None), edit, || Ok(()))
     }
 
-    /// Interactive sign-in checks the final seat against the rows read under
-    /// this lock. `claim` must atomically win against cancellation, without IO.
-    pub(crate) fn sign_in(
-        &self,
-        provider: &str,
-        now: Timestamp,
-        prepare: impl FnOnce(&str, &[SavedLogin]) -> Result<(Option<usize>, Box<RawValue>), Error>,
-        claim: impl FnOnce() -> Result<(), Error>,
-    ) -> Result<AccountKey, Error> {
-        let source = self.source(provider)?;
-        self.write_checked(
-            now,
-            (None, Some(source.agent())),
-            |rows| {
-                let saved = source_rows(rows, source.as_ref())?;
-                let (index, record) = prepare(source.agent(), &saved)?;
-                let previous = index
-                    .map(|i| saved.get(i).ok_or(Error::Conflict))
-                    .transpose()?;
-                let item = Replacement {
-                    previous,
-                    record: &record,
-                    state: None,
-                };
-                let key = rows
-                    .replace(source.as_ref(), &[item])?
-                    .pop()
-                    .ok_or(Error::Conflict)?;
-                let i = rows.index(source.agent(), &key.id)?;
-                rows.0[i].signed_in()?;
-                Ok(key)
-            },
-            claim,
-        )
-    }
-
-    pub(crate) fn sign_in_root(&self) -> &Path {
-        &self.disk.root
-    }
-
-    /// Capture a single source including hidden seats, which must not be
-    /// overwritten by a new connection with the same name.
-    pub(crate) fn sign_in_rows(&self, provider: &str) -> Result<Vec<SavedLogin>, Error> {
-        let source = self.source(provider)?;
-        let _writer = locked(&self.writers);
-        self.check()?;
-        let _lock = self.disk.lock()?;
-        self.check()?;
-        let file = self.disk.current()?;
-        source_rows(&file.rows, source.as_ref())
-    }
-
     fn write_checked<T>(
         &self,
         now: Timestamp,
@@ -526,7 +493,7 @@ impl Library {
             let source = self.source(&old.login.key.provider)?;
             let original = loaded.bytes.as_deref().ok_or(Error::NotFound)?;
             loaded.rows.encode_rotation(original, source.agent(), old)?
-        } else if matches!(target, Some(codex::ID | claude::ID)) {
+        } else if matches!(target, Some(codex::ID | claude::ID | super::copilot::ID)) {
             loaded.rows.encode_targeted(loaded.bytes.as_deref())?
         } else {
             loaded.rows.encode(&self.sources, now)?
@@ -546,18 +513,30 @@ impl Library {
         Ok(result)
     }
 
-    fn preference_target(&self, key: &AccountKey, now: Timestamp) -> Result<Login, Error> {
+    fn preference_target(
+        &self,
+        key: &AccountKey,
+        now: Timestamp,
+    ) -> Result<(Login, Option<super::copilot::legacy::Alias>), Error> {
         self.check()?;
         let loaded = self.writable()?;
         let source = self.source(&key.provider)?;
-        project(&loaded.rows, source.as_ref(), now)?
+        let login = project(&loaded.rows, source.as_ref(), now)?
             .into_iter()
             .find(|l| l.key == *key)
-            .ok_or(Error::NotFound)
+            .ok_or(Error::NotFound)?;
+        let alias = if key.provider == super::copilot::ID {
+            super::copilot::legacy::aliases(&source_rows(&loaded.rows, source.as_ref())?)
+                .map_err(|_| Error::Conflict)?
+                .remove(key)
+        } else {
+            None
+        };
+        Ok((login, alias))
     }
 
     fn preference(&self, key: AccountKey, setting: Setting, now: Timestamp) -> Result<(), Error> {
-        let login = {
+        let (login, alias) = {
             let _writer = locked(&self.writers);
             self.check()?;
             let _lock = self.disk.lock()?;
@@ -570,13 +549,14 @@ impl Library {
             let writer = locked(&self.writers);
             self.check()?;
             let lock = self.disk.lock()?;
-            let current = self.preference_target(&key, now)?;
-            if current.agent != login.agent || current.user != login.user {
+            let (current, current_alias) = self.preference_target(&key, now)?;
+            if current.agent != login.agent || current.user != login.user || current_alias != alias
+            {
                 return Err(Error::Conflict);
             }
             Ok((writer, lock))
         };
-        if preferences::update(&self.disk.root, &login, setting, confirm)? {
+        if preferences::update(&self.disk.root, (&login, alias.as_ref()), setting, confirm)? {
             self.changes.send_replace(());
         }
         Ok(())

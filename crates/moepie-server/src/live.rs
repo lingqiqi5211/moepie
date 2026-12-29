@@ -124,6 +124,9 @@ pub struct Runtime {
     pub(crate) claude: Option<Arc<crate::signin::claude::Login>>,
     // Set only by the in-crate assembly tests, never loaded from settings.
     pub(crate) codex_fixture: Option<std::net::SocketAddrV4>,
+    pub(crate) copilot_fixture: Option<moepie_gateway::copilot::Loopback>,
+    pub(crate) copilot_cli: Option<PathBuf>,
+    pub(crate) copilot: crate::gateway::copilot::Cache,
     zone: TimeZone,
     pub(crate) plugins: crate::plugins::Directory,
     slot: RwLock<Arc<Frame>>,
@@ -175,6 +178,16 @@ impl Runtime {
             Some(Arc::new(login)),
         )
     }
+    #[doc(hidden)]
+    pub fn with_copilot_fixture(mut self, endpoint: moepie_gateway::copilot::Loopback) -> Self {
+        self.copilot_fixture = Some(endpoint);
+        self
+    }
+    /// The process host can offer its local, already authenticated Copilot CLI.
+    pub fn with_copilot_cli(mut self, directory: PathBuf) -> Self {
+        self.copilot_cli = Some(directory);
+        self
+    }
     pub fn claude_accounts(&self) -> Option<&claude::Claude> {
         self.claude.as_ref().map(|login| &login.accounts)
     }
@@ -208,6 +221,9 @@ impl Runtime {
                     codex,
                     claude,
                     codex_fixture: None,
+                    copilot_fixture: None,
+                    copilot_cli: None,
+                    copilot: Default::default(),
                     clock,
                     zone,
                     plugins,

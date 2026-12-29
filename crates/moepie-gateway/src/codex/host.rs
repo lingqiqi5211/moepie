@@ -44,6 +44,7 @@ impl Loopback {
 }
 
 pub enum Login {
+    Copilot(crate::copilot::Turn),
     ChatGpt {
         id: String,
         token: String,
@@ -86,6 +87,7 @@ pub struct Catalog {
 }
 
 pub enum Refresh {
+    Blocked,
     Revoked,
     Unavailable,
     Timeout,

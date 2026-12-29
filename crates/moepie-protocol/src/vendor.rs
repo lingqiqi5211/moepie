@@ -50,6 +50,50 @@ fn domain(host: &str, suffix: &str) -> bool {
 }
 
 pub const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
+pub const GITHUB_SITE: &str = "github.com";
+pub const GITHUB_ORIGIN: &str = "https://github.com";
+pub const GITHUB_API: &str = "api.github.com";
+pub const COPILOT_API: &str = "api.githubcopilot.com";
+pub const COPILOT_ORIGIN: &str = "https://api.githubcopilot.com";
+const GHE_SUFFIX: &str = ".ghe.com";
+const COPILOT_SUFFIX: &str = ".githubcopilot.com";
+
+fn dns_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+pub fn github_enterprise(host: &str) -> bool {
+    host.strip_suffix(GHE_SUFFIX).is_some_and(dns_label)
+}
+
+pub fn github_standard(host: &str) -> bool {
+    matches!(host, GITHUB_SITE | "www.github.com")
+}
+
+/// Only the API service within GitHub's Copilot domain or the calling GHE
+/// tenant. The service can include a plan and region below its parent domain.
+pub fn copilot_standard_api(host: &str) -> bool {
+    host.strip_suffix(COPILOT_SUFFIX).is_some_and(|service| {
+        let mut labels = service.split('.');
+        labels.next() == Some("api") && labels.all(dns_label)
+    })
+}
+
+pub fn copilot_enterprise_api(host: &str, tenant: &str) -> bool {
+    github_enterprise(tenant)
+        && host
+            .strip_suffix(tenant)
+            .and_then(|h| h.strip_suffix('.'))
+            .is_some_and(|service| {
+                service == "copilot-api"
+                    || service.strip_prefix("copilot-api.").is_some_and(dns_label)
+            })
+}
 pub const OPENAI_API: &str = "api.openai.com";
 pub const GOOGLE_RETRY_INFO: &str = "type.googleapis.com/google.rpc.RetryInfo";
 // Fixed account endpoints, independent of catalog presets and key relays.
