@@ -68,7 +68,11 @@ pub(super) fn project(
     apply(&p, &logins, now)
 }
 
-fn apply(p: &ProviderSettings, logins: &[Login], now: Timestamp) -> Result<Vec<Account>, Error> {
+pub(super) fn apply(
+    p: &ProviderSettings,
+    logins: &[Login],
+    now: Timestamp,
+) -> Result<Vec<Account>, Error> {
     let names = map::<String>(&p.accounts, "accountNames")?;
     let weights = map::<i64>(&p.accounts, "accountWeights")?;
     let lists = map::<Vec<Option<String>>>(&p.accounts, "accountModels")?;
