@@ -15,7 +15,7 @@ use std::{
     sync::Arc,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     time::timeout,
 };
 
@@ -97,6 +97,7 @@ fn dialogue() {
 
 fn family(case: &str, address: &str) {
     // Connect in a known order so the test can wait for the wrapper's exit.
+    println!("synthetic-family");
     let mut line = TcpStream::connect(address).unwrap();
     let mut command = std::process::Command::new(env::current_exe().unwrap());
     command
@@ -132,16 +133,59 @@ fn terminal(home: &TestSandbox, case: &str, address: &str) -> Command {
         .stderr(std::process::Stdio::piped())
 }
 
-async fn line_contains(output: &mut BufReader<tokio::process::ChildStdout>, needle: &str) {
-    let mut line = String::new();
-    for _ in 0..32 {
-        let read = output.read_line(&mut line).await.unwrap();
-        assert!(read > 0, "terminal closed before {needle}; read {line:?}");
-        if line.contains(needle) {
+// ConPTY can wait for the cursor position and device attributes before
+// starting the child. Like the gateway, answer before waiting for a newline.
+async fn terminal_marker(
+    input: &mut (impl tokio::io::AsyncWrite + Unpin),
+    output: &mut (impl tokio::io::AsyncRead + Unpin),
+    marker: &[u8],
+) {
+    let mut seen = Vec::new();
+    let mut lines = 0;
+    while seen.len() < 8192 && lines < 32 {
+        let byte = output
+            .read_u8()
+            .await
+            .expect("terminal closed before marker");
+        seen.push(byte);
+        if seen.ends_with(marker) {
             return;
         }
+        if seen.ends_with(b"\x1b[6n") {
+            input.write_all(b"\x1b[1;1R").await.unwrap();
+        } else if seen.ends_with(b"\x1b[c") || seen.ends_with(b"\x1b[0c") {
+            input.write_all(b"\x1b[?1;2c").await.unwrap();
+        }
+        lines += usize::from(byte == b'\n');
     }
-    panic!("missing {needle} in {line:?}");
+    panic!("missing terminal marker {marker:?} in {seen:?}");
+}
+
+#[tokio::test]
+async fn terminal_fixture_answers_split_queries_before_the_program_starts() {
+    let (mut peer, terminal) = tokio::io::duplex(1);
+    let (mut output, mut input) = tokio::io::split(terminal);
+    let before_start = async {
+        for (query, reply) in [
+            (&b"\x1b[6n"[..], &b"\x1b[1;1R"[..]),
+            (b"\x1b[c", b"\x1b[?1;2c"),
+            (b"\x1b[0c", b"\x1b[?1;2c"),
+        ] {
+            peer.write_all(query).await.unwrap();
+            let mut received = vec![0; reply.len()];
+            peer.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, reply);
+        }
+        peer.write_all(b"ready").await.unwrap();
+    };
+    timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(
+            before_start,
+            terminal_marker(&mut input, &mut output, b"ready")
+        );
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -153,9 +197,9 @@ async fn terminal_supplies_a_real_terminal_and_preserves_its_environment() {
     let mut diagnostics = BufReader::new(child.stderr.take().unwrap()).lines();
     timeout(SOON, async {
         let dialogue = async {
-            line_contains(&mut output, "synthetic-ready").await;
+            terminal_marker(&mut input, &mut output, b"synthetic-ready").await;
             input.write_all(b"synthetic input\r").await.unwrap();
-            line_contains(&mut output, "synthetic-answer").await;
+            terminal_marker(&mut input, &mut output, b"synthetic-answer").await;
             assert!(child.wait().await.unwrap().success());
         };
         tokio::pin!(dialogue);
@@ -185,7 +229,21 @@ async fn terminal_cancellation_reaps_descendants_even_if_the_wrapper_exited_or_o
             .apply(terminal(&home, case, &address.to_string()))
             .spawn()
             .unwrap();
-        tokio::task::block_in_place(|| family.meet());
+        let started = std::time::Instant::now();
+        // Stop reading before releasing the two connections. The blocked
+        // case must still fill its output pipe while the lease is held.
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        timeout(
+            SOON,
+            terminal_marker(
+                child.stdin.as_mut().unwrap(),
+                &mut output,
+                b"synthetic-family",
+            ),
+        )
+        .await
+        .unwrap();
+        tokio::task::block_in_place(|| family.meet_since(started));
         let mut handovers = claude.handovers();
         let switch = tokio::spawn({
             let (claude, key) = (claude.clone(), key.clone());
