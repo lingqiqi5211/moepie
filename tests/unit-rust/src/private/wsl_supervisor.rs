@@ -63,6 +63,10 @@ fn guest_fixture() {
         "supervisor" => supervise(&root, &scenario),
         "launcher" => {
             let mut worker = fixture(&root, &scenario, "detached").0.into_std();
+            #[expect(
+                clippy::zombie_processes,
+                reason = "the supervisor must adopt and reap this child after the launcher exits"
+            )]
             let _child = worker
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
