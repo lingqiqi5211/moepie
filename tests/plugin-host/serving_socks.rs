@@ -390,7 +390,10 @@ async fn retired_socks_listener_and_idle_clients_close_even_with_a_pinned_frame(
     // Read just the temporary port inside the test host. No real fetch, no
     // credentials in the model listing, and no proxy-side connection needed.
     fs::write(sandbox.path("fixture.ts"), r#"
-        import {routedFetch} from './my-cache/plugin-host/v1/route.ts';
+        import {pathToFileURL} from 'node:url';
+        // Use the host's spelling of the path. A differently cased Windows
+        // temp directory can give a relative import its own routing scope.
+        const {routedFetch} = await import(new URL('./route.ts', pathToFileURL(Bun.main)).href);
         const port = routedFetch((_url, opts) => Promise.resolve(new Response(new URL(opts.proxy).port)));
         export default (_ctx, opts) => ({
           provider:{id:'example-local', async models() {
