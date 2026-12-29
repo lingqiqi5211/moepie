@@ -13,6 +13,23 @@ use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if let Some(result) = moepie_core::proc::claude_wsl_child(&args) {
+        return ExitCode::from(result.unwrap_or(1));
+    }
+    if let Some(result) = moepie_core::proc::terminal_child(&args) {
+        return match result {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => finish(Err(error)),
+        };
+    }
+    if let Some(result) = moepie_server::claude_tool_child(&args) {
+        return if result.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if let Some(accepted) = moepie_core::accounts::claude::browser(&args) {
         return if accepted {
             ExitCode::SUCCESS

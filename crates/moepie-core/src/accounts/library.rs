@@ -54,6 +54,18 @@ struct Facts {
     digest: Option<[u8; 32]>,
     pools: HashMap<String, Vec<Login>>,
     codex_credentials: Arc<HashMap<AccountKey, codex::Observation>>,
+    claude_owners: Arc<claude::Owners>,
+}
+impl Facts {
+    fn empty(discovery: Discovery) -> Self {
+        Self {
+            discovery,
+            digest: None,
+            pools: HashMap::new(),
+            codex_credentials: Arc::default(),
+            claude_owners: Arc::default(),
+        }
+    }
 }
 
 // A backup can disappear and return with identical bytes. Invalidate private
@@ -216,15 +228,9 @@ impl Library {
     }
 
     fn gateway_facts(&self, now: Timestamp, previous: Option<&Self>) -> Facts {
-        let empty = |discovery| Facts {
-            discovery,
-            digest: None,
-            pools: HashMap::new(),
-            codex_credentials: Arc::default(),
-        };
         match self.disk.disabled() {
-            Ok(true) => return empty(Discovery::Disabled),
-            Err(_) => return empty(Discovery::SettingsUnavailable),
+            Ok(true) => return Facts::empty(Discovery::Disabled),
+            Err(_) => return Facts::empty(Discovery::SettingsUnavailable),
             Ok(false) => (),
         }
         let (file, discovery) = match self.disk.current() {
@@ -242,13 +248,13 @@ impl Library {
                     return facts;
                 }
                 let Ok(backup) = self.disk.backup() else {
-                    return empty(Discovery::Unavailable);
+                    return Facts::empty(Discovery::Unavailable);
                 };
                 (backup, Discovery::Recovered)
             }
         };
         self.facts(&file.rows, file.bytes.as_deref(), now, discovery)
-            .unwrap_or_else(|_| empty(Discovery::Unavailable))
+            .unwrap_or_else(|_| Facts::empty(Discovery::Unavailable))
     }
 
     /// Compare a watcher's disk inputs without changing a pinned request's data.
@@ -356,12 +362,7 @@ impl Library {
 
     fn check(&self) -> Result<(), Error> {
         if self.disk.disabled()? {
-            self.publish(Facts {
-                discovery: Discovery::Disabled,
-                digest: None,
-                pools: HashMap::new(),
-                codex_credentials: Arc::default(),
-            });
+            self.publish(Facts::empty(Discovery::Disabled));
             return Err(Error::DiscoveryOff);
         }
         Ok(())
@@ -374,27 +375,24 @@ impl Library {
         now: Timestamp,
         discovery: Discovery,
     ) -> Result<Facts, Error> {
-        let mut pools = HashMap::new();
-        let mut credentials = HashMap::new();
+        let mut facts = Facts::empty(discovery);
+        facts.digest = fingerprint(bytes);
         for source in &self.sources {
-            match project(rows, source.as_ref(), now) {
-                Ok(logins) => {
-                    if source.provider() == codex::ID {
-                        credentials =
-                            source.codex_credentials(&source_rows(rows, source.as_ref())?);
-                    }
-                    pools.insert(source.provider().to_owned(), logins);
-                }
+            let logins = match project(rows, source.as_ref(), now) {
+                Ok(logins) => logins,
                 Err(_) if self.gateway => continue,
                 Err(error) => return Err(error),
+            };
+            if source.provider() == codex::ID {
+                let saved = source_rows(rows, source.as_ref())?;
+                facts.codex_credentials = Arc::new(source.codex_credentials(&saved));
+            } else if self.gateway && source.provider() == claude::ID {
+                let saved = source_rows(rows, source.as_ref())?;
+                facts.claude_owners = Arc::new(claude::Owners::new(&saved));
             }
+            facts.pools.insert(source.provider().to_owned(), logins);
         }
-        Ok(Facts {
-            discovery,
-            digest: fingerprint(bytes),
-            pools,
-            codex_credentials: Arc::new(credentials),
-        })
+        Ok(facts)
     }
 
     fn writable(&self) -> Result<Loaded, Error> {

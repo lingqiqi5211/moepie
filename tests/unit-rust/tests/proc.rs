@@ -9,6 +9,10 @@ use moepie_unit_tests::{TestSandbox, role};
 
 const SOON: Duration = Duration::from_secs(20);
 
+#[cfg(any(unix, windows))]
+#[path = "proc/terminal.rs"]
+mod terminal;
+
 /// What the test program does when `helper` starts it again: `parent` starts a
 /// `child`, and both connect to the test, which so sees each of them end.
 #[test]
@@ -16,6 +20,10 @@ const SOON: Duration = Duration::from_secs(20);
 fn helper_program() {
     let Some(role) = role() else { return };
     let (what, address) = role.split_once(' ').unwrap();
+    #[cfg(any(unix, windows))]
+    if what.starts_with("pty-") {
+        terminal::helper();
+    }
     let connect = || TcpStream::connect(address).unwrap();
     let forever = || -> ! {
         loop {
@@ -96,11 +104,15 @@ impl Family {
 
     fn assert_gone(&mut self) {
         for line in &mut self.lines {
-            match line.read_to_end(&mut Vec::new()) {
-                Ok(0) => {}
-                Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
-                other => panic!("one of them is still running: {other:?}"),
-            }
+            Self::assert_closed(line);
+        }
+    }
+
+    fn assert_closed(line: &mut TcpStream) {
+        match line.read_to_end(&mut Vec::new()) {
+            Ok(0) => {}
+            Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+            other => panic!("one of them is still running: {other:?}"),
         }
     }
 }

@@ -1,9 +1,9 @@
 #[cfg(unix)]
-use moepie_core::accounts::claude::directory_service;
+use moepie_core::accounts::claude::{Claude, Location, Security, directory_service};
 use moepie_core::{
     accounts::{
         AccountKey, Error, Library, Source,
-        claude::{Claude, Link, Location, Purpose, Security, View, account_dir},
+        claude::{Link, Purpose, View, account_dir},
     },
     clock::SystemClock,
 };
@@ -18,48 +18,13 @@ pub fn key(id: &str) -> AccountKey {
         id: id.into(),
     }
 }
-fn auth(label: &str, expiry: u64) -> Value {
-    json!({"claudeAiOauth":{"accessToken":format!("test-{label}"),"refreshToken":format!("synthetic-{label}"),"expiresAt":expiry,"subscriptionType":"pro"}})
-}
-pub fn row(id: &str) -> Value {
-    let team = id != "a";
-    let user = if team {
-        format!("me@example.invalid · {id}")
-    } else {
-        "me@example.invalid".into()
-    };
-    let mut auth = auth(id, 100);
-    let plan = if team { "team" } else { "pro" };
-    auth["claudeAiOauth"]["subscriptionType"] = plan.into();
-    json!({"id":id,"user":user,"agent":"claude","on":true,"plan":plan,"auth":auth,"profile":{"accountUuid":"same","organizationUuid":id,"emailAddress":"me@example.invalid","organizationName":id}})
-}
-pub fn put(path: impl AsRef<Path>, data: &Value) {
-    fs::write(path, serde_json::to_vec(data).unwrap()).unwrap();
-}
+#[path = "account_fixture.rs"]
+mod fixture;
+use fixture::auth;
+pub use fixture::{host, put, row, setup};
+
 pub fn get(path: impl AsRef<Path>) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
-}
-pub fn host(root: &Path, security: Option<Security>) -> Claude {
-    let library = Arc::new(
-        Library::new(root, Arc::new(SystemClock), vec![Arc::new(View::default())]).unwrap(),
-    );
-    Claude::new(
-        library,
-        Location::home(root, Some(&root.join("home")), security).unwrap(),
-        Arc::new(SystemClock),
-    )
-    .unwrap()
-}
-pub fn setup() -> (tempfile::TempDir, Claude) {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    fs::create_dir(root.join("home")).unwrap();
-    put(
-        root.join("logins.json"),
-        &json!([row("a"), row("b"), row("c")]),
-    );
-    let claude = host(root, None);
-    (temp, claude)
 }
 fn home(root: &Path, id: &str) {
     let data = row(id);
@@ -260,6 +225,109 @@ async fn switching_to_the_active_seat_installs_its_newer_saved_credential() {
     assert_eq!(saved(root, "a")["auth"], latest);
     let run = h.prepare_run(&key, Purpose::Usage).await.unwrap();
     assert!(run.active());
+    run.finish(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn guest_reply_uses_and_finishes_only_the_saved_account_directory() {
+    let (temp, accounts) = setup();
+    let root = temp.path();
+    home(root, "a");
+    let key = key("a");
+    let nonce = "a".repeat(43);
+    let run = accounts.prepare_guest_reply(&key, &nonce).await.unwrap();
+    assert!(
+        !run.active(),
+        "guest run must never borrow the active login"
+    );
+    let directory = account_dir(root, "me@example.invalid");
+    assert_eq!(run.directory(), directory);
+    assert_eq!(get(directory.join(".credentials.json")), row("a")["auth"]);
+    let renewed = auth("guest-renewed", 500);
+    put(directory.join(".credentials.json"), &renewed);
+    run.finish(false).await.unwrap();
+    assert_eq!(saved(root, "a")["auth"], renewed);
+    assert_eq!(get(root.join("home/.credentials.json")), row("a")["auth"]);
+    assert_eq!(get(root.join("home/.claude.json"))["keep"], 789);
+    assert!(!root.join("home/.moepie-claude-locks").exists());
+}
+
+#[tokio::test]
+async fn guest_fence_blocks_concurrent_use_and_reopen_until_its_exact_receipt() {
+    use moepie_core::proc::wsl_wire::{FENCE_FILE, LOCK_DIR, stopped_file};
+    let (temp, owner) = setup();
+    let root = temp.path();
+    home(root, "b");
+    let first = "a".repeat(43);
+    let next = "b".repeat(43);
+    let run = owner.prepare_guest_reply(&key("a"), &first).await.unwrap();
+    let locks = run.directory().join(LOCK_DIR);
+    assert!(!get(locks.join(FENCE_FILE))["armed"].as_bool().unwrap());
+    assert!(owner.prepare_guest_reply(&key("a"), &next).await.is_err());
+    let unrelated = owner.prepare_run(&key("c"), Purpose::Reply).await.unwrap();
+    unrelated.finish(false).await.unwrap();
+    run.arm_guest().unwrap();
+    assert_eq!(get(locks.join(FENCE_FILE))["armed"], true);
+    assert!(run.arm_guest().is_err());
+    assert!(run.finish(false).await.is_err());
+    drop(owner);
+    let reopened = host(root, None);
+    assert!(
+        reopened
+            .prepare_run(&key("a"), Purpose::Reply)
+            .await
+            .is_err()
+    );
+    assert!(reopened.switch(&key("a")).await.is_err());
+    assert_eq!(get(root.join("home/.credentials.json")), row("b")["auth"]);
+    fs::write(locks.join(stopped_file(&next)), &next).unwrap();
+    fs::write(locks.join(stopped_file(&first)), &next).unwrap();
+    assert!(
+        reopened
+            .prepare_guest_reply(&key("a"), &next)
+            .await
+            .is_err()
+    );
+    assert_eq!(get(locks.join(FENCE_FILE))["nonce"], first);
+    fs::write(locks.join(stopped_file(&first)), &first).unwrap();
+    let recovered = reopened
+        .prepare_guest_reply(&key("a"), &next)
+        .await
+        .unwrap();
+    assert!(!locks.join(stopped_file(&first)).exists());
+    // A receipt predating the authorization cannot complete this run.
+    assert!(recovered.arm_guest().is_err());
+    assert!(
+        reopened
+            .prepare_run(&key("a"), Purpose::Reply)
+            .await
+            .is_err()
+    );
+    fs::remove_file(locks.join(stopped_file(&next))).unwrap();
+    recovered.arm_guest().unwrap();
+    fs::write(locks.join(stopped_file(&next)), &next).unwrap();
+    recovered.finish(false).await.unwrap();
+    assert!(!locks.join(FENCE_FILE).exists());
+    assert!(!locks.join(stopped_file(&next)).exists());
+    reopened.switch(&key("a")).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unarmed_guest_reservation_can_be_reclaimed_after_a_host_exit() {
+    use moepie_core::proc::wsl_wire::{FENCE_FILE, LOCK_DIR};
+    let (temp, owner) = setup();
+    let first = "a".repeat(43);
+    let run = owner.prepare_guest_reply(&key("a"), &first).await.unwrap();
+    let fence = run.directory().join(LOCK_DIR).join(FENCE_FILE);
+    assert!(fence.is_file());
+    drop(run);
+    drop(owner);
+    let reopened = host(temp.path(), None);
+    let run = reopened
+        .prepare_run(&key("a"), Purpose::Reply)
+        .await
+        .unwrap();
+    assert!(!fence.exists());
     run.finish(false).await.unwrap();
 }
 

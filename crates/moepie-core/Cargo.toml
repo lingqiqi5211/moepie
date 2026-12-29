@@ -44,3 +44,12 @@ tokio = { workspace = true, features = ["fs", "io-util", "process", "rt", "sync"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+nix = { workspace = true, features = ["term"] }
+tokio = { workspace = true, features = ["signal"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { workspace = true, features = ["poll", "process", "signal", "user"] }
+process-wrap = { workspace = true, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+portable-pty = { version = "=0.9.0", features = ["serde_support"] }

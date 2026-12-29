@@ -46,7 +46,10 @@ impl Ready<'_> {
             model: name.unwrap_or(&model.upstream),
             ..*lane.ask
         };
-        let mut reply = if !call.plan.test_off && continuing::eligible(&self, &ask) {
+        // The hold stage has committed this reply to delivery. Claude Code
+        // cannot extend its interrupted reply through the upstream prefill API.
+        let native = matches!(self.prepared.backend, crate::send::Backend::Claude(_));
+        let mut reply = if !native && !call.plan.test_off && continuing::eligible(&self, &ask) {
             continuing::open(self, call, lane, (&ask, name.is_none()), order)
         } else {
             let delivery = self.prepared.delivery;
@@ -70,9 +73,32 @@ pub(super) enum ResultOf<'a> {
     ),
     Failed(Box<Failure>),
     Full,
+    Terminal(Box<Failure>),
     Looped,
     Skip(Response),
 }
+fn claude_refusal<'a>(
+    sent: &Result<reqwest::Response, crate::send::SendError>,
+    client: Protocol,
+    run: &Request,
+    order: &mut Order,
+) -> Option<ResultOf<'a>> {
+    use crate::send::SendError;
+    match sent {
+        Err(SendError::ClaudeInteractiveUnavailable(why)) => Some(ResultOf::Terminal(Box::new(
+            Failure::transport(SendError::ClaudeInteractiveUnavailable(why), client),
+        ))),
+        Err(SendError::ClaudeFull) => {
+            order.claude_full(run);
+            Some(ResultOf::Failed(Box::new(Failure::transport(
+                SendError::ClaudeFull,
+                client,
+            ))))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Passing {
     pub again: u32,
@@ -212,6 +238,21 @@ impl Request {
             .await;
         (up, rules)
     }
+    fn retire_region_route(
+        &self,
+        c: &Candidate,
+        target: &reqwest::Url,
+        backend: &crate::send::Backend,
+    ) {
+        if let Some(pool) = &self.frame.network {
+            let proxy = match backend {
+                crate::send::Backend::Account(a) => a.checkout().map(|a| a.proxy.as_deref()),
+                _ => None,
+            };
+            pool.retire(target, proxy.unwrap_or_else(|| wire::proxy(c)));
+        }
+    }
+
     pub(super) async fn exchange<'a>(
         &mut self,
         lane: Lane<'_>,
@@ -232,6 +273,9 @@ impl Request {
                 .await;
             if matches!(up, Err(crate::send::SendError::Full)) {
                 return ResultOf::Full;
+            }
+            if let Some(refusal) = claude_refusal(&up, ask.protocol, self, order) {
+                return refusal;
             }
             let mut f = match self
                 .accept(up, rules, alive, (&model.provider, ask.protocol))
@@ -291,16 +335,8 @@ impl Request {
                             translated: prepared.delivery.translated(),
                         },
                     );
-                    if f.reason == Reason::Region
-                        && let Some(pool) = &self.frame.network
-                    {
-                        let proxy = match &prepared.backend {
-                            crate::send::Backend::Account(a) => {
-                                a.checkout().map(|a| a.proxy.as_deref())
-                            }
-                            _ => None,
-                        };
-                        pool.retire(&target, proxy.unwrap_or_else(|| wire::proxy(c)));
+                    if f.reason == Reason::Region {
+                        self.retire_region_route(c, &target, &prepared.backend);
                     }
                     return ResultOf::Failed(Box::new(f));
                 }

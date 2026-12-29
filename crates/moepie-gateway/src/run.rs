@@ -2,6 +2,7 @@
 mod account;
 pub(crate) mod billing;
 mod checkpoint;
+mod claude;
 mod compact;
 mod direct;
 pub(crate) mod offline;
@@ -218,10 +219,12 @@ impl Request {
         order
     }
 
-    fn queued_model(
-        &self,
+    async fn admit_model(
+        &mut self,
         c: &Candidate,
+        ask: &Ask<'_>,
         order: &mut Order,
+        local: &mut Option<Response>,
     ) -> Option<moepie_core::providers::Model> {
         // A queued request can commit its headers before it is sent.
         let model = self.model(c);
@@ -230,6 +233,17 @@ impl Request {
                 Self::member_headers(model, headers);
             }
         });
+        if let Err(reply) = self.admit(c, ask, order).await {
+            self.skip(c, trace::Skip::Budget);
+            order.expand(c);
+            local.get_or_insert(reply);
+            return None;
+        }
+        if model.is_none() {
+            self.skip(c, trace::Skip::Unavailable);
+            order.expand(c);
+            self.release();
+        }
         model
     }
 
@@ -243,6 +257,18 @@ impl Request {
             Self::member_headers(model, reply.headers_mut());
             *last = Some(reply);
         }
+    }
+
+    async fn terminal_failure(
+        mut self,
+        mut failure: Failure,
+        ask: &Ask<'_>,
+        model: &moepie_core::providers::Model,
+    ) -> Response {
+        let mut reply = failure.reply.take().expect("terminal failure has a reply");
+        Self::member_headers(model, reply.headers_mut());
+        self.failed(&failure, false);
+        stream::final_error(ask, self.stop(reply, trace::Failure::Http)).await
     }
 
     async fn wait_to_retry(
@@ -300,17 +326,7 @@ impl Request {
             if self.g.full_trail(&c) {
                 return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
             }
-            let model = self.queued_model(&c, &mut order);
-            if let Err(reply) = self.admit(&c, &ask, &mut order).await {
-                self.skip(&c, trace::Skip::Budget);
-                order.expand(&c);
-                local.get_or_insert(reply);
-                continue;
-            }
-            let Some(model) = model else {
-                self.skip(&c, trace::Skip::Unavailable);
-                order.expand(&c);
-                self.release();
+            let Some(model) = self.admit_model(&c, &ask, &mut order, &mut local).await else {
                 continue;
             };
             let prepared = match self
@@ -348,6 +364,7 @@ impl Request {
                 ResultOf::Looped => {
                     return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
                 }
+                ResultOf::Terminal(f) => return self.terminal_failure(*f, &ask, &model).await,
                 ResultOf::Failed(f) => *f,
             };
             if self.plan.test_off {

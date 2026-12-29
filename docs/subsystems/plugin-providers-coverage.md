@@ -1,6 +1,23 @@
 # Community providers on the shared Bun host
 
-This is the E2 interface proposal against `a5ca2c839d`. The implementation is in progress. The fixture, multiplexed calls, flow control, model and quota projections and update decisions have separate checks. Shared gateway and account wiring remain proposals. [E1](plugin-host-coverage.md) owns startup, pipes, options, shutdown, diagnostics and the package store. The behavioral reference is 0.1.17 `53919f2f82`, paths below relative to its `internal/` directory.
+The gateway routes community provider requests through the shared Bun host.
+[Host lifecycle](plugin-host-coverage.md) covers startup, pipes, options,
+shutdown, diagnostics and the package store. The behavioral reference is
+0.1.17 `53919f2f82`. Legacy paths below start at `internal/`.
+
+## Gateway and account tests
+
+The [`plugin_gateway` target](../../tests/unit-rust/tests/plugin_gateway.rs)
+runs local providers with synthetic accounts on random loopback ports.
+
+| Fixture | What the test checks |
+| --- | --- |
+| [Gateway](../../tests/plugin-host/gateway.rs) | Model lists, explicit seat selection, token counts, cancellation and a stream that spans a host reload. Only trusted plugin responses can request a different seat on a 400 or 422. |
+| [Server](../../tests/plugin-host/serving.rs) | Startup without a plugin, publication, login, renewal and sign-out of the selected seat across a restart. |
+| [Local accounts](../../tests/plugin-host/serving_local.rs) | Publishing plugins preserves local seats and the model restrictions on normal and Codex lists. |
+| [Sign-in state](../../tests/plugin-host/serving_lapse.rs) | A refusal survives reopening the store. An obsolete observation cannot invalidate a fresh sign-in. |
+| [Proxy](../../tests/plugin-host/serving_proxy.rs) and [listener](../../tests/plugin-host/serving_address.rs) | Initial listing uses each seat's route. A stale reply cannot replace a newer route. Only a successful listener move changes the address supplied to the plugin. |
+| [Package maintenance](../../tests/plugin-host/serving_updates.rs) | A local registry checks the initial delay, repair order, publication of an update, deferral during an active stream and cancellation during shutdown. |
 
 ## Runnable example
 
@@ -11,7 +28,7 @@ bun --no-install build tests/plugin-host/local-provider.ts --target=bun
 bun --no-install test tests/plugin-host
 ```
 
-[Local provider](../../tests/plugin-host/local-provider.ts) exports an OpenCode factory. Its fetch constructs a `Response` in memory. The URL is an equality check only. [Runtime](../../tests/plugin-host/runtime.test.ts) imports the TypeScript file in a fresh E1 subprocess, checks its config from a sibling, verifies ownership and the default option, and waits for `stopped`. [Provider tests](../../tests/plugin-host/provider.test.ts) invoke the model, loader, usage and check-in hooks directly. They reject a cross-account model and a pre-aborted request. The fixture's account hooks have yet to run through the gateway.
+[Local provider](../../tests/plugin-host/local-provider.ts) exports an OpenCode factory. Its fetch constructs a `Response` in memory. The URL is an equality check only. [Runtime](../../tests/plugin-host/runtime.test.ts) imports the TypeScript file in a fresh E1 subprocess, checks its config from a sibling, verifies ownership and the default option, and waits for `stopped`. [Provider tests](../../tests/plugin-host/provider.test.ts) invoke the model, loader, usage and check-in hooks directly. They reject a cross-account model and a pre-aborted request. The gateway tests above use separate provider fixtures.
 
 An independent local replay used an isolated copy of `plugin/host.js` with this same fixture. To reproduce, start a fresh legacy host for each `show` value. Supply the temporary `directory`, `authPath`, one `plugins` entry targeting the fixture and `options["local-demo"].show` in `init`. Seed the auth object with `local-demo` and `local-demo#b`, each `{type:"api", key:"fixture-a"}` or `fixture-b` respectively. Send `providers`, then `usage`, `checkin` and `fetch` per exact account with `proxy:"direct"`. Use POST, the fixture's chat URL, `window:524288` and base64 of the UTF-8 JSON object containing `model` set to the native ID. Match by request ID. These deterministic inputs have no random seed.
 
@@ -20,7 +37,7 @@ An independent local replay used an isolated copy of `plugin/host.js` with this 
 | first | `demo-a` → `native-a` | 0 | `done` | `a` |
 | second | `demo-b` → `native-b` | 9 | `claimed` | `b` |
 
-Observed in the legacy replay with both switch values: two accounts, three windows per account with `used` equal to `[null,0,null]`, HTTP 200, ordered chunks ending in `[DONE]` and a null final result. Own token counts were 7/2 and deferred counts 3/1. The list changed from two models with tiers `priority, ultrafast` to an empty list. The replay submitted the native IDs directly even with the list hidden. Gateway eligibility and billing remain untested.
+Observed in the legacy replay with both switch values: two accounts, three windows per account with `used` equal to `[null,0,null]`, HTTP 200, ordered chunks ending in `[DONE]` and a null final result. Own token counts were 7/2 and deferred counts 3/1. The list changed from two models with tiers `priority, ultrafast` to an empty list. The replay submitted the native IDs directly even with the list hidden. The gateway fixture checks eligibility and billing separately.
 
 ## Proposed minimum boundary
 
@@ -161,11 +178,13 @@ The host handles Pi credentials and terminal controls as follows.
 
 `Host::quiet_in()` uses the shared stream permits across generations and the last fetch time. `Store::scheduled_updates` checks this after each lookup. `UpdateWait` holds the first deferral by spec across version changes, including a failed lookup. A confirmed current version, removal, disabling automatic updates or release clears that hold. `check_updates(now, busy)` remains available to E1. Manual `update` and `repair_missing` bypass this decision.
 
-**Intentional difference from 0.1.17.** `internal/plugin/updates.go:211–245` applied `UpdateWaits` only to npm. As `internal/plugin/updatewait.go` explains, replacing any plugin loses all sessions in the shared process. Scheduled Git and npm updates therefore both wait while busy, both stay visible in `waiting` as in E1, and both have a 12-hour limit. The legacy npm loop omitted held updates from `waiting`. `tests/unit-rust/tests/plugin_rpc.rs` covers the per-package deadlines and shared host activity. The server timer and scheduled installation path still need integration verification.
+**Intentional difference from 0.1.17.** `internal/plugin/updates.go:211–245` applied `UpdateWaits` only to npm. As `internal/plugin/updatewait.go` explains, replacing any plugin loses all sessions in the shared process. Scheduled Git and npm updates therefore both wait while busy, both stay visible in `waiting` as in E1, and both have a 12-hour limit. The legacy npm loop omitted held updates from `waiting`. `tests/unit-rust/tests/plugin_rpc.rs` covers the per-package deadlines and shared host activity. [The server tests](../../tests/plugin-host/serving_updates.rs) exercise the initial 30-second timer and a scheduled npm installation against a local registry. The 12-hour limit is checked separately with simulated time.
 
-## Shared wiring to coordinate before edits
+## Original integration plan
 
-Paths are relative to `crates/`. None of these shared changes are in the fixture commit.
+This table records the division of work at `a5ca2c839d`. For current behavior,
+see [Gateway and account tests](#gateway-and-account-tests). Paths start at
+`crates/`.
 
 | Location | Proposed owner and change |
 | --- | --- |

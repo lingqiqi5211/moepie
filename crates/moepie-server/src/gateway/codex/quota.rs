@@ -449,7 +449,7 @@ impl Host {
         let Ok(snapshot) = subscriptions.snapshot(&frame.generation, now) else {
             return frame.subscription_readings(now);
         };
-        let mut readings = subscriptions.read_snapshot(&frame.generation, snapshot.clone());
+        let mut readings = subscriptions.read_snapshot(&frame.generation, snapshot.clone(), now);
         if !matches!(
             snapshot.discovery,
             Discovery::Enabled | Discovery::Recovered

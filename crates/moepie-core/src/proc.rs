@@ -2,7 +2,28 @@
 //!
 //! A command runs in a group of its own: a session on Unix, a job on Windows.
 //! When it ends, is stopped, or its [`Child`] is dropped, everything it started
-//! ends with it. It has no terminal, and no window on Windows.
+//! ends with it. Commands have no terminal by default and no window on Windows.
+
+mod terminal;
+pub use terminal::terminal_child;
+
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod wsl_supervisor;
+
+#[doc(hidden)]
+pub mod wsl_wire;
+
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use wsl_guest::entry as claude_wsl_child;
+
+#[cfg(target_os = "linux")]
+mod wsl_guest;
+
+/// Pass the current Claude tool capability through the native terminal adapter.
+#[doc(hidden)]
+pub const CLAUDE_TOOL_CHANNEL_ENV: &str = "MOEPIE_CLAUDE_TOOL_CHANNEL";
 
 use std::{
     ffi::OsStr,
@@ -84,6 +105,17 @@ impl Command {
         Self(command)
     }
 
+    /// Wrap a program in a pseudo-terminal after the helper enters its process group.
+    /// Arguments, the working directory and environment are set on the returned command.
+    pub fn with_terminal(helper: &Path, program: impl AsRef<OsStr>) -> Self {
+        Self::new(helper)
+            .arg(terminal::ACTION)
+            .arg(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+    }
+
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
         self.0.arg(arg);
         self
@@ -128,6 +160,34 @@ impl Command {
     pub fn stderr(mut self, stream: impl Into<Stdio>) -> Self {
         self.0.stderr(stream);
         self
+    }
+
+    /// Extract only the internally constructed CLI arguments and allowed
+    /// guest environment. Windows paths and the selected program travel via
+    /// the separately verified launch binding.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn guest_launch(&self, interactive: bool) -> io::Result<wsl_wire::Launch> {
+        let utf8 = |value: &OsStr| {
+            value
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| io::Error::from(ErrorKind::InvalidData))
+        };
+        let command = self.0.as_std();
+        let arguments = command.get_args().map(utf8).collect::<io::Result<_>>()?;
+        let environment = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                let key = key.to_str().filter(|key| wsl_wire::guest_env(key))?;
+                Some(utf8(value?).map(|value| (key.to_owned(), value)))
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(wsl_wire::Launch {
+            interactive,
+            arguments,
+            environment,
+        })
     }
 
     /// Login handoff only. The gateway must outlive the short-lived Run launcher,
@@ -245,6 +305,21 @@ impl Child {
             && let Ok(result) = timeout(grace, self.wait()).await
         {
             return result;
+        }
+        #[cfg(windows)]
+        let _ = grace;
+        self.kill().await
+    }
+
+    /// Let an active Claude process group close its account files before reaping it.
+    #[doc(hidden)]
+    pub async fn stop_claude(&mut self, grace: Duration) -> io::Result<ExitStatus> {
+        #[cfg(unix)]
+        if self.ended.is_none()
+            && self.group.signal(libc::SIGTERM).is_ok()
+            && let Ok(Ok(status)) = timeout(grace, self.wait()).await
+        {
+            return Ok(status);
         }
         #[cfg(windows)]
         let _ = grace;

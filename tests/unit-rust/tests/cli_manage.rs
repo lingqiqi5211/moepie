@@ -269,6 +269,8 @@ fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
 }
 #[path = "cli_manage/answers.rs"]
 mod answers;
+#[path = "cli_manage/claude_shapes.rs"]
+mod claude_shapes;
 #[path = "cli_manage/picks.rs"]
 mod picks;
 #[path = "cli_manage/refresh.rs"]
@@ -300,7 +302,12 @@ fn check_provider_probes(s: &TestSandbox) {
         &["provider", "test", "relay", "--as", "claude-code"],
     )
     .unwrap_err();
-    assert!(err.to_string().contains("no Claude Code request"));
+    // A Chat-only relay fails protocol selection before client features are read.
+    assert_eq!(
+        err.to_string(),
+        "Claude Code tests require a Messages relay with an enabled provider key"
+    );
+    assert!(!s.path("client-shapes.json").exists());
     let default = invoke(s, "provider test relay");
     assert!(default.contains("✓") && default.contains("alpha"));
     assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), before);

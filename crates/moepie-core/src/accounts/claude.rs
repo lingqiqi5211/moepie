@@ -12,6 +12,8 @@ mod readings;
 mod runs;
 mod switch;
 pub use readings::{Limit, Reading};
+#[doc(hidden)]
+pub use readings::{Owners, Usage};
 mod reset;
 pub mod usage;
 

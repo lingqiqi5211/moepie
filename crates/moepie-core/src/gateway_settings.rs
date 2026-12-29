@@ -28,6 +28,12 @@ pub struct GatewaySettings {
     pub member_model: bool,
     #[serde(default)]
     pub no_loop_guard: bool,
+    /// Explicitly use `claude -p` for subscription model requests.
+    #[serde(default)]
+    pub claude_print_mode: bool,
+    /// Positive values override the machine's default Claude process budget.
+    #[serde(default)]
+    pub claude_runs_most: i64,
     #[serde(default)]
     pub busy_load: u32,
     #[serde(default)]

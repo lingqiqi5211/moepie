@@ -1,7 +1,7 @@
 //! Explicit administrator probes. Return only structured status, never an
 //! upstream error string, request headers, URLs or the response body.
 use super::{
-    Conversation, Protocol, Provider, ProviderSettings,
+    Conversation, Protocol, Provider, ProviderKey, ProviderSettings, client_shapes,
     vertex::{Vertex, VertexClient},
 };
 use crate::{
@@ -23,9 +23,8 @@ pub struct Probe<'a> {
     pub catalog: &'a Snapshot,
     pub groups: &'a groups::Snapshot,
     pub now: Timestamp,
-    /// Reserved for the gateway's sanitized client headers. Callers without
-    /// captured headers must leave this unset.
-    pub client_headers: Option<&'a reqwest::header::HeaderMap>,
+    /// Gateway-captured features for Claude Code relay tests.
+    pub client_headers: Option<&'a HeaderMap>,
 }
 pub struct ResultRow {
     pub protocol: Option<Protocol>,
@@ -35,7 +34,23 @@ pub struct ResultRow {
     pub available: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Client<'a> {
+    Plain,
+    Codex,
+    Claude(&'a HeaderMap),
+}
+
 impl Probe<'_> {
+    #[doc(hidden)]
+    pub fn claude_relay(p: &ProviderSettings, now: Timestamp) -> bool {
+        !p.account_only
+            && !p.decisions_only()
+            && !p.is_vertex()
+            && !p.is_remote()
+            && p.enabled_keys(now).any(|key| claude_target(p, key))
+    }
+
     /// Shared overall deadline, including discovery, for a CLI or API test.
     pub fn timeout(models: &[String]) -> Duration {
         Duration::from_secs(if models.is_empty() { 30 } else { 90 })
@@ -66,7 +81,19 @@ impl Probe<'_> {
         models: &[String],
     ) -> Vec<ResultRow> {
         let mut out = Vec::new();
-        let simulate = !client.is_empty();
+        let shape = self.client_headers.and_then(client_shapes::filter);
+        let client = match client {
+            "codex" => Client::Codex,
+            "claude-code" if Self::claude_relay(p, self.now) => {
+                let Some(headers) = &shape else {
+                    return out;
+                };
+                Client::Claude(headers)
+            }
+            "" => Client::Plain,
+            _ => return out,
+        };
+        let simulate = !matches!(client, Client::Plain);
         let apis = [
             Protocol::Chat,
             Protocol::Responses,
@@ -75,11 +102,11 @@ impl Probe<'_> {
         ];
         let supported = |api: &Protocol| p.endpoints.get(*api).is_some();
         let selected = match client {
-            "codex" => [Protocol::Responses, Protocol::Chat]
+            Client::Codex => [Protocol::Responses, Protocol::Chat]
                 .into_iter()
                 .find(supported),
-            // Claude Code requires headers captured by the gateway.
-            _ => None,
+            Client::Claude(_) => Some(Protocol::Messages),
+            Client::Plain => None,
         };
         if models.is_empty() && p.decisions_only() && !simulate {
             let start = Instant::now();
@@ -113,26 +140,26 @@ impl Probe<'_> {
                     })
                     .unwrap_or_default()
             };
-            if !client.is_empty() {
+            if simulate {
                 let model = selected.map_or("", preferred);
-                out.push(self.one(p, selected, model, simulate).await);
+                out.push(self.one(p, selected, model, client).await);
             } else if let Ok(Some(vertex)) = p.vertex() {
                 let model = vertex
                     .models()
                     .into_iter()
                     .find(|id| Vertex::protocol(id) == Protocol::Gemini)
                     .unwrap_or_default();
-                out.push(self.one(p, Some(Protocol::Gemini), &model, false).await);
+                out.push(self.one(p, Some(Protocol::Gemini), &model, client).await);
             } else {
                 for api in apis.into_iter().filter(supported) {
-                    out.push(self.one(p, Some(api), preferred(api), false).await);
+                    out.push(self.one(p, Some(api), preferred(api), client).await);
                 }
             }
         }
         for raw in models {
             let id = raw.strip_prefix(&format!("{}/", p.id)).unwrap_or(raw);
             let entry = self.catalog.lookup(&format!("{}/{id}", p.id));
-            let api = if !client.is_empty() {
+            let api = if simulate {
                 selected
             } else if p.is_vertex() {
                 Some(Vertex::protocol(id))
@@ -147,7 +174,7 @@ impl Probe<'_> {
                     })
                     .or_else(|| apis.into_iter().find(supported))
             };
-            out.push(self.one(p, api, id, simulate).await);
+            out.push(self.one(p, api, id, client).await);
         }
         out
     }
@@ -156,7 +183,7 @@ impl Probe<'_> {
         p: &ProviderSettings,
         protocol: Option<Protocol>,
         model: &str,
-        simulate: bool,
+        client: Client<'_>,
     ) -> ResultRow {
         let start = Instant::now();
         let mut row = ResultRow {
@@ -171,8 +198,8 @@ impl Probe<'_> {
         }
         let decision = p.decisions_only();
         let response = match protocol {
-            None if decision && !simulate => self.question(p, model).await,
-            Some(api) => self.request(p, api, model, simulate).await,
+            None if decision && matches!(client, Client::Plain) => self.question(p, model).await,
+            Some(api) => self.request(p, api, model, client).await,
             None => None,
         };
         let Some(response) = response else {
@@ -213,7 +240,7 @@ impl Probe<'_> {
         p: &ProviderSettings,
         api: Protocol,
         id: &str,
-        simulate: bool,
+        client: Client<'_>,
     ) -> Option<reqwest::Response> {
         let entry = self.catalog.lookup(&format!("{}/{id}", p.id));
         let model = entry.map_or(id, |e| e.upstream.as_str());
@@ -230,6 +257,7 @@ impl Probe<'_> {
                         ids.is_empty() || ids.iter().any(|s| s == id || s == model)
                     })
                     && listing.zip(entry).is_none_or(|(l, e)| l.serves(k, e))
+                    && (!matches!(client, Client::Claude(_)) || claude_target(p, k))
             })
             .min_by_key(|k| k.protocol.is_none());
         if key.is_none() && !p.keys.is_empty() {
@@ -243,6 +271,7 @@ impl Probe<'_> {
             p.preset.as_deref().unwrap_or_default(),
             model,
         );
+        let simulate = !matches!(client, Client::Plain);
         if simulate {
             payload["stream"] = json!(true);
         }
@@ -260,7 +289,13 @@ impl Probe<'_> {
                 "accept",
                 HeaderValue::from_static("application/json, text/event-stream"),
             );
-            headers.insert("originator", HeaderValue::from_static("codex_cli_rs"));
+        }
+        match client {
+            Client::Codex => {
+                headers.insert("originator", HeaderValue::from_static("codex_cli_rs"));
+            }
+            Client::Claude(shape) => headers.extend(shape.clone()),
+            Client::Plain => {}
         }
         if api == Protocol::Messages {
             headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
@@ -299,6 +334,26 @@ impl Probe<'_> {
         overrides(headers, p)?;
         self.http.execute_for(req, proxy, p.tls_policy()).await.ok()
     }
+}
+
+fn claude_target(p: &ProviderSettings, key: &ProviderKey) -> bool {
+    if key.protocol.is_some_and(|wire| wire != Protocol::Messages) {
+        return false;
+    }
+    let Some(url) = Provider::selected(p, Some(key), None).and_then(|target| target.anthropic)
+    else {
+        return false;
+    };
+    let Some(host) = url.host_str().map(|host| host.trim_end_matches('.')) else {
+        return false;
+    };
+    let preset = p.preset.as_deref().unwrap_or_default();
+    let rules = Rules::new(host, preset, "");
+    rules.client_headers().is_empty()
+        && !rules.is_bedrock()
+        && preset != "azure"
+        && !moepie_protocol::vendor::azure(host)
+        && !moepie_protocol::vendor::claude_code_official_domain(host)
 }
 
 fn question_body(target: &Provider, api: Protocol, model: &str) -> Option<(reqwest::Url, Value)> {

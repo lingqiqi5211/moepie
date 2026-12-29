@@ -1,0 +1,247 @@
+use super::{Family, SOON, TestSandbox};
+use moepie_core::{
+    accounts::{
+        AccountKey, Library,
+        claude::{Claude, Location, Purpose, View},
+    },
+    clock::SystemClock,
+    proc::{CLAUDE_TOOL_CHANNEL_ENV, Command, terminal_child},
+};
+use serde_json::json;
+use std::{
+    env,
+    io::{self, IsTerminal, Read, Write},
+    net::TcpStream,
+    sync::Arc,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    time::timeout,
+};
+
+pub(super) fn helper() -> ! {
+    let args = [
+        "--terminal-child".into(),
+        env::current_exe().unwrap().into_os_string(),
+        "terminal::synthetic_terminal_program".into(),
+        "--exact".into(),
+        "--nocapture".into(),
+    ];
+    match terminal_child(&args).unwrap() {
+        Ok(code) => std::process::exit(code.into()),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[test]
+fn synthetic_terminal_program() {
+    let scenario = match std::fs::read_to_string("terminal-case") {
+        Ok(scenario) => scenario,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => panic!("cannot read synthetic terminal scenario: {error}"),
+    };
+    let (case, address) = scenario.split_once(' ').unwrap();
+    assert!(io::stdin().is_terminal());
+    assert!(io::stdout().is_terminal());
+    assert!(io::stderr().is_terminal());
+    assert!(env::var_os("CARGO_MANIFEST_DIR").is_none());
+    assert_eq!(
+        env::var(CLAUDE_TOOL_CHANNEL_ENV).unwrap(),
+        "synthetic-private-channel"
+    );
+    #[cfg(windows)]
+    {
+        assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
+        assert!(env::var_os("MOEPIE_TEST_ROLE").is_none());
+    }
+    assert_eq!(
+        std::fs::read_to_string("terminal-directory").unwrap(),
+        "isolated"
+    );
+    match case {
+        "dialogue" => dialogue(),
+        "early" | "blocked" => family(case, address),
+        _ => panic!("unexpected terminal case"),
+    }
+}
+
+fn dialogue() {
+    #[cfg(unix)]
+    assert!(std::fs::File::open("/dev/tty").unwrap().is_terminal());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let attempt = std::process::Command::new(env::current_exe().unwrap())
+            .args(["helper_program", "--exact", "--nocapture"])
+            .env_remove("MOEPIE_TEST_ROLE")
+            .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
+            .spawn();
+        match attempt {
+            Ok(mut escaped) => {
+                let _ = escaped.wait();
+                panic!("synthetic terminal process could leave the job");
+            }
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}"),
+        }
+    }
+    println!("synthetic-ready");
+    let mut input = String::new();
+    io::stdin().read_line(&mut input).unwrap();
+    assert_eq!(input.trim(), "synthetic input");
+    println!("synthetic-answer");
+}
+
+fn family(case: &str, address: &str) {
+    // Connect in a known order so the test can wait for the wrapper's exit.
+    let mut line = TcpStream::connect(address).unwrap();
+    let mut command = std::process::Command::new(env::current_exe().unwrap());
+    command
+        .args(["helper_program", "--exact", "--nocapture"])
+        .env("MOEPIE_TEST_ROLE", format!("child {address}"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // The descendant stays in the Job without keeping the console alive.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    // The supervisor reaps the descendant after this program exits or blocks.
+    let _leaf = command.spawn().unwrap();
+    line.read_exact(&mut [0]).unwrap();
+    if case == "blocked" {
+        let mut stdout = io::stdout().lock();
+        loop {
+            stdout.write_all(&[b'x'; 8192]).unwrap();
+        }
+    }
+    std::process::exit(7);
+}
+
+fn terminal(home: &TestSandbox, case: &str, address: &str) -> Command {
+    std::fs::write(home.path("terminal-directory"), "isolated").unwrap();
+    std::fs::write(home.path("terminal-case"), format!("{case} {address}")).unwrap();
+    home.helper(&format!("pty-{case} {address}"))
+        .env("ANTHROPIC_API_KEY", "synthetic-must-not-cross-terminal")
+        .env(CLAUDE_TOOL_CHANNEL_ENV, "synthetic-private-channel")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+}
+
+async fn line_contains(output: &mut BufReader<tokio::process::ChildStdout>, needle: &str) {
+    let mut line = String::new();
+    for _ in 0..32 {
+        let read = output.read_line(&mut line).await.unwrap();
+        assert!(read > 0, "terminal closed before {needle}; read {line:?}");
+        if line.contains(needle) {
+            return;
+        }
+    }
+    panic!("missing {needle} in {line:?}");
+}
+
+#[tokio::test]
+async fn terminal_supplies_a_real_terminal_and_preserves_its_environment() {
+    let home = TestSandbox::new();
+    let mut child = terminal(&home, "dialogue", "-").spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut diagnostics = BufReader::new(child.stderr.take().unwrap()).lines();
+    timeout(SOON, async {
+        let dialogue = async {
+            line_contains(&mut output, "synthetic-ready").await;
+            input.write_all(b"synthetic input\r").await.unwrap();
+            line_contains(&mut output, "synthetic-answer").await;
+            assert!(child.wait().await.unwrap().success());
+        };
+        tokio::pin!(dialogue);
+        tokio::select! {
+            () = &mut dialogue => {},
+            message = diagnostics.next_line() => {
+                assert_eq!(message.unwrap(), None, "terminal helper wrote a diagnostic");
+                dialogue.await;
+            }
+        }
+        assert_eq!(diagnostics.next_line().await.unwrap(), None);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_cancellation_reaps_descendants_even_if_the_wrapper_exited_or_output_blocked() {
+    for case in ["early", "blocked"] {
+        let home = TestSandbox::new();
+        let mut family = Family::new();
+        let address = family.address();
+        assert!(!matches!(address.port(), 3425 | 3430));
+        let (claude, key) = account(&home);
+        let run = claude.prepare_run(&key, Purpose::Reply).await.unwrap();
+        let mut child = run
+            .apply(terminal(&home, case, &address.to_string()))
+            .spawn()
+            .unwrap();
+        tokio::task::block_in_place(|| family.meet());
+        let mut handovers = claude.handovers();
+        let switch = tokio::spawn({
+            let (claude, key) = (claude.clone(), key.clone());
+            async move { claude.switch(&key).await }
+        });
+        assert_eq!(timeout(SOON, handovers.recv()).await.unwrap().unwrap(), key);
+        assert!(!switch.is_finished(), "switch passed the live lease");
+        if case == "early" {
+            Family::assert_closed(&mut family.lines[0]);
+        }
+        timeout(
+            SOON,
+            child.stop_claude(std::time::Duration::from_millis(50)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        family.assert_gone();
+        assert!(
+            !switch.is_finished(),
+            "switch passed before the run finished"
+        );
+        run.finish(false).await.unwrap();
+        timeout(SOON, switch).await.unwrap().unwrap().unwrap();
+    }
+}
+
+fn account(home: &TestSandbox) -> (Claude, AccountKey) {
+    let root = home.home();
+    let default = home.path("claude-config");
+    std::fs::create_dir(&default).unwrap();
+    let key = AccountKey {
+        provider: "claude".into(),
+        id: "synthetic-seat".into(),
+    };
+    let rows = json!([{
+        "id":key.id,"agent":"claude","user":"terminal@example.invalid","on":true,"plan":"pro",
+        "auth":{"claudeAiOauth":{"accessToken":"synthetic-access","refreshToken":"synthetic-refresh","expiresAt":100,"subscriptionType":"pro"}},
+        "profile":{"accountUuid":"synthetic-account","emailAddress":"terminal@example.invalid"}
+    }]);
+    std::fs::write(home.path("logins.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
+    let clock = Arc::new(SystemClock);
+    let library = Library::new(root, clock.clone(), vec![Arc::new(View::default())]).unwrap();
+    let location = Location::home(root, Some(&default), None).unwrap();
+    (
+        Claude::new(Arc::new(library), location, clock).unwrap(),
+        key,
+    )
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_refuses_an_unsupervised_wsl_process() {
+    let args = ["--terminal-child".into(), "wsl.exe".into()];
+    assert_eq!(
+        terminal_child(&args).unwrap().unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+}

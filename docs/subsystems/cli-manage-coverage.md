@@ -60,8 +60,10 @@ Provider writes compare the previewed revision under `ProviderFile`'s lock.
 Key edits use `KeyStore` revisions. Import classification and local parsing
 share `providers::import`. The CLI only fetches through `Fetcher` after saving.
 `provider test` uses `providers::probe::Probe` with the gateway's clients.
-`--as claude-code` returns 1 pending gateway capture of sanitized client request
-headers. No 0.1 shape is read. `provider set ID id=...` returns 1 before any
+`--as claude-code` first checks that the provider has a Messages relay with an
+active key. It then reads `client-shapes.json`, including 0.1 entries, and
+filters the saved Claude Code headers. Without a usable sample it exits with
+status 1 before contacting the relay. `provider set ID id=...` returns 1 before any
 edit until T4-1 can coordinate the agent, group and key references. Reseating
 agents after removal or disablement also belongs to T4-1. T3 owns live currency
 rates. Without a learned rate, CNY budgets fail and usage estimates use 7.2.

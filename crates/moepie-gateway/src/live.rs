@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::plan::{Account, Cap, Directory, Readings};
 use futures_util::future::BoxFuture;
-use moepie_core::accounts::{Account as Subscription, Mode, Snapshot, Store};
+use moepie_core::accounts::{Account as Subscription, Mode, Snapshot, Store, claude};
 use moepie_core::{
     catalog::{self, tariff::PriceBook},
     clock::{Clock, SystemClock, TimeZone, Timestamp},
@@ -86,6 +86,8 @@ pub struct Frame {
     pub directory: Directory,
     pub network: Option<Arc<dyn Network>>,
     pub plugins: Option<Arc<moepie_core::plugins::projection::Projection>>,
+    #[doc(hidden)]
+    pub claude_proxy: Option<Arc<dyn crate::claude_bridge::Proxy>>,
     pub subscriptions: Option<Arc<Subscriptions>>,
     pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
 }
@@ -163,6 +165,7 @@ impl Frame {
             generation,
             network,
             plugins: None,
+            claude_proxy: None,
             subscriptions: None,
             signatures: None,
         }
@@ -216,10 +219,18 @@ impl Frame {
     }
 }
 
+pub(crate) fn claude_switch_only(provider: &ProviderSettings) -> bool {
+    provider
+        .accounts
+        .get("switchOnly")
+        .is_some_and(|v| v.get().trim() == "true")
+}
+
 /// One projection per pinned provider generation. Host readings (quota, busy
 /// state and budgets) stay request-local, outside the account lock.
 pub struct Subscriptions {
     store: Arc<dyn Store>,
+    claude: Option<claude::Usage>,
     cached: std::sync::Mutex<Option<(Arc<Snapshot>, Readings)>>,
 }
 
@@ -227,8 +238,14 @@ impl Subscriptions {
     pub fn new(store: Arc<dyn Store>) -> Self {
         Self {
             store,
+            claude: None,
             cached: Default::default(),
         }
+    }
+
+    pub fn with_claude(mut self, usage: Option<claude::Usage>) -> Self {
+        self.claude = usage;
+        self
     }
 
     pub fn snapshot(
@@ -250,20 +267,38 @@ impl Subscriptions {
             }
             return Some(readings);
         };
-        Some(self.read_snapshot(generation, snapshot))
+        Some(self.read_snapshot(generation, snapshot, now))
     }
 
-    pub fn read_snapshot(&self, generation: &Generation, snapshot: Arc<Snapshot>) -> Readings {
+    pub fn read_snapshot(
+        &self,
+        generation: &Generation,
+        snapshot: Arc<Snapshot>,
+        now: Timestamp,
+    ) -> Readings {
+        let mut readings = self.pool(generation, &snapshot);
+        // Replies can change usage without publishing another login snapshot.
+        // Read samples after releasing the projection lock.
+        if let Some(usage) = &self.claude {
+            for (key, sample) in usage.readings(&snapshot) {
+                let route = format!("{}@{}", key.provider, key.id.to_lowercase());
+                readings.allowances.insert(route, sample.allowance(now));
+            }
+        }
+        readings
+    }
+
+    fn pool(&self, generation: &Generation, snapshot: &Arc<Snapshot>) -> Readings {
         let mut cached = self
             .cached
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if cached
             .as_ref()
-            .is_none_or(|(old, _)| !Arc::ptr_eq(old, &snapshot))
+            .is_none_or(|(old, _)| !Arc::ptr_eq(old, snapshot))
         {
-            let rows = Self::project(&snapshot, generation);
-            *cached = Some((snapshot, rows));
+            let rows = Self::project(snapshot, generation);
+            *cached = Some((snapshot.clone(), rows));
         }
         let (snapshot, rows) = cached.as_ref().expect("snapshot projected above");
         Readings {
@@ -290,13 +325,7 @@ impl Subscriptions {
     /// alone. Only Antigravity has per-login modes.
     pub fn effective_mode(p: &ProviderSettings, row: &Subscription) -> Mode {
         match (p.id.as_str(), row.login.agent.as_str()) {
-            ("claude", "claude")
-                if p.accounts
-                    .get("switchOnly")
-                    .is_some_and(|v| v.get().trim() == "true") =>
-            {
-                Mode::Switch
-            }
+            ("claude", "claude") if claude_switch_only(p) => Mode::Switch,
             ("antigravity", "antigravity") => row.mode,
             _ => Mode::Proxy,
         }
