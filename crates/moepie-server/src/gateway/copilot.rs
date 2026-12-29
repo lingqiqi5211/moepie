@@ -18,7 +18,8 @@ use moepie_core::{
 use moepie_gateway::{
     codex::host::{Catalog, Checkout, Login, Refresh as SignError, Signed},
     copilot::{
-        AUTO, Entitlement, ModelList, Session, Turn, auto, exchange_request, usage_request_for,
+        AUTO, Entitlement, ModelList, Session, Turn, auto, cli_endpoint_request, exchange_request,
+        usage_request_for,
     },
     live::{Accounts, Frame, Generation, Subscriptions},
     plan::{Candidate, Credential, Readings},
@@ -238,10 +239,22 @@ impl State {
                 {
                     return Err(Error::Refused);
                 }
-                let expires = now
-                    .checked_add(Duration::from_secs(3600))
-                    .map_err(|_| Error::Network)?;
-                Session::cli(cli, expires)?
+                let (status, body) = ready
+                    .network
+                    .send(cli_endpoint_request(cli, runtime.copilot_fixture))
+                    .await?;
+                match status {
+                    200 => {
+                        let expires = runtime
+                            .clock
+                            .now()
+                            .checked_add(Duration::from_secs(1800))
+                            .map_err(|_| Error::Network)?;
+                        Session::cli(cli, &body, expires)?
+                    }
+                    401 => return Err(Error::Refused),
+                    _ => return Err(Error::Network),
+                }
             }
             403 => return Err(Error::Refused),
             _ => return Err(Error::Network),
@@ -298,12 +311,12 @@ impl State {
                 .network
                 .send(auto::request(session, fixture, false))
                 .await?;
-            let mut pick = if status == 200 {
-                auto::parse(&body, models, now).ok().filter(allowed)
-            } else {
-                None
-            };
-            if pick.is_none() {
+            let current = (status == 200)
+                .then(|| auto::parse(&body, models, now).ok())
+                .flatten();
+            let answered = current.is_some();
+            let mut pick = current.filter(allowed);
+            if !answered {
                 let (status, body) = ready
                     .network
                     .send(auto::request(session, fixture, true))
@@ -313,16 +326,16 @@ impl State {
                     404 => None,
                     _ => return Err(Error::Network),
                 };
-                if pick.is_none() {
-                    pick = models.fallback(exclude.as_deref()).map(|model| auto::Pick {
-                        model: model.to_owned(),
-                        token: None,
-                        apis: models.apis(model).unwrap_or(&[]).to_vec(),
-                        until: now.checked_add(Duration::from_secs(300)).unwrap_or(now),
-                        feedback: Default::default(),
-                    });
-                }
             }
+            let pick = pick.or_else(|| {
+                models.fallback(exclude.as_deref()).map(|model| auto::Pick {
+                    model: model.to_owned(),
+                    token: None,
+                    apis: models.apis(model).unwrap_or(&[]).to_vec(),
+                    until: now.checked_add(Duration::from_secs(300)).unwrap_or(now),
+                    feedback: Default::default(),
+                })
+            });
             self.pick = Some(Arc::new(pick.ok_or(Error::Unavailable)?));
         }
         self.pick.clone().ok_or(Error::Unavailable)

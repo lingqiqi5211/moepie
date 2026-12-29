@@ -3,6 +3,9 @@
 //! the whole request.
 mod continuing;
 mod edits;
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/copilot_proxy.rs"]
+mod tests;
 use super::*;
 use crate::{
     prepare::{Prepared, route},
@@ -27,13 +30,18 @@ fn copilot_refused(prepared: &Prepared<'_>, failure: &Failure) -> bool {
         && (failure.status == 401 || failure.status == 400 && turn.auto_refusal(&failure.body))
 }
 
-fn request_proxy<'a>(prepared: &'a Prepared<'_>, candidate: &'a Candidate) -> Option<&'a str> {
-    if let crate::send::Backend::Account(attempt) = &prepared.backend
-        && let Some(account) = attempt.checkout()
-    {
-        return account.proxy.as_deref();
+fn request_proxy<'a>(
+    backend: &'a crate::send::Backend,
+    fallback: Option<&'a str>,
+) -> Option<&'a str> {
+    use crate::{codex::dispatch::Attempt, send::Backend};
+    match backend {
+        Backend::Account(Attempt::Copilot(_, turn, _)) => turn.proxy.as_deref(),
+        Backend::Account(attempt) => attempt
+            .checkout()
+            .map_or(fallback, |account| account.proxy.as_deref()),
+        _ => fallback,
     }
-    wire::proxy(candidate)
 }
 
 impl Lane<'_> {
@@ -329,7 +337,7 @@ impl Request {
                     if f.reason == Reason::Region
                         && let Some(pool) = &self.frame.network
                     {
-                        pool.retire(&target, request_proxy(&prepared, c));
+                        pool.retire(&target, request_proxy(&prepared.backend, wire::proxy(c)));
                     }
                     return ResultOf::Failed(Box::new(f));
                 }

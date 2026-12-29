@@ -73,9 +73,18 @@ impl Session {
         })
     }
 
-    pub fn cli(auth: &Auth, expires: Timestamp) -> Result<Self, Error> {
+    pub fn cli(auth: &Auth, body: &[u8], expires: Timestamp) -> Result<Self, Error> {
+        #[derive(Deserialize)]
+        struct User {
+            #[serde(default)]
+            endpoints: Endpoints,
+        }
+        let user: User = serde_json::from_slice(body).map_err(|_| Error::Network)?;
         Ok(Self {
-            base: auth.host().session_api("")?,
+            base: auth
+                .host()
+                .session_api(&user.endpoints.api)
+                .map_err(|_| Error::Conflict)?,
             authorization: auth.authorization("Bearer"),
             expires,
             cli: true,
@@ -214,6 +223,13 @@ pub(crate) fn turn_headers(headers: &mut HeaderMap, body: &[u8]) {
 
 pub fn exchange_request(auth: &Auth, fixture: Option<Loopback>) -> Request {
     github_request(auth, "copilot_internal/v2/token", fixture, false)
+}
+pub fn cli_endpoint_request(auth: &Auth, fixture: Option<Loopback>) -> Request {
+    let mut request = usage_request_for(auth, fixture, true);
+    request
+        .headers_mut()
+        .insert("authorization", auth.authorization("token"));
+    request
 }
 pub fn usage_request(auth: &Auth, fixture: Option<Loopback>) -> Request {
     usage_request_for(auth, fixture, false)

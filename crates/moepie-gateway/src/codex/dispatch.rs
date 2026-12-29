@@ -147,11 +147,19 @@ impl Attempt {
                 d.execute(&g.client, req, None).await
             }
             Self::Google(r) => google(d.execute(&g.client, replace(r)?, None).await?),
-            Self::Copilot(r, turn, _) => {
+            Self::Copilot(r, turn, dest) => {
                 if turn.session.rejected() {
                     return Err(SendError::Transport);
                 }
                 let mut req = replace(r)?;
+                if *dest == moepie_protocol::Protocol::Responses {
+                    use moepie_protocol::quirks::{Rules, codex::{Account, Target}};
+                    let target = Target {
+                        rules: Rules::new(r.url().host_str().unwrap_or_default(), "", &turn.model),
+                        account: Account::Copilot,
+                    };
+                    *req.body_mut() = Some(target.ids(body.to_vec(), false).into());
+                }
                 crate::copilot::turn_headers(req.headers_mut(), &body);
                 if let Some(lines) = betas {
                     crate::send::set_betas(&mut req, lines)?;

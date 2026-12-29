@@ -162,13 +162,21 @@ impl Library {
                     && p.id != "dimagent"
                     && (p.id != codex::ID || codex::eligible(providers))
                     && (p.id != claude::ID || claude::eligible(providers))
+                    && (!p.id.eq_ignore_ascii_case(super::copilot::ID)
+                        || super::copilot::eligible(providers))
             })
             .map(|p| -> Arc<dyn Source> {
                 views
                     .iter()
                     .find(|view| view.provider() == p.id)
                     .cloned()
-                    .unwrap_or_else(|| Arc::new(StoredSource(p.id.clone())))
+                    .unwrap_or_else(|| {
+                        if p.id == super::copilot::ID {
+                            Arc::new(super::copilot::Stored)
+                        } else {
+                            Arc::new(StoredSource(p.id.clone()))
+                        }
+                    })
             })
             .collect();
         if sources.is_empty() {

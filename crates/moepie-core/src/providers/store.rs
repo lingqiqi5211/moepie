@@ -20,6 +20,10 @@ pub struct ProviderFile {
     current: Mutex<Arc<ProviderSet>>,
 }
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/provider_sign_in.rs"]
+mod tests;
+
 type SaveBeforeLogin<'a> = dyn FnMut(&mut ProviderSettings) -> Result<(), ProviderError> + 'a;
 
 enum Write {
@@ -84,7 +88,9 @@ impl ProviderFile {
         let _lock = lock(&self.path)?;
         let (mut set, bytes) = load(&self.path)?;
         match edit(&mut set)? {
-            Write::Changed => save(&self.path, Some(&bytes), &set)?,
+            Write::Changed => {
+                save(&self.path, Some(&bytes), &set)?;
+            }
             Write::Replace => replace(&self.path, Some(&bytes), &bytes)?,
         }
         Ok(self.publish(set))
@@ -123,7 +129,7 @@ impl ProviderFile {
             return Ok(());
         }
         let _lock = lock(&self.path)?;
-        let (mut set, bytes) = load(&self.path)?;
+        let (mut set, mut bytes) = load(&self.path)?;
         let index = checked_index(&set, id, revision)?;
         let mut provider = set.providers[index].clone();
         let mut current = revision.to_owned();
@@ -139,7 +145,7 @@ impl ProviderFile {
             p.validate_update(index)?;
             p.generation = fresh_id()?;
             set.providers[index] = p.clone();
-            save(&self.path, Some(&bytes), &set)?;
+            bytes = save(&self.path, Some(&bytes), &set)?;
             current = p.revision();
             Ok(())
         };
@@ -333,10 +339,11 @@ fn private_copy(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
     fs_store::write_atomic(path, bytes, Access::Private).map_err(|_| ProviderError::Backup)
 }
 
-fn save(path: &Path, previous: Option<&[u8]>, set: &ProviderSet) -> Result<(), ProviderError> {
+fn save(path: &Path, previous: Option<&[u8]>, set: &ProviderSet) -> Result<Vec<u8>, ProviderError> {
     let mut bytes = serde_json::to_vec_pretty(set).map_err(|_| ProviderError::Invalid)?;
     bytes.push(b'\n');
-    save_bytes(path, previous, &bytes)
+    save_bytes(path, previous, &bytes)?;
+    Ok(bytes)
 }
 
 pub(crate) fn save_bytes(

@@ -35,6 +35,9 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 
+#[path = "runtime/review.rs"]
+mod review;
+
 const CHAT: &str = "/v1/chat/completions";
 const MODEL: &str = "gemini-fixture";
 const TURN: &str = concat!(
@@ -60,6 +63,9 @@ struct Vendor {
     usages: Mutex<Vec<String>>,
     auto: AtomicUsize,
     refuse_pick: AtomicBool,
+    repeat_pick: AtomicBool,
+    legacy_auto: AtomicUsize,
+    responses: Mutex<Vec<Value>>,
 }
 
 struct TradePause {
@@ -139,6 +145,10 @@ async fn chat_turn(
     ([("content-type", "text/event-stream")], TURN).into_response()
 }
 
+fn assert_device_agent(headers: &HeaderMap) {
+    assert_eq!(headers["user-agent"], "GitHubCopilotChat/0.68.0");
+}
+
 async fn vendor() -> Fixture {
     vendor_for("octocat").await
 }
@@ -150,6 +160,10 @@ async fn vendor_for(login: &'static str) -> Fixture {
     };
     let local = Loopback::new(addr).unwrap();
     let vendor = Arc::new(Vendor::default());
+    let legacy_auto = vendor.clone();
+    let responses = vendor.clone();
+    let models = vendor.clone();
+    let regional = vendor.clone();
     let (poll, trade, usage, auto, turns, leak) = (
         vendor.clone(),
         vendor.clone(),
@@ -159,22 +173,33 @@ async fn vendor_for(login: &'static str) -> Fixture {
         vendor.clone(),
     );
     let app = Router::new()
-        .route("/login/device/code", post(|body: String| async move {
+        .route("/login/device/code", post(|headers: HeaderMap, body: String| async move {
+            assert_device_agent(&headers);
             assert!(body.contains("scope=read%3Auser"));
             Json(json!({"device_code":"secret-device", "user_code":"VISIBLE", "interval":1, "expires_in":30}))
         }))
-        .route("/login/oauth/access_token", post(move |body: String| async move {
+        .route("/login/oauth/access_token", post(move |headers: HeaderMap, body: String| async move {
+            assert_device_agent(&headers);
             assert!(body.contains("device_code=secret-device"));
             poll.polls.fetch_add(1, Relaxed);
             if poll.pending.load(Relaxed) { Json(json!({"error":"authorization_pending"})) }
             else { Json(json!({"access_token":"synthetic-github"})) }
         }))
         .route("/user", get(move |headers: HeaderMap| async move {
+            assert_device_agent(&headers);
             assert_eq!(headers["authorization"], "token synthetic-github");
             Json(json!({"login":login}))
         }))
         .route("/copilot_internal/user", get(move |headers: HeaderMap| async move {
             let auth = headers["authorization"].to_str().unwrap().to_owned();
+            if auth == "token cli-fixture" {
+                let api = if usage.bad_tenant.load(Relaxed) { "https://copilot-api.other.ghe.com" }
+                    else { "https://copilot-api.eu.acme.ghe.com/regional" };
+                return Json(json!({"endpoints":{"api":api}}));
+            }
+            if auth == "token synthetic-github" {
+                assert_device_agent(&headers);
+            }
             let percent = if auth == "token capped-github" { 0 } else { 80 };
             usage.usages.lock().unwrap().push(auth);
             Json(json!({"copilot_plan":"enterprise","access_type_sku":"copilot_enterprise_seat_multi_quota","quota_snapshots":{"premium_interactions":{"percent_remaining":percent}}}))
@@ -196,18 +221,35 @@ async fn vendor_for(login: &'static str) -> Fixture {
             let token = if auth == "token replacement-github" || auth == "token personal-github" && trade.trades.load(Relaxed) > 1 { "fresh-session" } else { "test-session" };
             Json(json!({"expires_at":SystemClock.now().as_second() + 3600,"token":token,"endpoints":{"api":api}})).into_response()
         }))
-        .route("/models", get(|| async {
-            Json(json!({"data":[{"id":MODEL,"model_picker_enabled":true,"capabilities":{"type":"chat"},"supported_endpoints":["/chat/completions"]}]}))
+        .route("/models", get(move || async move {
+            let mut list = vec![json!({"id":MODEL,"model_picker_enabled":true,"capabilities":{"type":"chat"},"supported_endpoints":["/chat/completions"]}), json!({"id":"responses-fixture","model_picker_enabled":true,"capabilities":{"type":"chat"},"supported_endpoints":["/responses"]})];
+            if models.repeat_pick.load(Relaxed) {
+                list.push(json!({"id":"gpt-4.1","model_picker_enabled":true,"is_chat_fallback":true,"capabilities":{"type":"chat"},"supported_endpoints":["/chat/completions"]}));
+            }
+            Json(json!({"data":list}))
+        }))
+        .route("/regional/models", get(|| async { Json(json!({"data":[]})) }))
+        .route("/regional/auto", post(|| async {
+            Json(json!({"session_token":"cli-regional", "selected_model":{"id":MODEL,"supported_endpoints":["/chat/completions"]}}))
+        }))
+        .route("/models/session", post(move || async move {
+            legacy_auto.legacy_auto.fetch_add(1, Relaxed);
+            StatusCode::FORBIDDEN
         }))
         .route("/auto", post(move |headers: HeaderMap| async move {
             let asked = auto.auto.fetch_add(1, Relaxed);
             assert_eq!(headers["x-github-api-version"], "2026-08-01");
-            if auto.refuse_pick.load(Relaxed) && asked > 0 {
+            if auto.refuse_pick.load(Relaxed) && asked > 0 && !auto.repeat_pick.load(Relaxed) {
                 return Json(json!({"session_token":"second-pick", "selected_model":{"id":"gpt-4.1","supported_endpoints":["/chat/completions"]}}));
             }
             Json(json!({"session_token":"fixture-auto","selected_model":{"id":MODEL,"supported_endpoints":["/chat/completions"]}}))
         }))
         .route("/chat/completions", post(move |headers, body| chat_turn(turns, headers, body)))
+        .route("/regional/chat/completions", post(move |headers, body| chat_turn(regional, headers, body)))
+        .route("/responses", post(move |Json(body): Json<Value>| async move {
+            responses.responses.lock().unwrap().push(body);
+            Json(json!({"id":"resp_fixture","object":"response","status":"completed","model":"responses-fixture","output":[]}))
+        }))
         .route("/key/chat/completions", post(move |headers: HeaderMap, body: Bytes| async move {
             assert_eq!(headers["authorization"], "Bearer normal-key");
             assert!(!headers.contains_key("copilot-integration-id"));
@@ -1207,13 +1249,15 @@ async fn late_exchange_cannot_use_the_old_login_after_replacement() {
 
 #[tokio::test]
 async fn revoked_oauth_uses_only_a_matching_copilot_cli_login() {
-    for (cli_host, login, accepted) in [
-        ("https://acme.ghe.com", "one", true),
-        ("https://other.ghe.com", "one", false),
-        ("https://acme.ghe.com", "another", false),
+    for (cli_host, login, bad_endpoint, accepted) in [
+        ("https://acme.ghe.com", "one", false, true),
+        ("https://other.ghe.com", "one", false, false),
+        ("https://acme.ghe.com", "another", false, false),
+        ("https://acme.ghe.com", "one", true, false),
     ] {
         let fixture = vendor().await;
         fixture.vendor.revoke.store(true, Relaxed);
+        fixture.vendor.bad_tenant.store(bad_endpoint, Relaxed);
         let tmp = tempfile::tempdir().unwrap();
         set_up(
             tmp.path(),
@@ -1251,6 +1295,7 @@ async fn revoked_oauth_uses_only_a_matching_copilot_cli_login() {
             if let Some((headers, _)) = turns.first() {
                 assert_eq!(headers["authorization"], "Bearer cli-fixture");
                 assert_eq!(headers["copilot-integration-id"], "copilot-developer-cli");
+                assert_eq!(headers["copilot-session-token"], "cli-regional");
             }
         }
         server.close().await;

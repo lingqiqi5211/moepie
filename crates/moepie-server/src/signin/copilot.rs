@@ -10,7 +10,7 @@ use moepie_core::{
     logins::{Connection, Naming, Secret, Ticket, proxy::Choice},
 };
 use moepie_gateway::copilot::Loopback;
-use reqwest::{Method as Verb, Request, Url};
+use reqwest::{Method as Verb, Request, Url, header::HeaderValue};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
@@ -101,9 +101,12 @@ impl Device {
             fixture.apply(&mut url);
         }
         let mut request = Request::new(method, url);
-        request
-            .headers_mut()
-            .insert("accept", "application/json".parse().unwrap());
+        let headers = request.headers_mut();
+        headers.insert("accept", HeaderValue::from_static("application/json"));
+        headers.insert(
+            "user-agent",
+            HeaderValue::from_static(moepie_protocol::quirks::copilot::EDITOR_USER_AGENT),
+        );
         request
     }
 

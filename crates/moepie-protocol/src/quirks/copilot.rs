@@ -6,11 +6,12 @@ use serde_json::{
 };
 use std::collections::{BTreeMap, HashSet};
 
+pub const EDITOR_USER_AGENT: &str = "GitHubCopilotChat/0.68.0";
 pub const EDITOR: [(&str, &str); 4] = [
     ("editor-version", "vscode/1.140.0"),
     ("editor-plugin-version", "copilot-chat/0.68.0"),
     ("copilot-integration-id", "vscode-chat"),
-    ("user-agent", "GitHubCopilotChat/0.68.0"),
+    ("user-agent", EDITOR_USER_AGENT),
 ];
 pub const API_VERSION: &str = "2026-01-09";
 pub const CLI: [(&str, &str); 4] = [
