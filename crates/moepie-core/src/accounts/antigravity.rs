@@ -3,6 +3,7 @@
 mod cli;
 mod keyring;
 mod switching;
+pub mod timeline;
 
 pub use cli::{Cli, Home};
 pub use keyring::{Entry, EntryOp, Location, Platform, Slot, decode_keychain};

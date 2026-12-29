@@ -7,6 +7,8 @@ use serde_json::Value;
 mod host;
 #[path = "antigravity/switch.rs"]
 mod switch;
+#[path = "antigravity/timeline.rs"]
+mod timeline;
 
 const PAYLOAD: &str = r#"{"token":{"access_token":"access-fixture","refresh_token":"refresh-fixture","expiry":"2030-01-01T07:30:00+05:30","fixture":7},"auth_method":"consumer","unified":true,"id_token_email":"Seat@example.invalid","tier_display_name":"Fixture plan","desktopField":true}"#;
 
