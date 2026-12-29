@@ -269,6 +269,130 @@ async fn an_unread_quota_does_not_route_a_seat_with_paid_credits_disabled() {
     assert!(vendor.calls.reset_attempts.lock().unwrap().is_empty());
 }
 
+fn strict_key(rig: &Rig) -> access::Credential {
+    let providers = ProviderFile::open(&rig.home.path("v2/providers.json")).unwrap();
+    let revision = providers.snapshot().get("codex").unwrap().revision();
+    providers
+        .update("codex", &revision, |provider| {
+            provider
+                .routing
+                .insert("affinity".into(), to_raw_value("strict").unwrap());
+            Ok(())
+        })
+        .unwrap();
+    rig.runtime.reload().unwrap();
+    settings(
+        rig,
+        json!({"codexNoCredits":[MAIL],"codexAutoReset":[MAIL],"codexAutoResetOnly":{(MAIL):"week"}}),
+    );
+    rig.control
+        .keys()
+        .issue(
+            None,
+            Issue {
+                name: "strict-affinity-test".into(),
+                ttl: MIN_TTL,
+                ..Default::default()
+            },
+            SystemClock.now(),
+        )
+        .unwrap()
+}
+
+async fn age_quota_reading() {
+    tokio::time::pause();
+    step(Duration::from_secs(61)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn strict_codex_owner_with_credits_off_stays_held_after_quota_expires() {
+    let vendor = Vendor::start(Expiry::None, 0).await;
+    let rig = Rig::start(&vendor, false).await;
+    let key = strict_key(&rig);
+    usage(&vendor, 10, 10, 1);
+    let turn =
+        |session| Rig::before_quota_deadline(rig.turn_in_session(&key, None, false, Some(session)));
+    let opening = turn("strict-credits-off").await;
+    assert_eq!(opening.status(), 200);
+    assert!(opening.text().await.unwrap().contains("ok"));
+    assert_eq!(
+        vendor.calls.posts.lock().unwrap()[0].0["chatgpt-account-id"],
+        "ws-one"
+    );
+
+    age_quota_reading().await;
+    *vendor.calls.usage_rejection.lock().unwrap() = Some((StatusCode::BAD_GATEWAY, "fixture"));
+    let held = turn("strict-credits-off").await;
+    assert_eq!(
+        held.status(),
+        429,
+        "{} upstream turns",
+        vendor.calls.posts.lock().unwrap().len()
+    );
+    let detail = held.text().await.unwrap();
+    assert!(
+        detail.contains("subscription usage is unavailable"),
+        "{detail}"
+    );
+    assert!(detail.contains("set not to spend its credits"), "{detail}");
+    assert!(detail.contains("Stays: Strict"), "{detail}");
+    assert_eq!(
+        vendor
+            .calls
+            .usage
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(seat, _)| seat == "ws-one")
+            .count(),
+        2
+    );
+    assert_eq!(vendor.calls.posts.lock().unwrap().len(), 1);
+    let pinned = Rig::before_quota_deadline(rig.turn(&key, Some("one"), false)).await;
+    assert_eq!(pinned.status(), 429);
+    assert_eq!(vendor.calls.posts.lock().unwrap().len(), 1);
+    assert!(vendor.calls.reset_attempts.lock().unwrap().is_empty());
+
+    let unrelated = turn("independent-session").await;
+    assert_eq!(unrelated.status(), 200);
+    let posts = vendor.calls.posts.lock().unwrap();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[1].0["chatgpt-account-id"], "ws-two");
+}
+
+#[tokio::test]
+async fn strict_codex_owner_can_pass_an_ordinary_cap_but_not_an_exhausted_credits_hold() {
+    let vendor = Vendor::start(Expiry::None, 0).await;
+    let rig = Rig::with_caps(&vendor, [85, 0]).await;
+    let key = strict_key(&rig);
+    let turn =
+        || Rig::before_quota_deadline(rig.turn_in_session(&key, None, false, Some("strict-mixed")));
+    for used in [10, 95] {
+        usage(&vendor, used, used, 1);
+        let reply = turn().await;
+        assert_eq!(reply.status(), 200, "usage {used}%");
+        assert!(reply.text().await.unwrap().contains("ok"));
+        age_quota_reading().await;
+    }
+    usage(&vendor, 95, 100, 1);
+    let held = turn().await;
+    assert_eq!(held.status(), 429);
+    let detail = held.text().await.unwrap();
+    assert!(detail.contains("85% cap"), "{detail}");
+    assert!(detail.contains("set not to spend its credits"), "{detail}");
+    assert!(detail.contains("Stays: Strict"), "{detail}");
+    let posts = vendor.calls.posts.lock().unwrap();
+    assert_eq!(posts.len(), 2);
+    assert!(
+        posts
+            .iter()
+            .all(|(headers, _)| headers["chatgpt-account-id"] == "ws-one")
+    );
+    assert!(vendor.calls.reset_cards.lock().unwrap().is_empty());
+    assert!(vendor.calls.reset_attempts.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn credits_last_keeps_the_first_seats_subscription_until_full() {
     let vendor = Vendor::start(Expiry::None, 0).await;

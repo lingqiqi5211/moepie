@@ -452,6 +452,16 @@ impl Rig {
         select: Option<&str>,
         streaming: bool,
     ) -> reqwest::Response {
+        self.turn_in_session(key, select, streaming, None).await
+    }
+
+    async fn turn_in_session(
+        &self,
+        key: &access::Credential,
+        select: Option<&str>,
+        streaming: bool,
+        session: Option<&str>,
+    ) -> reqwest::Response {
         let at = self.control.address().unwrap();
         assert!(at.ip().is_loopback() && !matches!(at.port(), 3425 | 3430));
         let (path, body) = if streaming {
@@ -476,19 +486,28 @@ impl Rig {
         if let Some(select) = select {
             req = req.header("x-magpie-account", format!("codex@{select}"));
         }
+        if let Some(session) = session {
+            req = req.header("session_id", session);
+        }
         req.send().await.unwrap()
     }
 
     // These cases need the quota reply to beat the routing deadline. OS I/O
     // still runs normally. The slow-recovery cases use the real deadline.
     async fn turn_before_quota_deadline(&self, key: &access::Credential) -> reqwest::Response {
+        Self::before_quota_deadline(self.turn(key, None, false)).await
+    }
+
+    async fn before_quota_deadline(
+        turn: impl std::future::Future<Output = reqwest::Response>,
+    ) -> reqwest::Response {
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let mut watchdog =
             tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(30)));
         tokio::time::pause();
         let start = tokio::time::Instant::now();
         let response = tokio::select! {
-            response = self.turn(key, None, false) => response,
+            response = turn => response,
             _ = &mut watchdog => panic!("quota turn stalled with the routing clock paused"),
         };
         assert_eq!(start.elapsed(), Duration::ZERO);

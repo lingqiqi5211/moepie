@@ -11,12 +11,17 @@ impl Cap {
     ) {
         let limited =
             (1..100).contains(&self.percent) || self.windows.values().any(|n| (1..100).contains(n));
+        if self.no_credits && !self.unread.is_empty() {
+            slot.exclude(Skip::Capped, CREDITS_UNREAD);
+            return;
+        }
         let no_credits = self.no_credits && !recover;
         if !no_credits && (!limited || slot.free) {
             return;
         }
         let mut unknown = false;
         let mut capped = false;
+        let mut exhausted = false;
         let mut reading = Allowance::default();
         for limit in allowance.into_iter().flat_map(|a| &a.limits) {
             let percent = self
@@ -41,6 +46,7 @@ impl Cap {
                 continue;
             }
             capped |= !credits;
+            exhausted |= used >= 100.;
             if slot.window.is_none_or(|(u, _)| used > u) {
                 slot.window = Some((used, threshold));
             }
@@ -54,7 +60,14 @@ impl Cap {
             slot.until = None;
         }
         if slot.window.is_some() {
-            slot.exclude(Skip::Capped, if capped { "usage cap" } else { "credits" });
+            let detail = if !capped {
+                "credits"
+            } else if no_credits && exhausted {
+                CREDITS_AND_CAP
+            } else {
+                "usage cap"
+            };
+            slot.exclude(Skip::Capped, detail);
         } else if !self.unread.is_empty() {
             slot.exclude(Skip::Capped, "usage unread");
         }

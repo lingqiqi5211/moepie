@@ -559,6 +559,14 @@ fn strict_owner_and_credit_refusal() {
     let e = run(&f).err().unwrap();
     assert_eq!((e.status, e.retry_after), (429, Some(56)));
     assert!(e.message.contains("Stays: Strict"));
+    f.readings.caps.get_mut("a@owner").unwrap().percent = 85;
+    f.readings.allowances.get_mut("a@owner").unwrap().limits[0].used = 95.;
+    assert_eq!(ids(&run(&f).unwrap()), ["a"]);
+    f.readings.allowances.get_mut("a@owner").unwrap().limits[0].used = 100.;
+    let e = run(&f).err().unwrap();
+    assert_eq!((e.status, e.retry_after), (429, Some(56)));
+    assert!(e.message.contains("Stays: Strict"));
+    f.readings.caps.get_mut("a@owner").unwrap().percent = 0;
     let mut shared = Fixture::sample(
         json!([{"id":"team","members":["a/y","a/x","b/z"],"affinity":"strict","routing":"order"}]),
     );
@@ -567,6 +575,68 @@ fn strict_owner_and_credit_refusal() {
     assert_eq!(e.left.len(), 2);
     assert_eq!(e.message.matches("label-owner").count(), 1);
 }
+#[test]
+fn unread_credits_policy_does_not_trigger_the_ordinary_cap_group_fallback() {
+    let mut f = Fixture::sample(json!([{"id":"team","members":["a/y","b/z"],"routing":"order"}]));
+    f.readings.accounts.insert("a".into(), vec![login("owner")]);
+    f.readings.caps.insert(
+        "a@owner".into(),
+        Cap {
+            percent: 85,
+            unread: "current subscription usage is unavailable".into(),
+            ..Default::default()
+        },
+    );
+    let ordinary = f.run("a/y").unwrap();
+    assert_eq!(ids(&ordinary), ["b"]);
+    f.readings.caps.get_mut("a@owner").unwrap().no_credits = true;
+    let held = f.refusal("a/y");
+    assert_eq!(held.status, 429);
+    assert_eq!(held.left[0].detail, "credits unread");
+    assert!(held.message.contains("set not to spend its credits"));
+    assert!(!held.message.contains("Check usage near the cap"));
+}
+
+#[test]
+fn only_an_exhausted_credits_hold_without_an_ordinary_cap_can_recover_week() {
+    let mut f = Fixture::sample(json!([{"id":"team","members":["a/y","b/z"],"routing":"order"}]));
+    f.readings.accounts.insert("a".into(), vec![login("owner")]);
+    f.readings.codex_week_resets.insert("a@owner".into());
+    f.readings.allowances.insert(
+        "a@owner".into(),
+        Allowance {
+            limits: vec![Limit {
+                used: 100.,
+                resets: Some(Timestamp::from_second(55).unwrap()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+    f.readings.caps.insert(
+        "a@owner".into(),
+        Cap {
+            percent: 85,
+            no_credits: true,
+            ..Default::default()
+        },
+    );
+    let mixed = f.run("a/y").unwrap();
+    assert_eq!(ids(&mixed), ["b"]);
+    assert!(mixed.week_held.is_empty());
+
+    f.readings.caps.get_mut("a@owner").unwrap().percent = 0;
+    let exhausted = f.run("team").unwrap();
+    assert_eq!(ids(&exhausted), ["b"]);
+    assert_eq!(exhausted.week_held.len(), 1);
+    assert_eq!(exhausted.week_held[0].row.key, "a@owner");
+
+    f.readings.caps.get_mut("a@owner").unwrap().unread = "fixture reading unavailable".into();
+    let unread = f.run("team").unwrap();
+    assert_eq!(ids(&unread), ["b"]);
+    assert!(unread.week_held.is_empty());
+}
+
 #[test]
 fn only_one_recovering_probe() {
     let mut f = Fixture::sample(json!([{"id":"both","members":["a/x","b/x"],"routing":"order"}]));

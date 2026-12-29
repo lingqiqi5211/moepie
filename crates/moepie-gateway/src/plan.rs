@@ -339,9 +339,17 @@ pub fn plan(
     )
 }
 
+const CREDITS_UNREAD: &str = "credits unread";
+const CREDITS_AND_CAP: &str = "credits and usage cap";
+
+fn credit_hold(detail: &str) -> bool {
+    matches!(detail, "credits" | CREDITS_UNREAD | CREDITS_AND_CAP)
+}
+
 fn ordinary_cap(left: &[LeftOut]) -> bool {
-    left.iter()
-        .any(|row| row.reason == Skip::Capped && row.detail != "credits")
+    left.iter().any(|row| {
+        row.reason == Skip::Capped && !matches!(row.detail.as_str(), "credits" | CREDITS_UNREAD)
+    })
 }
 
 pub(crate) struct Filter<'a> {

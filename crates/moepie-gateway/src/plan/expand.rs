@@ -611,7 +611,8 @@ impl<'a> Expansion<'a> {
                 );
                 let c = self.candidate(row);
                 match slot.detail.as_str() {
-                    "credits" | "budget" | "budget unread" => self.output.held.push(c),
+                    "budget" | "budget unread" => self.output.held.push(c),
+                    detail if credit_hold(detail) => self.output.held.push(c),
                     "not listed" => self.output.unlisted.push(c),
                     _ => self.output.capped.push(c),
                 }
@@ -695,7 +696,7 @@ impl<'a> Expansion<'a> {
                 result
                     .left
                     .retain(|l| &l.key == key && l.reason == Skip::Capped);
-                self.strict_held = result.left.iter().any(|l| l.detail == "credits");
+                self.strict_held = result.left.iter().any(|l| credit_hold(&l.detail));
             }
         }
     }
