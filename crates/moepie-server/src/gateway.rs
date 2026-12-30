@@ -134,6 +134,7 @@ pub struct Running {
     codex: Option<Arc<codex::Host>>,
     google: Arc<google::UsageTasks>,
     plugins: Option<crate::plugins::Serving>,
+    codex_maintenance: Option<codex::maintenance::Worker>,
 }
 impl Running {
     pub(crate) fn from_catalog(config: GatewayConfig, sockets: Sockets) -> io::Result<Self> {
@@ -144,6 +145,7 @@ impl Running {
             codex: None,
             google: Default::default(),
             plugins: None,
+            codex_maintenance: None,
         })
     }
     pub async fn open(runtime: Arc<Runtime>, sockets: Sockets) -> io::Result<Self> {
@@ -210,6 +212,7 @@ impl Running {
             gateway,
             sign_in: Some(sign_in),
             workers: Some(workers),
+            codex_maintenance: codex.clone().map(codex::maintenance::Worker::start),
             codex,
             google,
             plugins,
@@ -234,6 +237,7 @@ impl Running {
             sign_in: None,
             workers: None,
             codex: None,
+            codex_maintenance: None,
             google: Default::default(),
             plugins: None,
         })
@@ -246,6 +250,13 @@ impl Running {
     /// Call after stopping admission and draining HTTP bodies and sockets.
     pub async fn shutdown(self) -> io::Result<()> {
         self.google.shutdown().await;
+        let maintenance = if let Some(worker) = self.codex_maintenance {
+            bounded("Codex maintenance", worker.stop())
+                .await
+                .and_then(|r| r.map_err(io::Error::other))
+        } else {
+            Ok(())
+        };
         if let Some(host) = self.codex {
             host.drain_usage().await;
         }
@@ -274,7 +285,7 @@ impl Running {
             services.shutdown(),
         );
         let Some(plugins) = self.plugins else {
-            return drain.await;
+            return drain.await.and(maintenance);
         };
         // A credential already exchanged may take 15 s to save. Do not put
         // the host under the independent 10 s worker deadline.
@@ -282,6 +293,7 @@ impl Running {
             (Err(a), Err(b)) => Err(io::Error::new(a.kind(), format!("{a}, {b}"))),
             (result, host) => result.and(host),
         }
+        .and(maintenance)
     }
 }
 

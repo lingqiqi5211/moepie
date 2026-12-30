@@ -63,6 +63,9 @@ pub struct Plan {
     pub asked_effort: String,
     /// Context-limited alternatives retained for the attempt loop.
     pub small: Vec<Candidate>,
+    /// Eligible seats held for no credits and ordinary lanes omitted as cooling.
+    pub week_held: Vec<Candidate>,
+    pub cooling: Vec<Candidate>,
     pub affinity: Option<affinity::Decision>,
     pub routing_key: Option<SessionKey>,
     pub rules: Vec<AppliedRule>,
@@ -242,6 +245,7 @@ pub struct Readings {
     /// Stable outage key to the latest usage and lane observations.
     pub allowances: HashMap<String, Allowance>,
     pub credits_last: std::collections::HashSet<String>,
+    pub codex_week_resets: std::collections::HashSet<String>,
     pub busy: std::collections::HashSet<String>,
     pub budgets: HashMap<String, Budget>,
     pub caps: HashMap<String, Cap>,
@@ -333,8 +337,22 @@ pub fn plan(
             writer: None,
             legacy_compact: false,
             direct_only: false,
+            recover_credits: None,
         },
     )
+}
+
+const CREDITS_UNREAD: &str = "credits unread";
+const CREDITS_AND_CAP: &str = "credits and usage cap";
+
+fn credit_hold(detail: &str) -> bool {
+    matches!(detail, "credits" | CREDITS_UNREAD | CREDITS_AND_CAP)
+}
+
+fn ordinary_cap(left: &[LeftOut]) -> bool {
+    left.iter().any(|row| {
+        row.reason == Skip::Capped && !matches!(row.detail.as_str(), "credits" | CREDITS_UNREAD)
+    })
 }
 
 pub(crate) struct Filter<'a> {
@@ -342,6 +360,7 @@ pub(crate) struct Filter<'a> {
     pub writer: Option<&'a crate::codex::seals::Writer>,
     pub legacy_compact: bool,
     pub direct_only: bool,
+    pub recover_credits: Option<&'a std::collections::HashSet<String>>,
 }
 
 pub(crate) fn filtered(
@@ -360,6 +379,7 @@ pub(crate) fn filtered(
     let groups = &generation.groups;
     let facts = rules::facts(view, ask);
     let mut work = Expansion::new(generation, view, ask.protocol, facts);
+    work.recover_credits = filter.recover_credits;
     work.pin = pin::Pin::new(ask.pin, generation, view);
     let mut result = Plan {
         asked_effort: effort,
@@ -440,6 +460,7 @@ pub(crate) fn filtered(
     }
     rules::roomy(&mut result, &work);
     work.probe(&mut result);
+    work.week_held(&mut result);
     if view.planning.mode == routes::Mode::Advance
         && let (Some((_, table)), Some(key), Some(decision)) =
             (view.session, result.routing_key, &mut result.affinity)

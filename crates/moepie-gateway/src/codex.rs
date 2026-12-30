@@ -11,6 +11,7 @@ mod listing;
 mod model_cache;
 pub mod models;
 mod pool;
+pub mod reset;
 pub mod routes;
 pub mod seals;
 mod socket;

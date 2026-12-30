@@ -59,6 +59,7 @@ struct Host {
     observations: Mutex<Vec<(String, u32)>>,
     logged: Mutex<Option<(String, String, String)>>,
     fail_next_read: std::sync::atomic::AtomicBool,
+    week_resets: Mutex<Vec<String>>,
 }
 use moepie_gateway::codex::seals::{DigestKey, Writer};
 impl moepie_gateway::codex::host::Evidence for Host {
@@ -133,7 +134,7 @@ impl Accounts for Host {
                 readings.accounts.insert(
                     match self.failure {
                         "pool" | "legacy" | "fallback" | "pool-writer" | "prefer"
-                        | "capped-reader" | "held-reader" => "codex",
+                        | "capped-reader" | "held-reader" | "relay-isolation" => "codex",
                         "levels" => "b",
                         _ => "a",
                     }
@@ -161,6 +162,9 @@ impl Accounts for Host {
                 );
             }
             review::deferred(self.failure, &mut readings);
+            if self.failure == "relay-isolation" {
+                readings.codex_week_resets.insert("codex@first".into());
+            }
             Some(readings)
         })
     }
@@ -236,6 +240,17 @@ impl Accounts for Host {
                     loopback: None,
                 },
             })
+        })
+    }
+    fn codex_reset_week<'a>(
+        &'a self,
+        _: &'a Frame,
+        c: &'a Candidate,
+        _: tokio::time::Instant,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            self.week_resets.lock().unwrap().push(c.row.key.clone());
+            false
         })
     }
     fn limits(&self, key: &str, v: Vec<moepie_core::allowance::Limit>) {
@@ -383,7 +398,7 @@ fn account_frame(base: &str, kind: &str, failure: &str) -> Arc<Frame> {
             review::providers(failure, ps);
             last::providers(failure, ps, base);
             for p in ps {
-                if failure == "pool" && p.id == "a" {
+                if matches!(failure, "pool" | "relay-isolation") && p.id == "a" {
                     p.id = "codex".into();
                 }
                 p.options.native_compaction =

@@ -1,4 +1,6 @@
 //! The production host, listener and ledger, with only the vendor addresses replaced.
+#[path = "codex_maintenance.rs"]
+mod maintenance;
 #[path = "codex_rejections.rs"]
 mod rejections;
 #[path = "codex_relisting.rs"]
@@ -60,6 +62,12 @@ const ANSWER: &str = concat!(
 struct Calls {
     posts: Mutex<Vec<(axum::http::HeaderMap, Bytes)>>,
     usage: Mutex<Vec<(String, String)>>,
+    first_usage: Mutex<Option<Value>>,
+    reset_cards: Mutex<Vec<String>>,
+    reset_card_id: Mutex<Option<&'static str>>,
+    reset_card_remaining: Mutex<Option<Duration>>,
+    reset_attempts: Mutex<Vec<(String, Value)>>,
+    pause_reset: Mutex<Option<RequestPause>>,
     usage_rejection: Mutex<Option<(StatusCode, &'static str)>>,
     second_usage_outage: AtomicBool,
     pause_usage: Mutex<Option<RequestPause>>,
@@ -72,6 +80,8 @@ struct Calls {
     hold_turn: AtomicBool,
     reject_second: Mutex<Option<&'static str>>,
     api: Mutex<Vec<(axum::http::HeaderMap, Bytes)>>,
+    reject_api_context: AtomicBool,
+    quota_refusals: Mutex<[usize; 2]>,
 }
 
 struct RequestPause {
@@ -124,6 +134,51 @@ enum Expiry {
     Proactive,
 }
 
+impl Calls {
+    async fn usage_reply(
+        &self,
+        expiry: Expiry,
+        usage_percent: u8,
+        headers: axum::http::HeaderMap,
+    ) -> axum::response::Response {
+        let token = headers["authorization"].to_str().unwrap().to_owned();
+        let seat = headers["chatgpt-account-id"].to_str().unwrap().to_owned();
+        self.usage
+            .lock()
+            .unwrap()
+            .push((seat.clone(), token.clone()));
+        if seat == "ws-one" {
+            RequestPause::wait(&self.pause_usage).await;
+        }
+        let failure = *self.usage_rejection.lock().unwrap();
+        if seat == "ws-one"
+            && let Some((status, code)) = failure
+        {
+            return (status, Json(json!({"error":{"code":code}}))).into_response();
+        }
+        if seat == "ws-two" && self.second_usage_outage.load(Ordering::Relaxed) {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+        if matches!(expiry, Expiry::Usage) && token == "Bearer stale-one" {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":{"code":"token_expired"}})),
+            )
+                .into_response();
+        }
+        if seat == "ws-one"
+            && let Some(sample) = self.first_usage.lock().unwrap().clone()
+        {
+            return Json(sample).into_response();
+        }
+        let used = if seat == "ws-one" { usage_percent } else { 12 };
+        Json(json!({"plan_type":"team","rate_limit":{
+            "primary_window":{"used_percent":used,"limit_window_seconds":18000,"reset_after_seconds":3600},
+            "secondary_window":{"used_percent":7,"limit_window_seconds":604800,"reset_after_seconds":86400}
+        }})).into_response()
+    }
+}
+
 struct Vendor {
     addr: SocketAddrV4,
     expiry: Expiry,
@@ -139,7 +194,7 @@ impl Vendor {
         assert!(!matches!(addr.port(), 1455 | 3425 | 3430));
         let calls = Arc::new(Calls::default());
         let [turns, quotas, oauth, models, api] = std::array::from_fn(|_| calls.clone());
-        let routes = Router::new()
+        let routes = maintenance::reset_routes(&calls)
             .route(RESPONSES, post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
                 let rejected = if headers["authorization"] == "Bearer stale-one" {
                     match expiry {
@@ -152,9 +207,22 @@ impl Vendor {
                 } else {
                     None
                 };
-                let capped = matches!(expiry, Expiry::Usage) && headers["chatgpt-account-id"] == "ws-one";
+                let first = headers["chatgpt-account-id"] == "ws-one";
+                let capped = matches!(expiry, Expiry::Usage) && first;
                 turns.posts.lock().unwrap().push((headers, body));
-                if let Some(code) = rejected {
+                let quota = {
+                    let mut all = turns.quota_refusals.lock().unwrap();
+                    let left = &mut all[usize::from(!first)];
+                    let quota = *left > 0;
+                    *left = left.saturating_sub(1);
+                    quota
+                };
+                if quota {
+                    if first && let Some(usage) = turns.first_usage.lock().unwrap().as_mut() {
+                        usage["rate_limit"]["secondary_window"]["used_percent"] = 100.into();
+                    }
+                    (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":{"type":"usage_limit_reached"}}))).into_response()
+                } else if let Some(code) = rejected {
                     (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":code}}))).into_response()
                 } else if turns.hold_turn.load(Ordering::Relaxed) {
                     let initial = ANSWER.split("data: {\"type\":\"response.completed\"").next().unwrap();
@@ -165,28 +233,8 @@ impl Vendor {
                     ([("content-type", "text/event-stream")], ANSWER).into_response()
                 }
             }))
-            .route(USAGE, get(move |headers: axum::http::HeaderMap| async move {
-                let token = headers["authorization"].to_str().unwrap().to_owned();
-                let seat = headers["chatgpt-account-id"].to_str().unwrap().to_owned();
-                quotas.usage.lock().unwrap().push((seat.clone(), token.clone()));
-                if seat == "ws-one" {
-                    RequestPause::wait(&quotas.pause_usage).await;
-                }
-                let failure = *quotas.usage_rejection.lock().unwrap();
-                if seat == "ws-one" && let Some((status, code)) = failure {
-                    return (status, Json(json!({"error":{"code":code}}))).into_response();
-                }
-                if seat == "ws-two" && quotas.second_usage_outage.load(Ordering::Relaxed) {
-                    return StatusCode::BAD_GATEWAY.into_response();
-                }
-                if matches!(expiry, Expiry::Usage) && token == "Bearer stale-one" {
-                    return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"token_expired"}}))).into_response();
-                }
-                let used = if seat == "ws-one" { usage_percent } else { 12 };
-                Json(json!({"plan_type":"team","rate_limit":{
-                    "primary_window":{"used_percent":used,"limit_window_seconds":18000,"reset_after_seconds":3600},
-                    "secondary_window":{"used_percent":7,"limit_window_seconds":604800,"reset_after_seconds":86400}
-                }})).into_response()
+            .route(USAGE, get(move |headers| async move {
+                quotas.usage_reply(expiry, usage_percent, headers).await
             }))
             .route(MODELS, get(move |headers: axum::http::HeaderMap, uri: axum::http::Uri| async move {
                 let seat = headers["chatgpt-account-id"].to_str().unwrap().to_owned();
@@ -194,7 +242,9 @@ impl Vendor {
                 assert_eq!(uri.query(), Some("client_version=0.169.1"));
                 assert!(!headers.contains_key("x-magpie-account"));
                 models.models.lock().unwrap().push((seat.clone(), token));
-                RequestPause::wait(&models.pause_models).await;
+                if seat == "ws-one" {
+                    RequestPause::wait(&models.pause_models).await;
+                }
                 if *models.empty_models.lock().unwrap() {
                     Json(json!({"models":[]}))
                 } else {
@@ -206,9 +256,13 @@ impl Vendor {
             }))
             .route("/v1/chat/completions", post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
                 api.api.lock().unwrap().push((headers, body));
-                Json(json!({"id":"chatcmpl-fixture","model":MODEL,
-                    "choices":[{"index":0,"message":{"role":"assistant","content":"api fixture"},"finish_reason":"stop"}],
-                    "usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}))
+                if api.reject_api_context.load(Ordering::Relaxed) {
+                    (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error":{"code":"context_length_exceeded"}}))).into_response()
+                } else {
+                    Json(json!({"id":"chatcmpl-fixture","model":MODEL,
+                        "choices":[{"index":0,"message":{"role":"assistant","content":"api fixture"},"finish_reason":"stop"}],
+                        "usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}})).into_response()
+                }
             }))
             .route("/oauth/token", post(move |Json(body): Json<Value>| async move {
                 oauth.oauth.lock().unwrap().push(body);
@@ -296,6 +350,10 @@ impl Rig {
             {"id":"one","user":MAIL,"agent":"codex","auth":one,"on":true},
             {"id":"two","user":SECOND_USER,"agent":"codex","auth":auth("ws-two", "second"),"on":true}
         ]).to_string()).unwrap();
+        Self::open(vendor, home).await
+    }
+
+    async fn open(vendor: &Vendor, home: TestSandbox) -> Self {
         let local = Codex::isolated(home.home(), home.path(".codex"), None);
         let mut runtime = Runtime::with_codex(home.home(), Arc::new(SystemClock), local).unwrap();
         runtime.codex_fixture = Some(vendor.addr);
@@ -393,6 +451,16 @@ impl Rig {
         select: Option<&str>,
         streaming: bool,
     ) -> reqwest::Response {
+        self.turn_in_session(key, select, streaming, None).await
+    }
+
+    async fn turn_in_session(
+        &self,
+        key: &access::Credential,
+        select: Option<&str>,
+        streaming: bool,
+        session: Option<&str>,
+    ) -> reqwest::Response {
         let at = self.control.address().unwrap();
         assert!(at.ip().is_loopback() && !matches!(at.port(), 3425 | 3430));
         let (path, body) = if streaming {
@@ -417,19 +485,28 @@ impl Rig {
         if let Some(select) = select {
             req = req.header("x-magpie-account", format!("codex@{select}"));
         }
+        if let Some(session) = session {
+            req = req.header("session_id", session);
+        }
         req.send().await.unwrap()
     }
 
     // These cases need the quota reply to beat the routing deadline. OS I/O
     // still runs normally. The slow-recovery cases use the real deadline.
     async fn turn_before_quota_deadline(&self, key: &access::Credential) -> reqwest::Response {
+        Self::before_quota_deadline(self.turn(key, None, false)).await
+    }
+
+    async fn before_quota_deadline(
+        turn: impl std::future::Future<Output = reqwest::Response>,
+    ) -> reqwest::Response {
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let mut watchdog =
             tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(30)));
         tokio::time::pause();
         let start = tokio::time::Instant::now();
         let response = tokio::select! {
-            response = self.turn(key, None, false) => response,
+            response = turn => response,
             _ = &mut watchdog => panic!("quota turn stalled with the routing clock paused"),
         };
         assert_eq!(start.elapsed(), Duration::ZERO);

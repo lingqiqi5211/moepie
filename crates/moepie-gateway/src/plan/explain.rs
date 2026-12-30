@@ -434,15 +434,23 @@ impl Expansion<'_> {
             "credits" => format!(
                 "{name} ({who}) has used up a usage window and is set not to spend its credits"
             ),
+            CREDITS_UNREAD => format!(
+                "{name} ({who}) is held because {} and it is set not to spend its credits",
+                readings.caps[&l.key].unread
+            ),
             "usage unread" => format!(
                 "{name} ({who}) is held, as {} and its provider is set to check usage near the cap",
                 readings.caps[&l.key].unread
             ),
             _ => {
                 let (used, percent) = l.window.expect("usage cap requires a measured window");
-                format!(
+                let mut reason = format!(
                     "{name} ({who}) is at {used:.0}% of a usage window, past its {percent}% cap"
-                )
+                );
+                if l.detail == CREDITS_AND_CAP {
+                    reason.push_str(" and is set not to spend its credits");
+                }
+                reason
             }
         };
         if let Some(t) = l.until_ms.and_then(|n| Timestamp::from_millisecond(n).ok()) {
@@ -456,7 +464,7 @@ impl Expansion<'_> {
         let mut reported = std::collections::HashSet::new();
         let mut back = None;
         let mut holds = AccountHolds::default();
-        let (mut unread, mut spent) = (false, false);
+        let (mut unread, mut spent, mut credits_unread) = (false, false, false);
         for l in left.iter().filter(|l| l.reason == Skip::Capped) {
             if let Some(t) = l.until_ms {
                 back = Some(back.map_or(t, |b: i64| b.min(t)));
@@ -467,9 +475,10 @@ impl Expansion<'_> {
                     budgets.push(self.held_reason(l));
                 }
             } else {
-                holds.credits |= l.detail == "credits";
-                holds.cap |= l.detail != "credits";
+                holds.credits |= credit_hold(&l.detail);
+                holds.cap |= !matches!(l.detail.as_str(), "credits" | CREDITS_UNREAD);
                 unread |= l.detail == "usage unread";
+                credits_unread |= l.detail == CREDITS_UNREAD;
                 reasons.push(self.held_reason(l));
             }
             // Strict keeps one owner. Several models may record the same credit hold.
@@ -490,6 +499,10 @@ impl Expansion<'_> {
                     "budget unknown: every provider that serves {name:?} has a budget set on it in magpie that can't be checked right now — {budget}. magpie reads its usage again in a minute; {BUDGET_ADVICE}"
                 )
             }
+        } else if credits_unread {
+            format!(
+                "usage limit reached: every account that serves {name:?} is held by magpie — {why}. magpie waits for a fresh subscription usage reading"
+            )
         } else if unread {
             format!(
                 "usage cap reached: every account that serves {name:?} is held at the usage cap set on it in magpie, or held as its usage can't be told right now — {why}. magpie reads it again at the next request and uses it once it is under its cap; {tip}, or turn off Check usage near the cap (Providers → the provider's accounts, or magpie provider pool <id> --careful off)"

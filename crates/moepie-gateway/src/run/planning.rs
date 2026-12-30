@@ -5,6 +5,7 @@ use crate::{
 };
 use moepie_core::routes::{Mode, Planning, TimeZone, groups::RuleRequest};
 use moepie_protocol::request::TextOnly;
+use std::{cell::RefCell, collections::HashSet};
 
 pub(super) fn shutting_down(ask: &Ask<'_>) -> Response {
     crate::failure(
@@ -156,16 +157,15 @@ impl Request {
     }
 
     async fn choose(&mut self, ask: &Ask<'_>, compact: bool) -> Result<(), NoRoute> {
-        let generation = &self.frame.generation;
+        let generation = self.frame.generation.clone();
         let defaults = generation.settings.group_defaults();
-        let query = Query {
-            request: Some(&self.ir),
-            ..Query::from(ask)
-        };
         let zone = TimeZone::system();
         let mut budget = classify::Budget::new(generation.settings.classify_wait());
         let mut mode = Mode::Peek;
         let mut turns = Default::default();
+        let mut recovery = None;
+        let mut recoverable = HashSet::new();
+        let mut recovered = false;
         let images = !matches!(self.text_only, TextOnly::Original);
         loop {
             let preview = self.account.preview(ask);
@@ -191,20 +191,11 @@ impl Request {
                         mode,
                     },
                 };
-                let result = plan::filtered(
-                    generation,
-                    &mut self.g.listener.scheduler.lock().unwrap(),
+                let result = self.plan_query(
+                    ask,
                     &view,
-                    &query,
-                    plan::Filter {
-                        writer: self.account.writer.as_ref(),
-                        legacy_compact: self.g.backend.compact(),
-                        direct_only: self.g.claude_probe,
-                        eligible: &|c| {
-                            self.route_eligible(ask, c)
-                                && self.account.eligible(c, preview.as_ref())
-                        },
-                    },
+                    preview.as_ref(),
+                    recovery.as_ref().map(|_| &recoverable),
                 );
                 turns = view.turns;
                 result
@@ -216,29 +207,38 @@ impl Request {
                 continue;
             }
             match result {
+                Ok(p) if recovery.is_some() => {
+                    let original = recovery.take().unwrap();
+                    recovered = self.recover_week(p, &mut recoverable).await;
+                    if !recovered {
+                        return Err(original);
+                    }
+                    mode = Mode::Peek;
+                }
                 Ok(ref p) if !p.test_off && mode == Mode::Peek && ask.purpose != Purpose::Count => {
                     mode = Mode::Advance
                 }
-                Ok(mut p) => {
-                    if mode == Mode::Peek {
-                        p.routing_key = None;
-                    }
-                    if self.account.known()
-                        || ask.protocol == Protocol::Responses
-                            && self
-                                .g
-                                .services()
-                                .accounts
-                                .as_ref()
-                                .is_some_and(|a| a.checkpoint(ask.body))
-                    {
-                        p.unlisted.clear();
-                    }
-                    self.plan = p;
-                    self.routed();
+                Ok(p) => {
+                    self.accept_plan(p, ask, mode);
                     return Ok(());
                 }
-                Err(PlanError::Refused(e)) => return Err(e),
+                Err(PlanError::Refused(e)) => {
+                    if let Some(original) = recovery.take() {
+                        return Err(original);
+                    }
+                    if recovered
+                        || mode != Mode::Peek
+                        || ask.purpose != Purpose::Generate
+                        || !Query::from(ask).pin.trim().is_empty()
+                    {
+                        return Err(e);
+                    }
+                    recoverable = self.week_lanes(&e);
+                    if recoverable.is_empty() {
+                        return Err(e);
+                    }
+                    recovery = Some(e);
+                }
                 Err(PlanError::Need(n)) => {
                     let answer = if ask.purpose == Purpose::Generate && !self.session.turn.within {
                         self.classify(&n, &mut budget).await
@@ -250,6 +250,79 @@ impl Request {
             }
         }
     }
+    fn plan_query(
+        &self,
+        ask: &Ask<'_>,
+        view: &View<'_>,
+        preview: Option<&RefCell<Vec<Candidate>>>,
+        recovery: Option<&HashSet<String>>,
+    ) -> Result<plan::Plan, PlanError> {
+        let query = Query {
+            request: Some(&self.ir),
+            ..Query::from(ask)
+        };
+        plan::filtered(
+            &self.frame.generation,
+            &mut self.g.listener.scheduler.lock().unwrap(),
+            view,
+            &query,
+            plan::Filter {
+                writer: self.account.writer.as_ref(),
+                legacy_compact: self.g.backend.compact(),
+                direct_only: self.g.claude_probe,
+                recover_credits: recovery,
+                eligible: &|c| self.route_eligible(ask, c) && self.account.eligible(c, preview),
+            },
+        )
+    }
+
+    fn week_lanes(&self, refused: &NoRoute) -> HashSet<String> {
+        refused
+            .left
+            .iter()
+            .filter(|lane| {
+                lane.detail == "credits" && self.readings.codex_week_resets.contains(&lane.key)
+            })
+            .map(|lane| lane.key.clone())
+            .collect()
+    }
+
+    async fn recover_week(&mut self, plan: plan::Plan, lanes: &mut HashSet<String>) -> bool {
+        if plan.test_off {
+            return false;
+        }
+        for candidate in plan
+            .order
+            .into_iter()
+            .filter(|c| lanes.remove(&c.row.key))
+            .take(4)
+        {
+            if self.codex_week_reset(&candidate).await {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn accept_plan(&mut self, mut picked: plan::Plan, ask: &Ask<'_>, mode: Mode) {
+        if mode == Mode::Peek {
+            picked.routing_key = None;
+        }
+        if self.account.known()
+            || ask.protocol == Protocol::Responses
+                && self
+                    .g
+                    .services()
+                    .accounts
+                    .as_ref()
+                    .is_some_and(|a| a.checkpoint(ask.body))
+        {
+            picked.unlisted.clear();
+        }
+        self.plan = picked;
+        self.routed();
+    }
+
     async fn classify(&self, n: &RuleNeed, budget: &mut classify::Budget) -> Classification {
         let (text, mut before) = classify::context(&self.ir, crate::session::user_words);
         if let Some((intent, effort, _)) = self

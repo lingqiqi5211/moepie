@@ -1,5 +1,6 @@
 use super::*;
 use moepie_core::accounts::Discovery;
+use moepie_gateway::live::Frame;
 
 impl crate::Running {
     pub(crate) fn usage_sample(&self, seat: &str) -> Box<dyn Fn() -> Option<f64> + Send + Sync> {
@@ -245,7 +246,7 @@ fn projected(cache: &Cache, who: &Checkout) -> (bool, bool) {
         &mut readings,
         &home,
         &RoutePolicy::new(&frame.generation, &codex::provider()),
-        SystemClock.now(),
+        (SystemClock.now(), &Settings::default()),
     );
     let seat = &readings.accounts[ID][0];
     (seat.disabled, seat.test_off)
@@ -349,6 +350,40 @@ fn later_checkout_and_send_time_win_over_late_samples() {
     let row = &state.entries[&restored.key];
     assert_eq!(row.windows.values().next().unwrap().1.used, 31.);
     assert_eq!(row.plan.as_ref().unwrap().1, "current");
+}
+
+#[test]
+fn limit_only_reply_preserves_credits_until_the_next_full_reading() {
+    let cache = Cache::default();
+    let start = Instant::now() - Duration::from_secs(1);
+    let home = snapshot();
+    let seat = checkout(&home, start, "one", b"synthetic-only");
+    confirm(&cache, &seat);
+    let at = |ms| start + Duration::from_millis(ms);
+    let paid = Limit {
+        credits: true,
+        ..limit(90.)
+    };
+    cache.note(&seat, at(1), vec![paid.clone()], Sample::Usage(None));
+    cache.note(&seat, at(2), vec![limit(100.)], Sample::Reply);
+    {
+        let state = cache.lock();
+        let window = &state.entries[&seat.key].windows.values().next().unwrap().1;
+        assert_eq!(window.used, 100.);
+        assert!(window.credits);
+    }
+    cache.note(&seat, at(3), vec![limit(100.)], Sample::Usage(None));
+    cache.note(&seat, at(2), vec![paid], Sample::Usage(None));
+    let state = cache.lock();
+    assert!(
+        !state.entries[&seat.key]
+            .windows
+            .values()
+            .next()
+            .unwrap()
+            .1
+            .credits
+    );
 }
 
 #[test]

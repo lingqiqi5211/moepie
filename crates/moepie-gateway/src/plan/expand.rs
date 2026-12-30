@@ -1,5 +1,7 @@
 //! Assemble small borrowed pools for the core scheduler. No credential that
 //! failed scope checks reaches sorting, status explanations or strict restore.
+mod cap;
+
 use super::*;
 use routes::{Pool, Timestamp, groups::Paused};
 use std::collections::HashSet;
@@ -42,7 +44,7 @@ impl Slot {
         self.skip = Some(reason);
         self.detail = detail.into();
     }
-    fn core<'a>(&'a self, work: &'a Expansion<'_>) -> routes::Candidate<'a> {
+    fn core<'a>(&'a self, work: &'a Expansion<'_>, model: &str) -> routes::Candidate<'a> {
         let mut c = routes::Candidate {
             key: &self.key,
             skip: self.skip,
@@ -65,8 +67,12 @@ impl Slot {
                     .caps
                     .get(&self.key)
                     .is_some_and(|c| c.no_credits);
-                c.credits_last = work.view.readings.credits_last.contains(&self.key)
-                    && c.allowance.is_some_and(Allowance::on_credits);
+                let now = work.view.planning.now;
+                c.credits_last = !self.free
+                    && c.spend_credits
+                    && work.view.readings.credits_last.contains(&self.key)
+                    && c.allowance
+                        .is_some_and(|a| a.on_credits() && a.for_model(model, now).0 >= 100.);
             }
             Credential::None => {}
         }
@@ -104,12 +110,12 @@ impl Bundle {
         }
     }
 
-    fn pool<'a>(&'a self, work: &'a Expansion<'_>) -> Pool<'a> {
+    fn pool<'a>(&'a self, work: &'a Expansion<'_>, model: &str) -> Pool<'a> {
         Pool {
             routing: &self.routing,
             max_accounts: self.max_accounts,
             sink: self.sink,
-            candidates: self.slots.iter().map(|s| s.core(work)).collect(),
+            candidates: self.slots.iter().map(|s| s.core(work, model)).collect(),
         }
     }
 }
@@ -150,6 +156,7 @@ pub(super) struct Expansion<'a> {
     pub denied: bool,
     pub paused: Vec<Paused>,
     pub strict_held: bool,
+    pub recover_credits: Option<&'a HashSet<String>>,
 }
 
 fn direct_member(provider: String, model: String) -> Member {
@@ -186,6 +193,7 @@ impl<'a> Expansion<'a> {
             denied: false,
             paused: vec![],
             strict_held: false,
+            recover_credits: None,
         }
     }
     pub fn decision(&self, m: &Member) -> bool {
@@ -384,7 +392,10 @@ impl<'a> Expansion<'a> {
             slot.exclude(Skip::Held, "barred");
         } else if let Some(cap) = self.view.readings.caps.get(&slot.key) {
             let allowance = self.view.readings.allowances.get(&slot.key);
-            cap.check(&mut slot, allowance, &m.model, now);
+            let recover = self
+                .recover_credits
+                .is_some_and(|keys| keys.contains(&slot.key));
+            cap.check(&mut slot, allowance, (&m.model, now), recover);
         }
         if slot.skip.is_none() && a.listed.as_ref().is_some_and(|ids| !ids.contains(own)) {
             slot.exclude(Skip::Unlisted, "not listed");
@@ -405,12 +416,7 @@ impl<'a> Expansion<'a> {
         for id in &ids[..own] {
             self.fallback(scheduler, id, &mut seen);
         }
-        let ordinary_cap = self
-            .output
-            .left
-            .iter()
-            .any(|l| l.reason == Skip::Capped && l.detail != "credits");
-        if ordinary_cap && self.output.core.rows.is_empty() {
+        if self.output.core.rows.is_empty() && super::ordinary_cap(&self.output.left) {
             for id in self.generation.groups.groups_after(&m.id) {
                 self.fallback(scheduler, &id, &mut seen);
             }
@@ -501,10 +507,10 @@ impl<'a> Expansion<'a> {
                 },
                 &self.facts,
                 if defer { &preview } else { input },
-                |m| bundles[&m.at].pool(work),
+                |m| bundles[&m.at].pool(work, &m.model),
             )
         } else {
-            scheduler.provider(first, bundles[&first.at].pool(self), input)
+            scheduler.provider(first, bundles[&first.at].pool(self, &first.model), input)
         };
         let paused: HashSet<_> = plan
             .out
@@ -573,7 +579,7 @@ impl<'a> Expansion<'a> {
             },
             &self.facts,
             &self.view.planning,
-            |m| p.bundles[&m.at].pool(self),
+            |m| p.bundles[&m.at].pool(self, &m.model),
         );
         // A later rule can cancel the original affinity choice.
         if decision.kept.is_some()
@@ -600,16 +606,21 @@ impl<'a> Expansion<'a> {
             {
                 self.stopped.push(self.candidate(scheduler.row(
                     &s.member,
-                    &slot.core(self),
+                    &slot.core(self, &s.member.model),
                     &b.routing,
                     &self.view.planning,
                 )));
             } else if matches!(s.reason, Skip::Unlisted | Skip::Capped) {
-                let row =
-                    scheduler.row(&s.member, &slot.core(self), &b.routing, &self.view.planning);
+                let row = scheduler.row(
+                    &s.member,
+                    &slot.core(self, &s.member.model),
+                    &b.routing,
+                    &self.view.planning,
+                );
                 let c = self.candidate(row);
                 match slot.detail.as_str() {
-                    "credits" | "budget" | "budget unread" => self.output.held.push(c),
+                    "budget" | "budget unread" => self.output.held.push(c),
+                    detail if credit_hold(detail) => self.output.held.push(c),
                     "not listed" => self.output.unlisted.push(c),
                     _ => self.output.capped.push(c),
                 }
@@ -693,10 +704,25 @@ impl<'a> Expansion<'a> {
                 result
                     .left
                     .retain(|l| &l.key == key && l.reason == Skip::Capped);
-                self.strict_held = result.left.iter().any(|l| l.detail == "credits");
+                self.strict_held = result.left.iter().any(|l| credit_hold(&l.detail));
             }
         }
     }
+    pub fn week_held(&mut self, result: &mut Plan) {
+        if result.pinned.is_some() {
+            return;
+        }
+        result.week_held = std::mem::take(&mut self.output.held)
+            .into_iter()
+            .filter(|c| {
+                self.view.readings.codex_week_resets.contains(&c.row.key)
+                    && result.left.iter().any(|l| {
+                        l.key == c.row.key && l.model == c.row.member.model && l.detail == "credits"
+                    })
+            })
+            .collect();
+    }
+
     pub fn probe(&self, result: &mut Plan) {
         if result
             .order
@@ -708,9 +734,19 @@ impl<'a> Expansion<'a> {
         {
             return;
         }
-        let mut p = rows(result);
+        let mut p = routes::Plan {
+            rows: result.order.iter().map(|c| c.row.clone()).collect(),
+            ..Default::default()
+        };
         p.probe_one();
         for s in p.out {
+            if let Some(c) = result
+                .order
+                .iter()
+                .find(|c| c.row.key == s.key && c.row.member.at == s.member.at)
+            {
+                result.cooling.push(c.clone());
+            }
             let mut l = left(&s);
             if let Some(r) = self.view.planning.rests.active(
                 moepie_core::outage::Target {
@@ -742,58 +778,5 @@ fn patience(n: i32, default: i32) -> u32 {
     match if n == 0 { default } else { n } {
         0 => 60,
         value => value.clamp(0, 240) as u32,
-    }
-}
-
-impl Cap {
-    fn check(&self, slot: &mut Slot, allowance: Option<&Allowance>, model: &str, now: Timestamp) {
-        let limited =
-            (1..100).contains(&self.percent) || self.windows.values().any(|n| (1..100).contains(n));
-        if !self.no_credits && (!limited || slot.free) {
-            return;
-        }
-        let mut unknown = false;
-        let mut capped = false;
-        let mut reading = Allowance::default();
-        for limit in allowance.into_iter().flat_map(|a| &a.limits) {
-            let percent = self
-                .windows
-                .get(&limit.name.trim().to_lowercase())
-                .copied()
-                .filter(|n| *n > 0)
-                .unwrap_or(self.percent);
-            let credits = slot.free || !(1..100).contains(&percent);
-            if credits && !self.no_credits {
-                continue;
-            }
-            let threshold = if credits { 100 } else { percent };
-            if limit.used < f64::from(threshold) {
-                continue;
-            }
-            // Delegate expiry and per-model matching to the allowance module.
-            reading.limits.clear();
-            reading.limits.push(limit.clone());
-            let used = reading.for_model(model, now).0;
-            if used < f64::from(threshold) {
-                continue;
-            }
-            capped |= !credits;
-            if slot.window.is_none_or(|(u, _)| used > u) {
-                slot.window = Some((used, threshold));
-            }
-            if let Some(t) = limit.resets {
-                slot.until = slot.until.max(Some(t.as_millisecond()));
-            } else {
-                unknown = true;
-            }
-        }
-        if unknown {
-            slot.until = None;
-        }
-        if slot.window.is_some() {
-            slot.exclude(Skip::Capped, if capped { "usage cap" } else { "credits" });
-        } else if !self.unread.is_empty() {
-            slot.exclude(Skip::Capped, "usage unread");
-        }
     }
 }

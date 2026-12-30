@@ -34,6 +34,12 @@ pub(super) struct Order {
     earliest: Option<Rest>,
     // Per request, one entry per distinct attempted credential and model.
     tried: HashSet<(String, String)>,
+    credits_retried: HashSet<String>,
+    week_peers: Vec<Candidate>,
+    week_last_quota: Option<Candidate>,
+    week_resort_quota: Option<Candidate>,
+    pub reset_checked: HashSet<String>,
+    pub reset_spent: bool,
     cooling_round: bool,
     pub passing: passing::Passing,
     pub comments: hold::Comments,
@@ -85,6 +91,13 @@ impl Order {
             queue: r.plan.order.clone().into(),
             small: r.plan.small.clone(),
             unlisted: r.plan.unlisted.clone(),
+            week_peers: r
+                .plan
+                .order
+                .iter()
+                .chain(&r.plan.cooling)
+                .cloned()
+                .collect(),
             limit: r
                 .frame
                 .generation
@@ -98,6 +111,59 @@ impl Order {
         self.queue = next.into();
         self.earliest = None;
         self.cooling_round = true;
+    }
+    pub fn retry_reset(&mut self, mut lane: Candidate) {
+        lane.row.reset_allowance();
+        self.queue.push_front(lane);
+    }
+    pub fn credits_again(&mut self, c: &Candidate) -> bool {
+        self.credits_retried.insert(c.row.key.clone())
+    }
+    pub fn can_check_week(&self, r: &Request) -> bool {
+        !self.reset_spent
+            && r.plan.pinned.is_none()
+            && !r.readings.codex_week_resets.is_empty()
+            && (self.week_last_quota.is_some() || self.week_resort_quota.is_some())
+    }
+    pub fn week_candidates(&mut self, r: &Request) -> Vec<Candidate> {
+        if !self.can_check_week(r) {
+            return Vec::new();
+        }
+        // A smaller route can reject the request without acquiring a rest.
+        // The original roomy route remains a candidate for a week reset.
+        let mut refused = self
+            .week_resort_quota
+            .take()
+            .into_iter()
+            .chain(self.week_last_quota.take());
+        let Some(last) = refused.next() else {
+            return Vec::new();
+        };
+        let small = refused.next();
+        let now = r.now();
+        let all_resting = r.g.services().with(|table, _| {
+            self.week_peers.iter().all(|c| {
+                c.row.key == last.row.key
+                    || table
+                        .active(outcome::target(c, Vendor::Other), now)
+                        .is_some()
+            })
+        });
+        if !all_resting {
+            return Vec::new();
+        }
+        std::iter::once(&last)
+            .chain(&small)
+            .chain(&self.week_peers)
+            .chain(&r.plan.week_held)
+            .filter(|c| {
+                !c.row.seat.free
+                    && r.readings.codex_week_resets.contains(&c.row.key)
+                    && self.reset_checked.insert(c.row.key.clone())
+            })
+            .take(4)
+            .cloned()
+            .collect()
     }
     // Only queued lanes can take a slow start or refusal. Unlisted accounts
     // join the queue only once a listed account reports Unserved.
@@ -211,6 +277,9 @@ impl Order {
             .into_iter()
             .partition::<Vec<_>, _>(mate);
         self.unlisted = other;
+        if self.resort.is_none() {
+            self.week_peers.extend(batch.iter().cloned());
+        }
         for candidate in batch.into_iter().rev() {
             self.queue.push_front(candidate);
         }
@@ -292,6 +361,7 @@ impl Order {
         self.unlisted.retain(|x| !exclude(x));
     }
     pub fn failed(&mut self, r: &Request, c: &Candidate, f: &Failure) -> bool {
+        self.week_last_quota = (f.reason == Reason::Quota && !f.repeat).then(|| c.clone());
         self.tried
             .insert((c.row.key.clone(), c.row.member.model.clone()));
         self.outgrew = f.reason == Reason::Overflow || f.status == 413;
@@ -365,6 +435,7 @@ impl Order {
         // Order::next checks the live rest table for each fallback, including
         // ordinary account cooldowns acquired since the plan was made.
         self.queue.extend(self.small.drain(..));
+        self.week_resort_quota.clone_from(&self.week_last_quota);
         self.resort = last.take();
         true
     }

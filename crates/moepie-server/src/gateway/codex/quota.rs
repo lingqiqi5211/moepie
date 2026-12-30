@@ -1,4 +1,5 @@
 //! Read-only subscription usage and the live routing samples it supplements.
+mod frame;
 #[cfg(test)]
 #[path = "../../../../../tests/unit-rust/tests/assembly/codex_quota_cache.rs"]
 mod tests;
@@ -6,16 +7,18 @@ mod tests;
 use super::{Authorized, Checkout, Host, Ready, Reason, RoutePolicy, expired_reply};
 use crate::signin::codex::RouteScope;
 use moepie_core::{
-    accounts::{AccountKey, Discovery, Snapshot, Store, codex::ID},
-    allowance::{Allowance, Limit},
+    accounts::{
+        AccountKey, Snapshot, Store,
+        codex::{
+            ID,
+            maintenance::{self, Credits, ResetReason, Settings, expiry_allowance},
+        },
+    },
+    allowance::Limit,
     clock::Timestamp,
     logins::{Error, Observed},
 };
-use moepie_gateway::{
-    codex::limits,
-    live::{Frame, Subscriptions},
-    plan::Readings,
-};
+use moepie_gateway::{codex::limits, plan::Readings};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, Weak},
@@ -45,6 +48,7 @@ pub(super) struct Cache(Mutex<State>);
 struct State {
     entries: HashMap<AccountKey, Entry>,
     flights: Vec<Pending>,
+    weeks: HashMap<(AccountKey, String), watch::Receiver<bool>>,
     closed: bool,
 }
 struct Pending {
@@ -80,10 +84,32 @@ struct Entry {
     credential: Option<Credential>,
     windows: HashMap<(Duration, String), (Instant, Limit)>,
     plan: Option<(Instant, String)>,
+    credits: Option<(Instant, bool)>,
+    resets: Option<(Instant, Option<Timestamp>)>,
+    week: Option<Instant>,
+    week_reset: Option<Instant>,
+    expiry_check: Option<ExpiryCheck>,
+    changed: Option<Instant>,
     used: Instant,
     tried: Option<Instant>,
     pending: Option<(Weak<Snapshot>, Instant)>,
 }
+struct ExpiryCheck {
+    tick: Instant,
+    wall: Timestamp,
+    lead: Duration,
+}
+
+impl ExpiryCheck {
+    fn next((tick, now): (Instant, Timestamp), lead: Duration, delay: Duration) -> Self {
+        Self {
+            tick: tick + delay,
+            wall: now.checked_add(delay).unwrap_or(Timestamp::MAX),
+            lead,
+        }
+    }
+}
+
 struct Credential {
     since: Instant,
     checked_at: Instant,
@@ -124,6 +150,12 @@ impl Entry {
             credential: None,
             windows: HashMap::new(),
             plan: None,
+            credits: None,
+            resets: None,
+            week: None,
+            week_reset: None,
+            expiry_check: None,
+            changed: None,
             used: now,
             tried: None,
             pending: None,
@@ -159,6 +191,12 @@ impl Cache {
             } else {
                 row.windows.clear();
                 row.plan = None;
+                row.credits = None;
+                row.resets = None;
+                row.week = None;
+                row.week_reset = None;
+                row.expiry_check = None;
+                row.changed = None;
                 row.tried = None;
             }
         }
@@ -241,15 +279,25 @@ impl Cache {
         let Some(entry) = state
             .entries
             .get_mut(&checkout.key)
-            .filter(|e| e.accepts(checkout))
+            .filter(|e| e.accepts(checkout) && e.changed.is_none_or(|at| sent >= at))
         else {
             return;
         };
-        if let Sample::Usage(Some(plan)) = sample
-            && entry.plan.as_ref().is_none_or(|(at, _)| sent >= *at)
-        {
-            entry.plan = Some((sent, plan));
+        if let Sample::Usage(plan) = sample {
+            if let Some(plan) = plan
+                && entry.plan.as_ref().is_none_or(|(at, _)| sent >= *at)
+            {
+                entry.plan = Some((sent, plan));
+            }
+            if entry.credits.is_none_or(|(at, _)| sent >= at) {
+                let available = values.iter().any(|l| l.credits);
+                entry.credits = Some((sent, available));
+                for (_, limit) in entry.windows.values_mut() {
+                    limit.credits = available;
+                }
+            }
         }
+        let available = entry.credits.is_some_and(|(_, available)| available);
         entry.used = Instant::now();
         for mut limit in values.into_iter().take(WINDOWS) {
             let key = (limit.span, limit.model.clone());
@@ -262,17 +310,158 @@ impl Cache {
             } else if entry.windows.len() >= WINDOWS {
                 continue;
             }
+            // Limit-only replies update usage, but carry no paid balance.
+            limit.credits = available;
             entry.windows.insert(key, (sent, limit));
         }
     }
 
+    pub(super) fn start_week(self: &Arc<Self>, checkout: &Checkout, began: Instant) -> Week {
+        let mut state = self.lock();
+        if state.closed {
+            return Week::Done(false);
+        }
+        let key = (checkout.key.clone(), checkout.observed.seat.clone());
+        if let Some(wait) = state.weeks.get(&key) {
+            return Week::Wait(wait.clone());
+        }
+        let Some(row) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|r| r.accepts(checkout))
+        else {
+            return Week::Done(false);
+        };
+        if row.week_reset.is_some_and(|at| at > began) {
+            return Week::Done(true);
+        }
+        let now = Instant::now();
+        if row.week.is_some_and(|next| next > now) {
+            return Week::Done(false);
+        }
+        row.week = Some(now + Duration::from_secs(600));
+        let (done, wait) = watch::channel(false);
+        state.weeks.insert(key.clone(), wait.clone());
+        Week::Start(
+            WeekFlight {
+                cache: self.clone(),
+                key,
+                done,
+            },
+            wait,
+        )
+    }
+
+    pub(super) fn week_available(&self, checkout: &Checkout) {
+        let mut state = self.lock();
+        if let Some(row) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|r| r.accepts(checkout))
+        {
+            row.week = Some(Instant::now() + Duration::from_secs(60));
+        }
+    }
+
+    pub(super) fn start_expiry(
+        &self,
+        checkout: &Checkout,
+        (tick, wall): (Instant, Timestamp),
+        lead: Duration,
+    ) -> bool {
+        let mut state = self.lock();
+        let Some(row) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|r| r.accepts(checkout))
+        else {
+            return false;
+        };
+        if row
+            .expiry_check
+            .as_ref()
+            .is_some_and(|next| next.lead == lead && next.tick > tick && next.wall > wall)
+        {
+            return false;
+        }
+        row.expiry_check = Some(ExpiryCheck::next(
+            (tick, wall),
+            lead,
+            Duration::from_secs(300),
+        ));
+        true
+    }
+
+    pub(super) fn defer_expiry(
+        &self,
+        checkout: &Checkout,
+        tick: (Instant, Timestamp),
+        lead: Duration,
+        delay: Duration,
+    ) {
+        let mut state = self.lock();
+        if let Some(row) = state
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|r| r.accepts(checkout))
+        {
+            row.expiry_check = Some(ExpiryCheck::next(tick, lead, delay));
+        }
+    }
+
+    pub(super) fn reset_expiry(
+        &self,
+        checkout: &Checkout,
+        sent: Instant,
+        until: Option<Timestamp>,
+    ) {
+        if let Some(entry) = self.lock().entries.get_mut(&checkout.key).filter(|entry| {
+            entry.accepts(checkout)
+                && entry.changed.is_none_or(|at| sent >= at)
+                && entry.resets.is_none_or(|(at, _)| sent >= at)
+        }) {
+            entry.resets = Some((sent, until));
+        }
+    }
+
+    pub(super) fn restarted(
+        &self,
+        checkout: &Checkout,
+        completed: Instant,
+        reset: Option<ResetReason>,
+    ) {
+        if let Some(entry) = self
+            .lock()
+            .entries
+            .get_mut(&checkout.key)
+            .filter(|e| e.accepts(checkout))
+        {
+            entry.changed = Some(completed);
+            entry.windows.retain(|_, (sent, _)| *sent >= completed);
+            entry.resets = None;
+            entry.tried = None;
+            if reset.is_some() {
+                entry.expiry_check = None;
+            }
+            if reset == Some(ResetReason::Week) {
+                entry.week_reset = Some(completed);
+            }
+        }
+    }
+
     async fn drain(&self) {
-        let reads = {
+        let (reads, weeks) = {
             let mut state = self.lock();
             state.closed = true;
-            state.flights.iter().map(|item| item.done.clone()).collect()
+            (
+                state.flights.iter().map(|item| item.done.clone()).collect(),
+                state.weeks.values().cloned().collect::<Vec<_>>(),
+            )
         };
         finish(reads).await;
+        for wait in weeks {
+            wait_week(wait).await;
+        }
     }
 
     fn project(
@@ -280,7 +469,7 @@ impl Cache {
         readings: &mut Readings,
         snapshot: &Snapshot,
         policy: &RoutePolicy,
-        now: Timestamp,
+        (now, settings): (Timestamp, &Settings),
     ) {
         let state = self.lock();
         let tick = Instant::now();
@@ -293,6 +482,21 @@ impl Cache {
                 let Some(current) = snapshot.codex_credentials.get(&key) else {
                     continue;
                 };
+                let lane = format!("{ID}@{}", row.id.to_ascii_lowercase());
+                if settings.resets(&row.user, ResetReason::Week) {
+                    readings.codex_week_resets.insert(lane.clone());
+                }
+                match settings.credits(&row.user) {
+                    Credits::Off => {
+                        let cap = readings.caps.entry(lane.clone()).or_default();
+                        cap.no_credits = true;
+                        cap.unread = "current Codex subscription usage is unavailable".into();
+                    }
+                    Credits::Last => {
+                        readings.credits_last.insert(lane.clone());
+                    }
+                    Credits::On => (),
+                }
                 // An expired or rejected credential must be rechecked after
                 // rotation before the seat can take another turn.
                 if state.flights.iter().any(|p| {
@@ -327,19 +531,61 @@ impl Cache {
                     })
                     .map(|(_, limit)| limit.clone())
                     .collect();
+                if entry
+                    .credits
+                    .is_some_and(|(sent, _)| tick.saturating_duration_since(sent) < REFRESH)
+                    && limits.iter().any(maintenance::window)
+                    && let Some(cap) = readings.caps.get_mut(&lane)
+                    && cap.no_credits
+                {
+                    cap.unread.clear();
+                }
                 if !limits.is_empty() {
-                    readings.allowances.insert(
-                        format!("{ID}@{}", row.id.to_ascii_lowercase()),
-                        Allowance {
-                            limits,
-                            ..Default::default()
-                        },
-                    );
+                    let expiry = entry
+                        .resets
+                        .filter(|(sent, _)| {
+                            settings.resets(&row.user, ResetReason::Expiring)
+                                && tick.saturating_duration_since(*sent)
+                                    < Duration::from_secs(35 * 60)
+                        })
+                        .and_then(|(_, until)| until);
+                    readings
+                        .allowances
+                        .insert(lane, expiry_allowance(limits, expiry, settings.lead(), now));
                 }
             }
         }
     }
 }
+pub(super) enum Week {
+    Start(WeekFlight, watch::Receiver<bool>),
+    Wait(watch::Receiver<bool>),
+    Done(bool),
+}
+
+pub(super) struct WeekFlight {
+    cache: Arc<Cache>,
+    key: (AccountKey, String),
+    done: watch::Sender<bool>,
+}
+
+impl WeekFlight {
+    pub(super) fn finish(self, reset: bool) {
+        self.done.send_replace(reset);
+    }
+}
+
+impl Drop for WeekFlight {
+    fn drop(&mut self) {
+        self.cache.lock().weeks.remove(&self.key);
+    }
+}
+
+pub(super) async fn wait_week(mut wait: watch::Receiver<bool>) -> bool {
+    let _ = wait.changed().await;
+    *wait.borrow()
+}
+
 // The worker owns the only sender. A dropped routing future releases
 // its receiver without cancelling a recheck or its local publication.
 pub(super) struct Flight {
@@ -433,94 +679,6 @@ impl Host {
         self.quotas.drain().await;
     }
 
-    pub(super) async fn read_frame(&self, frame: &Frame, now: Timestamp) -> Option<Readings> {
-        let Some(provider) = frame
-            .generation
-            .providers
-            .get(ID)
-            .filter(|p| p.account_only)
-        else {
-            return frame.subscription_readings(now);
-        };
-        let initial = self.runtime.pin();
-        let Some(subscriptions) = &frame.subscriptions else {
-            return frame.subscription_readings(now);
-        };
-        let Ok(snapshot) = subscriptions.snapshot(&frame.generation, now) else {
-            return frame.subscription_readings(now);
-        };
-        let mut readings = subscriptions.read_snapshot(&frame.generation, snapshot.clone(), now);
-        if !matches!(
-            snapshot.discovery,
-            Discovery::Enabled | Discovery::Recovered
-        ) || snapshot.unavailable.contains(ID)
-        {
-            return Some(readings);
-        }
-        if !Arc::ptr_eq(
-            &frame.generation.local_inputs,
-            &initial.generation.local_inputs,
-        ) {
-            return Some(without_codex(readings));
-        }
-        let policy = Arc::new(RoutePolicy::new(&frame.generation, provider));
-        let mut reads = Vec::new();
-        if let Some(rows) = snapshot.accounts.get(ID) {
-            for row in rows.iter().filter(|row| {
-                row.login.enabled() && (row.caps.percent != 0 || !row.caps.windows.is_empty())
-            }) {
-                let Some(seat) = snapshot.codex_credentials.get(&row.login.key) else {
-                    continue;
-                };
-                let Some(flight) = self.quotas.claim(
-                    &row.login.key,
-                    &Arc::downgrade(&snapshot),
-                    &seat.observed,
-                    seat.access_only,
-                ) else {
-                    continue;
-                };
-                let host = self.clone();
-                let ask = Authorized {
-                    generation: frame.generation.clone(),
-                    policy: policy.clone(),
-                    key: row.login.key.clone(),
-                    user: row.login.user.clone(),
-                    seat: seat.observed.seat.clone(),
-                    access_only: seat.access_only,
-                    model: None,
-                    test_off: false,
-                };
-                reads.push(flight.done.subscribe());
-                tokio::spawn(async move {
-                    let _ = host.read_usage(&ask, &flight).await;
-                });
-            }
-        }
-        // A slow GET never stalls unrelated lanes or replaces known readings
-        // with an outage. The frame's caller still has its own overall budget.
-        let _ = tokio::time::timeout(ROUTING_WAIT, finish(reads)).await;
-        let active = self.runtime.pin();
-        let now = self.runtime.clock.now();
-        let current = active
-            .accounts
-            .as_ref()
-            .and_then(|db| db.snapshot(&active.generation.local_inputs, now).ok());
-        let Some(current) = current.filter(|current| {
-            initial.same_inputs(&active)
-                && snapshot.discovery == current.discovery
-                && matches!(current.discovery, Discovery::Enabled | Discovery::Recovered)
-                && !current.unavailable.contains(ID)
-        }) else {
-            return Some(without_codex(readings));
-        };
-        if !Arc::ptr_eq(&snapshot, &current) {
-            update_pool(&mut readings, &snapshot, &current, &active.generation);
-        }
-        self.quotas.project(&mut readings, &current, &policy, now);
-        Some(readings)
-    }
-
     async fn read_usage(&self, ask: &Authorized, flight: &Flight) -> Result<(), Error> {
         // Bound the network work separately from the caller's wait. Never
         // abandon a blocking rejection write after starting it.
@@ -566,54 +724,7 @@ impl Host {
     }
 }
 
-fn update_pool(
-    readings: &mut Readings,
-    pinned: &Snapshot,
-    current: &Snapshot,
-    generation: &super::Generation,
-) {
-    let active = Subscriptions::project(current, generation);
-    let seats: HashMap<_, _> = active
-        .accounts
-        .get(ID)
-        .into_iter()
-        .flatten()
-        .map(|row| (&row.id, row))
-        .collect();
-    // Keep pinned membership, order and route facts. The matching workspace
-    // can only become less available while this request is waiting.
-    if let Some(rows) = readings.accounts.get_mut(ID) {
-        rows.retain_mut(|row| {
-            let Some(fresh) = seats.get(&row.id) else {
-                return false;
-            };
-            let key = AccountKey {
-                provider: ID.into(),
-                id: row.id.clone(),
-            };
-            row.disabled |= fresh.disabled;
-            row.test_off &= fresh.test_off;
-            row.expires_ms = row.expires_ms.into_iter().chain(fresh.expires_ms).min();
-            row.user == fresh.user
-                && row.models == fresh.models
-                && pinned
-                    .codex_credentials
-                    .get(&key)
-                    .zip(current.codex_credentials.get(&key))
-                    .is_some_and(|(old, new)| {
-                        old.observed.seat == new.observed.seat && old.access_only == new.access_only
-                    })
-        });
-    }
-}
-
-fn without_codex(mut readings: Readings) -> Readings {
-    readings.accounts.insert(ID.into(), Vec::new());
-    Arc::make_mut(&mut readings.unavailable_accounts).insert(ID.into());
-    readings
-}
-
-fn rejected(reply: &(u16, Vec<u8>)) -> bool {
+pub(super) fn rejected(reply: &(u16, Vec<u8>)) -> bool {
     reply.0 == 401
         && (expired_reply(&reply.1) || moepie_core::outage::revoked_sign_in(reply.0, &reply.1))
 }

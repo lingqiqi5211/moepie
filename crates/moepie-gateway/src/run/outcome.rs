@@ -225,6 +225,7 @@ impl Request {
         outage::Options {
             antigravity_turn: self.antigravity_turn(c),
             allowance: self.readings.allowances.get(&c.row.key),
+            spend_credits: c.row.seat.credits && !c.row.seat.free,
             ordered_or_drain: matches!(c.row.routing.as_str(), "order" | "drain"),
             limit_rest_off: plan::setting(&c.provider, "limitRestOff"),
             rest_cap: minutes(cap),
@@ -347,6 +348,11 @@ impl Request {
                 return;
             }
             f.busy = d.busy;
+            if d.credits_again && order.credits_again(c) {
+                f.repeat = true;
+                f.delay = None;
+                return;
+            }
             if order.pass(self, c, &f, (alive, client)) {
                 f.repeat = true;
                 return;

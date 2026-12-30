@@ -398,7 +398,14 @@ fn unread_only_holds_an_effective_limit() {
         if held {
             let e = f.refusal("a/x");
             assert_eq!((e.status, e.retry_after), (429, None));
-            assert_eq!(e.left[0].detail, "usage unread");
+            assert_eq!(
+                e.left[0].detail,
+                if credits {
+                    "credits unread"
+                } else {
+                    "usage unread"
+                }
+            );
         } else {
             assert_eq!(f.run("a/x").unwrap().order[0].row.key, "a@owner");
         }

@@ -298,6 +298,88 @@ impl Request {
         )
     }
 
+    async fn codex_week_reset(&mut self, c: &Candidate) -> bool {
+        if self.plan.test_off
+            || !self.readings.codex_week_resets.contains(&c.row.key)
+            || !matches!(&c.credential, Credential::Account { agent, .. } if agent == "codex")
+        {
+            return false;
+        }
+        let now = self.now();
+        let target = outcome::target(c, Vendor::Other);
+        let services = self.g.services();
+        let other_rest = services.with(|table, _| {
+            table
+                .active(target, now)
+                .is_some_and(|r| !matches!(r.reason, Reason::Quota | Reason::Credit))
+        });
+        if other_rest {
+            return false;
+        }
+        let Some(host) = &services.accounts else {
+            return false;
+        };
+        if !host.codex_reset_week(&self.frame, c, self.started).await {
+            return false;
+        }
+        let now = self.now();
+        services.with(|table, _| table.lift_quota(target, now));
+        self.readings.allowances.remove(&c.row.key);
+        true
+    }
+
+    async fn reset_before_paid(&mut self, c: &Candidate, order: &mut Order) {
+        if !order.reset_spent
+            && !c.row.seat.free
+            && c.row.seat.credits
+            && self
+                .readings
+                .allowances
+                .get(&c.row.key)
+                .is_some_and(|a| a.week_used_up(self.now()))
+            && order.reset_checked.insert(c.row.key.clone())
+        {
+            order.reset_spent = self.codex_week_reset(c).await;
+        }
+    }
+
+    async fn next_candidate(
+        &mut self,
+        order: &mut Order,
+        alive: &mut hold::KeepAlive,
+        ask: &Ask<'_>,
+        (scheduled, last): (&mut Option<patience::Round>, &mut Option<Response>),
+    ) -> Result<Option<Candidate>, Response> {
+        loop {
+            if let Some(candidate) = order.next(self) {
+                return Ok(Some(candidate));
+            }
+            let Some(round) = scheduled
+                .take()
+                .or_else(|| order.patience.next(alive, ask.protocol))
+            else {
+                if order.resort(self, last) {
+                    continue;
+                }
+                if ask.purpose == Purpose::Generate {
+                    for c in order.week_candidates(self) {
+                        if self.codex_week_reset(&c).await {
+                            order.reset_spent = true;
+                            wire::configure(&self.g, &c);
+                            order.retry_reset(c);
+                            break;
+                        }
+                    }
+                    if !order.last() {
+                        continue;
+                    }
+                }
+                return Ok(None);
+            };
+            order.resume(round.wait(self, ask, alive).await?);
+        }
+    }
+
     async fn attempts(
         mut self,
         ask: Ask<'_>,
@@ -309,21 +391,13 @@ impl Request {
         let mut local = None;
         let mut scheduled = None;
         loop {
-            let Some(c) = order.next(&mut self) else {
-                let Some(round) = scheduled
-                    .take()
-                    .or_else(|| order.patience.next(&alive, ask.protocol))
-                else {
-                    if order.resort(&self, &mut last) {
-                        continue;
-                    }
-                    break;
-                };
-                match round.wait(&mut self, &ask, &mut alive).await {
-                    Ok(lanes) => order.resume(lanes),
-                    Err(reply) => return self.stop(reply, trace::Failure::Http),
-                }
-                continue;
+            let c = match self
+                .next_candidate(&mut order, &mut alive, &ask, (&mut scheduled, &mut last))
+                .await
+            {
+                Ok(Some(candidate)) => candidate,
+                Ok(None) => break,
+                Err(reply) => return self.stop(reply, trace::Failure::Http),
             };
             if self.g.full_trail(&c) {
                 return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
@@ -331,6 +405,9 @@ impl Request {
             let Some(model) = self.admit_model(&c, &ask, &mut order, &mut local).await else {
                 continue;
             };
+            if ask.purpose == Purpose::Generate {
+                self.reset_before_paid(&c, &mut order).await;
+            }
             let prepared = match self
                 .prepare_attempt(&model, &ask, &c, pending.clone())
                 .await
@@ -374,15 +451,17 @@ impl Request {
                 self.failed(&failure, false);
                 break;
             }
+            let generate = ask.purpose == Purpose::Generate;
             let mut retry = order.failed(&self, &c, &failure);
             Self::remember_reply(&mut failure, &mut last, &model);
-            if ask.purpose == Purpose::Generate {
+            if generate {
                 order.patience.note(&self, &c, &failure, !retry);
             }
             if !retry && order.last() {
                 scheduled = order.patience.next(&alive, ask.protocol);
                 retry = scheduled.is_some() || order.resort(&self, &mut last);
             }
+            retry |= generate && order.last() && order.can_check_week(&self);
             self.failed(&failure, retry);
             if !retry {
                 break;
