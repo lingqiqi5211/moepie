@@ -241,7 +241,13 @@ impl Request {
         let Lane { c, ask } = lane;
         let dest = prepared.delivery.dest;
         self.row.effort = self.sent_effort(c, ask, prepared);
-        self.begin(c, &model.upstream, prepared.body.len());
+        let upstream = match &prepared.backend {
+            crate::send::Backend::Account(crate::codex::dispatch::Attempt::Google {
+                wire, ..
+            }) => wire,
+            _ => &model.upstream,
+        };
+        self.begin(c, upstream, prepared.body.len());
         let rules = self.rules(
             c,
             dest,

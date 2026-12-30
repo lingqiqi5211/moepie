@@ -374,6 +374,7 @@ pub(super) struct Host {
     runtime: Arc<Runtime>,
     codex: Option<Arc<codex::Host>>,
     renewals: Arc<Renewals>,
+    google: Arc<super::google::UsageTasks>,
 }
 
 impl Host {
@@ -381,11 +382,13 @@ impl Host {
         runtime: Arc<Runtime>,
         codex: Option<Arc<codex::Host>>,
         renewals: Arc<Renewals>,
+        google: Arc<super::google::UsageTasks>,
     ) -> Self {
         Self {
             runtime,
             codex,
             renewals,
+            google,
         }
     }
 
@@ -623,7 +626,7 @@ impl Accounts for Host {
             } else {
                 frame.subscription_readings(now)?
             };
-            super::google::readings(&self.runtime, frame, &mut readings);
+            super::google::readings(&self.runtime, frame, &mut readings, &self.google);
             let Some(rows) = readings.accounts.get_mut(ID) else {
                 return Some(readings);
             };

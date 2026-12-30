@@ -53,7 +53,13 @@ case "$*" in
     cp "$0.login" "$slot"
     ;;
 'usage --json')
-    [ -f "$slot-session" ]
+    if [ -f "$0.legacy" ]; then
+        [ ! -e "$slot-session" ] && [ ! -e "$slot" ] || exit 45
+        slot=${slot%-unified}
+        cp "$slot" "$0.seed"
+    else
+        [ -f "$slot-session" ]
+    fi
     IFS= read -r seed < "$slot" || [ -n "$seed" ]
     if [ -f "$0.report" ]; then
         case "$seed" in
@@ -446,6 +452,63 @@ async fn revoked_primary_blocks_unified_renewal_unless_it_is_an_independent_gran
         }
         shutdown(hosts).await;
     }
+}
+
+#[tokio::test]
+async fn existing_legacy_login_renews_via_the_cli_without_a_google_fixture() {
+    let mut legacy = row();
+    legacy.as_object_mut().unwrap().remove("agyUnified");
+    legacy["auth"]["ext"] = json!([1, false]);
+    let (h, rt, hosts) = setup(Some(json!([legacy])));
+    fs::write(h.path("fake-agy.legacy"), "").unwrap();
+    let target = key("old");
+    let old = saved(&rt, &target);
+    let token = Saved::read(&old)
+        .unwrap()
+        .renewable(&old, Fixed.now())
+        .unwrap();
+    let before = fs::read(h.path("logins.json")).unwrap();
+    let fresh = json!({
+        "id_token_email":"Seat@example.invalid", "auth_method":"consumer",
+        "token":{"access_token":"rotated-access", "refresh_token":"rotated-refresh",
+                 "expiry":"2030-01-01T02:00:00.123Z"}
+    });
+    let mut wrong_track = fresh.clone();
+    wrong_track["unified"] = json!(true);
+    let mut wrong_user = fresh.clone();
+    wrong_user["id_token_email"] = json!("other@example.invalid");
+    let mut expired = fresh.clone();
+    expired["token"]["expiry"] = json!("2000-01-01T00:00:00Z");
+    for bad in [wrong_track, wrong_user, expired] {
+        fs::write(h.path("fake-agy.fresh"), bad.to_string()).unwrap();
+        let error = hosts
+            .renewals
+            .renew(target.clone(), token.observed().unwrap())
+            .await
+            .err();
+        assert_eq!(error, Some(Error::Refused));
+        assert_eq!(fs::read(h.path("logins.json")).unwrap(), before);
+        assert!(clean(&h));
+    }
+    fs::write(h.path("fake-agy.fresh"), fresh.to_string()).unwrap();
+    hosts
+        .renewals
+        .renew(target.clone(), token.observed().unwrap())
+        .await
+        .unwrap();
+    shutdown(hosts).await;
+    assert!(clean(&h));
+    assert!(!h.path("fake-agy.started").exists());
+    let seed: Value = serde_json::from_slice(&fs::read(h.path("fake-agy.seed")).unwrap()).unwrap();
+    assert_eq!(seed["token"]["refresh_token"], "legacy-fixture");
+    assert_eq!(seed["token"]["expiry"], "2000-01-01T00:00:00Z");
+    assert!(seed.get("unified").is_none());
+    let fields: Value = serde_json::from_str(saved(&rt, &target).record.get()).unwrap();
+    legacy["auth"]["access_token"] = json!("rotated-access");
+    legacy["auth"]["refresh_token"] = json!("rotated-refresh");
+    legacy["auth"]["expiry_date"] = json!(1_893_463_200_123_i64);
+    legacy["renewed"] = json!(Fixed.now().to_string());
+    assert_eq!(fields, legacy);
 }
 
 #[tokio::test]

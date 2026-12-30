@@ -31,7 +31,9 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
         "unforce" => (400, "tool_choice type tool and any are not supported"),
         "region" => REGION,
         "brief" => (503, "temporary failure"),
-        "gemini-refit" | "gemini-unified" => (400, "Thinking level HIGH is not supported"),
+        "gemini-refit" | "gemini-unified" | "gemini-api-change" | "gemini-wire-change" => {
+            (400, "Thinking level HIGH is not supported")
+        }
         "retry-update-level" => (400, "thinking level xhigh is not supported"),
         "signature" => (400, "Invalid thought signature"),
         "wrong_api" => (
@@ -138,6 +140,31 @@ async fn google_level_refusal_rewrites_and_remembers_the_sent_field() {
         );
         r.gateway.services().shutdown().await.unwrap();
         r.idle();
+    }
+}
+
+#[tokio::test]
+async fn corrected_google_request_stays_on_the_original_api_and_wire_model() {
+    for case in ["gemini-api-change", "gemini-wire-change"] {
+        let mut a = AccountRig::new("antigravity", case).await;
+        a.restrict(&["a/first"]).await;
+        let r = &a.rig;
+        let response = r.post(CHAT, request("a/gemini-3-flash:high")).await;
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        r.gateway.services().shutdown().await.unwrap();
+        r.idle();
+        assert_eq!(
+            *a.host.refreshed.lock().unwrap(),
+            ["first", "first"],
+            "{case} {text}"
+        );
+        assert_eq!(
+            r.keys(),
+            ["sk-fake-first"],
+            "stale Google replay for {case}"
+        );
+        assert!(!status.is_success(), "{case} {text}");
     }
 }
 

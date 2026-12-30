@@ -65,7 +65,19 @@ impl Metadata {
     }
 }
 impl Preferences {
+    pub fn original<'a>(&'a self, pid: &str, model: &'a str) -> &'a str {
+        self.model_ids
+            .get(&format!("{pid}/{model}"))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(model)
+    }
     pub fn upstream(&self, pid: &str, model: &str) -> String {
+        self.upstream_as(pid, model, self.original(pid, model))
+    }
+    /// A model override expands the local name. A provider pattern expands
+    /// the variant actually selected for this request.
+    pub fn upstream_as(&self, pid: &str, model: &str, variant: &str) -> String {
         let key = format!("{pid}/{model}");
         if let Some(v) = self
             .model_wires
@@ -75,17 +87,11 @@ impl Preferences {
         {
             return v.replace('*', model);
         }
-        let own = self
-            .model_ids
-            .get(&key)
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(model);
         self.model_wires
             .get(&format!("{pid}/*"))
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
-            .map_or_else(|| own.into(), |s| s.replace('*', own))
+            .map_or_else(|| variant.into(), |s| s.replace('*', variant))
     }
     pub(super) fn entry(
         &self,
@@ -112,14 +118,8 @@ impl Preferences {
             };
         }
         let wild = format!("{}/*", p.id);
-        let original = self
-            .model_ids
-            .get(&id)
-            .map(|v| v.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&m.id)
-            .to_owned();
-        let upstream = self.upstream(&p.id, &m.id);
+        let original = self.original(&p.id, &m.id).to_owned();
+        let upstream = self.upstream_as(&p.id, &m.id, &original);
         let same = self
             .model_same_as
             .get(&id)

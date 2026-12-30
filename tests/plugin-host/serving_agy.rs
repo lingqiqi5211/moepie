@@ -59,17 +59,18 @@ async fn antigravity_acp_routes_through_the_matching_seat_and_stops_when_disable
             "model":"antigravity/saved-1", "messages":[{"role":"user","content":"fixture prompt"}],
         }))
     };
-    let answer = timeout(Duration::from_secs(15), async {
-        loop {
-            let reply = ask().send().await.unwrap();
-            if reply.status().is_success() {
-                return reply.json::<Value>().await.unwrap();
-            }
-            sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("ACP fixture should become available");
+    // Wait for publication independently of the dispatch assertion. A wrong
+    // seat cannot serve saved-1 and must fail the first request immediately.
+    let primary = seat(&service, "agy-cli", "Seat@example.invalid").await;
+    let other = seat(&service, "agy-cli", "other@example.invalid").await;
+    assert_ne!(primary, other);
+    let reply = ask().send().await.unwrap();
+    let status = reply.status();
+    let answer = reply.json::<Value>().await.unwrap();
+    assert!(
+        status.is_success(),
+        "ACP seat selection failed: {status} {answer}"
+    );
     assert_eq!(answer["choices"][0]["message"]["content"], "saved-1");
     logins[0]["on"] = json!(false);
     write_logins(&logins);
@@ -79,4 +80,5 @@ async fn antigravity_acp_routes_through_the_matching_seat_and_stops_when_disable
     assert_eq!(hits.load(Ordering::Relaxed), 0);
     service.close().await;
     vendor.abort();
+    let _ = vendor.await;
 }

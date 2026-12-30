@@ -28,6 +28,11 @@ fn remember<V>(map: &mut HashMap<String, V>, key: &str, value: V, limit: usize) 
 }
 
 impl Rest {
+    fn current_window(&self) -> bool {
+        self.window_scope
+            .as_ref()
+            .is_none_or(|scope| scope.strong_count() != 0)
+    }
     // Earlier than this the entry can still affect routing or a later rung.
     fn expires(&self) -> Timestamp {
         match self.reason {
@@ -164,7 +169,9 @@ impl RestTable {
         self.entries.insert(r.key.clone(), r);
     }
     pub(super) fn history(&self, key: &str, now: Timestamp) -> Option<&Rest> {
-        self.entries.get(key).filter(|r| now < r.expires())
+        self.entries
+            .get(key)
+            .filter(|r| now < r.expires() && r.current_window())
     }
     pub(super) fn failures(&self, key: &str, now: Timestamp) -> u32 {
         self.failures
@@ -174,7 +181,9 @@ impl RestTable {
             .map_or(0, |(_, n)| *n)
     }
     pub fn get(&self, key: &str, now: Timestamp) -> Option<&Rest> {
-        self.entries.get(key).filter(|r| now < r.until)
+        self.entries
+            .get(key)
+            .filter(|r| now < r.until && r.current_window())
     }
     pub fn active(&self, t: Target<'_>, now: Timestamp) -> Option<&Rest> {
         self.get(t.key, now)
@@ -236,6 +245,10 @@ impl RestTable {
         Some(r)
     }
     pub fn record(&mut self, r: Rest, now: Timestamp) {
+        // A reply for the previous project may arrive after the new one.
+        if !r.current_window() {
+            return;
+        }
         self.sweep(now);
         let key = &r.key;
         let limit = if r.reason == Reason::Unserved {
@@ -270,7 +283,7 @@ impl RestTable {
             let named = p.ask_at.is_some()
                 && p.reason == r.reason
                 && matches!(r.by, By::RetryAfter | By::Resets);
-            if p.until > r.until && !named {
+            if p.current_window() && p.until > r.until && !named {
                 return;
             }
             self.clear(key);

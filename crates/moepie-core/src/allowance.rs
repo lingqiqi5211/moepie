@@ -50,6 +50,9 @@ pub struct Window {
 #[derive(Clone)]
 pub struct Allowance {
     pub limits: Vec<Limit>,
+    /// A window sampled for a particular project expires on a project change.
+    /// The routing layer never needs the private project identifier.
+    pub window_scope: Option<std::sync::Weak<()>>,
     /// Supply only for an enabled auto-reset with remaining resets and usage.
     pub reset_runs_out: Option<Timestamp>,
     pub reset_lead: Duration,
@@ -58,6 +61,7 @@ impl Default for Allowance {
     fn default() -> Self {
         Self {
             limits: vec![],
+            window_scope: None,
             reset_runs_out: None,
             reset_lead: Duration::from_secs(1800),
         }

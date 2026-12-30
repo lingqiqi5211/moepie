@@ -132,6 +132,7 @@ pub struct Running {
     pub sign_in: Option<crate::signin::Hosts>,
     workers: Option<crate::refresh::Workers>,
     codex: Option<Arc<codex::Host>>,
+    google: Arc<google::UsageTasks>,
     plugins: Option<crate::plugins::Serving>,
 }
 impl Running {
@@ -141,6 +142,7 @@ impl Running {
             sign_in: None,
             workers: None,
             codex: None,
+            google: Default::default(),
             plugins: None,
         })
     }
@@ -176,11 +178,13 @@ impl Running {
             .as_ref()
             .filter(|_| accounts.is_none())
             .map(|_| Arc::new(codex::Host::new(runtime.clone(), sign_in.renewals.clone())));
+        let google = Arc::new(google::UsageTasks::default());
         let accounts = accounts.unwrap_or_else(|| {
             Arc::new(copilot::Host::new(
                 runtime.clone(),
                 codex.clone(),
                 sign_in.renewals.clone(),
+                google.clone(),
             ))
         });
         let gateway = directory_gateway(
@@ -192,6 +196,7 @@ impl Running {
         )
         .await?;
         let mut workers = start(runtime.clone());
+        workers.google_renewals(sign_in.renewals.clone());
         let plugins = workers.plugins(runtime.clone(), client);
         workers.probes(
             runtime.clock.clone(),
@@ -205,6 +210,7 @@ impl Running {
             sign_in: Some(sign_in),
             workers: Some(workers),
             codex,
+            google,
             plugins,
         })
     }
@@ -227,6 +233,7 @@ impl Running {
             sign_in: None,
             workers: None,
             codex: None,
+            google: Default::default(),
             plugins: None,
         })
     }
@@ -237,6 +244,7 @@ impl Running {
     }
     /// Call after stopping admission and draining HTTP bodies and sockets.
     pub async fn shutdown(self) -> io::Result<()> {
+        self.google.shutdown().await;
         if let Some(host) = self.codex {
             host.drain_usage().await;
         }

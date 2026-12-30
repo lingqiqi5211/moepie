@@ -667,6 +667,7 @@ impl Turn<'_> {
                 project,
                 user_agent,
                 unified,
+                variant,
                 wire,
                 tier,
                 prompt_as_written,
@@ -683,17 +684,20 @@ impl Turn<'_> {
                 };
                 let nonce = crate::translate::identity().0;
                 let v = Variant {
-                    sent: name,
+                    sent: if variant.is_empty() { name } else { &variant },
                     wire: if wire.is_empty() { name } else { &wire },
                     tier: tier.as_deref(),
                     prompt_as_written,
                     nonce: &nonce,
                 };
-                Attempt::Google(
-                    code_assist::prepare(c, &login, &v, request).map_err(|_| bad(ask))?,
+                Attempt::Google {
+                    request: code_assist::prepare(c, &login, &v, request).map_err(|_| bad(ask))?,
                     proxy,
                     loopback,
-                )
+                    project,
+                    unified,
+                    wire: v.wire.to_owned(),
+                }
             }
             Login::Vertex { token } if c.provider.is_vertex() => {
                 let data = if dest == Protocol::Gemini {

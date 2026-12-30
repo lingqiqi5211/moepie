@@ -36,8 +36,6 @@ pub(super) fn refresh_list(
     let fetch = async {
         if p.account_only && p.id == moepie_core::accounts::copilot::ID {
             crate::gateway::copilot::listing(runtime, frame).await
-        } else if p.account_only && crate::gateway::google::owns(&p.id) {
-            crate::gateway::google::listing(runtime, frame, &p.id).await
         } else {
             fetcher.fetch(p, &frame.db, old, runtime.clock.now()).await
         }
@@ -45,28 +43,10 @@ pub(super) fn refresh_list(
     let result = run(stop, timeout(LIST_CHECK, fetch))
         .ok_or(FetchError::Conflict)?
         .map_err(|_| FetchError::Timeout)??;
-    let latest = current_frame(runtime, frame, stop)?;
-    let dir = runtime.root.join("v2");
-    let cache = LiveCache::new(&dir, &p.id);
-    let baseline = cache
-        .load()
-        .ok()
-        .flatten()
-        .and_then(|v| v.value.timestamp());
-    let now = runtime.clock.now();
-    if baseline != old.and_then(Live::timestamp)
-        || frame.deadline().is_some_and(|at| at <= now)
-        || latest
-            .generation
-            .providers
-            .get(&p.id)
-            .is_none_or(|row| !row.enabled || row.revision() != p.revision())
-    {
-        return Err(FetchError::Conflict.into());
-    }
+    let (latest, cache) = validate(runtime, frame, p, old, stop)?;
     // Never serialize the filtered runtime set or edit isolated rows.
     let save = || cache.store(result.live.clone());
-    let file = match ProviderFile::open(&dir.join("providers.json")) {
+    let file = match ProviderFile::open(&runtime.root.join("v2/providers.json")) {
         Ok(file) => file,
         Err(ProviderError::Invalid | ProviderError::Field { .. }) if !latest.skipped.is_empty() => {
             return commit_pair(stop, save, || Ok(()));
@@ -78,12 +58,6 @@ pub(super) fn refresh_list(
         .get(&p.id)
         .is_none_or(|row| row.revision() != p.revision())
     {
-        if crate::gateway::google::owns(&p.id)
-            && p.account_only
-            && file.snapshot().get(&p.id).is_none()
-        {
-            return commit_pair(stop, save, || Ok(()));
-        }
         return Err(FetchError::Conflict.into());
     }
     let pending = Pending {
@@ -96,6 +70,66 @@ pub(super) fn refresh_list(
         Err(ListError::Provider(_)) => Err(ListError::Provider(result.live.timestamp())),
         other => other,
     })
+}
+
+pub(super) struct GoogleSource<'a> {
+    pub runtime: &'a Runtime,
+    pub frame: &'a Frame,
+    pub provider: &'a ProviderSettings,
+}
+
+impl GoogleSource<'_> {
+    pub(super) fn refresh(
+        self,
+        old: Option<&Live>,
+        stop: &mut Stop,
+        renewals: Option<&Arc<crate::signin::Renewals>>,
+    ) -> Result<(), ListError> {
+        let Self {
+            runtime,
+            frame,
+            provider,
+        } = self;
+        let fetched = crate::gateway::google::listing(runtime, frame, &provider.id, old, renewals);
+        let listed = run(stop, timeout(LIST_CHECK, fetched))
+            .ok_or(FetchError::Conflict)?
+            .map_err(|_| FetchError::Timeout)??;
+        let (latest, cache) = validate(runtime, frame, provider, old, stop)?;
+        listed.validate(&latest, &provider.id, runtime.clock.now())?;
+        // The account directory is derived. Only its cache is written, even
+        // when this provider also has an explicit settings row.
+        commit_pair(stop, || cache.store(listed.live.clone()), || Ok(()))?;
+        listed.remember();
+        Ok(())
+    }
+}
+
+fn validate(
+    runtime: &Runtime,
+    frame: &Frame,
+    provider: &ProviderSettings,
+    old: Option<&Live>,
+    stop: &Stop,
+) -> Result<(Arc<Frame>, LiveCache), ListError> {
+    let latest = current_frame(runtime, frame, stop)?;
+    let cache = LiveCache::new(&runtime.root.join("v2"), &provider.id);
+    let baseline = cache
+        .load()
+        .ok()
+        .flatten()
+        .and_then(|v| v.value.timestamp());
+    let now = runtime.clock.now();
+    if baseline != old.and_then(Live::timestamp)
+        || frame.deadline().is_some_and(|at| at <= now)
+        || latest
+            .generation
+            .providers
+            .get(&provider.id)
+            .is_none_or(|row| !row.enabled || row.revision() != provider.revision())
+    {
+        return Err(FetchError::Conflict.into());
+    }
+    Ok((latest, cache))
 }
 
 struct Pending<'a> {

@@ -15,7 +15,7 @@ use moepie_core::{
     gateway_settings::Inputs,
     providers::{ProviderFile, ProviderStore},
 };
-use moepie_gateway::codex::host::Loopback;
+use moepie_gateway::{codex::host::Loopback, live::Live as GatewayLive};
 use moepie_server::{
     Running, google_usage,
     live::Runtime,
@@ -33,6 +33,15 @@ use std::{
     time::Duration,
 };
 use tokio::{net::TcpListener, task::JoinHandle};
+
+#[path = "google_assist/catalog.rs"]
+mod catalog;
+#[path = "google_assist/legacy.rs"]
+mod legacy;
+#[path = "google_assist/lifecycle.rs"]
+mod lifecycle;
+#[path = "google_assist/wire.rs"]
+mod wire;
 
 const USER: &str = "seat@example.invalid";
 const RESET: &str = "2029-12-31T05:00:00Z";
@@ -86,7 +95,9 @@ async fn upstream(State(vendor): State<Vendor>, request: Request<Body>) -> Respo
     let reply = match path.as_str() {
         "/token" => {
             let raw = String::from_utf8_lossy(&body);
-            if raw.contains("grant_type=refresh_token") {
+            if raw.contains(legacy::REFRESH_TOKEN) {
+                Json(json!({"access_token":legacy::RENEWED_ACCESS,"expires_in":3600})).into_response()
+            } else if raw.contains("grant_type=refresh_token") {
                 assert!(raw.contains("refresh_token=gemini-refresh-fixture"));
                 Json(json!({"access_token":"gemini-renewed-fixture","expires_in":3600})).into_response()
             } else {
@@ -102,7 +113,11 @@ async fn upstream(State(vendor): State<Vendor>, request: Request<Body>) -> Respo
             let project = data["cloudaicompanionProject"].as_str().unwrap_or("discovered-project");
             Json(json!({"currentTier":{"id":"standard-tier","name":"Standard"},"cloudaicompanionProject":{"id":project}})).into_response()
         }
+        "/v1internal:fetchAvailableModels" => Json(json!({"models":{"claude-sonnet-4-6":{}}})).into_response(),
         "/v1internal:listExperiments" => Json(json!({"flags":[]})).into_response(),
+        "/v1internal:retrieveUserQuota" if serde_json::from_slice::<Value>(&body).unwrap()["project"] == "old-project" => {
+            Json(json!({"buckets":[{"modelId":"gemini-3-flash", "remainingFraction":0.0, "resetTime":RESET}]})).into_response()
+        }
         "/v1internal:retrieveUserQuota" => Json(json!({"buckets":[]})).into_response(),
         "/v1internal:streamGenerateContent" if String::from_utf8_lossy(&body).contains("quota-fixture")
             && serde_json::from_slice::<Value>(&body).unwrap()["model"] == "gemini-3-flash" => (
@@ -115,6 +130,11 @@ async fn upstream(State(vendor): State<Vendor>, request: Request<Body>) -> Respo
                 == "gemini-3.7-flash-low" => (
                 StatusCode::TOO_MANY_REQUESTS,
                 Json(json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exhausted for this account"}})),
+            ).into_response(),
+        "/v1beta:streamGenerateContent" | "/v1internal:streamGenerateContent"
+            if String::from_utf8_lossy(&body).contains("unversioned-fixture") => (
+                [("content-type", "text/event-stream")],
+                "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"fixture response\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":3,\"totalTokenCount\":10}}}\n\n",
             ).into_response(),
         "/v1beta:streamGenerateContent" | "/v1internal:streamGenerateContent" => (
             [("content-type", "text/event-stream")],
@@ -143,15 +163,19 @@ async fn listen(router: Router) -> (SocketAddrV4, JoinHandle<()>) {
     (address, task)
 }
 
-async fn runtime(
-    rows: Value,
-) -> (
+type Fixture = (
     TestSandbox,
     Arc<Runtime>,
     Vendor,
     SocketAddrV4,
     JoinHandle<()>,
-) {
+);
+
+async fn runtime(rows: Value) -> Fixture {
+    runtime_with(rows, Router::new()).await
+}
+
+async fn runtime_with(rows: Value, routes: Router) -> Fixture {
     let h = TestSandbox::new();
     Inputs::initialize(h.home(), Default::default()).unwrap();
     let store = ProviderFile::open(&h.path("v2/providers.json")).unwrap();
@@ -166,10 +190,21 @@ async fn runtime(
     store.insert(agy).unwrap();
     fs::write(h.path("logins.json"), rows.to_string()).unwrap();
     let seen = Vendor::default();
-    let (address, task) = listen(Router::new().fallback(upstream).with_state(seen.clone())).await;
+    let (address, task) = listen(
+        Router::new()
+            .fallback(upstream)
+            .with_state(seen.clone())
+            .merge(routes),
+    )
+    .await;
     let rt = Runtime::open(h.home(), Arc::new(Fixed))
         .unwrap()
-        .with_google_fixture(Loopback::new(address).unwrap());
+        .with_google_fixture(Loopback::new(address).unwrap())
+        .with_legacy_antigravity_client(
+            "agy-legacy-client-fixture".into(),
+            "agy-legacy-secret-fixture".into(),
+        )
+        .unwrap();
     (h, Arc::new(rt), seen, address, task)
 }
 

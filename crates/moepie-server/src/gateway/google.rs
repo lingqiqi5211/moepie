@@ -1,5 +1,9 @@
 //! Sign an admitted Google account and read its private Code Assist metadata.
+mod listing;
 mod metadata;
+mod usage;
+pub(crate) use listing::listing;
+pub(super) use usage::UsageTasks;
 
 use crate::{
     live::{Connections, Frame as Active, Runtime},
@@ -12,7 +16,7 @@ use moepie_core::{
         antigravity::{self, Saved, Track, quota},
         gemini, google_project,
     },
-    catalog::{FetchError, Live, Refresh},
+    catalog::{FetchError, Live},
     clock::Timestamp,
     logins::{Error, Observed, proxy::Route},
 };
@@ -22,7 +26,7 @@ use moepie_gateway::{
     plan::{Candidate, Credential, Readings},
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -39,6 +43,8 @@ type Seat = Arc<SeatState>;
 #[derive(Default)]
 struct SeatState {
     sample: Mutex<Option<Sample>>,
+    listing: Mutex<Option<listing::Observation>>,
+    window: Mutex<Option<usage::Window>>,
     usage: Arc<tokio::sync::Mutex<Option<Instant>>>,
 }
 
@@ -46,7 +52,7 @@ impl Cache {
     fn seat(&self, key: &AccountKey) -> Seat {
         let mut rows = self.0.lock().unwrap();
         if rows.len() >= 128 && !rows.contains_key(key) {
-            rows.retain(|_, row| Arc::strong_count(row) > 1);
+            rows.retain(|_, row| Arc::strong_count(row) > 1 || row.has_window());
         }
         rows.entry(key.clone()).or_default().clone()
     }
@@ -194,14 +200,18 @@ impl Check<'_> {
             let name = format!("{id}/{model}");
             let current = active.groups.lookup(&name);
             let prior = self.generation.groups.lookup(&name);
+            let prefs = &active.settings.preferences;
+            let old = &self.generation.settings.preferences;
+            let own = prefs.original(id, model);
             if active.groups.model_disabled(id, model)
+                || old.original(id, model) != own
+                || old.model_wires.get(&name) != prefs.model_wires.get(&name)
+                || old.model_wires.get(&format!("{id}/*"))
+                    != prefs.model_wires.get(&format!("{id}/*"))
                 || current.map(|e| (&e.original, &e.upstream))
                     != prior.map(|e| (&e.original, &e.upstream))
                 || account.models.as_ref().is_some_and(|ids| {
-                    !ids.is_empty()
-                        && !ids
-                            .iter()
-                            .any(|m| m == model || current.is_some_and(|e| m == &e.original))
+                    !ids.is_empty() && !ids.iter().any(|m| m == model || m == own)
                 })
             {
                 return Err(Error::Conflict);
@@ -308,14 +318,10 @@ pub(crate) async fn sign(
     if !check.unchanged(rt, &ready) {
         return Err(Error::Conflict);
     }
-    let name = format!("{agent}/{model}");
-    let original = frame
-        .generation
-        .groups
-        .lookup(&name)
-        .map_or(model.as_str(), |e| e.upstream.as_str());
+    let prefs = &frame.generation.settings.preferences;
+    let original = prefs.original(agent, model);
     let unified = ready.token.unified.is_some();
-    let wire = if unified {
+    let variant = if unified {
         antigravity::models::pick(&info.experiences, original, &c.row.member.effort)
             .ok_or(Error::Missing)?
             .model
@@ -327,6 +333,7 @@ pub(crate) async fn sign(
             .map_or(original, String::as_str)
             .to_owned()
     };
+    let wire = prefs.upstream_as(agent, model, &variant);
     Ok(Signed {
         login: Login::Google {
             id: id.clone(),
@@ -334,6 +341,7 @@ pub(crate) async fn sign(
             project: info.project.id.clone(),
             user_agent: moepie_gateway::code_assist::user_agent(agent, &wire),
             unified,
+            variant,
             wire,
             tier: info.project.tier.clone(),
             prompt_as_written: c
@@ -397,18 +405,26 @@ pub async fn read_usage(rt: &Runtime, key: &AccountKey) -> Option<Reading> {
     usage(rt, &active.generation, key, &row.login.user).await
 }
 
-pub(crate) fn readings(rt: &Arc<Runtime>, frame: &Frame, readings: &mut Readings) {
+pub(super) fn readings(
+    rt: &Arc<Runtime>,
+    frame: &Frame,
+    readings: &mut Readings,
+    tasks: &UsageTasks,
+) {
     for id in [gemini::ID, antigravity::ID] {
         let Some(rows) = readings.accounts.get_mut(id) else {
             continue;
         };
         let aliases = frame
             .generation
-            .groups
-            .entries()
+            .settings
+            .preferences
+            .model_ids
             .iter()
-            .filter(|e| e.entry.provider == id)
-            .map(|e| (e.entry.model.id.clone(), e.entry.original.clone()))
+            .filter_map(|(key, original)| {
+                let (provider, alias) = key.split_once('/')?;
+                (provider == id).then(|| (alias.to_owned(), original.trim().to_owned()))
+            })
             .collect::<BTreeMap<_, _>>();
         for row in rows.iter_mut().filter(|row| !row.disabled).take(16) {
             let key = AccountKey {
@@ -425,10 +441,11 @@ pub(crate) fn readings(rt: &Arc<Runtime>, frame: &Frame, readings: &mut Readings
             let Ok(ready) = check.ready(rt) else {
                 continue;
             };
+            let seat = rt.google.seat(&key);
+            let window = seat.window(&ready);
             if !ready.token.live {
                 continue;
             }
-            let seat = rt.google.seat(&key);
             if let Some(info) = seat.cached(&ready, true) {
                 if !info.project.plan.is_empty() {
                     row.plan.clone_from(&info.project.plan);
@@ -436,17 +453,18 @@ pub(crate) fn readings(rt: &Arc<Runtime>, frame: &Frame, readings: &mut Readings
                 if ready.token.unified.is_some() {
                     row.listed = Some(info.models.iter().map(|m| m.id.clone()).collect());
                 }
-                readings.allowances.insert(
-                    format!("{id}@{}", row.id.to_lowercase()),
-                    quota::allowance(&info.windows, &aliases),
-                );
+                let mut allowance = quota::allowance(&info.windows, &aliases);
+                allowance.window_scope = Some(window);
+                readings
+                    .allowances
+                    .insert(format!("{id}@{}", row.id.to_lowercase()), allowance);
             } else if let Ok(mut flight) = seat.usage.clone().try_lock_owned()
                 && flight.is_none_or(|last| last.elapsed() >= Duration::from_secs(15))
             {
                 *flight = Some(Instant::now());
                 let (runtime, generation, user) =
                     (rt.clone(), frame.generation.clone(), row.user.clone());
-                tokio::spawn(async move {
+                tasks.spawn(async move {
                     let _flight = flight;
                     let check = Check {
                         generation: &generation,
@@ -460,50 +478,4 @@ pub(crate) fn readings(rt: &Arc<Runtime>, frame: &Frame, readings: &mut Readings
             }
         }
     }
-}
-
-pub(crate) async fn listing(rt: &Runtime, frame: &Active, id: &str) -> Result<Refresh, FetchError> {
-    let now = rt.clock.now();
-    let library = frame.accounts.as_ref().ok_or(FetchError::Empty)?;
-    let snapshot = library
-        .snapshot(&frame.generation.local_inputs, now)
-        .map_err(|_| FetchError::Cache)?;
-    let rows = snapshot.accounts.get(id).ok_or(FetchError::Empty)?;
-    let mut models = Vec::new();
-    let mut seen = HashSet::new();
-    for account in rows
-        .iter()
-        .filter(|a| a.login.enabled() && a.mode == Mode::Proxy)
-        .take(16)
-    {
-        let check = Check {
-            generation: &frame.generation,
-            key: &account.login.key,
-            user: &account.login.user,
-            model: None,
-            test_off: false,
-        };
-        if let Ok(ready) = check.ready(rt)
-            && let Ok(info) = load(rt, &check, &ready, false).await
-            && check.unchanged(rt, &ready)
-        {
-            models.extend(
-                info.models
-                    .iter()
-                    .filter(|m| seen.insert(m.id.clone()))
-                    .cloned(),
-            );
-        }
-    }
-    if models.is_empty() {
-        return Err(FetchError::Empty);
-    }
-    Ok(Refresh {
-        live: Live {
-            models,
-            fetched_at: Some(now.to_string()),
-            ..Live::default()
-        },
-        ..Refresh::default()
-    })
 }

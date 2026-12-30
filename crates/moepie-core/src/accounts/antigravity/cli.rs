@@ -181,10 +181,14 @@ impl Home {
     }
 
     pub async fn unified(&self) -> Result<Token, Error> {
+        self.read_token(Track::Unified).await
+    }
+
+    async fn read_token(&self, track: Track) -> Result<Token, Error> {
         let slots = Location::files(&self.directory);
-        let raw = slots.read(Slot::Unified).await?.ok_or(Error::Missing)?;
+        let raw = slots.read(track.into()).await?.ok_or(Error::Missing)?;
         let token = Token::parse(&raw)?;
-        if token.track() != Track::Unified {
+        if token.track() != track {
             return Err(Error::Refused);
         }
         Ok(token)
@@ -196,8 +200,9 @@ impl Home {
         apply: impl FnOnce(Tool) -> Tool,
         now: impl FnOnce() -> Timestamp,
     ) -> Result<Token, Error> {
-        self.usage(&token.force_refresh()?, apply).await?;
-        let fresh = self.unified().await?;
+        self.usage(token.track().into(), &token.force_refresh()?, apply)
+            .await?;
+        let fresh = self.read_token(token.track()).await?;
         if !fresh.user().eq_ignore_ascii_case(token.user()) || !fresh.live_at(now()) {
             return Err(Error::Refused);
         }
@@ -209,7 +214,10 @@ impl Home {
         token: &Token,
         apply: impl FnOnce(Tool) -> Tool,
     ) -> Result<Vec<u8>, Error> {
-        let output = self.usage(token.raw(), apply).await?;
+        if token.track() != Track::Unified {
+            return Err(Error::Unavailable);
+        }
+        let output = self.usage(Slot::Unified, token.raw(), apply).await?;
         let fresh = self.unified().await?;
         if !fresh.same_login(token)
             || fresh.auth().access_token != token.auth().access_token
@@ -220,14 +228,19 @@ impl Home {
         Ok(output)
     }
 
-    async fn usage(&self, raw: &str, apply: impl FnOnce(Tool) -> Tool) -> Result<Vec<u8>, Error> {
+    async fn usage(
+        &self,
+        slot: Slot,
+        raw: &str,
+        apply: impl FnOnce(Tool) -> Tool,
+    ) -> Result<Vec<u8>, Error> {
         let slots = Location::files(&self.directory);
         let seed = slots.encode(raw);
-        let previous = slots.read_entry(Slot::Unified).await?;
+        let previous = slots.read_entry(slot).await?;
         slots
-            .change_entry(Slot::Unified, previous.as_ref(), Some(&seed))
+            .change_entry(slot, previous.as_ref(), Some(&seed))
             .await?;
-        slots.select(true)?;
+        slots.select(slot == Slot::Unified)?;
         usage(apply(self.command(&["usage", "--json"]))).await
     }
 

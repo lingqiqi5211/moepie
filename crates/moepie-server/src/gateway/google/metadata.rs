@@ -231,21 +231,31 @@ impl Session<'_> {
         })
     }
 
-    async fn gemini(&self, project: Project, with_usage: bool) -> Result<Info, Error> {
-        let flags: Flags = self.assist(PROD, "listExperiments", json!({"project":project.id,"metadata":{
+    async fn gemini(&self, project: Project, purpose: Purpose) -> Result<Info, Error> {
+        let flags = self.assist::<Flags>(PROD, "listExperiments", json!({"project":project.id,"metadata":{
             "ideName":"IDE_UNSPECIFIED", "pluginType":"GEMINI", "ideVersion":code_assist::GEMINI_VERSION,
             "updateChannel":"stable", "duetProject":project.id, "platform":platform(),
-        }})).await.unwrap_or_default();
+        }})).await;
+        let flags = if purpose == Purpose::Listing {
+            flags?
+        } else {
+            flags.unwrap_or_default()
+        };
         let now = self.rt.clock.now();
         let reading: Result<Buckets, _> = self
             .assist(PROD, "retrieveUserQuota", json!({"project":project.id}))
             .await;
+        // On the request path, absent quota is still enough to build wire
+        // defaults. Publishing those defaults would hide previously listed models.
+        if purpose == Purpose::Listing {
+            reading.as_ref().map_err(|error| *error)?;
+        }
         let preview = reading
             .as_ref()
             .is_ok_and(|r| r.buckets.iter().any(|b| b.model_id.contains("preview")));
         let wires = flags.wires();
         let models = flags.models(preview);
-        let windows = if with_usage {
+        let windows = if purpose == Purpose::Usage {
             reading?
                 .buckets
                 .into_iter()
@@ -332,20 +342,40 @@ impl Session<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Request,
+    Usage,
+    Listing,
+}
+
 pub(super) async fn load(rt: &Runtime, ready: &Ready, with_usage: bool) -> Result<Info, Error> {
+    let purpose = if with_usage {
+        Purpose::Usage
+    } else {
+        Purpose::Request
+    };
+    read(rt, ready, purpose).await
+}
+
+pub(super) async fn list(rt: &Runtime, ready: &Ready) -> Result<Vec<Model>, Error> {
+    Ok(read(rt, ready, Purpose::Listing).await?.models)
+}
+
+async fn read(rt: &Runtime, ready: &Ready, purpose: Purpose) -> Result<Info, Error> {
     let session = Session {
         rt,
         ready,
         agy: ready.row.login.agent != gemini::ID,
     };
     if let Some(token) = &ready.token.unified {
-        return session.unified(token, with_usage).await;
+        return session.unified(token, purpose == Purpose::Usage).await;
     }
     let project = session.project().await?;
     if session.agy {
         session.legacy(project).await
     } else {
-        session.gemini(project, with_usage).await
+        session.gemini(project, purpose).await
     }
 }
 

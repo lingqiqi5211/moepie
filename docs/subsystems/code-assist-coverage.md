@@ -62,7 +62,17 @@ Names omit the `Test` prefix. The map separates library assertions from HTTP che
 
 F1 can call `moepie_server::google_usage(&Runtime, &AccountKey).await` for an enabled Gemini or Antigravity proxy account. `GoogleReading` contains its plan, observation time and model windows. A window identifies its pool, covered model IDs, remaining fraction, reset and duration. `None` means the sample is unavailable. The planning cache uses each account's record, provider revision and connection generation, with a 60-second sample lifetime.
 
-The cases above use synthetic home directories and ephemeral loopback services. The production endpoints, Google browser approval and installed `agy` are outside this verification.
+### Account changes while a request is running
+
+| Behavior | Regression coverage |
+| --- | --- |
+| Existing legacy Antigravity rows renew in their original slot. A host that supplies the original OAuth registration takes that path. Otherwise an isolated `agy` must support the legacy slot. The service chooses one client before the exchange. An unavailable client leaves the row intact. New sign-ins still use unified credentials. | `google_assist::legacy` checks conditional persistence, preservation of the project, refresh token, unknown fields and neighboring rows, and refusal to overwrite a new unified sidecar. `antigravity::host::existing_legacy_login_renews_via_the_cli_without_a_google_fixture` checks the isolated CLI path with a local stand-in. `legacy_observation_ignores_time_remaining_but_detects_credential_changes` compares absolute expiry and credential fields. |
+| A local rename resolves to the original model before choosing a variant. The explicit wire override changes the transmitted name while the variant determines thinking. The ledger uses the transmitted name if the reply omits its version. | `google_assist::wire` exercises provider patterns, individual wire overrides, the request body and the resulting ledger row. |
+| A correction can replay a Google request only while its project, API, wire model and proxy still agree. A later request uses the updated project. | `google_assist::lifecycle::retry_does_not_reuse_a_google_body_after_a_project_edit` and `run::account::retry::corrected_google_request_stays_on_the_original_api_and_wire_model` include an unchanged-route control. |
+| A project change invalidates the previous sampled quota window. Listener shutdown cancels and joins outstanding usage reads. | `google_assist::lifecycle` exercises project changes during a model rest and shutdown with a blocked loopback response. |
+| For a populated Google account catalog, the first scheduled check is after two minutes. Later checks are hourly. Entries at least 45 minutes old are eligible. The worker considers up to 16 enabled proxy seats. It can carry forward observations for the same seat, user and project during a transient error. If a missing observation might own an existing model, the pooled cache stays intact. | `google_assist::catalog` covers the first check, partial failures, disabling seats, changed projects, automatic groups and shutdown. The worker rechecks provider and account inputs before writing the model cache. The account files and cache are separate transactions. |
+
+The cases above use synthetic home directories and ephemeral loopback services. The production endpoints, Google browser approval and installed `agy` are outside this verification. Real legacy renewal depends on a compatible CLI or a host registered for the existing grant.
 
 ## Differential checks
 

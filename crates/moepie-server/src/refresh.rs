@@ -2,7 +2,8 @@
 mod commit;
 mod keys;
 use crate::live::{Frame, Runtime};
-use commit::{ListError, refresh_list};
+use crate::signin::Renewals;
+use commit::{GoogleSource, ListError, refresh_list};
 use moepie_core::{
     catalog::{
         FIRST_LIST_CHECK, FetchError, Fetcher, LIST_CHECK, Live, LiveCache, METADATA_CHECK,
@@ -14,7 +15,7 @@ use moepie_core::{
 use std::{
     collections::HashMap,
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -26,7 +27,21 @@ use tokio::{
 
 const SECOND: Duration = Duration::from_secs(1);
 const INITIAL: Duration = Duration::from_secs(15);
+const FIRST_GOOGLE_RELIST: Duration = Duration::from_secs(120);
+const GOOGLE_RELIST: Duration = Duration::from_secs(3600);
+const GOOGLE_LIST_AGE: Duration = Duration::from_secs(45 * 60);
 type Stop = watch::Receiver<()>;
+type GoogleRenewals = Arc<OnceLock<Arc<Renewals>>>;
+
+fn google_account(p: &ProviderSettings) -> bool {
+    p.account_only && crate::gateway::google::owns(&p.id)
+}
+
+fn google_list_due(last: Option<Timestamp>, now: Timestamp) -> bool {
+    last.is_none_or(|at| {
+        at > now || now.as_nanosecond() - at.as_nanosecond() >= GOOGLE_LIST_AGE.as_nanos() as i128
+    })
+}
 
 /// One stop signal and one coalescing notification. Shutdown joins the disk
 /// workers too. Dropping a handle without shutdown still signals cancellation.
@@ -35,6 +50,7 @@ pub struct Workers {
     wake: Arc<Notify>,
     tasks: Vec<JoinHandle<()>>,
     problems: watch::Receiver<Option<String>>,
+    google_renewals: GoogleRenewals,
 }
 impl Workers {
     pub fn start(runtime: Arc<Runtime>) -> Self {
@@ -47,6 +63,7 @@ impl Workers {
         let problems = report.output.subscribe();
         report.update(&runtime, |_| ());
         let wake = Arc::new(Notify::new());
+        let google_renewals = GoogleRenewals::default();
         let tasks = vec![
             tokio::spawn(watch_files(
                 runtime.clone(),
@@ -59,6 +76,7 @@ impl Workers {
                 wake.clone(),
                 report.clone(),
                 signal.clone(),
+                google_renewals.clone(),
             )),
             tokio::spawn(metadata(runtime, api, wake.clone(), report, signal)),
         ];
@@ -67,7 +85,11 @@ impl Workers {
             wake,
             tasks,
             problems,
+            google_renewals,
         }
+    }
+    pub(crate) fn google_renewals(&self, host: Arc<Renewals>) {
+        let _ = self.google_renewals.set(host);
     }
     pub(crate) fn plugins(
         &self,
@@ -169,7 +191,14 @@ impl Reports {
         let now = runtime.clock.now();
         let last = primary.and_then(Live::timestamp);
         let mut schedule = Schedule::default();
-        let (clear_listing, clear_provider) = if Schedule::initial_only(p) {
+        let (clear_listing, clear_provider) = if google_account(p) {
+            let repaired =
+                |failure: FailedSave| !google_list_due(last, now) && failure.replaced(last);
+            (
+                listing.is_some_and(repaired),
+                provider.is_some_and(repaired),
+            )
+        } else if Schedule::initial_only(p) {
             let done = !schedule.initial_due(p, primary, p.ready(now), now);
             (done, done)
         } else {
@@ -191,6 +220,46 @@ impl Reports {
             }
         });
     }
+    /// Return whether the listener should reload persisted changes. A provider
+    /// write can fail after the listing has already been saved.
+    fn listing_finished(
+        &self,
+        runtime: &Runtime,
+        id: &str,
+        previous: Option<Timestamp>,
+        result: Result<(), ListError>,
+    ) -> bool {
+        match result {
+            Ok(()) => {
+                self.update(runtime, |errors| {
+                    errors.listings.remove(id);
+                    errors.providers.remove(id);
+                });
+                true
+            }
+            Err(ListError::Fetch(FetchError::Cache)) => {
+                self.update(runtime, |errors| {
+                    errors
+                        .listings
+                        .insert(id.to_owned(), FailedSave { previous });
+                });
+                false
+            }
+            Err(ListError::Provider(written)) => {
+                // Do not mistake the pair's own save for an external repair.
+                let previous = written.or(previous);
+                self.update(runtime, |errors| {
+                    errors.listings.remove(id);
+                    errors
+                        .providers
+                        .insert(id.to_owned(), FailedSave { previous });
+                });
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     fn update(&self, runtime: &Runtime, change: impl FnOnce(&mut Failures)) {
         let now = runtime.clock.now();
         let mut errors = self.failures.lock().unwrap();
@@ -352,10 +421,21 @@ async fn metadata(
 struct Lists {
     schedules: HashMap<String, Schedule>,
     regular: Option<Instant>,
+    google_regular: Option<Instant>,
+    google_renewals: GoogleRenewals,
 }
-async fn lists(runtime: Arc<Runtime>, wake: Arc<Notify>, report: Arc<Reports>, mut stop: Stop) {
+async fn lists(
+    runtime: Arc<Runtime>,
+    wake: Arc<Notify>,
+    report: Arc<Reports>,
+    mut stop: Stop,
+    google_renewals: GoogleRenewals,
+) {
+    let now = Instant::now();
     let mut state = Lists {
-        regular: Some(Instant::now() + FIRST_LIST_CHECK),
+        regular: Some(now + FIRST_LIST_CHECK),
+        google_regular: Some(now + FIRST_GOOGLE_RELIST),
+        google_renewals,
         ..Default::default()
     };
     while wait(&mut stop, INITIAL).await {
@@ -386,9 +466,14 @@ impl Lists {
         let providers = runtime.pin().generation.providers.clone();
         self.retain_current(&providers);
         report.start_beat(runtime, &providers);
-        let regular = self.regular.is_none_or(|at| Instant::now() >= at);
+        let beat = Instant::now();
+        let regular = self.regular.is_none_or(|at| beat >= at);
         if regular {
-            self.regular = Some(Instant::now() + LIST_CHECK);
+            self.regular = Some(beat + LIST_CHECK);
+        }
+        let google_regular = self.google_regular.is_some_and(|at| beat >= at);
+        if google_regular {
+            self.google_regular = Some(beat + GOOGLE_RELIST);
         }
         let dir = runtime.root.join("v2");
         for original in &providers.providers {
@@ -433,9 +518,8 @@ impl Lists {
                 continue;
             }
             let s = self.schedules.entry(p.id.clone()).or_default();
-            let ready = if p.account_only
-                && (p.id == moepie_core::accounts::copilot::ID
-                    || crate::gateway::google::owns(&p.id))
+            let google = google_account(p);
+            let ready = if google || (p.account_only && p.id == moepie_core::accounts::copilot::ID)
             {
                 crate::gateway::copilot::listing_ready(&frame, p, now)
             } else {
@@ -445,34 +529,28 @@ impl Lists {
             // A backup is still the auto-include baseline, but its timestamp
             // must not postpone repair. Schedule retains the attempt backoff.
             let last = primary.and_then(Live::timestamp);
-            if !(first || regular && s.list_due(p, last, now)) {
-                continue;
-            }
-            match refresh_list(runtime, &frame, p, old, stop) {
-                Ok(()) => {
-                    report.update(runtime, |errors| {
-                        errors.listings.remove(&p.id);
-                        errors.providers.remove(&p.id);
-                    });
-                    wake.notify_one();
+            let result = if google {
+                let relist = old.is_some_and(|v| !v.models.is_empty())
+                    && ready
+                    && google_regular
+                    && google_list_due(last, now);
+                if !first && !relist {
+                    continue;
                 }
-                Err(ListError::Fetch(FetchError::Cache)) => report.update(runtime, |errors| {
-                    errors
-                        .listings
-                        .insert(p.id.clone(), FailedSave { previous: last });
-                }),
-                Err(ListError::Provider(written)) => {
-                    // Do not mistake the pair's own save for an external repair.
-                    let previous = written.or(last);
-                    report.update(runtime, |errors| {
-                        errors.listings.remove(&p.id);
-                        errors
-                            .providers
-                            .insert(p.id.clone(), FailedSave { previous });
-                    });
-                    wake.notify_one();
+                GoogleSource {
+                    runtime,
+                    frame: &frame,
+                    provider: p,
                 }
-                Err(_) => (),
+                .refresh(old, stop, self.google_renewals.get())
+            } else {
+                if !(first || regular && s.list_due(p, last, now)) {
+                    continue;
+                }
+                refresh_list(runtime, &frame, p, old, stop)
+            };
+            if report.listing_finished(runtime, &p.id, last, result) {
+                wake.notify_one();
             }
         }
     }

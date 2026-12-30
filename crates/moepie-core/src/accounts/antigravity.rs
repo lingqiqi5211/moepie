@@ -2,6 +2,7 @@
 //! credentials retained in 0.1.x logins.json.
 mod cli;
 mod keyring;
+mod legacy;
 pub mod models;
 pub mod quota;
 mod switching;
@@ -9,6 +10,7 @@ pub mod timeline;
 
 pub use cli::{Cli, Home};
 pub use keyring::{Entry, EntryOp, Location, Platform, Slot, decode_keychain};
+pub use legacy::LegacyGrant;
 pub use switching::{Desktop, Switch, SwitchNotice};
 
 use super::{SavedLogin, StoredSource, disk::Disk, records::source_rows};
@@ -170,14 +172,14 @@ impl Token {
     }
 
     pub fn force_refresh(&self) -> Result<String, Error> {
-        if self.track != Track::Unified {
-            return Err(Error::Unavailable);
-        }
         let mut value: JsonFields = serde_json::from_str(&self.raw).map_err(|_| Error::Storage)?;
         let token = value.get("token").ok_or(Error::Storage)?;
         let mut token: JsonFields =
             serde_json::from_str(token.get()).map_err(|_| Error::Storage)?;
         put(&mut token, "expiry", "2000-01-01T00:00:00Z")?;
+        if self.track == Track::Legacy {
+            token.remove("expires_in");
+        }
         put(&mut value, "token", &token)?;
         serde_json::to_string(&value).map_err(|_| Error::Storage)
     }
@@ -189,7 +191,14 @@ impl Token {
     }
 
     pub fn observed(&self) -> Result<Observed, Error> {
-        Observed::new(self.user.to_ascii_lowercase(), self.raw.as_bytes())
+        let seat = self.user.to_ascii_lowercase();
+        // A reconstructed legacy payload includes a relative expires_in.
+        // Counting down to the same absolute expiry is not a rotation.
+        if self.track == Track::Legacy {
+            let stable = serde_json::to_vec(&self.auth).map_err(|_| Error::Storage)?;
+            return Observed::new(seat, &stable);
+        }
+        Observed::new(seat, self.raw.as_bytes())
     }
 
     pub fn connection(&self) -> Result<Connection, Error> {
@@ -265,16 +274,13 @@ impl Saved {
     }
 
     pub fn renewable(&self, row: &SavedLogin, now: Timestamp) -> Result<Token, Error> {
-        if self.held
-            || self.access_only
-            || row.hidden
-            || row.login.paused
+        if row.login.paused
             || row.login.off_until.is_some_and(|until| until > now)
             || (!row.login.on && row.login.off_until.is_none())
         {
             return Err(Error::Conflict);
         }
-        self.unified_for(row, now)
+        self.gateway_token(row, now)
     }
 
     pub fn renewed(&self, fresh: &Token) -> Result<Renewed, Error> {
@@ -300,27 +306,31 @@ impl Saved {
     }
 
     pub fn for_gateway(&self, row: &SavedLogin, now: Timestamp) -> Result<(Token, String), Error> {
-        if self.held || self.access_only || row.hidden {
-            return Err(Error::Conflict);
-        }
+        let token = self.gateway_token(row, now)?;
         let project = self
             .auth
             .as_ref()
             .map_or_else(String::new, |auth| auth.project.clone());
+        Ok((token, project))
+    }
+
+    fn gateway_token(&self, row: &SavedLogin, now: Timestamp) -> Result<Token, Error> {
+        if self.held || self.access_only || row.hidden {
+            return Err(Error::Conflict);
+        }
         if self.unified.is_some()
             || self
                 .auth
                 .as_ref()
                 .is_some_and(|auth| auth.track() == Ok(Track::Unified))
         {
-            return self.unified_for(row, now).map(|token| (token, project));
+            return self.unified_for(row, now);
         }
         if self.refused {
             return Err(Error::Refused);
         }
         let auth = self.auth.as_ref().ok_or(Error::Missing)?;
         auth.as_token(&row.login.user, &row.login.plan, now)
-            .map(|token| (token, project))
     }
 
     pub fn unified_for(&self, row: &SavedLogin, now: Timestamp) -> Result<Token, Error> {

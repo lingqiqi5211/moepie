@@ -126,6 +126,7 @@ pub struct Runtime {
     pub(crate) codex: Option<Codex>,
     pub(crate) claude: Option<Arc<crate::signin::claude::Login>>,
     pub(crate) antigravity: Option<Arc<crate::signin::antigravity::Login>>,
+    pub(crate) legacy_antigravity: Option<Arc<crate::signin::antigravity::LegacyClient>>,
     // Set only by the in-crate assembly tests, never loaded from settings.
     pub(crate) codex_fixture: Option<std::net::SocketAddrV4>,
     pub(crate) copilot_fixture: Option<moepie_gateway::copilot::Loopback>,
@@ -199,6 +200,18 @@ impl Runtime {
         self.copilot_cli = Some(directory);
         self
     }
+    /// A trusted host that owns the original registration can renew its
+    /// existing grants directly. Never source a registration from a login row.
+    #[doc(hidden)]
+    pub fn with_legacy_antigravity_client(
+        mut self,
+        id: String,
+        secret: String,
+    ) -> Result<Self, moepie_core::logins::Error> {
+        let client = crate::signin::antigravity::LegacyClient::new(id, secret)?;
+        self.legacy_antigravity = Some(Arc::new(client));
+        Ok(self)
+    }
     #[doc(hidden)]
     pub fn with_antigravity(mut self, cli: moepie_core::accounts::antigravity::Cli) -> Self {
         self.antigravity = Some(Arc::new(crate::signin::antigravity::Login::new(
@@ -243,6 +256,7 @@ impl Runtime {
                     codex,
                     claude,
                     antigravity: None,
+                    legacy_antigravity: None,
                     codex_fixture: None,
                     copilot_fixture: None,
                     google_fixture: None,
