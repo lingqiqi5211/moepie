@@ -239,6 +239,7 @@ async fn malformed_credits_policy_cannot_reopen_a_held_account() {
     settings(&rig, json!({}));
     assert_eq!(rig.turn_before_quota_deadline(&key).await.status(), 200);
     assert_eq!(vendor.calls.posts.lock().unwrap().len(), 1);
+    rig.shutdown().await;
 }
 
 #[tokio::test]
@@ -255,6 +256,7 @@ async fn malformed_credits_field_suspends_an_otherwise_healthy_codex_route() {
     settings(&rig, json!({}));
     assert_eq!(rig.turn_before_quota_deadline(&key).await.status(), 200);
     assert_eq!(vendor.calls.posts.lock().unwrap().len(), 1);
+    rig.shutdown().await;
 }
 
 #[tokio::test]
@@ -267,6 +269,7 @@ async fn an_unread_quota_does_not_route_a_seat_with_paid_credits_disabled() {
     assert_eq!(rig.turn_before_quota_deadline(&key).await.status(), 429);
     assert!(vendor.calls.posts.lock().unwrap().is_empty());
     assert!(vendor.calls.reset_attempts.lock().unwrap().is_empty());
+    rig.shutdown().await;
 }
 
 fn strict_key(rig: &Rig) -> access::Credential {
@@ -356,6 +359,7 @@ async fn strict_codex_owner_with_credits_off_stays_held_after_quota_expires() {
 
     let unrelated = turn("independent-session").await;
     assert_eq!(unrelated.status(), 200);
+    rig.shutdown().await;
     let posts = vendor.calls.posts.lock().unwrap();
     assert_eq!(posts.len(), 2);
     assert_eq!(posts[1].0["chatgpt-account-id"], "ws-two");
@@ -382,6 +386,7 @@ async fn strict_codex_owner_can_pass_an_ordinary_cap_but_not_an_exhausted_credit
     assert!(detail.contains("85% cap"), "{detail}");
     assert!(detail.contains("set not to spend its credits"), "{detail}");
     assert!(detail.contains("Stays: Strict"), "{detail}");
+    rig.shutdown().await;
     let posts = vendor.calls.posts.lock().unwrap();
     assert_eq!(posts.len(), 2);
     assert!(
@@ -413,6 +418,7 @@ async fn credits_last_keeps_the_first_seats_subscription_until_full() {
         vendor.calls.posts.lock().unwrap()[1].0["chatgpt-account-id"],
         "ws-two"
     );
+    rig.shutdown().await;
 }
 
 #[tokio::test]
@@ -483,6 +489,7 @@ async fn concurrent_week_requests_wait_until_the_single_card_is_confirmed() {
         assert_eq!((one.status().as_u16(), two.status().as_u16()), (200, 200));
         assert_eq!(vendor.calls.posts.lock().unwrap().len(), 2);
         assert_eq!(vendor.calls.reset_attempts.lock().unwrap().len(), 1);
+        rig.shutdown().await;
     }
 }
 
@@ -498,6 +505,7 @@ async fn a_codex_quota_refusal_gets_one_immediate_credits_retry() {
         assert_eq!(reply.status(), expected);
         assert_eq!(vendor.calls.posts.lock().unwrap().len(), 2);
         assert!(vendor.calls.reset_attempts.lock().unwrap().is_empty());
+        rig.shutdown().await;
     }
 }
 
@@ -571,6 +579,7 @@ async fn context_limited_key_fallback_precedes_the_week_reset() {
         assert_eq!(vendor.calls.posts.lock().unwrap().len(), turns);
         assert_eq!(vendor.calls.api.lock().unwrap().len(), fallback);
         assert_eq!(vendor.calls.reset_attempts.lock().unwrap().len(), resets);
+        rig.shutdown().await;
     }
 }
 
@@ -618,6 +627,7 @@ async fn free_review_stays_first_and_does_not_consume_a_week_card() {
         .await
         .unwrap();
     assert_eq!(reply.status(), 200);
+    rig.shutdown().await;
     let posts = vendor.calls.posts.lock().unwrap();
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].0["chatgpt-account-id"], "ws-one");
@@ -641,6 +651,7 @@ async fn pinned_paid_week_resets_only_the_selected_seat_before_the_turn() {
         release.send(()).unwrap();
     };
     assert_eq!(tokio::join!(turn, check).0.status(), 200);
+    rig.shutdown().await;
     let posts = vendor.calls.posts.lock().unwrap();
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].0["chatgpt-account-id"], "ws-one");
@@ -659,6 +670,7 @@ async fn pinned_quota_refusal_does_not_spend_a_week_card() {
         assert_eq!(rig.turn(&key, Some(pick), false).await.status(), 429);
         assert!(vendor.calls.reset_attempts.lock().unwrap().is_empty());
     }
+    rig.shutdown().await;
     let posts = vendor.calls.posts.lock().unwrap();
     assert_eq!(posts.len(), 2);
     assert_eq!(posts[0].0["chatgpt-account-id"], "ws-one");
@@ -680,6 +692,7 @@ async fn final_quota_refusal_can_recover_an_earlier_or_credits_held_seat() {
         *vendor.calls.quota_refusals.lock().unwrap() = [usize::from(!held), 1];
         let reply = rig.turn_before_quota_deadline(&rig.key(None)).await;
         assert_eq!(reply.status(), 200, "held = {held}");
+        rig.shutdown().await;
         let calls = vendor.calls.posts.lock().unwrap();
         let seats: Vec<_> = calls
             .iter()
@@ -711,6 +724,8 @@ async fn the_worker_rechecks_expiring_cards_five_minutes_after_spending() {
     step(5 * MINUTE).await;
     until(|| vendor.calls.reset_cards.lock().unwrap().len() == 2).await;
     assert_eq!(vendor.calls.reset_attempts.lock().unwrap().len(), 1);
+    tokio::time::resume();
+    rig.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
