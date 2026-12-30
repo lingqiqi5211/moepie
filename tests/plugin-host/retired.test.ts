@@ -70,6 +70,54 @@ test("only the selected community package can use an imported seat", async () =>
   expect(JSON.stringify(host.seen)).not.toContain("fixture-private");
 });
 
+test("password prompts keep their type and pass private answers only to the login hook", async () => {
+  await using box = new Sandbox();
+  box.plugin("local", `
+    const field = { type:'password', key:'pat', message:'Personal access token', placeholder:'pt-...',
+      options:[{ label:'fixture-private-option', value:'fixture-private-option' }],
+      validate: value => value.startsWith('pt-') ? undefined : 'fixture-private-invalid' };
+    export default async () => ({ auth: { provider:'local', methods:[
+      { type:'oauth', prompts:[field], authorize(inputs) {
+        if (inputs.pat !== 'pt-fixture-private-input') throw Error('wrong input');
+        return { method:'auto', callback:() => ({ type:'success', access:'fixture-private-result' }) };
+      } },
+      { type:'oauth', ask:() => field },
+      { type:'oauth', prompts:[{...field, type:'unknown'}] },
+      { type:'oauth', prompts:[{...field, key:''}] }
+    ] } });`);
+  const host = await box.host();
+  let id = 2;
+  const params = { provider: "local", index: 0, inputs: {}, proxy: "direct", account: "", binding: "" };
+  for (const index of [0, 1]) {
+    host.send({ v: "1", id: id++, method: "prompt", params: { ...params, index } });
+    expect((await host.until("prompt")).question).toEqual({
+      type: "password", key: "pat", message: "Personal access token", placeholder: "pt-...", options: [],
+    });
+  }
+  for (const index of [2, 3]) {
+    const request = id++;
+    host.send({ v: "1", id: request, method: "prompt", params: { ...params, index } });
+    await expect(host.until("prompt")).rejects.toThrow("Unexpected host error: invalid_request");
+    expect(host.seen.at(-1)).toMatchObject({ type: "error", id: request, code: "invalid_request" });
+  }
+  const pat = "pt-fixture-private-input";
+  for (const value of ["fixture-private-invalid", pat]) {
+    host.send({ v: "1", id: id++, method: "validate", params, field: "pat", value });
+    expect((await host.until("validated")).valid).toBe(value === pat);
+  }
+  const answered = { ...params, inputs: { pat } };
+  host.send({ v: "1", id: id++, method: "prompt", params: answered });
+  expect((await host.until("prompt")).question).toBeNull();
+  host.send({ v: "1", id: id++, method: "authorize", params: answered });
+  const { handle } = await host.until("challenge");
+  host.send({ v: "1", id: id++, method: "callback", handle, reply: "auto" });
+  const pending = await host.until("prepared");
+  host.send({ v: "1", id: id++, method: "cancelLogin", handle: pending.handle });
+  await host.until("ack");
+  host.send({ v: "1", id: id++, method: "shutdown" });
+  await host.stopped();
+});
+
 test("an unrelated factory cannot remove a retired seat and receives no binding", async () => {
   await using box = new Sandbox();
   box.save({ factory: { type: "api", key: "fixture-private-one", __moepiePackage: community } });

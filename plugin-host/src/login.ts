@@ -29,7 +29,7 @@ async function prompt(m: Method, inputs: Form["inputs"]): Promise<Question | nul
   });
   if (!next) return null;
   const p = object(next);
-  if ((p.type !== "text" && p.type !== "select") || !text(p.key)) throw new Refusal("invalid_request");
+  if ((p.type !== "text" && p.type !== "select" && p.type !== "password") || !text(p.key)) throw new Refusal("invalid_request");
   const options = p.type === "select" && Array.isArray(p.options) ? p.options.map(o => ({
     label: text(o.label), value: text(o.value), hint: text(o.hint),
   })) : [];
