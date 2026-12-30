@@ -77,7 +77,7 @@ pub struct Account {
     pub fell_back: bool,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Method {
     #[serde(rename = "type")]

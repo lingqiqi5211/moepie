@@ -30,14 +30,41 @@ for line in sys.stdin:
                 sys.exit(1)
             emit("progress", id=call, index=i, phase="import", done=True)
         emit("initialized", id=call, plugins=[dict(spec=p["spec"], ok=True, provides=["p"], reason=None) for p in req["params"]["plugins"]])
-    elif method == "providers" and mode in ("lapse-crash", "lapse-heavy"):
+    elif method == "providers" and mode in ("lapse-crash", "lapse-heavy", "login-relist"):
+        binding = f"fixture-{os.getpid()}"
+        methods = []
+        missing = False
+        if mode == "login-relist":
+            # Keep the same facts across processes so only the host identity changes.
+            binding = "fixture-binding"
+            missing = os.path.exists("drop-seat")
+            if os.path.exists("rotate-binding"):
+                binding += "-rotated"
+            kind = "oauth" if os.path.exists("change-method") else "api"
+            methods = [dict(type=kind, label="Synthetic", placeholder="", keyless=False)]
         emit("providers", id=call, providers=[dict(
             id="p", spec=spec["spec"], name="Synthetic", npm="", api="", single=False,
-            icon="", maxConcurrency=0, maxAccounts=0, methods=[], options=[], models=[],
+            icon="", maxConcurrency=0, maxAccounts=0, methods=methods, options=[], models=[],
             usage=False, checkin=False, fellBack=False, decide=False, searches=False,
-            accounts=[dict(key="p", binding=f"fixture-{os.getpid()}", seat="fixture-seat",
-                           accountId="fixture", type="api", models=None, fellBack=False)],
+            accounts=[] if missing else [dict(
+                key="p", binding=binding, seat="" if mode == "login-relist" else "fixture-seat",
+                accountId="fixture", type="api", models=None, fellBack=False)],
         )])
+    elif mode == "login-relist" and method in ("apiKey", "commitLogin", "signOut", "cancelLogin"):
+        with open("login-calls", "a", newline="\n") as calls:
+            calls.write(method + "\n")
+        if method in ("apiKey", "signOut"):
+            assert req["params"]["account"] == "p"
+            assert req["params"]["binding"] == "fixture-binding"
+        if method in ("commitLogin", "signOut"):
+            assert req["guard"]["before"] > 0
+        if method == "apiKey":
+            emit("prepared", id=call, handle="fixture-attempt", account="p")
+        elif method == "commitLogin":
+            assert req["handle"] == "fixture-attempt"
+            emit("saved", id=call, account="p")
+        else:
+            emit("ack", id=call)
     elif method == "setProviderOptions":
         if mode in ("crash", "lapse-crash"):
             sys.exit(1)
