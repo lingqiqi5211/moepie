@@ -96,8 +96,8 @@ impl Catalog {
             .or_else(|| known_icon(provider))
     }
 
-    /// E3 supplies the retired subscription aliases. Tagged repositories and
-    /// npm search results never participate in resolving short names.
+    /// Resolve short names from the marketplace and offline subscription
+    /// aliases. Tagged repositories and npm search results are excluded.
     pub fn resolve(&self, input: &str, replacements: &[Listing]) -> io::Result<String> {
         let entries: Vec<_> = self
             .plugins

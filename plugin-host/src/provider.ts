@@ -1,6 +1,7 @@
 import { Refusal, slots } from "./accounts.ts";
 import { publicOnly, readAuth } from "./auth.ts";
 import { publicSeat } from "./public.ts";
+import { permitsPackage } from "./seat.ts";
 import type { Context } from "./context.ts";
 import { configured, endpoint, list, project } from "./models.ts";
 import { methods, object, switches, text } from "./projection.ts";
@@ -28,7 +29,7 @@ export async function providers(context: Context, signal: AbortSignal, routing: 
   const stored = !publicOnly && context.accounts ? readAuth() : {};
   return Promise.all(Array.from(context.owners, async ([id, { spec, hooks, manifest }]) => {
     const auth = hooks.auth;
-    const keys = slots(stored, id);
+    const keys = slots(stored, id).filter(key => permitsPackage(stored[key], spec));
     const facts = (info: ReturnType<typeof configured>["info"]) => ({
       id, spec, name: info.name, npm: info.npm, methods: methods(auth?.methods),
       options: switches(auth?.options), decide: info.decide, searches: info.searches,
@@ -56,7 +57,7 @@ export async function providers(context: Context, signal: AbortSignal, routing: 
         return through(choice ?? "", async () => {
           const end = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
           const selected = publicOnly ? await publicSeat(context, id, end) :
-            key ? await context.accounts!.select(key, auth ?? {}, end, expected?.[key]) : undefined;
+            key ? await context.accounts!.select(key, auth ?? {}, end, spec, expected?.[key]) : undefined;
           const began = selected && "proof" in selected ? selected.proof() : undefined;
           const load = async () => list(context, id, metadata, await selected?.get(), end);
           const { info, fellBack, signIn } = await (selected ? selected.run(load) : load());
@@ -102,15 +103,16 @@ function infoFor(context: Context, provider: string, account: string, binding: s
 
 async function select(context: Context, target: Target, signal: AbortSignal) {
   const { provider, account, binding } = target;
-  const auth = context.owners.get(provider)?.hooks.auth;
-  if (!auth) throw new Refusal("unsupported");
+  const owner = context.owners.get(provider);
+  const auth = owner?.hooks.auth;
+  if (!owner || !auth) throw new Refusal("unsupported");
   if (!binding || !account || account.split("#")[0] !== provider || !context.accounts) throw new Refusal("account_changed");
   if (publicOnly) {
     const selected = context.publicSeats.get(provider);
     if (account !== provider || selected?.binding !== binding) throw new Refusal("account_changed");
     return selected;
   }
-  return context.accounts.select(account, auth, signal, binding);
+  return context.accounts.select(account, auth, signal, owner.spec, binding);
 }
 
 export async function quota(context: Context, method: "usage" | "checkin", target: Target, signal: AbortSignal) {

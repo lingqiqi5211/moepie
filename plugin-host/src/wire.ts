@@ -55,7 +55,7 @@ export type LoginRequest =
   | { method: "commitLogin"; handle: string; guard?: WriteGuard }
   | { method: "cancelLogin"; handle: string }
   | { method: "signOut"; params: Target; guard?: WriteGuard };
-export type Question = { type: "select" | "text"; key: string; message: string; placeholder: string;
+export type Question = { type: "select" | "text" | "password"; key: string; message: string; placeholder: string;
   options: { label: string; value: string; hint: string }[] };
 export type LoginReply =
   | { type: "prompt"; question: Question | null }

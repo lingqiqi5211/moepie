@@ -3,7 +3,7 @@ import { authFile, authWriteWait, editAuthWhenReady, readAuth } from "./auth.ts"
 import { lockRenew } from "./renew-lock.ts";
 import type { Hooks } from "./context.ts";
 import { object, text, type ObjectMap } from "./projection.ts";
-import { forHook, seatBody } from "./seat.ts";
+import { forHook, permitsPackage, seatBody } from "./seat.ts";
 import { revision } from "./refresh.ts";
 import type { AuthVersion, Target } from "./wire.ts";
 
@@ -25,18 +25,21 @@ function matches(auth: Auth, next: ObjectMap, prior: ObjectMap) {
   return { equal, definite: verdict === true, keepName: renamed || verdict === true };
 }
 
-export function observe(accounts: Accounts, auth: Auth, target: Target) {
+export function observe(accounts: Accounts, auth: Auth, target: Target, spec: string) {
   const { provider, account, binding } = target;
   if (!provider || provider.includes("#") || (!!account !== !!binding) || (account && account.split("#")[0] !== provider)) {
     throw new Refusal("invalid_request");
   }
-  const all = readAuth(), keys = slots(all, provider);
-  if (account) accounts.check(account, binding, own(all, account));
+  const all = readAuth(), keys = slots(all, provider).filter(key => permitsPackage(all[key], spec));
+  if (account) {
+    if (!keys.includes(account)) throw new Refusal("account_changed");
+    accounts.check(account, binding, own(all, account));
+  }
   const seen = new Map(keys.map(k => [k, revision(all[k])]));
   const fresh = Object.hasOwn(all, provider) ? provider + "#" + crypto.randomUUID().slice(0, 6) : provider;
   const key = auth.single ? keys[0] ?? fresh : fresh;
   if (key === fresh && Object.hasOwn(all, key)) throw new Refusal("account_changed");
-  return { provider, account, binding, key, seen };
+  return { provider, account, binding, key, seen, spec };
 }
 
 export function credential(provider: string, result: unknown, inputs?: Record<string, string>, key?: string) {
@@ -55,9 +58,9 @@ export function credential(provider: string, result: unknown, inputs?: Record<st
 // A re-login may only replace the selected identity. Compare the target and
 // any confirmed duplicates against the start of the attempt before saving.
 export function prepareLogin(auth: Auth, start: ReturnType<typeof observe>, body: ObjectMap) {
-  const { provider, account, binding, key, seen } = start;
+  const { provider, account, binding, key, seen, spec } = start;
   const all = readAuth();
-  const keys = slots(all, provider).sort((a, b) => a === account ? -1 : b === account ? 1 : 0);
+  const keys = slots(all, provider).filter(key => permitsPackage(all[key], spec)).sort((a, b) => a === account ? -1 : b === account ? 1 : 0);
   let id = "", keepName = "";
   const duplicates: string[] = [];
   for (const k of keys) {
@@ -120,11 +123,11 @@ export async function saveLogin(accounts: Accounts, plan: ReturnType<typeof prep
   return id;
 }
 
-export async function signOut(accounts: Accounts, target: Target, write: Write) {
+export async function signOut(accounts: Accounts, target: Target, write: Write, spec: string) {
   const { provider, account, binding } = target;
   if (!account || account.split("#")[0] !== provider) throw new Refusal("invalid_request");
   if (!await editAuthWhenReady(write.check, now => {
-    if (!write.allowed()) return { result: false };
+    if (!write.allowed() || !permitsPackage(own(now, account), spec)) return { result: false };
     try { accounts.check(account, binding, own(now, account)); }
     catch { return { result: false }; }
     return { id: account, result: true };

@@ -155,6 +155,61 @@ pub(super) fn read<T: serde::de::DeserializeOwned + Default>(
     Err(Error::Config(name))
 }
 
+const KIRO_ROUTE: [&str; 6] = [
+    "chat",
+    "responses",
+    "anthropic",
+    "gemini",
+    "decide",
+    "preset",
+];
+
+fn normalized(raw: &RawValue) -> Result<Value> {
+    let broken = |_| Error::Config("providers.json");
+    let mut provider: Value = serde_json::from_str(raw.get()).map_err(broken)?;
+    if let Some(fields) = provider.as_object_mut()
+        && fields.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("id")
+                && value
+                    .as_str()
+                    .is_some_and(|id| id.trim().eq_ignore_ascii_case("kiro"))
+        })
+    {
+        // Go accepted these keys in any case. Classify the subscription and
+        // its custom endpoints from the same values in both migration steps.
+        let record: Object = serde_json::from_str(raw.get()).map_err(broken)?;
+        for key in ["id", "key", "keys", "name", "off"]
+            .into_iter()
+            .chain(KIRO_ROUTE)
+        {
+            if let Some(value) = record.get::<Value>(key).map_err(broken)? {
+                fields.insert(key.into(), value);
+            }
+        }
+    }
+    clean(&mut provider);
+    Ok(provider)
+}
+
+fn kiro_subscription_key(p: &Value) -> Option<&str> {
+    let key = p["key"].as_str()?;
+    (p["id"] == "kiro"
+        && !key.is_empty()
+        && KIRO_ROUTE.into_iter().all(|k| p[k].is_null() || p[k] == ""))
+    .then_some(key)
+}
+
+pub(super) fn retired_kiro_key(root: &Path, notes: &mut Vec<String>) -> Result<Option<String>> {
+    let file: File = read(root, "providers.json", notes)?;
+    for raw in file.providers.into_iter().flatten() {
+        let provider = normalized(&raw)?;
+        if provider["id"] == "kiro" {
+            return Ok(kiro_subscription_key(&provider).map(str::to_owned));
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn convert(root: &Path) -> Result<Converted> {
     let mut notes = Vec::new();
     let file: File = read(root, "providers.json", &mut notes)?;
@@ -180,9 +235,12 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
     let mut used = BTreeSet::new();
     let mut own = BTreeSet::new();
     for (index, raw) in file.providers.unwrap_or_default().into_iter().enumerate() {
-        let mut parsed = serde_json::from_str::<Value>(raw.get())
-            .map_err(|_| Error::Config("providers.json"))?;
-        clean(&mut parsed);
+        let mut parsed = normalized(&raw)?;
+        // The retired Kiro adapter used this key as a subscription seat.
+        // Its original provider record remains in the 0.1.x generation.
+        if kiro_subscription_key(&parsed).is_some() {
+            parsed["key"] = Value::Null;
+        }
         let id = parsed["id"].as_str().unwrap_or_default();
         if has_address(&parsed) {
             own.insert(id.to_owned());

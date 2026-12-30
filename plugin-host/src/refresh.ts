@@ -52,12 +52,13 @@ export class Refreshes {
   private readonly failures = new Map<string, Failure>();
   constructor(private readonly storage: Storage, private readonly renewals: Renewals) {}
 
-  async fresh(slot: string, hook: Refresh, signal: AbortSignal): Promise<Result> {
+  async fresh(slot: string, hook: Refresh, signal: AbortSignal, expected?: string): Promise<Result> {
     if (signal.aborted) return "waiting";
     try {
       const stored = this.storage.read(slot);
-      if (!due(hook, stored)) return "fresh";
       const seen = revision(stored);
+      if (expected !== undefined && seen !== expected) return "changed";
+      if (!due(hook, stored)) return "fresh";
       const failed = this.failures.get(slot);
       if (failed?.revision === seen && (failed.result === "expired" || Date.now() - failed.at < 30_000)) {
         const current = this.storage.continuing(slot, failed.version);

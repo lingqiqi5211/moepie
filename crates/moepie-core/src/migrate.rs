@@ -47,6 +47,7 @@ mod policy;
 mod runtime;
 pub use runtime::{Data, Lease};
 mod provider;
+pub(crate) mod retired;
 mod rollback;
 mod tree;
 

@@ -14,7 +14,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Entry {
     size: u64,
     mode: u32,
@@ -73,7 +73,23 @@ pub(super) fn walk(root: &Path) -> Result<Manifest> {
 /// Whether the 0.1.x files are still what was frozen, apart from what this
 /// upgrade adds beside them. Catches a writer that holds no lease.
 pub(super) fn untouched(root: &Path, files: &Manifest) -> Result<bool> {
+    untouched_with(root, files, &BTreeMap::new())
+}
+
+pub(super) fn untouched_with(
+    root: &Path,
+    files: &Manifest,
+    changes: &BTreeMap<&Path, &str>,
+) -> Result<bool> {
     let mut now = list(root, Contents::Live)?;
+    for (path, hash) in changes {
+        if now.remove(*path).and_then(|entry| entry.hash).as_deref() != Some(*hash) {
+            return Ok(false);
+        }
+        if let Some(original) = files.get(*path) {
+            now.insert(path.to_path_buf(), original.clone());
+        }
+    }
     for added in [".moepie-runtime/gate", ".moepie-runtime", "usage.jsonl"] {
         let added = Path::new(added);
         // Ours are empty. Anything inside came from someone else.

@@ -17,9 +17,10 @@ const badReleases = new Map<PiIncompatibility, { entries: string[]; capability: 
   ["@rahularya01/pi-cursor@1.4.39", { entries: ["dist/index.js", "src/index.ts"], capability: "uses shared Pi auth.json and system credentials" }],
 ]);
 type Incompatibility = { release: PiIncompatibility; reason: string };
-function checkPackage(pkg: ObjectMap, entry?: string): Incompatibility | undefined {
+function checkPackage(pkg: ObjectMap, entry?: string, directory = false): Incompatibility | undefined {
   for (const [release, known] of badReleases) {
-    if (release === `${text(pkg.name)}@${text(pkg.version)}` && (!entry || known.entries.includes(entry))) {
+    if (release === `${text(pkg.name)}@${text(pkg.version)}` &&
+        (!entry || known.entries.some(path => path === entry || (directory && path.startsWith(`${entry}/`))))) {
       return { release, reason: `${release} ${known.capability}. This host cannot isolate its accounts. Saved sign-ins were kept.` };
     }
   }
@@ -28,14 +29,15 @@ function checkPackage(pkg: ObjectMap, entry?: string): Incompatibility | undefin
 export function checkPiEntry(target: string): Incompatibility | undefined {
   let file = resolve(target);
   try { file = realpathSync(file); } catch { /* Let the loader resolve missing or extensionless paths. */ }
-  for (let dir = dirname(file); ; dir = dirname(dir)) {
+  const directory = statSync(file, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  for (let dir = directory ? file : dirname(file); ; dir = dirname(dir)) {
     const manifest = join(dir, "package.json");
     if (existsSync(manifest)) {
       let pkg: ObjectMap;
       try { pkg = object(JSON.parse(readFileSync(manifest, "utf8"))); }
       catch { return; } // A loose script does not need a package manifest.
       const entry = relative(dir, file).replaceAll("\\", "/");
-      return checkPackage(pkg, process.platform === "win32" ? entry.toLowerCase() : entry);
+      return checkPackage(pkg, process.platform === "win32" ? entry.toLowerCase() : entry, directory);
     }
     if (dir === dirname(dir)) return;
   }
@@ -156,14 +158,19 @@ export async function loadPi(target: string, directory: string) {
   try {
     const pi: Pi = await import(pathToFileURL(entry).href);
     const ai: Thinking = await import(pathToFileURL(aiEntry).href);
+    const entries = await paths(pi, target, cwd);
+    for (const entry of entries) {
+      const incompatible = checkPiEntry(entry);
+      if (incompatible) return { incompatible };
+    }
     const runtime = await pi.ModelRuntime.create({ credentials, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
-    const found = await pi.discoverAndLoadExtensions(await paths(pi, target, cwd), cwd, cwd, pi.createEventBus());
+    const found = await pi.discoverAndLoadExtensions(entries, cwd, cwd, pi.createEventBus());
     const ids = new Set([...(found.runtime?.pendingProviderRegistrations ?? []).map(x => x.name),
       ...(found.runtime?.pendingNativeProviderRegistrations ?? []).map(x => x.provider.id)]);
     if (!ids.size && !found.extensions?.length) throw new Error();
     const runner = bind(pi, found, runtime, cwd);
     await runner?.emit({ type: "session_start", reason: "startup" });
-    return [...ids].map(id => {
+    return { hooks: [...ids].map(id => {
       let started: Promise<void> | undefined;
       const session = () => started ??= Promise.resolve().then(async () => {
         await runner?.emit({ type: "session_start", reason: "new" });
@@ -172,6 +179,6 @@ export async function loadPi(target: string, directory: string) {
         throw error;
       });
       return hooks({ id, runtime, ai, session });
-    });
+    }) };
   } catch { throw new Error("Pi extension failed"); }
 }

@@ -96,12 +96,16 @@ fn each(count: usize, check: impl Fn(usize) + Sync) {
     });
 }
 
-fn finished(c: &Control, root: &Path) {
+fn transaction_files_removed(root: &Path) {
     let job_files = ["moepie-work-", ".moepie-upgrade.json"];
     for entry in fs::read_dir(root.parent().unwrap()).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
         assert!(!job_files.iter().any(|part| name.contains(part)), "{name}");
     }
+}
+
+fn finished(c: &Control, root: &Path) {
+    transaction_files_removed(root);
     assert!(!c.stopped.get());
 }
 
@@ -160,6 +164,54 @@ fn killed_upgrade_leaves_the_original_folder() {
         finished(&c, &root);
         assert_eq!(before, after_recovery(&root, &before), "{op} at {at}");
     });
+}
+
+#[test]
+fn killed_retired_publication_recovers_fresh_and_current_roots() {
+    for current in [false, true] {
+        let prepare = || {
+            let (tmp, env, root) = filled("portable");
+            if current {
+                Control::default().job(&env).import_legacy(false).unwrap();
+            }
+            fs::create_dir_all(root.join("grok/fixture")).unwrap();
+            fs::write(
+                root.join("grok/fixture/auth.json"),
+                r#"{"xai":{"key":"fake-grok","email":"person@example.invalid"}}"#,
+            )
+            .unwrap();
+            fs::write(
+                root.join("logins.json"),
+                r#"[{"agent":"grok","home":"grok/fixture","user":"person@example.invalid","on":true}]"#,
+            )
+            .unwrap();
+            fs::write(root.join("plugins.json"), r#"{"plugins":[]}"#).unwrap();
+            fs::write(root.join("plugin-auth.json"), "{}\n").unwrap();
+            (tmp, env, root)
+        };
+        let (_tmp, env, _) = prepare();
+        let c = Control::default();
+        c.job(&env).import_legacy(false).unwrap();
+        let events = c.events.into_inner();
+        let boundaries: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| op.starts_with("retired."))
+            .collect();
+        assert_eq!(boundaries.len(), 10, "{boundaries:?}");
+        for (i, op) in boundaries {
+            let (tmp, env, root) = prepare();
+            let before = image(&root);
+            assert!(run(tmp.path(), "import", i + 1), "{current}: {op}");
+            let c = Control::default();
+            let job = c.job(&env);
+            assert!(job.recover().unwrap(), "{current}: {op}");
+            assert!(!job.recover().unwrap());
+            transaction_files_removed(&root);
+            assert_eq!(c.stopped.get(), current, "{current}: {op}");
+            assert_eq!(before, after_recovery(&root, &before), "{current}: {op}");
+        }
+    }
 }
 
 #[test]

@@ -5,10 +5,18 @@ import type { Sandbox } from "./hosts.ts";
 // Local runtime double. Exercise the installed-module boundary in a real Bun
 // process, without loading a user's Pi installation or downloading a package.
 const runtime = `
-import { existsSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 export const createEventBus = () => ({});
+export const SettingsManager = { inMemory: () => ({}) };
+export class DefaultPackageManager {
+  async resolveExtensionSources([dir]) {
+    const file = join(dir, 'fixture-entries.json');
+    const extensions = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+    return { extensions: extensions.map(path => ({ path, enabled: true })) };
+  }
+}
 export async function discoverAndLoadExtensions([file], cwd, agentDir) {
   if (cwd !== agentDir || !cwd.endsWith('none')) throw Error('unexpected cwd');
   const runtime = {pendingProviderRegistrations:[], pendingNativeProviderRegistrations:[], listeners:[]};

@@ -151,6 +151,12 @@ pub fn azure_catalog(host: &str) -> bool {
     host.ends_with(AZURE_OPENAI) || host.ends_with(AZURE_AI)
 }
 
+pub const DEVIN_API: &str = "https://server.codeium.com";
+
+pub fn zcode_bigmodel(host: &str) -> bool {
+    host == "bigmodel.cn" || host.ends_with(".bigmodel.cn")
+}
+
 pub fn decision_maas(host: &str) -> bool {
     host.ends_with(".maas.aliyuncs.com") || domain(host, "maas.qianwenaiapi.com")
 }

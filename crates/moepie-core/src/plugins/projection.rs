@@ -36,22 +36,9 @@ fn reserved(id: &str) -> bool {
             | "antigravity"
             | "claude"
             | "codex"
-            | "commandcode-plan"
             | "copilot"
-            | "cursor"
-            | "devin"
-            | "factory"
             | "gemini"
-            | "grok"
-            | "kiro"
-            | "mimo-app"
             | "chatgpt-api"
-            | "qoder"
-            | "qoder-cn"
-            | "workbuddy"
-            | "workbuddy-ai"
-            | "zcode"
-            | "zed"
     ) || presets().get(id).is_some()
 }
 
@@ -67,7 +54,7 @@ fn occupied(p: &ProviderSettings) -> bool {
         || e.gemini.is_some()
 }
 
-fn channel(set: &ProviderSet, id: &str) -> Option<String> {
+fn channel(set: &ProviderSet, id: &str, spec: &str) -> Option<String> {
     if id.is_empty()
         || id.contains(['/', '@', '#'])
         || id.contains(char::is_whitespace)
@@ -75,7 +62,9 @@ fn channel(set: &ProviderSet, id: &str) -> Option<String> {
     {
         return None;
     }
-    if !reserved(id) && !set.get(id).is_some_and(occupied) {
+    let held = crate::migrate::retired::package(id)
+        .is_some_and(|(package, _)| super::store::package(spec) != package);
+    if !held && !reserved(id) && !set.get(id).is_some_and(occupied) {
         return Some(id.into());
     }
     let other = format!("{id}-plugin");
@@ -212,7 +201,7 @@ fn channels(providers: &ProviderSet, publication: &Arc<Published>) -> HashMap<St
     let mut channels = HashMap::new();
     let mut ambiguous = HashSet::new();
     for (index, p) in publication.providers.iter().enumerate() {
-        let Some(id) = channel(providers, &p.id) else {
+        let Some(id) = channel(providers, &p.id, &p.spec) else {
             continue;
         };
         if channels
@@ -241,7 +230,7 @@ impl Projection {
         let channels = channels(providers, &publication);
         // Preserve publication order even when two models share a bare name.
         for (index, p) in publication.providers.iter().enumerate() {
-            let Some(id) = channel(providers, &p.id) else {
+            let Some(id) = channel(providers, &p.id, &p.spec) else {
                 continue;
             };
             if channels.get(&id).is_none_or(|s| s.index != index) {
