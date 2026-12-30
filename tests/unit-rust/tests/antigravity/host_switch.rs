@@ -1,18 +1,27 @@
 use super::{
-    Desktop, LEGACY, Location, Memory, OLD, PAYLOAD, Platform, SELECTOR, SYSTEM_SELECTOR, Slot,
-    SwitchNotice, UNIFIED, put, scene,
+    Desktop, Fixed, LEGACY, Location, Memory, OLD, PAYLOAD, Platform, SELECTOR, SYSTEM_SELECTOR,
+    Slot, SwitchNotice, UNIFIED, put, scene,
 };
-use moepie_core::{accounts::antigravity::timeline, logins::Error};
+use moepie_core::{
+    accounts::{
+        AccountKey,
+        antigravity::{Token, Track, timeline},
+    },
+    clock::Clock,
+    logins::Error,
+};
 use moepie_server::{
     management::account_switch::{Process, ProcessProbe, Processes, Status, SwitchHost},
     signin::Operation,
 };
+use moepie_unit_tests::TestSandbox;
+use serde_json::{Value, json};
 use std::{
     fs,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::time::timeout;
+use tokio::{sync::watch, time::timeout};
 
 struct Probe {
     desktop: Desktop,
@@ -50,6 +59,167 @@ fn login(user: &str, refresh: &str) -> String {
     PAYLOAD
         .replace("Seat@example.invalid", user)
         .replace("refresh-fixture", refresh)
+}
+
+fn assert_legacy_login(raw: &str, user: &str, refresh: &str) {
+    let token = Token::parse(raw).unwrap();
+    assert_eq!(token.track(), Track::Legacy);
+    assert_eq!(token.user(), user);
+    assert_eq!(token.auth().refresh_token, refresh);
+}
+
+async fn assert_unified_selected(home: &TestSandbox, location: &Location) {
+    assert_eq!(fs::read_to_string(home.path(UNIFIED)).unwrap(), PAYLOAD);
+    assert!(home.path(SELECTOR).is_file());
+    assert_eq!(location.active().await.unwrap().unwrap().raw(), PAYLOAD);
+}
+
+fn assert_switch_event(home: &TestSandbox, previous_user: &str) {
+    let history = timeline::read(home.home(), None).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].at, Fixed.now());
+    assert_eq!(history[0].prev, previous_user);
+    assert_eq!(history[0].user, "Seat@example.invalid");
+}
+
+async fn assert_guard_rechecked(status: &mut watch::Receiver<Status>) {
+    timeout(Duration::from_secs(31), status.changed())
+        .await
+        .expect("guard did not report a recheck")
+        .unwrap();
+    assert_eq!(*status.borrow_and_update(), Status::Watching);
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_restores_both_slots_and_selector_after_legacy_writeback() {
+    let (home, runtime, key) = scene(true);
+    let old_unified = login("old-unified@example.invalid", "old-unified");
+    put(&home, LEGACY, OLD);
+    put(&home, UNIFIED, &old_unified);
+    put(&home, SELECTOR, "");
+    let location = Location::files(home.home());
+    let host = SwitchHost::selected(runtime, location.clone(), Probe::new(Desktop::Absent));
+    let mut status = host.status();
+    let receipt = host.switch(key).await.unwrap();
+    assert_eq!(receipt.notice, SwitchNotice::Unified);
+    assert_eq!(receipt.timeline_error, None);
+    assert_eq!(*status.borrow_and_update(), Status::Watching);
+    let selected_legacy = fs::read_to_string(home.path(LEGACY)).unwrap();
+    assert_legacy_login(&selected_legacy, "seat@example.invalid", "saved-legacy");
+    assert_unified_selected(&home, &location).await;
+    assert_switch_event(&home, "old-unified@example.invalid");
+
+    let renewed_legacy = OLD.replace(
+        r#""token":{"#,
+        r#""token":{"access_token":"renewed-old","expiry":"2030-01-02T00:00:00Z","#,
+    );
+    put(&home, LEGACY, renewed_legacy);
+    fs::remove_file(home.path(SELECTOR)).unwrap();
+    assert_guard_rechecked(&mut status).await;
+    assert_eq!(
+        fs::read_to_string(home.path(LEGACY)).unwrap(),
+        selected_legacy
+    );
+    assert_unified_selected(&home, &location).await;
+    assert_switch_event(&home, "old-unified@example.invalid");
+    host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_to_the_same_account_keeps_its_live_writer_guard() {
+    let (home, runtime, key) = scene(true);
+    let first = login("a@example.invalid", "a-unified");
+    put(&home, UNIFIED, &first);
+    put(&home, SELECTOR, "");
+    let location = Location::files(home.home());
+    let host = SwitchHost::selected(runtime, location.clone(), Probe::new(Desktop::Absent));
+    let mut status = host.status();
+    let receipt = host.switch(key.clone()).await.unwrap();
+    assert_eq!(receipt.notice, SwitchNotice::Unified);
+    assert_eq!(receipt.timeline_error, None);
+    assert_eq!(*status.borrow_and_update(), Status::Watching);
+    let selected_legacy = fs::read_to_string(home.path(LEGACY)).unwrap();
+    assert_legacy_login(&selected_legacy, "seat@example.invalid", "saved-legacy");
+    assert_unified_selected(&home, &location).await;
+    assert_switch_event(&home, "a@example.invalid");
+
+    let receipt = host.switch(key).await.unwrap();
+    assert_eq!(receipt.notice, SwitchNotice::Unified);
+    assert_eq!(receipt.timeline_error, None);
+    assert_eq!(*status.borrow_and_update(), Status::Watching);
+    assert_unified_selected(&home, &location).await;
+    assert_switch_event(&home, "a@example.invalid");
+
+    put(&home, UNIFIED, first);
+    assert_guard_rechecked(&mut status).await;
+    assert_eq!(
+        fs::read_to_string(home.path(LEGACY)).unwrap(),
+        selected_legacy
+    );
+    assert_unified_selected(&home, &location).await;
+    assert_switch_event(&home, "a@example.invalid");
+    host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_legacy_only_switch_keeps_guarding_the_retained_unified_login() {
+    let (home, runtime, key) = scene(true);
+    let legacy_only = AccountKey {
+        provider: key.provider.clone(),
+        id: "legacy-only".into(),
+    };
+    let mut rows: Vec<Value> =
+        serde_json::from_slice(&fs::read(home.path("logins.json")).unwrap()).unwrap();
+    rows.push(json!({
+        "id": legacy_only.id, "agent": legacy_only.provider, "user": "legacy@example.invalid",
+        "on": true, "auth": { "refresh_token": "legacy-only-grant" }
+    }));
+    put(&home, "logins.json", serde_json::to_vec(&rows).unwrap());
+    let old_unified = login("old-unified@example.invalid", "old-unified");
+    put(&home, LEGACY, OLD);
+    put(&home, UNIFIED, &old_unified);
+    put(&home, SELECTOR, "");
+    let location = Location::files(home.home());
+    let host = SwitchHost::selected(
+        runtime,
+        location.clone(),
+        Probe::new(Desktop::PresentOrUnknown),
+    );
+    let mut status = host.status();
+    let receipt = host.switch(key).await.unwrap();
+    assert_eq!(receipt.notice, SwitchNotice::Unified);
+    assert_eq!(receipt.timeline_error, None);
+    assert_eq!(*status.borrow_and_update(), Status::Watching);
+    assert_unified_selected(&home, &location).await;
+    assert_switch_event(&home, "old-unified@example.invalid");
+
+    let receipt = host.switch(legacy_only).await.unwrap();
+    assert_eq!(
+        receipt.notice,
+        SwitchNotice::DesktopKeepsItsLogin {
+            agy_also_keeps_its_login: true
+        }
+    );
+    assert_eq!(receipt.timeline_error, None);
+    assert_eq!(*status.borrow_and_update(), Status::Watching);
+    let selected_legacy = fs::read_to_string(home.path(LEGACY)).unwrap();
+    assert_legacy_login(
+        &selected_legacy,
+        "legacy@example.invalid",
+        "legacy-only-grant",
+    );
+    assert_unified_selected(&home, &location).await;
+    assert_switch_event(&home, "old-unified@example.invalid");
+
+    put(&home, UNIFIED, old_unified);
+    assert_guard_rechecked(&mut status).await;
+    assert_eq!(
+        fs::read_to_string(home.path(LEGACY)).unwrap(),
+        selected_legacy
+    );
+    assert_unified_selected(&home, &location).await;
+    assert_switch_event(&home, "old-unified@example.invalid");
+    host.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]

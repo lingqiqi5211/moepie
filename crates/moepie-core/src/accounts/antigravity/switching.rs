@@ -248,10 +248,9 @@ impl Switch {
                 return Ok(());
             }
         }
+        // A live writer can still restore an older login to a slot that
+        // this switch left untouched, including a repeated selection.
         for slot in SLOTS {
-            if self.before.get(slot) == self.after.get(slot) {
-                continue;
-            }
             let chosen = self.after.login(slot)?;
             let logins = &mut self.displaced[slot as usize];
             for login in &previous.displaced[slot as usize] {
@@ -309,9 +308,8 @@ impl Switch {
             target.set(slot, self.after.get(slot).cloned());
         }
         // A selector-only edit may be an explicit choice made in the CLI.
-        if current.selected != self.after.selected
-            && (self.before.selected == self.after.selected || target == current)
-        {
+        // When a displaced login also came back, restore the selection with it.
+        if current.selected != self.after.selected && target == current {
             return Ok(GuardStatus::Stopped(self.after.change_to(&current)));
         }
         target.selected = self.after.selected;

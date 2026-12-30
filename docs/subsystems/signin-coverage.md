@@ -47,11 +47,14 @@ an explicit slot backend for isolated callers. `AppliedSwitch::recheck`
 accepts current liveness of the displaced process. An older process can write
 back updated token bytes. The guard recognizes its credential by slot,
 normalized account and refresh token, and keeps the selected credential's
-latest observed bytes. An unfamiliar credential or a selector-only change
-ends the guard without further writes. Use `AppliedSwitch::switch_next`
-while the previous guard is still watched to carry displaced observations
-forward in changed slots. Carry them only while the prior selection still
-matches. A clean rollback leaves the previous generation active. Original
+latest observed bytes. If a displaced credential returns along with a
+selector change, the guard restores the selected slots and selector
+together. An unfamiliar credential or a selector-only change ends the
+guard without further writes. `AppliedSwitch::switch_next` carries forward
+displaced writers for both slots while the previous guard and selection
+still match. This includes repeated selections and a unified slot preserved
+for Desktop. The newly selected login is excluded from displaced writers.
+A clean rollback leaves the previous generation active. Original
 credentials remain in private recovery copies. A legacy-only switch
 preserves the independent Desktop session when Desktop is present or its
 status is unknown.
@@ -216,7 +219,7 @@ as a fallback. See [account storage](accounts-coverage.md).
 | `TestAgyRefreshUnifiedCLI` | The host tests cover single-flight renewal, live readback, revocation on the primary grant, an independent sidecar and a late renewal racing an external edit. |
 | `TestAgySwitchWritesTheUnifiedSignInItKeeps`, `TestAgySwitchWithoutUnifiedNoAppTakesTheFlag`, `TestAgySwitchWithoutUnifiedLeavesTheAppItsSignIn`, `TestAgyFailedSwitchPutsBackBothEntriesAndTheFlag` | `antigravity::switch` covers the two slots, Desktop preservation, selection, backup and byte-exact rollback. |
 | `TestAntigravityLiveSwitchAndAntiOverwriteGuard`, `TestAgyGuardPutsBackBothEntriesAndTheFlag`, `TestAgyGuardLeavesTheAppsUnifiedSignIn` | The switch tests supply process liveness and exercise refreshed displaced credentials, successive switches, current-account renewal, selector-only edits, external grants and preservation of the previous guard after clean rollback. |
-| `TestSwitchAgyLoginAndGuardRecordActiveTimeline`, `TestAgyGuardStatZeroPromptBackoffAndCancel` | `antigravity/host_switch.rs` exercises explicit switch readback, displaced writers, external timeline records, PID reuse, denied-write backoff, Desktop selection and timeline write failure. The native process probe belongs to F2. |
+| `TestSwitchAgyLoginAndGuardRecordActiveTimeline`, `TestAgyGuardStatZeroPromptBackoffAndCancel` | `antigravity/host_switch.rs` exercises explicit switch readback, a displaced writer clearing the selector, repeated selection, a retained Desktop login, external timeline records, PID reuse, denied-write backoff and timeline write failure. The native process probe belongs to F2. |
 | `TestAgyMacKeychainRead`, macOS interactive write boundary | `antigravity::switch::mac` uses a fake `security` executable to verify hex readback, byte-exact rollback via stdin and preflight refusal for an oversized command. The hosted temporary keychain test additionally exercises a named keychain. |
 | Legacy Linux file selection and standalone discovery recovery | `antigravity_linux` tests address and WSL marker selection without opening a bus. `transient_damage_keeps_virtual_provider_until_an_empty_primary_is_confirmed` covers failures with and without a valid empty backup. |
 | `TestAgyProcKind`, `TestAgyGuardStatZeroPromptBackoffAndCancel` | Live process detection, native diagnostics and scheduled guard calls belong to host integration. |
