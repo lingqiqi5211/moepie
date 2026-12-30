@@ -433,7 +433,12 @@ impl Lists {
                 continue;
             }
             let s = self.schedules.entry(p.id.clone()).or_default();
-            let first = s.initial_due(p, old, p.ready(now), now);
+            let ready = if p.account_only && p.id == moepie_core::accounts::copilot::ID {
+                crate::gateway::copilot::listing_ready(&frame, p, now)
+            } else {
+                p.ready(now)
+            };
+            let first = s.initial_due(p, old, ready, now);
             // A backup is still the auto-include baseline, but its timestamp
             // must not postpone repair. Schedule retains the attempt backoff.
             let last = primary.and_then(Live::timestamp);

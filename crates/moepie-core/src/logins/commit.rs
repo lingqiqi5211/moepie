@@ -4,13 +4,19 @@ use super::{
     proxy::{Choice, Route, normalize},
 };
 use crate::{
-    accounts::{AccountKey, Library, SavedLogin},
+    accounts::{
+        AccountKey, Library, SavedLogin, SignInEdit,
+        copilot::{
+            self,
+            legacy::{self, Alias},
+        },
+    },
     clock::Timestamp,
     providers::{JsonFields, ProviderError, ProviderFile, ProviderSettings, ProviderStore},
 };
-use serde_json::value::{RawValue, to_raw_value};
+use serde_json::value::to_raw_value;
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{cell::Cell, collections::HashMap, sync::Arc};
 
 /// A pure naming function sees only this source's workspace identities.
 /// It runs synchronously under both locks. No storage handles or credentials.
@@ -112,6 +118,27 @@ impl Ticket {
     pub fn add_claude(library: Arc<Library>) -> Result<Self, Error> {
         Self::add_builtin(library, crate::accounts::claude::provider())
     }
+    pub fn add_copilot(library: Arc<Library>) -> Result<Self, Error> {
+        Self::add_builtin(library, crate::accounts::copilot::provider())
+    }
+    pub fn begin_virtual_antigravity(
+        library: Arc<Library>,
+        target: AccountKey,
+        revision: Option<String>,
+        choice: Option<Choice>,
+    ) -> Result<Self, Error> {
+        let draft = crate::accounts::antigravity::provider();
+        if target.provider != draft.id {
+            return Err(Error::Conflict);
+        }
+        Self::open(
+            library,
+            target,
+            revision.unwrap_or_else(|| draft.revision()),
+            choice,
+            Some(draft),
+        )
+    }
     fn add_builtin(library: Arc<Library>, draft: ProviderSettings) -> Result<Self, Error> {
         let target = AccountKey {
             provider: draft.id.clone(),
@@ -141,6 +168,18 @@ impl Ticket {
         {
             return Err(Error::Revision);
         }
+        if target.provider == crate::accounts::copilot::ID
+            && (!crate::accounts::copilot::eligible(&set)
+                || (pending.is_some() && set.get(&target.provider).is_some()))
+        {
+            return Err(Error::Revision);
+        }
+        if target.provider == crate::accounts::antigravity::ID
+            && (!crate::accounts::antigravity::eligible(&set)
+                || (pending.is_some() && set.get(&target.provider).is_some()))
+        {
+            return Err(Error::Revision);
+        }
         let p = set
             .get(&target.provider)
             .or(pending.as_ref())
@@ -156,7 +195,28 @@ impl Ticket {
             Some(Choice::Account(id)) => Some(Choice::Account(owner(&rows, &id)?.to_owned())),
             other => other,
         };
-        let route = Route::choose(p, target_user, choice)?;
+        let route = if target.provider == copilot::ID {
+            let aliases = legacy::aliases(&rows)?;
+            let mut p = p.clone();
+            for alias in aliases.values() {
+                alias.qualify(&mut p)?;
+            }
+            let qualify = |user: &str| {
+                aliases
+                    .values()
+                    .find(|a| normalize(&a.old) == normalize(user))
+            };
+            let user = target_user.map(|user| qualify(user).map_or(user, |a| a.qualified.as_str()));
+            let choice = match choice {
+                Some(Choice::Account(user)) => Some(Choice::Account(
+                    qualify(&user).map_or(user.clone(), |a| a.qualified.clone()),
+                )),
+                other => other,
+            };
+            Route::choose(&p, user, choice)?
+        } else {
+            Route::choose(p, target_user, choice)?
+        };
         Ok(Self {
             library,
             target,
@@ -177,6 +237,20 @@ impl Ticket {
 
     pub fn route(&self) -> &Route {
         &self.route
+    }
+
+    pub fn saved_target(&self) -> Result<Option<SavedLogin>, Error> {
+        if self.target.id.is_empty() {
+            return Ok(None);
+        }
+        let rows = self.library.sign_in_rows(&self.target.provider)?;
+        if digest(&rows) != self.original {
+            return Err(Error::Conflict);
+        }
+        rows.into_iter()
+            .find(|r| r.login.key == self.target)
+            .map(Some)
+            .ok_or(Error::Conflict)
     }
 
     /// Both callbacks run under the account lock: pure local identity decoding
@@ -233,35 +307,66 @@ impl Ticket {
         let path = self.library.sign_in_root().join("v2/providers.json");
         let file = ProviderFile::open(&path).map_err(problem)?;
         let mut result = None;
-        let saved = file.update_if_changed(id, &self.revision, self.pending.clone(), |p, index| {
-            let mut issue = None;
-            let row = self.library.sign_in(
-                id,
-                now,
-                |agent, rows| {
-                    let prepared =
-                        self.prepare(agent, rows, &mut connection, seat)
-                            .and_then(|record| {
+        let claim = Cell::new(Some(claim));
+        let saved = file.update_if_changed(
+            id,
+            &self.revision,
+            self.pending.clone(),
+            |p, index, persist| {
+                let mut issue = None;
+                let mut deferred_proxy = None;
+                let row = self.library.sign_in(
+                    id,
+                    now,
+                    |agent, rows| {
+                        let prepared = (|| {
+                            let aliases = if agent == copilot::ID {
+                                legacy::aliases(rows)?
+                            } else {
+                                HashMap::new()
+                            };
+                            let (record, alias) =
+                                self.prepare((agent, rows), &aliases, &mut connection, seat)?;
+                            if let Some(alias) = alias {
+                                let before = p.revision();
+                                alias.qualify(p)?;
+                                let mut after = p.clone();
+                                self.proxy(&mut after, index, &connection.user)?;
+                                deferred_proxy = Some(after.accounts);
+                                if p.revision() != before {
+                                    if !claim.take().is_some_and(|claim| claim()) {
+                                        return Err(Error::Canceled);
+                                    }
+                                    persist(p).map_err(problem)?;
+                                }
+                            } else {
                                 self.proxy(p, index, &connection.user)?;
-                                Ok(record)
-                            });
-                    prepared.map_err(|e| {
-                        issue = Some(e);
-                        crate::accounts::Error::Conflict
-                    })
-                },
-                || {
-                    claim()
-                        .then_some(())
-                        .ok_or(crate::accounts::Error::Conflict)
-                },
-            );
-            result = Some(row.map_err(|e| issue.unwrap_or_else(|| e.into())));
-            if matches!(result, Some(Err(_))) {
-                return Err(ProviderError::Conflict);
-            }
-            Ok(())
-        });
+                            }
+                            Ok(record)
+                        })();
+                        prepared.map_err(|e| {
+                            issue = Some(e);
+                            crate::accounts::Error::Conflict
+                        })
+                    },
+                    || {
+                        claim
+                            .take()
+                            .is_none_or(|claim| claim())
+                            .then_some(())
+                            .ok_or(crate::accounts::Error::Conflict)
+                    },
+                );
+                result = Some(row.map_err(|e| issue.unwrap_or_else(|| e.into())));
+                if matches!(result, Some(Err(_))) {
+                    return Err(ProviderError::Conflict);
+                }
+                if let Some(accounts) = deferred_proxy {
+                    p.accounts = accounts;
+                }
+                Ok(())
+            },
+        );
         match result {
             Some(row) => Ok(Receipt {
                 key: row?,
@@ -282,44 +387,20 @@ impl Ticket {
         Ok(())
     }
 
-    fn prepare(
+    fn match_target(
         &self,
-        agent: &str,
-        rows: &[SavedLogin],
-        new: &mut Connection,
-        seat: impl Fn(&SavedLogin) -> Result<String, Error>,
-    ) -> Result<(Option<usize>, Box<RawValue>), Error> {
-        if digest(rows) != self.original
-            || new.seat.trim().is_empty()
-            || new.user.trim().is_empty()
-            || new.user.chars().any(char::is_control)
-            || new.fields.contains_key("id")
-        {
-            return Err(Error::Conflict);
-        }
-        let existing = rows
-            .iter()
-            .map(|row| {
-                Ok(Workspace {
-                    seat: seat(row)?,
-                    user: &row.login.user,
-                    hidden: row.hidden,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        if let Some(local) = &self.local_seats {
-            new.user = local.name(rows, &new.seat, &new.user)?;
-        } else if let Some(resolve) = self.naming {
-            new.user = resolve(&existing, &new.seat, &new.user)?;
-        }
-        let name = normalize(&new.user);
-        if name.is_empty() || new.user.chars().any(char::is_control) {
-            return Err(Error::Conflict);
-        }
+        (agent, rows): (&str, &[SavedLogin]),
+        existing: &[Workspace<'_>],
+        seat: &str,
+        name: &str,
+    ) -> Result<Option<usize>, Error> {
         let mut index = None;
         for (i, row) in existing.iter().enumerate() {
             let same_name = normalize(row.user) == name;
-            if row.seat == new.seat {
+            if agent == copilot::ID && row.hidden && (row.seat == seat || same_name) {
+                return Err(Error::Conflict);
+            }
+            if row.seat == seat {
                 if index.is_some()
                     || !same_name
                     || (!self.target.id.is_empty()
@@ -333,7 +414,12 @@ impl Ticket {
             }
         }
         let different_seat = !self.target.id.is_empty() && index.is_none();
-        if different_seat && agent == crate::accounts::claude::ID {
+        if different_seat
+            && matches!(
+                agent,
+                crate::accounts::claude::ID | copilot::ID | crate::accounts::antigravity::ID
+            )
+        {
             return Err(Error::Conflict);
         }
         if different_seat && agent == crate::accounts::codex::ID {
@@ -344,12 +430,57 @@ impl Ticket {
             if !self
                 .local_seats
                 .as_ref()
-                .is_some_and(|local| local.can_add_from(target, &new.seat))
+                .is_some_and(|local| local.can_add_from(target, seat))
             {
                 return Err(Error::Conflict);
             }
         }
+        Ok(index)
+    }
+
+    fn prepare<'a>(
+        &self,
+        (agent, rows): (&str, &[SavedLogin]),
+        aliases: &'a HashMap<AccountKey, Alias>,
+        new: &mut Connection,
+        seat: impl Fn(&SavedLogin) -> Result<String, Error>,
+    ) -> Result<(SignInEdit, Option<&'a Alias>), Error> {
+        if digest(rows) != self.original
+            || new.seat.trim().is_empty()
+            || new.user.trim().is_empty()
+            || new.user.chars().any(char::is_control)
+            || new.fields.contains_key("id")
+        {
+            return Err(Error::Conflict);
+        }
+        let existing = rows
+            .iter()
+            .map(|row| {
+                Ok(Workspace {
+                    seat: seat(row)?,
+                    user: aliases
+                        .get(&row.login.key)
+                        .map_or(&row.login.user, |a| &a.qualified),
+                    hidden: row.hidden,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        if let Some(local) = &self.local_seats {
+            new.user = local.name(rows, &new.seat, &new.user)?;
+        } else if let Some(resolve) = self.naming {
+            new.user = resolve(&existing, &new.seat, &new.user)?;
+        }
+        let name = normalize(&new.user);
+        if name.is_empty() || new.user.chars().any(char::is_control) {
+            return Err(Error::Conflict);
+        }
+        let index = self.match_target((agent, rows), &existing, &new.seat, &name)?;
         let fields = &mut new.fields;
+        if agent == crate::accounts::antigravity::ID
+            && let Some(i) = index
+        {
+            crate::accounts::antigravity::merge_login(&rows[i], fields)?;
+        }
         for (key, value) in [("agent", agent), ("user", new.user.as_str())] {
             fields.insert(key.into(), to_raw_value(value).map_err(|_| Error::Storage)?);
         }
@@ -357,12 +488,36 @@ impl Ticket {
             if self.local_seats.is_some() {
                 let id = crate::accounts::codex::local_id(&new.seat);
                 fields.insert("id".into(), to_raw_value(&id).map_err(|_| Error::Storage)?);
+            } else if agent == copilot::ID {
+                let id = super::nonce()?;
+                fields.insert("id".into(), to_raw_value(&id).map_err(|_| Error::Storage)?);
             }
             fields.insert(
                 "on".into(),
                 to_raw_value(&self.initially_on).map_err(|_| Error::Storage)?,
             );
         }
-        Ok((index, to_raw_value(fields).map_err(|_| Error::Storage)?))
+        let collision = rows.iter().enumerate().find_map(|(i, row)| {
+            let alias = aliases.get(&row.login.key)?;
+            (normalize(&alias.old) == name).then_some((i, alias))
+        });
+        let rename = collision
+            .map(|(i, alias)| {
+                to_raw_value(&serde_json::json!({"user": alias.qualified}))
+                    .map(|record| (i, record))
+                    .map_err(|_| Error::Storage)
+            })
+            .transpose()?;
+        let alias = collision
+            .map(|(_, alias)| alias)
+            .or_else(|| index.and_then(|i| aliases.get(&rows[i].login.key)));
+        Ok((
+            SignInEdit {
+                existing: index,
+                record: to_raw_value(fields).map_err(|_| Error::Storage)?,
+                rename,
+            },
+            alias,
+        ))
     }
 }

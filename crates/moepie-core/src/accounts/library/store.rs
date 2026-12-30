@@ -29,9 +29,7 @@ impl Store for Library {
                 }
                 continue;
             };
-            let rows = match codex::legacy::validate(p, logins)
-                .and_then(|()| preferences::apply(p, logins, now))
-            {
+            let rows = match preferences::project(p, logins, &state.facts.copilot_aliases, now) {
                 Ok(rows) => rows,
                 Err(_) if self.gateway => {
                     unavailable.insert(id.to_owned());

@@ -43,7 +43,7 @@ fn local_seats(runtime: &Runtime) -> [AccountKey; 2] {
         .accounts
         .as_ref()
         .unwrap()
-        .snapshot(&frame.generation.providers, SystemClock.now())
+        .snapshot(&frame.generation.local_inputs, SystemClock.now())
         .unwrap();
     [codex::ID, claude::ID].map(|provider| {
         assert!(
@@ -120,6 +120,68 @@ async fn check_catalogs(service: &Service, token: &str, allowed: &[&str], denied
             assert!(!slugs.contains(id), "{path} included {id}");
         }
     }
+}
+
+#[tokio::test]
+async fn switching_and_usage_do_not_displace_the_local_snapshot_after_publication() {
+    use moepie_core::accounts::antigravity::{Desktop, Location, SwitchNotice};
+    use moepie_server::signin::{antigravity::switch, copilot::read_usage};
+
+    let s = TestSandbox::new();
+    // Leave example-local out of the file so publishing creates a distinct set.
+    let token = Service::initialize_with(&s, |p| p.id = "local-config".into());
+    let rows = json!([{
+        "agent":"antigravity", "id":"choice", "on":true, "user":"seat@example.invalid",
+        "auth":{"refresh_token":"synthetic-legacy"}
+    }]);
+    fs::write(s.path("logins.json"), rows.to_string()).unwrap();
+    let saved = json!({
+        "example-local":{"type":"api", "accountId":"person", "key":"synthetic-saved"}
+    });
+    fs::write(s.path("plugin-auth.json"), saved.to_string()).unwrap();
+    fs::write(s.path("fixture.ts"), include_bytes!("serving.ts")).unwrap();
+    install(&s, 1, false);
+    let service = Service::open(&s, token).await;
+    service.wait_for("local snapshot", Some("saved-1")).await;
+    let rt = service.runtime.clone();
+    let frame = rt.pin();
+    let g = &frame.generation;
+    assert!(g.local_inputs.get("example-local").is_none());
+    assert!(g.providers.get("example-local").is_some());
+    let local = || {
+        let active = rt.pin();
+        active
+            .accounts
+            .as_ref()
+            .unwrap()
+            .snapshot(&active.generation.local_inputs, SystemClock.now())
+            .unwrap()
+    };
+    let before = local();
+    let key = AccountKey {
+        provider: "antigravity".into(),
+        id: "choice".into(),
+    };
+    let changed = switch(rt.clone(), key, Location::files(s.home()), Desktop::Absent).await;
+    let switched = local();
+    // A missing seat traverses the usage lookup without making a vendor request.
+    let missing = AccountKey {
+        provider: "copilot".into(),
+        id: "absent".into(),
+    };
+    let usage = read_usage(&rt, &missing).await;
+    let queried = local();
+    service.close().await;
+    assert!(matches!(changed, Ok((_, SwitchNotice::Legacy))));
+    assert!(usage.is_none());
+    assert_eq!(
+        [
+            Arc::ptr_eq(&before, &switched),
+            Arc::ptr_eq(&switched, &queried)
+        ],
+        [true, true],
+        "local snapshot preserved across Antigravity switch and Copilot usage lookup"
+    );
 }
 
 #[tokio::test]

@@ -146,7 +146,9 @@ async fn run(
     if let Some(summary) = call.account.compact.summary.take() {
         return call.summary(ask, summary).await;
     }
-    call.attempts(ask, pending, alive).await
+    // Keep the retry state out of the enclosing request future. In debug builds
+    // nesting both can exhaust the default Windows stack before a child starts.
+    Box::pin(call.attempts(ask, pending, alive)).await
 }
 impl Request {
     fn now(&self) -> Timestamp {

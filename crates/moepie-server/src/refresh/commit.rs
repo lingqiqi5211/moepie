@@ -33,7 +33,13 @@ pub(super) fn refresh_list(
     stop: &mut Stop,
 ) -> Result<(), ListError> {
     let fetcher = Fetcher::new(frame.connections.clients.as_ref());
-    let fetch = fetcher.fetch(p, &frame.db, old, runtime.clock.now());
+    let fetch = async {
+        if p.account_only && p.id == moepie_core::accounts::copilot::ID {
+            crate::gateway::copilot::listing(runtime, frame).await
+        } else {
+            fetcher.fetch(p, &frame.db, old, runtime.clock.now()).await
+        }
+    };
     let result = run(stop, timeout(LIST_CHECK, fetch))
         .ok_or(FetchError::Conflict)?
         .map_err(|_| FetchError::Timeout)??;

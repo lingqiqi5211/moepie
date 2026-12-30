@@ -1,7 +1,10 @@
 //! Subscription account contracts. See `docs/subsystems/accounts-coverage.md`.
 #[doc(hidden)]
+pub mod antigravity;
+#[doc(hidden)]
 pub mod claude;
 pub mod codex;
+pub mod copilot;
 mod disk;
 mod library;
 mod preferences;
@@ -301,6 +304,12 @@ pub struct LoginState {
     pub off_until: Option<Timestamp>,
 }
 
+pub(crate) struct SignInEdit {
+    pub existing: Option<usize>,
+    pub record: Box<RawValue>,
+    pub rename: Option<(usize, Box<RawValue>)>,
+}
+
 pub struct Replacement<'a> {
     /// None inserts only. Updates require the exact previously read record.
     pub previous: Option<&'a SavedLogin>,
@@ -324,6 +333,15 @@ pub trait SavedLogins: Send + Sync {
         plan: Option<&str>,
         now: Timestamp,
     ) -> Result<(), Error>;
+    /// Commit both Antigravity credential formats in the same account write.
+    fn renew_antigravity(
+        &self,
+        _previous: &SavedLogin,
+        _next: &antigravity::Renewed,
+        _now: Timestamp,
+    ) -> Result<(), Error> {
+        Err(Error::Unavailable)
+    }
     /// Check every precondition against the same locked generation before writing once.
     /// Returns stable keys in input order. A single replacement is a batch of one.
     fn save(&self, batch: &[Replacement<'_>], now: Timestamp) -> Result<Vec<AccountKey>, Error>;

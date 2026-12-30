@@ -1,6 +1,7 @@
 //! The server pins the connection pool with the routing snapshot. A runtime
 //! directory is explicit. The CLI never discovers the user's data directory.
 mod codex;
+pub(crate) mod copilot;
 
 use crate::{
     live::Runtime,
@@ -16,7 +17,8 @@ use moepie_core::{
 use moepie_gateway::{
     Gateway, Services, Sockets,
     codex::Transport,
-    live::{Frame, Network, NetworkError},
+    live::{Frame, Generation, Network, NetworkError, Subscriptions},
+    plan::Readings,
 };
 use std::{
     future::Future,
@@ -70,19 +72,34 @@ impl Network for Clients {
         deadline: Instant,
     ) -> Pin<Box<dyn Future<Output = Result<reqwest::Response, NetworkError>> + Send + 'a>> {
         Box::pin(async move {
-            self.send_inner(request, proxy, tls, Some(deadline))
+            self.send_inner(request, (proxy, tls), Some(deadline), false)
                 .await
-                .map_err(|e| match e {
-                    SendError::Connect => NetworkError::Connect,
-                    SendError::Proxy => NetworkError::Proxy,
-                    SendError::Timeout => NetworkError::Timeout,
-                    SendError::Redirect(code) => NetworkError::Redirect(code),
-                    _ => NetworkError::Unreachable,
-                })
+                .map_err(network_error)
+        })
+    }
+    fn send_fixed<'a>(
+        &'a self,
+        request: reqwest::Request,
+        proxy: Option<&'a str>,
+        deadline: Instant,
+    ) -> Pin<Box<dyn Future<Output = Result<reqwest::Response, NetworkError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.send_inner(request, (proxy, Default::default()), Some(deadline), true)
+                .await
+                .map_err(network_error)
         })
     }
     fn retire(&self, url: &reqwest::Url, proxy: Option<&str>) {
         let _ = self.retire(url, proxy);
+    }
+}
+fn network_error(error: SendError) -> NetworkError {
+    match error {
+        SendError::Connect => NetworkError::Connect,
+        SendError::Proxy => NetworkError::Proxy,
+        SendError::Timeout => NetworkError::Timeout,
+        SendError::Redirect(code) => NetworkError::Redirect(code),
+        _ => NetworkError::Unreachable,
     }
 }
 fn builder() -> io::Result<reqwest::Client> {
@@ -157,13 +174,16 @@ impl Running {
             .as_ref()
             .filter(|_| accounts.is_none())
             .map(|_| Arc::new(codex::Host::new(runtime.clone(), sign_in.renewals.clone())));
-        let accounts = accounts.or_else(|| {
-            codex
-                .clone()
-                .map(|host| host as Arc<dyn moepie_gateway::live::Accounts>)
-        });
-        let gateway =
-            directory_gateway(&runtime, sockets, accounts, claude_host, client.clone()).await?;
+        let accounts = accounts
+            .unwrap_or_else(|| Arc::new(copilot::Host::new(runtime.clone(), codex.clone())));
+        let gateway = directory_gateway(
+            &runtime,
+            sockets,
+            Some(accounts),
+            claude_host,
+            client.clone(),
+        )
+        .await?;
         let mut workers = start(runtime.clone());
         let plugins = workers.plugins(runtime.clone(), client);
         workers.probes(
@@ -249,6 +269,27 @@ impl Running {
     }
 }
 
+fn subscriptions(runtime: &Runtime, active: &crate::live::Frame) -> Option<Subscriptions> {
+    let store = active.accounts.as_ref()?;
+    let usage = runtime.claude_accounts().map(|host| host.cached_usage());
+    Some(Subscriptions::new(store.clone()).with_claude(usage))
+}
+
+fn current_readings(
+    runtime: &Runtime,
+    generation: &Generation,
+    now: Timestamp,
+) -> Option<Readings> {
+    let active = runtime.pin();
+    if !std::ptr::eq(generation, active.generation.as_ref()) {
+        return None;
+    }
+    match subscriptions(runtime, &active) {
+        Some(source) => source.read(generation, now),
+        None => Some(Readings::default()),
+    }
+}
+
 async fn directory_gateway(
     runtime: &Arc<Runtime>,
     sockets: Sockets,
@@ -277,10 +318,7 @@ async fn directory_gateway(
             Some(active.connections.clients.clone()),
         );
         frame.plugins = active.plugins.projection.clone();
-        frame.subscriptions = active.accounts.as_ref().map(|store| {
-            let usage = source.claude_accounts().map(|host| host.cached_usage());
-            Arc::new(moepie_gateway::live::Subscriptions::new(store.clone()).with_claude(usage))
-        });
+        frame.subscriptions = subscriptions(&source, &active).map(Arc::new);
         if let Some(loopback) = child_loopback
             && let Some(provider) = active
                 .generation

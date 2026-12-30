@@ -77,6 +77,15 @@ pub trait Network: Send + Sync {
     ) -> BoxFuture<'a, Result<reqwest::Response, NetworkError>> {
         self.send_until(request, proxy, deadline)
     }
+    /// Credentials whose authorization is bound to one exact URL cannot follow a redirect.
+    fn send_fixed<'a>(
+        &'a self,
+        _request: reqwest::Request,
+        _proxy: Option<&'a str>,
+        _deadline: tokio::time::Instant,
+    ) -> BoxFuture<'a, Result<reqwest::Response, NetworkError>> {
+        Box::pin(async { Err(NetworkError::Unreachable) })
+    }
     fn retire(&self, url: &reqwest::Url, proxy: Option<&str>);
 }
 

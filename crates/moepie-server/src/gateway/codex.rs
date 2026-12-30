@@ -20,7 +20,7 @@ use moepie_core::{
 };
 use moepie_gateway::{
     codex::host::{Catalog, Checkout, GENERIC_PROMPT, Login, Refresh, Signed},
-    live::{Accounts, Frame, Generation, Subscriptions},
+    live::{Accounts, Frame, Generation},
     plan::{Candidate, Credential, Readings},
 };
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
@@ -232,22 +232,7 @@ impl Accounts for Host {
         generation: &'a Generation,
         now: Timestamp,
     ) -> Work<'a, Option<Readings>> {
-        Box::pin(async move {
-            let server = self.runtime.pin();
-            if !std::ptr::eq(generation, server.generation.as_ref()) {
-                return None;
-            }
-            match &server.accounts {
-                Some(library) => Subscriptions::new(library.clone())
-                    .with_claude(
-                        self.runtime
-                            .claude_accounts()
-                            .map(|host| host.cached_usage()),
-                    )
-                    .read(generation, now),
-                None => Some(Readings::default()),
-            }
-        })
+        Box::pin(async move { super::current_readings(&self.runtime, generation, now) })
     }
 
     fn frame_readings<'a>(

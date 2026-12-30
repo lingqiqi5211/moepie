@@ -3,7 +3,7 @@
 use super::Error;
 use crate::providers::{JsonFields, ProviderSettings, config::check_proxy};
 use serde::de::{Deserializer, MapAccess, Visitor};
-use serde_json::value::to_raw_value;
+use serde_json::value::{RawValue, to_raw_value};
 use std::{collections::HashSet, fmt};
 
 const OWN: &str = "accountProxies";
@@ -60,6 +60,10 @@ fn entries(p: &ProviderSettings, field: &str) -> Result<JsonFields, Error> {
     let Some(raw) = p.accounts.get(field).filter(|v| v.get() != "null") else {
         return Ok(JsonFields::new());
     };
+    checked_entries(raw)
+}
+
+pub(crate) fn checked_entries(raw: &RawValue) -> Result<JsonFields, Error> {
     let mut de = serde_json::Deserializer::from_str(raw.get());
     de.deserialize_map(Entries).map_err(|_| Error::Proxy)
 }
