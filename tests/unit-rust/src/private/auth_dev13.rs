@@ -520,8 +520,7 @@ async fn same_host_same_byte_relogin_rejects_pi_modify() {
         write_two_seats(case);
         let home = TestSandbox::create();
         let file = install_pi(&home, &case.control);
-        let (host, snap, list) =
-            launch_file(case, &home, &file, json!({}), Logs::default()).await;
+        let (host, snap, list) = launch_file(case, &home, &file, json!({}), Logs::default()).await;
         let seat_x = binding_of(&list, "seed");
         let params = rpc::Fetch {
             provider: "seed".into(),
@@ -533,8 +532,9 @@ async fn same_host_same_byte_relogin_rejects_pi_modify() {
             proxy: "direct".into(),
             ..Default::default()
         };
-        let body = json!({"model":"demo","stream":true,"messages":[{"role":"user","content":"hi"}]})
-            .to_string();
+        let body =
+            json!({"model":"demo","stream":true,"messages":[{"role":"user","content":"hi"}]})
+                .to_string();
         let mut resp = snap
             .fetch(
                 params,
@@ -867,7 +867,10 @@ async fn other_seat_same_byte_relogin_allows_active_set() {
             async move { fetch(&snap, &seat_x, "/rotate").await }
         });
         case.wait("selected").await;
-        assert_eq!(oauth_relogin(&snap, "seed#peer", &seat_y, 1).await, "seed#peer");
+        assert_eq!(
+            oauth_relogin(&snap, "seed#peer", &seat_y, 1).await,
+            "seed#peer"
+        );
         case.signal("do-set");
         call.await.unwrap();
         timeout(LIMIT, host.shutdown()).await.unwrap().unwrap();
@@ -887,8 +890,7 @@ async fn other_seat_same_byte_relogin_allows_pi_modify() {
         write_two_seats(case);
         let home = TestSandbox::create();
         let file = install_pi(&home, &case.control);
-        let (host, snap, list) =
-            launch_file(case, &home, &file, json!({}), Logs::default()).await;
+        let (host, snap, list) = launch_file(case, &home, &file, json!({}), Logs::default()).await;
         let seat_x = binding_of(&list, "seed");
         let seat_y = binding_of(&list, "seed#peer");
         let params = rpc::Fetch {

@@ -91,8 +91,14 @@ fn cooperating_lease_still_excludes_legacy_migration_and_matches_run_prefix() {
         .filter(|name| name != "gate")
         .collect();
     assert_eq!(names.len(), 1);
-    assert!(names[0].starts_with("run-"), "0.1.x guard expects run- prefix: {}", names[0]);
-    let token = names[0].strip_prefix(COOPERATING).expect("run-auth- prefix");
+    assert!(
+        names[0].starts_with("run-"),
+        "0.1.x guard expects run- prefix: {}",
+        names[0]
+    );
+    let token = names[0]
+        .strip_prefix(COOPERATING)
+        .expect("run-auth- prefix");
     assert_eq!(token.len(), 32);
     assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
     assert!(legacy_guard_sees_active_process(&root));
@@ -118,7 +124,11 @@ fn legacy_idle_only_allows_32_hex_cooperating_leases() {
         let path = runtime.join(allowed);
         let held = FileLock::take(&path, Duration::ZERO).unwrap();
         assert_eq!(legacy_idle(root), Ok(()), "should allow {allowed}");
-        assert_eq!(idle(root), Err(Error::Busy), "migration still blocks {allowed}");
+        assert_eq!(
+            idle(root),
+            Err(Error::Busy),
+            "migration still blocks {allowed}"
+        );
         drop(held);
         fs::remove_file(&path).unwrap();
     }
@@ -140,7 +150,11 @@ fn legacy_idle_only_allows_32_hex_cooperating_leases() {
         let held = FileLock::take(&path, Duration::ZERO).unwrap();
         assert_eq!(legacy_idle(root), Err(Error::Busy), "must block {name}");
         drop(held);
-        assert_eq!(legacy_idle(root), Ok(()), "stale unlocked {name} should pass");
+        assert_eq!(
+            legacy_idle(root),
+            Ok(()),
+            "stale unlocked {name} should pass"
+        );
         fs::remove_file(&path).unwrap();
     }
 }

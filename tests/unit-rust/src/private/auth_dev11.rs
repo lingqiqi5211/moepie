@@ -420,12 +420,8 @@ async fn launch_delayed_reserve(case: &Case, home: &TestSandbox) -> (Host, Arc<S
     (host, snapshot, trace_file)
 }
 
-async fn run_expired_reserve<T, F>(
-    case: &Case,
-    trace_file: &std::path::Path,
-    ticket: u32,
-    call: F,
-) where
+async fn run_expired_reserve<T, F>(case: &Case, trace_file: &std::path::Path, ticket: u32, call: F)
+where
     F: std::future::Future<Output = Result<T, rpc::Error>>,
 {
     let held = format!("reserve-held-{ticket}");

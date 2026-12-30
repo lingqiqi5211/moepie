@@ -651,8 +651,11 @@ async fn queue_peer_before_late(
     round: usize,
     release_signal: &str,
 ) {
-    let lock = FileLock::take(&case.root.join("plugin-auth.json.commit.lock"), Duration::ZERO)
-        .unwrap();
+    let lock = FileLock::take(
+        &case.root.join("plugin-auth.json.commit.lock"),
+        Duration::ZERO,
+    )
+    .unwrap();
     let peer = tokio::spawn({
         let snapshot = snapshot.clone();
         async move { fetch(&snapshot, &peer_binding, "/peer").await }

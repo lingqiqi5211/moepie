@@ -63,7 +63,10 @@ fn reservations_belong_to_one_session_call_and_binding() {
     let mut save = request();
     assert!(scope.permit(&save, &gens).is_err());
     scope
-        .reserve(reserve_req(id(1), id(1), "demo", save.binding.clone()), &gens)
+        .reserve(
+            reserve_req(id(1), id(1), "demo", save.binding.clone()),
+            &gens,
+        )
         .unwrap();
     assert!(selected(&gens).permit(&save, &gens).is_err());
     save.id = id(2);
@@ -88,7 +91,10 @@ fn two_busy_results_consume_the_renewal_ticket() {
     let mut scope = selected(&gens);
     let mut save = request();
     scope
-        .reserve(reserve_req(id(1), id(1), "demo", save.binding.clone()), &gens)
+        .reserve(
+            reserve_req(id(1), id(1), "demo", save.binding.clone()),
+            &gens,
+        )
         .unwrap();
     save.before = 1_000;
     assert!(scope.permit(&save, &gens).is_ok());
@@ -172,10 +178,7 @@ fn late_allows_one_retry_on_busy_or_changed_only() {
         // Exactly one retry is permitted after an unapplied result.
         assert!(scope.permit(&save, &gens).is_ok());
         scope.complete(save.id, save.ticket, true, retryable);
-        assert!(matches!(
-            scope.permit(&save, &gens),
-            Err(Status::Cancelled)
-        ));
+        assert!(matches!(scope.permit(&save, &gens), Err(Status::Cancelled)));
     }
 }
 
@@ -305,7 +308,10 @@ fn seat_generation_isolated_per_seat_for_reserved_and_late_permits() {
     let mut scope = selected(&gens);
     let save = request();
     scope
-        .reserve(reserve_req(id(1), id(1), "demo", save.binding.clone()), &gens)
+        .reserve(
+            reserve_req(id(1), id(1), "demo", save.binding.clone()),
+            &gens,
+        )
         .unwrap();
     // Bumping an unrelated seat does not invalidate "demo".
     gens.bump(["demo#peer"]);
@@ -317,7 +323,10 @@ fn seat_generation_isolated_per_seat_for_reserved_and_late_permits() {
     // Bumping "demo" invalidates both reserved and late permits on "demo".
     let mut scope2 = selected(&gens);
     scope2
-        .reserve(reserve_req(id(1), id(1), "demo", save.binding.clone()), &gens)
+        .reserve(
+            reserve_req(id(1), id(1), "demo", save.binding.clone()),
+            &gens,
+        )
         .unwrap();
     gens.bump(["demo"]);
     assert!(matches!(scope2.permit(&save, &gens), Err(Status::Changed)));
@@ -339,7 +348,10 @@ fn reserve_rejects_stale_seat_generation_and_allows_unrelated_or_fresh() {
     gens.bump(["demo#peer"]);
     assert!(
         scope
-            .reserve(reserve_req(id(1), id(1), "demo", Some("seat".into())), &gens)
+            .reserve(
+                reserve_req(id(1), id(1), "demo", Some("seat".into())),
+                &gens
+            )
             .unwrap()
     );
     scope.release(id(1), id(1)).unwrap();
@@ -348,7 +360,10 @@ fn reserve_rejects_stale_seat_generation_and_allows_unrelated_or_fresh() {
     gens.bump(["demo"]);
     assert!(
         !scope
-            .reserve(reserve_req(id(1), id(2), "demo", Some("seat".into())), &gens)
+            .reserve(
+                reserve_req(id(1), id(2), "demo", Some("seat".into())),
+                &gens
+            )
             .unwrap()
     );
     scope.release(id(1), id(2)).unwrap();
@@ -357,7 +372,10 @@ fn reserve_rejects_stale_seat_generation_and_allows_unrelated_or_fresh() {
     let mut fresh = selected(&gens);
     assert!(
         fresh
-            .reserve(reserve_req(id(1), id(1), "demo", Some("seat".into())), &gens)
+            .reserve(
+                reserve_req(id(1), id(1), "demo", Some("seat".into())),
+                &gens
+            )
             .unwrap()
     );
 

@@ -196,13 +196,11 @@ impl Scope {
                 Seat::new(&p.provider, &p.account, &p.binding),
                 guard.clone(),
             ),
-            ToHost::Usage { params: p, .. } | ToHost::Checkin { params: p, .. } => {
-                Call::Selected {
-                    seat: Seat::new(&p.provider, &p.account, &p.binding),
-                    stream: false,
-                    seat_gen: gens.get(&p.account),
-                }
-            }
+            ToHost::Usage { params: p, .. } | ToHost::Checkin { params: p, .. } => Call::Selected {
+                seat: Seat::new(&p.provider, &p.account, &p.binding),
+                stream: false,
+                seat_gen: gens.get(&p.account),
+            },
             ToHost::Fetch { params: p, .. } => Call::Selected {
                 seat: Seat::new(&p.provider, &p.account, &p.binding),
                 stream: true,
@@ -346,9 +344,8 @@ impl Scope {
         self.init.clear();
         // Admitted calls drain on their original session. They may first need
         // a refresh after reload. discard() removes each grant at completion.
-        self.calls.retain(|_, (call, _)| {
-            matches!(call, Call::Selected { .. } | Call::Listing(_, _))
-        });
+        self.calls
+            .retain(|_, (call, _)| matches!(call, Call::Selected { .. } | Call::Listing(_, _)));
     }
 
     pub(super) fn reserve(&mut self, req: Reserve, gens: &SeatGens) -> Result<bool, Failure> {

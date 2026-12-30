@@ -279,8 +279,9 @@ async fn cross_host_other_seat_save_allows_pi_modify() {
             proxy: "direct".into(),
             ..Default::default()
         };
-        let body = json!({"model":"demo","stream":true,"messages":[{"role":"user","content":"hi"}]})
-            .to_string();
+        let body =
+            json!({"model":"demo","stream":true,"messages":[{"role":"user","content":"hi"}]})
+                .to_string();
         let mut resp = snap_a
             .fetch(
                 params,
