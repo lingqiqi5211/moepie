@@ -22,7 +22,7 @@ use moepie_core::{
 };
 use moepie_gateway::{
     codex::host::{Login, Signed},
-    live::{Frame, Generation},
+    live::{Frame, Generation, ReadingScope},
     plan::{Candidate, Credential, Readings},
 };
 use std::{
@@ -455,10 +455,10 @@ pub(super) fn readings(
     frame: &Frame,
     readings: &mut Readings,
     tasks: &UsageTasks,
-    wanted: impl Fn(&str) -> bool,
+    scope: ReadingScope<'_>,
 ) {
     for id in [gemini::ID, antigravity::ID] {
-        if !wanted(id) {
+        if !scope.wants(id) {
             continue;
         }
         let Some(rows) = readings.accounts.get_mut(id) else {
@@ -475,7 +475,11 @@ pub(super) fn readings(
                 (provider == id).then(|| (alias.to_owned(), original.trim().to_owned()))
             })
             .collect::<BTreeMap<_, _>>();
-        for row in rows.iter_mut().filter(|row| !row.disabled).take(16) {
+        for row in rows
+            .iter_mut()
+            .filter(|row| !row.disabled && scope.allows_account(id, &row.id))
+            .take(16)
+        {
             let key = AccountKey {
                 provider: id.into(),
                 id: row.id.clone(),

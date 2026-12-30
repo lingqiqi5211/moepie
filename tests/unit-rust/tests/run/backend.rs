@@ -538,6 +538,76 @@ where
 }
 
 #[tokio::test]
+async fn denied_socket_turn_never_requests_usage_before_admission() {
+    use moepie_core::access::Edit;
+    use moepie_gateway::live::ReadingScope;
+
+    #[derive(Default)]
+    struct Probe(Mutex<Vec<&'static str>>);
+    impl Accounts for Probe {
+        fn readings<'a>(
+            &'a self,
+            _: &'a Generation,
+            _: Timestamp,
+        ) -> BoxFuture<'a, Option<Readings>> {
+            panic!("unscoped reading on a restricted socket")
+        }
+        fn route_readings<'a>(
+            &'a self,
+            _: &'a Frame,
+            _: Timestamp,
+            scope: ReadingScope<'a>,
+        ) -> BoxFuture<'a, Option<Readings>> {
+            let stage = match scope {
+                ReadingScope::Directory => "directory",
+                ReadingScope::Route {
+                    providers,
+                    identity: Some(key),
+                } if providers.is_empty() && key.restricted() => "no permitted providers",
+                _ => panic!("unexpected quota access on the denied socket turn"),
+            };
+            self.0.lock().unwrap().push(stage);
+            Box::pin(async { Some(Readings::default()) })
+        }
+    }
+    let probe = Arc::new(Probe::default());
+    let mut services = Services::memory(Arc::new(SystemClock));
+    services.accounts = Some(probe.clone());
+    let frame = account_frame("http://127.0.0.1:0", CHATGPT, "pool");
+    let gateway = Gateway::listen(
+        move || frame.clone(),
+        Default::default(),
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        services,
+    );
+    let home = TestSandbox::new();
+    let keys = KeyStore::create(&home.path(FILE_NAME)).unwrap();
+    let key = keys.add("socket", NewKey::Generated).unwrap();
+    keyed::edit(
+        &keys,
+        &key,
+        Edit::Models(vec!["b/n".into()]),
+        SystemClock.now(),
+    );
+    let (url, task) = listen(keyed::with_key(&gateway, keys, &key)).await;
+    let root = url.replace("http://", "ws://");
+    let (mut ws, _) = connect_async(format!("{root}{POST}")).await.unwrap();
+    let turn = json!({"type":"response.create", "model":"m", "input":"fixture"});
+    ws.send(Message::text(turn.to_string())).await.unwrap();
+    let reply = socket_event(&mut ws).await;
+    ws.close(None).await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    gateway.services().shutdown().await.unwrap();
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert_eq!(reply["status"], 403, "{reply}");
+    assert_eq!(
+        *probe.0.lock().unwrap(),
+        ["directory", "no permitted providers"]
+    );
+}
+
+#[tokio::test]
 async fn socket_replays_only_the_clients_own_login() {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let a = AccountRig::new(CHATGPT, "").await;

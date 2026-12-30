@@ -7,7 +7,12 @@ use super::{
     seals::Requirements,
     upstream,
 };
-use crate::{Gateway, body, chat, guard::Caller, live::Frame, plan::Readings, send::Dispatch};
+use crate::{
+    Gateway, body, chat,
+    guard::Caller,
+    live::{Frame, ReadingScope},
+    send::Dispatch,
+};
 use axum::{
     body::{Body, Bytes},
     extract::{ConnectInfo, FromRequestParts, Request, State, WebSocketUpgrade},
@@ -277,10 +282,6 @@ pub(crate) fn response(b: Buffered) -> Response {
     }
     r.body(Body::from(b.body)).unwrap()
 }
-async fn readings(g: &Gateway, f: &Frame) -> Option<Readings> {
-    f.account_readings(g.services().accounts.as_deref(), g.services().clock.now())
-        .await
-}
 fn catalog(g: &Gateway, headers: &HeaderMap, query: &str) -> super::host::Catalog {
     let scope = g.identity.as_deref().map_or("", |id| id.key_id.as_str());
     g.services()
@@ -291,7 +292,10 @@ fn catalog(g: &Gateway, headers: &HeaderMap, query: &str) -> super::host::Catalo
 }
 async fn models_reply(g: &Gateway, mut headers: HeaderMap, uri: &Uri) -> Response {
     let f = g.pin();
-    let Some(data) = readings(g, &f).await else {
+    let Some(data) = f
+        .account_readings(g.services().accounts.as_deref(), g.services().clock.now())
+        .await
+    else {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "account directory unavailable",
@@ -332,6 +336,65 @@ pub(crate) async fn socket(
     }
     inference(g, peer, h, b, (Endpoint::Responses, "", id)).await
 }
+
+async fn dispatch_pool<'a>(
+    g: &'a Gateway,
+    f: &Frame,
+    h: &HeaderMap,
+    model: &str,
+    search: bool,
+) -> Option<routes::Pool<'a>> {
+    let disabled = f.generation.groups.model_disabled("codex", model);
+    let restricted = restricted(g);
+    // Only a native, unrestricted sign-in can choose relay based on local
+    // credit policy. The planner owns all upstream usage reads after admission.
+    let scope = if !restricted
+        && !upstream::api_key(h)
+        && !model.is_empty()
+        && !model.contains('/')
+        && (search || !disabled)
+    {
+        ReadingScope::CodexPolicy
+    } else {
+        ReadingScope::Directory
+    };
+    let host = g.services().accounts.as_deref();
+    let data = f
+        .route_readings(host, g.services().clock.now(), scope)
+        .await?;
+    let signed = host.map_or("", |a| a.signed_in());
+    let accounts = data.accounts.get("codex");
+    let listed = f
+        .generation
+        .groups
+        .lookup(&format!("codex/{model}"))
+        .is_some();
+    // An unreadable policy removes the managed rows. Do not mistake that for
+    // an unconfigured model and relay a turn that might spend paid credits.
+    if listed
+        && matches!(scope, ReadingScope::CodexPolicy)
+        && data.unavailable_accounts.contains("codex")
+    {
+        return None;
+    }
+    let resolved = listed && accounts.is_some_and(|a| a.iter().any(|v| v.agent == "codex"));
+    Some(routes::Pool {
+        signed_in: signed,
+        resolved,
+        restricted,
+        held_known: accounts.is_some_and(|a| a.iter().any(|v| v.disabled && v.id == signed)),
+        alternatives: accounts.is_some_and(|a| {
+            a.iter()
+                .filter(|v| v.agent == "codex" && !v.disabled)
+                .count()
+                > 1
+        }),
+        capped: data.caps.keys().any(|s| s.starts_with("codex@")),
+        disabled,
+        ..Default::default()
+    })
+}
+
 async fn inference(
     mut g: Gateway,
     peer: IpAddr,
@@ -344,39 +407,16 @@ async fn inference(
     let model = parsed.as_ref().map_or("", |p| p.model.as_str());
     let compact = path == Endpoint::Compact;
     let search = path == Endpoint::Search;
-    let Some(data) = readings(&g, &f).await else {
+    let Some(mut pool) = dispatch_pool(&g, &f, &h, model, search).await else {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "account directory unavailable",
         );
     };
     let host = g.services().accounts.as_deref();
-    let signed = host.map_or("", |a| a.signed_in());
-    let accounts = data.accounts.get("codex");
-    let resolved = f
-        .generation
-        .groups
-        .lookup(&format!("codex/{model}"))
-        .is_some()
-        && accounts.is_some_and(|a| a.iter().any(|v| v.agent == "codex"));
     let scope = g.identity.as_deref().map_or("", |id| id.key_id.as_str());
     let req = Requirements::inspect(&body, |d| host?.evidence()?.writer(scope, d));
-    let pool = routes::Pool {
-        signed_in: signed,
-        resolved,
-        restricted: restricted(&g),
-        held_known: accounts.is_some_and(|a| a.iter().any(|v| v.disabled && v.id == signed)),
-        alternatives: accounts.is_some_and(|a| {
-            a.iter()
-                .filter(|v| v.agent == "codex" && !v.disabled)
-                .count()
-                > 1
-        }),
-        capped: data.caps.keys().any(|s| s.starts_with("codex@")),
-        disabled: f.generation.groups.model_disabled("codex", model),
-        checkpoint: req.writer.is_some(),
-        ..Default::default()
-    };
+    pool.checkpoint = req.writer.is_some();
     let decision = match pool.decide(path, &h, model) {
         Ok(d) => d,
         Err(e) => return refuse(e),
@@ -405,7 +445,7 @@ async fn inference(
             format!("codex/{model}")
         }
         _ => {
-            if pool.restricted || req.writer.is_some() || h.contains_key(upstream::PIN) {
+            if pool.restricted || pool.checkpoint || h.contains_key(upstream::PIN) {
                 return error(StatusCode::FORBIDDEN, "no permitted Codex relay");
             }
             if f.network.is_none() {

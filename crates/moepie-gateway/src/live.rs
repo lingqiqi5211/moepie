@@ -6,6 +6,7 @@ use crate::plan::{Account, Cap, Directory, Readings};
 use futures_util::future::BoxFuture;
 use moepie_core::accounts::{Account as Subscription, Mode, Snapshot, Store, claude};
 use moepie_core::{
+    access::Identity,
     catalog::{self, tariff::PriceBook},
     clock::{Clock, SystemClock, TimeZone, Timestamp},
     providers::{GatewayConfig, Provider, ProviderSettings},
@@ -101,26 +102,25 @@ pub struct Frame {
     pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
 }
 impl Frame {
-    /// Use one credential-free account snapshot. Billing belongs only to planning.
+    /// Discovery needs the pinned directory and plugin seats, without any
+    /// optional quota observations. Billing belongs only to planning.
     pub(crate) async fn account_readings(
         &self,
         source: Option<&dyn Accounts>,
         now: Timestamp,
     ) -> Option<Readings> {
-        self.route_readings(source, now, None).await
+        self.route_readings(source, now, ReadingScope::Directory)
+            .await
     }
 
     pub(crate) async fn route_readings(
         &self,
         source: Option<&dyn Accounts>,
         now: Timestamp,
-        providers: Option<&HashSet<String>>,
+        scope: ReadingScope<'_>,
     ) -> Option<Readings> {
         let mut readings = if let Some(source) = source {
-            let pending = match providers {
-                Some(ids) => source.route_readings(self, now, ids),
-                None => source.frame_readings(self, now),
-            };
+            let pending = source.route_readings(self, now, scope);
             tokio::time::timeout(std::time::Duration::from_secs(5), pending)
                 .await
                 .ok()??
@@ -403,6 +403,58 @@ impl Subscriptions {
     }
 }
 
+/// Only optional observations are scoped. The planner still needs all rows
+/// to distinguish an unavailable account from one outside the caller's grant.
+#[derive(Clone, Copy, Default)]
+pub enum ReadingScope<'a> {
+    /// Trusted callers of Accounts::frame_readings.
+    #[default]
+    All,
+    Directory,
+    /// Native dispatch needs local credit holds to decide between routing and
+    /// relay. No account may start a usage request before turn admission.
+    CodexPolicy,
+    Route {
+        providers: &'a HashSet<String>,
+        identity: Option<&'a Identity>,
+    },
+}
+
+impl<'a> ReadingScope<'a> {
+    pub fn for_route(providers: &'a HashSet<String>, identity: Option<&'a Identity>) -> Self {
+        Self::Route {
+            providers,
+            identity,
+        }
+    }
+
+    pub fn wants(self, provider: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Directory => false,
+            Self::CodexPolicy => provider == moepie_core::accounts::codex::ID,
+            Self::Route {
+                providers,
+                identity,
+            } => {
+                providers.contains(provider)
+                    && identity.is_none_or(|key| !key.blocks_provider(provider))
+            }
+        }
+    }
+
+    /// After wants() has selected a provider, filter the individual seats.
+    pub fn allows_account(self, provider: &str, account: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Directory | Self::CodexPolicy => false,
+            Self::Route { identity, .. } => {
+                identity.is_none_or(|key| key.allows_account(provider, account))
+            }
+        }
+    }
+}
+
 /// The account host refreshes near-cap readings here before planning.
 pub trait Accounts: Send + Sync {
     fn readings<'a>(
@@ -425,7 +477,7 @@ pub trait Accounts: Send + Sync {
         &'a self,
         frame: &'a Frame,
         now: Timestamp,
-        _providers: &'a HashSet<String>,
+        _scope: ReadingScope<'a>,
     ) -> BoxFuture<'a, Option<Readings>> {
         self.frame_readings(frame, now)
     }

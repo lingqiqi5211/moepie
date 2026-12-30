@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     classify,
+    live::ReadingScope,
     plan::{Classification, NoRoute, PlanError, Query, RuleNeed, View},
 };
 use moepie_core::routes::{Mode, Planning, TimeZone, groups::RuleRequest};
@@ -25,9 +26,10 @@ fn unavailable() -> NoRoute {
 impl Request {
     async fn readings(&mut self, providers: &HashSet<String>) -> Result<(), NoRoute> {
         let services = self.g.services();
+        let scope = ReadingScope::for_route(providers, self.g.identity.as_deref());
         self.readings = self
             .frame
-            .route_readings(services.accounts.as_deref(), self.now(), Some(providers))
+            .route_readings(services.accounts.as_deref(), self.now(), scope)
             .await
             .ok_or_else(unavailable)?;
         if let Some(b) = &services.billing {
@@ -76,11 +78,17 @@ impl Request {
             (enabled(g) || ms.iter().any(|m| m.via.iter().any(|sub| enabled(sub))))
                 && super::compact::matches(ask.headers, &self.ir)
         });
-        let providers = resolved.reading_providers(
-            generation,
-            self.g.identity.as_deref(),
-            self.g.backend.compact() || self.g.claude_probe,
-        );
+        // The Claude probe accepts direct Claude routes only. Compact requests
+        // may still name a group, but cannot use direct-model fallbacks.
+        let providers = if self.g.claude_probe {
+            HashSet::new()
+        } else {
+            resolved.reading_providers(
+                generation,
+                self.g.identity.as_deref(),
+                self.g.backend.compact(),
+            )
+        };
         self.budget_model = resolved.target;
         self.reserve_key(ask).await?;
         self.readings(&providers)

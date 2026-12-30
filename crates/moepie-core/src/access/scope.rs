@@ -116,12 +116,15 @@ impl Identity {
         !self.models.is_empty() || !self.accounts.is_empty() || !self.blocked_providers.is_empty()
     }
 
-    pub fn allows_account(&self, provider: &str, account_id: &str) -> bool {
-        !self
-            .blocked_providers
+    /// A delegation with disjoint grants cannot use any account on this provider.
+    pub fn blocks_provider(&self, provider: &str) -> bool {
+        self.blocked_providers
             .iter()
             .any(|p| same(p, provider.trim()))
-            && account(&self.accounts, provider, account_id)
+    }
+
+    pub fn allows_account(&self, provider: &str, account_id: &str) -> bool {
+        !self.blocks_provider(provider) && account(&self.accounts, provider, account_id)
     }
 
     fn allows(&self, groups: &Snapshot, id: &str) -> bool {

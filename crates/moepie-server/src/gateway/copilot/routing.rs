@@ -4,10 +4,10 @@ use crate::gateway::{current_readings, google};
 use moepie_core::{accounts::codex::ID as CODEX, allowance::Limit};
 use moepie_gateway::{
     codex::host::{Catalog, Checkout, Refresh as SignError},
-    live::Accounts,
+    live::{Accounts, ReadingScope},
     plan::Readings,
 };
-use std::{collections::HashSet, future::Future, pin::Pin};
+use std::{future::Future, pin::Pin};
 
 type Work<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -16,22 +16,21 @@ impl Host {
         &self,
         frame: &Frame,
         now: Timestamp,
-        providers: Option<&HashSet<String>>,
+        scope: ReadingScope<'_>,
     ) -> Option<Readings> {
         let Some(subscriptions) = &frame.subscriptions else {
             return frame.subscription_readings(now);
         };
-        let wanted = |id: &str| providers.is_none_or(|ids| ids.contains(id));
         let (mut readings, snapshot) = subscriptions.pinned(&frame.generation, now);
-        google::readings(&self.runtime, frame, &mut readings, &self.google, wanted);
+        google::readings(&self.runtime, frame, &mut readings, &self.google, scope);
         let pools = readings.accounts.clone();
         let codex = async {
-            match self.codex.as_ref().filter(|_| wanted(CODEX)) {
-                Some(host) => host.supplement(frame, readings, snapshot).await,
+            match self.codex.as_ref().filter(|_| scope.wants(CODEX)) {
+                Some(host) => host.supplement(frame, readings, snapshot, scope).await,
                 None => readings,
             }
         };
-        let Some(rows) = pools.get(ID).filter(|_| wanted(ID)) else {
+        let Some(rows) = pools.get(ID).filter(|_| scope.wants(ID)) else {
             return Some(codex.await);
         };
 
@@ -39,7 +38,11 @@ impl Host {
         // change during its refresh, so Copilot row indices remain pinned.
         let mut samples = Vec::new();
         let copilot = async {
-            for (index, row) in rows.iter().enumerate().filter(|(_, row)| !row.disabled) {
+            for (index, row) in rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| !row.disabled && scope.allows_account(ID, &row.id))
+            {
                 let key = AccountKey {
                     provider: ID.into(),
                     id: row.id.clone(),
@@ -87,16 +90,16 @@ impl Accounts for Host {
         frame: &'a Frame,
         now: Timestamp,
     ) -> Work<'a, Option<Readings>> {
-        Box::pin(self.observe(frame, now, None))
+        Box::pin(self.observe(frame, now, ReadingScope::default()))
     }
 
     fn route_readings<'a>(
         &'a self,
         frame: &'a Frame,
         now: Timestamp,
-        providers: &'a HashSet<String>,
+        scope: ReadingScope<'a>,
     ) -> Work<'a, Option<Readings>> {
-        Box::pin(self.observe(frame, now, Some(providers)))
+        Box::pin(self.observe(frame, now, scope))
     }
 
     fn sign<'a>(

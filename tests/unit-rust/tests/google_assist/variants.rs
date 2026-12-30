@@ -242,6 +242,123 @@ async fn mixed_logins_publish_one_family_and_both_exclusive_models() {
     assert_eq!(ids, ["claude-sonnet-4-6", FAMILY, "legacy-only"]);
 }
 
+#[tokio::test]
+async fn route_readings_skip_google_usage_for_unselected_providers() {
+    use moepie_core::access::{AccountRef, Accounts, Issue, KeyStore, MIN_TTL};
+    use moepie_gateway::live::{Frame, ReadingScope, Subscriptions};
+    use std::collections::HashSet;
+
+    let mut row = gemini_row();
+    row["auth"]["expiry_date"] = json!(4_102_444_800_000_i64);
+    row["project"] = json!("old-project");
+    let (home, rt, _, upstream, vendor) = runtime(json!([row])).await;
+    let running = Running::with_host(rt.clone(), Default::default(), None, |r| {
+        Workers::with_metadata(r, format!("http://{upstream}/metadata"))
+    })
+    .await
+    .unwrap();
+    let pin_frame = || {
+        let active = rt.pin();
+        let mut frame = Frame::new(
+            active.generation.clone(),
+            Some(active.connections.clients.clone()),
+        );
+        frame.subscriptions = Some(Arc::new(Subscriptions::new(
+            active.accounts.clone().unwrap(),
+        )));
+        frame
+    };
+    let accounts = running.gateway.services().accounts.as_ref().unwrap();
+    let google_ids = HashSet::from(["gemini".to_owned()]);
+    let other_ids = HashSet::from(["copilot".to_owned()]);
+    let google = ReadingScope::for_route(&google_ids, None);
+    let other = ReadingScope::for_route(&other_ids, None);
+    let seat = key("gemini", "gemini-fixture");
+    let route = "gemini@gemini-fixture";
+    let now = Fixed.now();
+
+    google_usage(&rt, &seat).await.unwrap();
+    let frame = pin_frame();
+    let store = KeyStore::create(&home.path("test-keys.json")).unwrap();
+    let allowed = Accounts::resolve(
+        &["gemini/other".into()],
+        &[AccountRef {
+            provider: "gemini",
+            id: "other",
+            label: "other",
+        }],
+    )
+    .unwrap();
+    let token = store
+        .issue(
+            None,
+            Issue {
+                ttl: MIN_TTL,
+                accounts: allowed,
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+    let who = store.check(token.secret(), now).unwrap();
+    let restricted = ReadingScope::for_route(&google_ids, Some(&who));
+    assert!(restricted.wants("gemini"));
+    assert!(!restricted.allows_account("gemini", &seat.id));
+    let selected = accounts.route_readings(&frame, now, google).await.unwrap();
+    let allowance = &selected.allowances[route];
+    let old_window = allowance.window_scope.as_ref().unwrap();
+    let old_window_was_live = old_window.upgrade().is_some();
+    let cached = accounts.route_readings(&frame, now, other).await.unwrap();
+    let denied = accounts
+        .route_readings(&frame, now, restricted)
+        .await
+        .unwrap();
+
+    google_project::Edit::open(home.home(), Arc::new(Fixed), "gemini", USER)
+        .unwrap()
+        .set("new-project")
+        .unwrap();
+    rt.reload().unwrap();
+    let frame = pin_frame();
+    let uncached = accounts.route_readings(&frame, now, other).await.unwrap();
+    let denied_new = accounts
+        .route_readings(&frame, now, restricted)
+        .await
+        .unwrap();
+    // Entering Google's observation path replaces the old project's window
+    // synchronously, before any new quota task can run.
+    let old_window_survived = old_window.upgrade().is_some();
+
+    let fresh = google_usage(&rt, &seat).await.unwrap();
+    let updated = accounts.route_readings(&frame, now, google).await.unwrap();
+    running.shutdown().await.unwrap();
+    vendor.abort();
+    let _ = vendor.await;
+
+    assert!(old_window_was_live);
+    let [limit] = allowance.limits.as_slice() else {
+        panic!("the selected Google route did not project the fixture quota window");
+    };
+    assert_eq!(limit.used, 100.);
+    assert_eq!(limit.resets, Some(RESET.parse().unwrap()));
+    assert!(
+        old_window_survived,
+        "an unrelated or unauthorized route observed the Google project change"
+    );
+    for readings in [cached, uncached, denied, denied_new] {
+        let row = &readings.accounts["gemini"][0];
+        assert_eq!(row.id, seat.id);
+        assert!(!row.disabled);
+        assert!(
+            !readings.allowances.contains_key(route),
+            "an unrelated or unauthorized route projected Google quota"
+        );
+    }
+    assert!(fresh.windows.is_empty());
+    assert!(updated.allowances[route].limits.is_empty());
+    assert!(old_window.upgrade().is_none());
+}
+
 #[test]
 fn single_variant_retains_its_public_id_and_display_name() {
     let config = br#"{"availableExperiences":[{"name":"gpt-oss-120b-medium","model":{"displayName":"GPT OSS 120B (Medium)"}}]}"#;

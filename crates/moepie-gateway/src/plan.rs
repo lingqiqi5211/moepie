@@ -292,6 +292,13 @@ pub struct Target<'a> {
     pub root: Option<(&'a Group, &'a [Member])>,
 }
 
+fn decision_model(generation: &Generation, provider: &str, model: &str) -> bool {
+    generation
+        .catalog
+        .listing(provider)
+        .is_some_and(|l| l.decision(model).is_some())
+}
+
 impl Target<'_> {
     /// Mirror Expansion::provider before any balances are known. A cap can
     /// introduce a containing group even without an explicit fallback.
@@ -303,11 +310,15 @@ impl Target<'_> {
     ) -> std::collections::HashSet<String> {
         let groups = &generation.groups;
         let mut ids = std::collections::HashSet::new();
+        let eligible =
+            |p: &str, m: &str| !groups.model_disabled(p, m) && !decision_model(generation, p, m);
+        let enabled = |m: &&Member| eligible(&m.provider, &m.model);
         if let Some((group, members)) = self.root {
             if identity.is_none_or(|key| key.allows_group(groups, group, members)) {
-                ids.extend(members.iter().map(|m| m.provider.clone()));
+                ids.extend(members.iter().filter(enabled).map(|m| m.provider.clone()));
             }
         } else if let Some((provider, model)) = groups.resolve(&self.target)
+            && eligible(&provider, &model)
             && identity.is_none_or(|key| key.allows_model(groups, &provider, &model))
         {
             if !direct_only {
@@ -321,10 +332,12 @@ impl Target<'_> {
                         ids.extend(
                             members
                                 .iter()
+                                .filter(enabled)
                                 .filter(|m| identity.is_none_or(|key| key.allows_member(groups, m)))
                                 .map(|m| m.provider.clone()),
                         );
                     } else if let Some((p, m)) = groups.route(&id)
+                        && eligible(&p, &m)
                         && identity.is_none_or(|key| key.allows_model(groups, &p, &m))
                     {
                         ids.insert(p);

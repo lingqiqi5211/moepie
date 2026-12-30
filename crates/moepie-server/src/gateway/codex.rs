@@ -21,7 +21,7 @@ use moepie_core::{
 };
 use moepie_gateway::{
     codex::host::{Catalog, Checkout, GENERIC_PROMPT, Login, Refresh, Signed},
-    live::{Accounts, Frame, Generation},
+    live::{Accounts, Frame, Generation, ReadingScope},
     plan::{Candidate, Credential, Readings},
 };
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
@@ -250,7 +250,16 @@ impl Accounts for Host {
         frame: &'a Frame,
         now: Timestamp,
     ) -> Work<'a, Option<Readings>> {
-        Box::pin(self.read_frame(frame, now))
+        Box::pin(self.read_frame(frame, now, ReadingScope::default()))
+    }
+
+    fn route_readings<'a>(
+        &'a self,
+        frame: &'a Frame,
+        now: Timestamp,
+        scope: ReadingScope<'a>,
+    ) -> Work<'a, Option<Readings>> {
+        Box::pin(self.read_frame(frame, now, scope))
     }
 
     fn sign<'a>(

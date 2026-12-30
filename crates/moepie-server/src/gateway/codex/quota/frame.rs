@@ -1,19 +1,23 @@
 //! Apply the current managed Codex policy to a request's pinned readings.
 use super::*;
 use moepie_core::accounts::Discovery;
-use moepie_gateway::live::{Frame, Subscriptions};
+use moepie_gateway::live::{Frame, ReadingScope, Subscriptions};
 
 impl Host {
     pub(in crate::gateway::codex) async fn read_frame(
         &self,
         frame: &Frame,
         now: Timestamp,
+        scope: ReadingScope<'_>,
     ) -> Option<Readings> {
         let Some(subscriptions) = &frame.subscriptions else {
             return frame.subscription_readings(now);
         };
         let (readings, snapshot) = subscriptions.pinned(&frame.generation, now);
-        Some(self.supplement(frame, readings, snapshot).await)
+        if !scope.wants(ID) {
+            return Some(readings);
+        }
+        Some(self.supplement(frame, readings, snapshot, scope).await)
     }
 
     pub(in crate::gateway) async fn supplement(
@@ -21,6 +25,7 @@ impl Host {
         frame: &Frame,
         mut readings: Readings,
         snapshot: Option<Arc<Snapshot>>,
+        scope: ReadingScope<'_>,
     ) -> Readings {
         let Some(snapshot) = snapshot else {
             return readings;
@@ -37,12 +42,17 @@ impl Host {
         let Ok(mut settings) = self.maintenance_settings().await else {
             return without_codex(readings);
         };
+        if snapshot.discovery == Discovery::Disabled {
+            return readings;
+        }
+        // Stale rows can still be listed, but cannot authorize a managed turn.
+        // Returning them without the credit policy would allow a native relay.
         if !matches!(
             snapshot.discovery,
             Discovery::Enabled | Discovery::Recovered
         ) || snapshot.unavailable.contains(ID)
         {
-            return readings;
+            return without_codex(readings);
         }
         if !Arc::ptr_eq(
             &frame.generation.local_inputs,
@@ -55,6 +65,7 @@ impl Host {
         if let Some(rows) = snapshot.accounts.get(ID) {
             for row in rows.iter().filter(|row| {
                 row.login.enabled()
+                    && scope.allows_account(ID, &row.login.key.id)
                     && (row.caps.percent != 0
                         || !row.caps.windows.is_empty()
                         || settings.credits(&row.login.user) != Credits::On

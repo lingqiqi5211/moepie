@@ -3,6 +3,9 @@ use super::*;
 use moepie_core::{accounts::copilot, providers::ProviderSettings, routes::groups::GroupFile};
 use moepie_gateway::copilot::Loopback;
 
+#[path = "codex_fallback.rs"]
+mod fallback;
+
 const KEY_PROVIDER: &str = "coexistence-key";
 const KEY_MODEL: &str = "key-only-model";
 const UPSTREAM_KEY: &str = "sk-coexistence-fixture";
