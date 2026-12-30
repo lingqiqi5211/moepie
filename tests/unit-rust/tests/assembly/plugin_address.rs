@@ -111,7 +111,11 @@ mod lapse_handoff {
 
     const SEAT: &str = "fixture-seat";
 
+    #[path = "relist.rs"]
+    mod relist;
+
     struct Fixture {
+        launch: Launch,
         worker: Worker,
         _root: tempfile::TempDir,
         _stop: watch::Sender<bool>,
@@ -170,22 +174,20 @@ mod lapse_handoff {
             let store = Arc::new(Store::new(bun::Runtime::new(env.clone(), client)));
             let files = Files::inspect(&store, &runtime).await.unwrap();
             assert!(!files.disabled);
-            let host = Host::new(
-                Launch {
-                    command: Arc::new(move || {
-                        env.command(
-                            Path::new(if cfg!(windows) { "python" } else { "python3" }),
-                            &env.root,
-                        )
-                        .arg("-I")
-                        .arg(&peer)
-                        .arg(mode)
-                    }),
-                    log: Arc::new(|_| {}),
-                    limits: Default::default(),
-                },
-                files.init.clone(),
-            );
+            let launch = Launch {
+                command: Arc::new(move || {
+                    env.command(
+                        Path::new(if cfg!(windows) { "python" } else { "python3" }),
+                        &env.root,
+                    )
+                    .arg("-I")
+                    .arg(&peer)
+                    .arg(mode)
+                }),
+                log: Arc::new(|_| {}),
+                limits: Default::default(),
+            };
+            let host = Host::new(launch.clone(), files.init.clone());
             let listing = Listed::new(root, &files.init);
             let (stop, receiver) = watch::channel(false);
             let mut worker = Worker {
@@ -209,6 +211,7 @@ mod lapse_handoff {
             worker.start().await;
             Self::answer(&mut worker).await;
             Self {
+                launch,
                 worker,
                 _root: dir,
                 _stop: stop,
