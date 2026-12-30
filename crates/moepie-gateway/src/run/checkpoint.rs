@@ -123,7 +123,7 @@ impl Request {
                 call.stop(reply, trace::Failure::NoRoute)
             } else {
                 call.account.compact.whole = true;
-                call.attempts(local, None, Default::default()).await
+                boxed_call(|| call.attempts(local, None, Default::default())).await
             };
             let (parts, body) = response.into_parts();
             let Ok(bytes) = axum::body::to_bytes(body, compact::SUMMARY_LIMIT).await else {

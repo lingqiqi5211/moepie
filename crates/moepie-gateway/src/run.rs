@@ -48,7 +48,7 @@ use moepie_protocol::{
 };
 use order::Order;
 use outcome::Failure;
-use std::{sync::Arc, time::Duration};
+use std::{pin::Pin, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 struct Request {
@@ -97,6 +97,14 @@ pub(super) fn serve<'a>(
     })
 }
 
+// Build the future in a separate frame that returns before polling starts.
+// Boxing it in the caller still leaves a large temporary on the Windows
+// debug stack while the gateway polls the nested request.
+#[inline(never)]
+fn boxed_call<F: Future>(build: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(build())
+}
+
 async fn run(
     g: Gateway,
     frame: Arc<Frame>,
@@ -141,14 +149,12 @@ async fn run(
         return call.stop(reply, trace::Failure::NoRoute);
     }
     if ask.purpose == Purpose::Count {
-        return call.count(ask).await;
+        return boxed_call(|| call.count(ask)).await;
     }
     if let Some(summary) = call.account.compact.summary.take() {
-        return call.summary(ask, summary).await;
+        return boxed_call(|| call.summary(ask, summary)).await;
     }
-    // Keep the retry state out of the enclosing request future. In debug builds
-    // nesting both can exhaust the default Windows stack before a child starts.
-    Box::pin(call.attempts(ask, pending, alive)).await
+    boxed_call(|| call.attempts(ask, pending, alive)).await
 }
 impl Request {
     fn now(&self) -> Timestamp {
@@ -428,7 +434,9 @@ impl Request {
                 .exchange(lane, &model, prepared, (&mut order, &mut alive))
                 .await
             {
-                ResultOf::Ready(ready) => return ready.deliver(self, &lane, &model, order).await,
+                ResultOf::Ready(ready) => {
+                    return boxed_call(|| ready.deliver(self, &lane, &model, order)).await;
+                }
                 ResultOf::Checked(reply, vendor, edits, dest) => {
                     let mut response = self.deliver_compact(*reply, &c, (vendor, edits, dest));
                     Self::member_headers(&model, response.headers_mut());
