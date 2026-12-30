@@ -207,9 +207,15 @@ fn rotation(change: &Change, previous: Option<&AuthVersion>) -> Result<(), Statu
     let next = decode(change.body.as_deref())?;
     if prior["type"] != "oauth"
         || next["type"] != "oauth"
-        || ["__moepieSeat", "accountId", "email", "uid"]
-            .iter()
-            .any(|k| prior.get(*k) != next.get(*k))
+        || [
+            "__moepieSeat",
+            "__moepiePackage",
+            "accountId",
+            "email",
+            "uid",
+        ]
+        .iter()
+        .any(|k| prior.get(*k) != next.get(*k))
         || ["accountId", "email", "uid"]
             .iter()
             .any(|k| prior["metadata"].get(*k) != next["metadata"].get(*k))

@@ -140,13 +140,16 @@ export class Loader {
       this.context.plugins.length = 0;
       this.context.owners.clear();
       for (const [i, outcome] of outcomes.entries()) {
+        // Rust resolves the owner from this same set of eligible claims. A
+        // failed config hook can trigger another selection with different claims.
+        outcome.provides = [];
         if (!outcome.ok) continue;
         for (const h of hooks[i]!) {
           this.context.plugins.push({ spec: outcome.spec, hooks: h });
           const id = h.auth?.provider;
           if (typeof id !== "string" || !id) continue;
-          if (!outcome.provides.includes(id)) outcome.provides.push(id);
           if (slots(stored, id).some(key => !permitsPackage(stored[key], outcome.spec))) continue;
+          if (!outcome.provides.includes(id)) outcome.provides.push(id);
           const current = this.context.owners.get(id);
           if (!current || current.spec !== prefer[id] || outcome.spec === prefer[id]) {
             this.context.owners.set(id, { spec: outcome.spec, index: i, hooks: h, manifest: manifests[i]! });
