@@ -12,7 +12,7 @@ use crate::{
 use metadata::Info;
 use moepie_core::{
     accounts::{
-        AccountKey, Discovery, Mode, SavedLogin, Store,
+        Account, AccountKey, Discovery, Mode, SavedLogin, Store,
         antigravity::{self, Saved, Track, quota},
         gemini, google_project,
     },
@@ -36,8 +36,17 @@ pub(crate) fn owns(id: &str) -> bool {
     matches!(id, gemini::ID | antigravity::ID)
 }
 
+pub(super) fn can_list(account: &Account) -> bool {
+    account.login.enabled() && account.mode == Mode::Proxy
+}
+
 #[derive(Default)]
-pub(crate) struct Cache(Mutex<HashMap<AccountKey, Seat>>);
+pub(crate) struct Cache {
+    seats: Mutex<HashMap<AccountKey, Seat>>,
+    // Explicit account reads borrow the running service's refresh coordinator.
+    // A standalone runtime cannot start an exchange or keep a service alive.
+    renewals: Mutex<std::sync::Weak<Renewals>>,
+}
 type Seat = Arc<SeatState>;
 
 #[derive(Default)]
@@ -49,8 +58,12 @@ struct SeatState {
 }
 
 impl Cache {
+    pub(super) fn attach(&self, host: &Arc<Renewals>) {
+        *self.renewals.lock().unwrap() = Arc::downgrade(host);
+    }
+
     fn seat(&self, key: &AccountKey) -> Seat {
-        let mut rows = self.0.lock().unwrap();
+        let mut rows = self.seats.lock().unwrap();
         if rows.len() >= 128 && !rows.contains_key(key) {
             rows.retain(|_, row| Arc::strong_count(row) > 1 || row.has_window());
         }
@@ -94,21 +107,26 @@ struct Ready {
     project: String,
 }
 
+const REFRESH_LEAD: Duration = Duration::from_secs(120);
+
 struct Token {
     access: String,
     observed: Observed,
     live: bool,
+    fresh: bool,
     unified: Option<antigravity::Token>,
 }
 
 impl Token {
     fn checkout(row: &SavedLogin, now: Timestamp) -> Result<(Self, String), Error> {
+        let horizon = now.checked_add(REFRESH_LEAD).unwrap_or(Timestamp::MAX);
         let (token, fallback) = if row.login.agent == gemini::ID {
             let auth = gemini::Auth::saved(row)?;
             let observed = auth.observed(&row.login.user)?;
             let live = auth.live_at(now);
             (
                 Self {
+                    fresh: auth.live_at(horizon),
                     access: auth.access_token,
                     observed,
                     live,
@@ -122,6 +140,7 @@ impl Token {
             let grant = Self {
                 access: token.auth().access_token.clone(),
                 observed: token.observed()?,
+                fresh: token.live_at(horizon),
                 live: token.live_at(now),
                 unified: (token.track() == Track::Unified).then_some(token),
             };
@@ -239,6 +258,32 @@ impl Check<'_> {
         })
     }
 
+    // Refresh once before sending. A newly issued grant only needs to be live,
+    // even when the issuer gives it a lifetime shorter than the lead time.
+    async fn before_send(
+        &self,
+        rt: &Runtime,
+        ready: Ready,
+        renewals: Option<&Arc<Renewals>>,
+    ) -> Result<Ready, Error> {
+        if ready.token.fresh || (self.test_off && ready.token.live) {
+            return Ok(ready);
+        }
+        if self.test_off {
+            return Err(Error::Conflict);
+        }
+        let host = renewals.ok_or(Error::Unavailable)?;
+        host.renew(self.key.clone(), ready.token.observed).await?;
+        let after = self.ready(rt)?;
+        if after.project != ready.project || !Arc::ptr_eq(&after.connections, &ready.connections) {
+            return Err(Error::Conflict);
+        }
+        if !after.token.live {
+            return Err(Error::Refused);
+        }
+        Ok(after)
+    }
+
     fn unchanged(&self, rt: &Runtime, ready: &Ready) -> bool {
         self.ready(rt).is_ok_and(|after| {
             after.token.live
@@ -303,17 +348,9 @@ pub(crate) async fn sign(
         model: Some(model),
         test_off,
     };
-    let mut ready = check.ready(rt)?;
-    if !ready.token.live {
-        if test_off {
-            return Err(Error::Conflict);
-        }
-        renewals.renew(key.clone(), ready.token.observed).await?;
-        ready = check.ready(rt)?;
-        if !ready.token.live {
-            return Err(Error::Refused);
-        }
-    }
+    let ready = check
+        .before_send(rt, check.ready(rt)?, Some(renewals))
+        .await?;
     let info = load(rt, &check, &ready, false).await?;
     if !check.unchanged(rt, &ready) {
         return Err(Error::Conflict);
@@ -321,17 +358,23 @@ pub(crate) async fn sign(
     let prefs = &frame.generation.settings.preferences;
     let original = prefs.original(agent, model);
     let unified = ready.token.unified.is_some();
-    let variant = if unified {
-        antigravity::models::pick(&info.experiences, original, &c.row.member.effort)
-            .ok_or(Error::Missing)?
-            .model
-            .id
-            .clone()
+    // The subscription tier belongs to model discovery only. The selected
+    // experience determines thinking even when a wire override renames it.
+    let (variant, tier) = if agent == antigravity::ID {
+        let picked = antigravity::models::pick(&info.experiences, original, &c.row.member.effort)
+            .ok_or(Error::Missing)?;
+        (
+            picked.model.id.clone(),
+            (!picked.level.is_empty()).then(|| picked.level.clone()),
+        )
     } else {
-        info.wires
-            .get(original)
-            .map_or(original, String::as_str)
-            .to_owned()
+        (
+            info.wires
+                .get(original)
+                .map_or(original, String::as_str)
+                .to_owned(),
+            None,
+        )
     };
     let wire = prefs.upstream_as(agent, model, &variant);
     Ok(Signed {
@@ -343,7 +386,7 @@ pub(crate) async fn sign(
             unified,
             variant,
             wire,
-            tier: info.project.tier.clone(),
+            tier,
             prompt_as_written: c
                 .provider
                 .transport
@@ -378,6 +421,8 @@ async fn usage(
         test_off: false,
     };
     let ready = check.ready(rt).ok()?;
+    let host = rt.google.renewals.lock().unwrap().upgrade();
+    let ready = check.before_send(rt, ready, host.as_ref()).await.ok()?;
     let info = load(rt, &check, &ready, true).await.ok()?;
     check.unchanged(rt, &ready).then(|| Reading {
         observed_at: info.observed_at,
@@ -450,15 +495,22 @@ pub(super) fn readings(
                 if !info.project.plan.is_empty() {
                     row.plan.clone_from(&info.project.plan);
                 }
-                if ready.token.unified.is_some() {
-                    row.listed = Some(info.models.iter().map(|m| m.id.clone()).collect());
+                if id == antigravity::ID && !info.experiences.is_empty() {
+                    row.listed = Some(
+                        info.models
+                            .iter()
+                            .map(|m| m.id.clone())
+                            .chain(info.experiences.iter().map(|v| v.model.id.clone()))
+                            .collect(),
+                    );
                 }
                 let mut allowance = quota::allowance(&info.windows, &aliases);
                 allowance.window_scope = Some(window);
                 readings
                     .allowances
                     .insert(format!("{id}@{}", row.id.to_lowercase()), allowance);
-            } else if let Ok(mut flight) = seat.usage.clone().try_lock_owned()
+            } else if ready.token.fresh
+                && let Ok(mut flight) = seat.usage.clone().try_lock_owned()
                 && flight.is_none_or(|last| last.elapsed() >= Duration::from_secs(15))
             {
                 *flight = Some(Instant::now());

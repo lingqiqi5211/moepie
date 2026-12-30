@@ -36,10 +36,14 @@ use tokio::{net::TcpListener, task::JoinHandle};
 
 #[path = "google_assist/catalog.rs"]
 mod catalog;
+#[path = "google_assist/freshness.rs"]
+mod freshness;
 #[path = "google_assist/legacy.rs"]
 mod legacy;
 #[path = "google_assist/lifecycle.rs"]
 mod lifecycle;
+#[path = "google_assist/variants.rs"]
+mod variants;
 #[path = "google_assist/wire.rs"]
 mod wire;
 

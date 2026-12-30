@@ -230,7 +230,7 @@ fn write_logins(home: &TestSandbox, rows: &Value) {
 
 // Match the paused Workers fixtures in live_refresh.rs. Yield to loopback and
 // the disk workers while advancing the clock only far enough to reach a beat.
-async fn drive_until(label: &str, mut ready: impl FnMut() -> bool) {
+pub(super) async fn drive_until(label: &str, mut ready: impl FnMut() -> bool) {
     for _ in 0..30 {
         let start = std::time::Instant::now();
         while start.elapsed() < Duration::from_millis(500) {

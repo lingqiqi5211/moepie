@@ -196,6 +196,7 @@ impl Running {
         )
         .await?;
         let mut workers = start(runtime.clone());
+        runtime.google.attach(&sign_in.renewals);
         workers.google_renewals(sign_in.renewals.clone());
         let plugins = workers.plugins(runtime.clone(), client);
         workers.probes(

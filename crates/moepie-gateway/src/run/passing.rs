@@ -37,6 +37,7 @@ fn request_proxy<'a>(
     use crate::{codex::dispatch::Attempt, send::Backend};
     match backend {
         Backend::Account(Attempt::Copilot(_, turn, _)) => turn.proxy.as_deref(),
+        Backend::Account(Attempt::Google { proxy, .. }) => proxy.as_deref(),
         Backend::Account(attempt) => attempt
             .checkout()
             .map_or(fallback, |account| account.proxy.as_deref()),

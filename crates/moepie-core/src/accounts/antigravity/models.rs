@@ -127,11 +127,6 @@ pub fn decode(data: &[u8]) -> Result<Vec<Experience>, Error> {
             visible(&row.name) && !row.surface_config.as_ref().is_some_and(|s| s.disabled)
         })
         .collect();
-    let correct: BTreeSet<String> = rows
-        .iter()
-        .filter(|r| spells(&r.model.display_name, &r.name))
-        .map(|r| r.model.display_name.clone())
-        .collect();
     rows.sort_by(|a, b| {
         ranks
             .get(&a.name)
@@ -143,11 +138,58 @@ pub fn decode(data: &[u8]) -> Result<Vec<Experience>, Error> {
         return Err(Error::Network);
     }
     let mut seen = BTreeSet::new();
-    let mut out: Vec<_> = rows
-        .into_iter()
-        .filter(|row| seen.insert(row.name.clone()))
-        .map(|row| experience(row, &correct))
+    normalize(
+        rows.into_iter()
+            .filter(|row| seen.insert(row.name.clone()))
+            .map(experience)
+            .collect(),
+    )
+}
+
+/// Code Assist returns a keyed catalog, while AI Code publishes experiences.
+/// Both sources use the same display-name and effort rules in picker order.
+pub fn legacy(rows: Vec<(Model, String)>) -> Result<Vec<Experience>, Error> {
+    normalize(
+        rows.into_iter()
+            .map(|(model, tag)| {
+                let row = Experience {
+                    quota_id: model.id.clone(),
+                    model,
+                    level: String::new(),
+                };
+                (row, tag)
+            })
+            .collect(),
+    )
+}
+
+fn normalize(rows: Vec<(Experience, String)>) -> Result<Vec<Experience>, Error> {
+    if rows.is_empty() || rows.len() > 512 {
+        return Err(Error::Network);
+    }
+    let correct: BTreeSet<String> = rows
+        .iter()
+        .filter(|(row, _)| spells(&row.model.name, &row.model.id))
+        .map(|(row, _)| row.model.name.clone())
         .collect();
+    let mut out = Vec::with_capacity(rows.len());
+    for (mut row, tag) in rows {
+        let model = &mut row.model;
+        let misleading = !spells(&model.name, &model.id)
+            && (correct.contains(&model.name)
+                || tag.strip_prefix("MODEL_GOOGLE_").is_some_and(|name| {
+                    name.eq_ignore_ascii_case(&model.id.replace(['-', '.'], "_"))
+                }));
+        if misleading
+            || model.name.is_empty()
+            || model.name.len() > 160
+            || model.name.chars().any(char::is_control)
+        {
+            model.name.clone_from(&model.id);
+        }
+        row.level = split(&model.id).1.into();
+        out.push(row);
+    }
     let mut families = BTreeMap::<String, Vec<usize>>::new();
     for (index, row) in out.iter().enumerate() {
         families
@@ -189,7 +231,7 @@ fn rank(surface: Surface) -> BTreeMap<String, usize> {
     ranks
 }
 
-fn experience(row: Available, correct: &BTreeSet<String>) -> Experience {
+fn experience(row: Available) -> (Experience, String) {
     let WireModel {
         model_id,
         display_name,
@@ -197,36 +239,27 @@ fn experience(row: Available, correct: &BTreeSet<String>) -> Experience {
         output_token_limit,
         supported_features,
     } = row.model;
-    let id = row.name;
-    let misleading = !spells(&display_name, &id)
-        && (correct.contains(&display_name)
-            || row
-                .surface_config
-                .as_ref()
-                .and_then(|f| f.client_model_enum_name.strip_prefix("MODEL_GOOGLE_"))
-                .is_some_and(|name| name.eq_ignore_ascii_case(&id.replace(['-', '.'], "_"))));
-    let name = if misleading
-        || display_name.is_empty()
-        || display_name.len() > 160
-        || display_name.chars().any(char::is_control)
-    {
-        id.clone()
-    } else {
-        display_name
+    let tag = row
+        .surface_config
+        .unwrap_or_default()
+        .client_model_enum_name;
+    let model = Model {
+        image_input: Some(supported_features.iter().any(|f| f == "IMAGE_INPUT")),
+        context: input_token_limit,
+        output: output_token_limit,
+        apis: vec![Protocol::Gemini],
+        name: display_name,
+        id: row.name,
+        ..Model::default()
     };
-    Experience {
-        level: split(&id).1.into(),
-        quota_id: model_id,
-        model: Model {
-            image_input: Some(supported_features.iter().any(|f| f == "IMAGE_INPUT")),
-            context: input_token_limit,
-            output: output_token_limit,
-            apis: vec![Protocol::Gemini],
-            name,
-            id,
-            ..Model::default()
+    (
+        Experience {
+            level: String::new(),
+            quota_id: model_id,
+            model,
         },
-    }
+        tag,
+    )
 }
 
 pub fn family_rows<'a>(
@@ -271,8 +304,15 @@ pub fn catalog(models: &[Experience]) -> Vec<Model> {
             if !seen.insert(family) {
                 return None;
             }
+            if family_rows(models, family).nth(1).is_none() {
+                return Some(row.model.clone());
+            }
             let mut model = pick(models, family, "").unwrap_or(row).model.clone();
-            model.name = named(&model.name).0.into();
+            model.name = if model.name == model.id {
+                family.into()
+            } else {
+                named(&model.name).0.into()
+            };
             model.id = family.into();
             let mut offered = BTreeSet::new();
             for variant in family_rows(models, family) {

@@ -344,10 +344,10 @@ impl Projection {
             .serving(&self.publication.providers[seats.index].id)
     }
 
-    /// Resolve an existing plugin seat by its published identity. An
-    /// ambiguous or disabled seat cannot back a built-in account route.
+    /// Match a built-in account's email in the pinned plugin publication and
+    /// return the key used to resolve that seat's exact binding.
     pub fn account_by_user(&self, provider: &str, user: &str) -> Option<&AccountKey> {
-        let (id, _) = self
+        let (id, seats) = self
             .channels
             .iter()
             .find(|(_, seats)| self.publication.providers[seats.index].id == provider)?;
@@ -359,13 +359,20 @@ impl Projection {
         {
             return None;
         }
-        let mut candidates = snapshot
+        let (index, slot) = seats.by_email(user)?;
+        let seat = snapshot
             .accounts
             .get(id)?
             .iter()
-            .filter(|row| row.login.user.trim().eq_ignore_ascii_case(user.trim()));
-        let seat = candidates.next()?;
-        (seat.login.enabled() && candidates.next().is_none()).then_some(&seat.login.key)
+            .find(|row| seats.position(&row.login.key.id) == Some(index))?;
+        // Legacy seats have no nonce to bind their saved login to this slot.
+        // Their projected user must still agree with the published identity.
+        if !seat.login.enabled()
+            || (slot.seat.is_empty() && !seat.login.user.trim().eq_ignore_ascii_case(user.trim()))
+        {
+            return None;
+        }
+        Some(&seat.login.key)
     }
 
     pub fn max_accounts(&self, id: &str) -> Option<usize> {

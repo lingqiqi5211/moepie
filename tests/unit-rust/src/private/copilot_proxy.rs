@@ -29,3 +29,23 @@ fn regional_refusal_retires_the_account_route_including_global_inheritance() {
         assert_eq!(request_proxy(&backend, Some("http://127.0.0.1:2")), proxy);
     }
 }
+
+#[test]
+fn regional_refusal_retires_the_actual_google_route() {
+    for proxy in [Some("http://127.0.0.1:1"), Some("direct"), None] {
+        let backend = Backend::Account(Attempt::Google {
+            request: reqwest::Request::new(
+                reqwest::Method::POST,
+                "http://127.0.0.1/v1internal:streamGenerateContent"
+                    .parse()
+                    .unwrap(),
+            ),
+            proxy: proxy.map(str::to_owned),
+            loopback: None,
+            project: "fixture".into(),
+            unified: false,
+            wire: "gemini-3-flash".into(),
+        });
+        assert_eq!(request_proxy(&backend, Some("http://127.0.0.1:2")), proxy);
+    }
+}

@@ -26,7 +26,7 @@ use std::{collections::BTreeMap, time::Duration};
 pub(super) struct Project {
     pub id: String,
     pub plan: String,
-    pub tier: Option<String>,
+    tier: Option<String>,
     paid: Option<String>,
 }
 
@@ -285,15 +285,18 @@ impl Session<'_> {
         })
     }
 
-    async fn legacy(&self, mut project: Project) -> Result<Info, Error> {
+    async fn legacy(&self, project: Project) -> Result<Info, Error> {
         let mut tiers = Vec::new();
-        for tier in [project.paid.clone(), project.tier.clone(), None] {
-            if !tiers.contains(&tier) {
+        for tier in [project.paid.as_deref(), project.tier.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if !matches!(tier, "free-tier" | "legacy-tier") && !tiers.contains(&tier) {
                 tiers.push(tier);
             }
         }
         let mut listing = None;
-        for tier in tiers {
+        for tier in tiers.into_iter().map(Some).chain([None]) {
             let mut body = json!({"project":project.id});
             if let Some(tier) = &tier {
                 body["entitlement"] = json!({"userTier":tier});
@@ -302,14 +305,15 @@ impl Session<'_> {
                 .assist::<Legacy>(DAILY, "fetchAvailableModels", body)
                 .await
             {
-                project.tier = tier;
                 listing = Some(value);
                 break;
             }
         }
-        let mut models = Vec::new();
+        let listing = listing.ok_or(Error::Network)?;
+        let ranks = listing.ranks();
+        let mut rows = Vec::new();
         let mut windows = Vec::new();
-        for (id, entry) in listing.ok_or(Error::Network)?.models {
+        for (id, entry) in listing.models {
             if entry.disabled
                 || !valid_model(&id)
                 || matches!(id.as_str(), "gemini-2.5-flash-thinking" | "gemini-2.5-pro")
@@ -317,24 +321,30 @@ impl Session<'_> {
                 continue;
             }
             if let Some(q) = entry.quota_info
-                && let Some(win) = window(&id, q.remaining_fraction.unwrap_or(0.), &q.reset_time)
+                && let Some(mut win) =
+                    window(&id, q.remaining_fraction.unwrap_or(0.), &q.reset_time)
             {
+                win.models.insert(models::split(&id).0.into());
                 windows.push(win);
             }
-            models.push(Model {
-                name: label(&entry.display_name).unwrap_or(&id).into(),
+            let model = Model {
+                name: entry.display_name,
                 id,
                 context: entry.max_tokens,
                 output: entry.max_output_tokens,
                 image_input: entry.supports_images,
                 apis: vec![Protocol::Gemini],
                 ..Model::default()
-            });
+            };
+            rows.push((model, entry.model));
         }
+        // The original map is sorted by ID. Preserve that order for unranked models.
+        rows.sort_by_key(|(model, _)| ranks.get(&model.id).copied().unwrap_or(usize::MAX));
+        let experiences = models::legacy(rows)?;
         Ok(Info {
             project,
-            experiences: Vec::new(),
-            models,
+            models: models::catalog(&experiences),
+            experiences,
             wires: BTreeMap::new(),
             windows,
             observed_at: self.rt.clock.now(),
@@ -541,12 +551,45 @@ struct Bucket {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Legacy {
     models: BTreeMap<String, LegacyModel>,
+    agent_model_sorts: Option<Vec<Picker>>,
 }
+
+#[derive(Deserialize)]
+struct Picker {
+    #[serde(default)]
+    groups: Vec<PickerGroup>,
+}
+
+#[derive(Deserialize)]
+struct PickerGroup {
+    #[serde(default, rename = "modelIds")]
+    ids: Vec<String>,
+}
+
+impl Legacy {
+    fn ranks(&self) -> BTreeMap<String, usize> {
+        let mut ranks = BTreeMap::new();
+        for id in self
+            .agent_model_sorts
+            .iter()
+            .flatten()
+            .flat_map(|sort| &sort.groups)
+            .flat_map(|group| &group.ids)
+        {
+            let rank = ranks.len();
+            ranks.entry(id.clone()).or_insert(rank);
+        }
+        ranks
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct LegacyModel {
+    model: String,
     display_name: String,
     max_tokens: u32,
     max_output_tokens: u32,

@@ -718,17 +718,21 @@ fn sign_error(err: Error) -> SignError {
 }
 
 pub(crate) fn listing_ready(frame: &ServerFrame, p: &ProviderSettings, now: Timestamp) -> bool {
-    frame
+    let Some(snapshot) = frame
         .accounts
         .as_ref()
         .and_then(|db| db.snapshot(&frame.generation.local_inputs, now).ok())
-        .and_then(|readings| {
-            readings
-                .accounts
-                .get(&p.id)
-                .map(|rows| rows.iter().any(|row| row.login.enabled()))
-        })
-        .unwrap_or(false)
+    else {
+        return false;
+    };
+    let Some(rows) = snapshot.accounts.get(&p.id) else {
+        return false;
+    };
+    if super::google::owns(&p.id) {
+        rows.iter().any(super::google::can_list)
+    } else {
+        rows.iter().any(|row| row.login.enabled())
+    }
 }
 
 pub(crate) async fn listing(runtime: &Runtime, frame: &ServerFrame) -> Result<Refresh, FetchError> {

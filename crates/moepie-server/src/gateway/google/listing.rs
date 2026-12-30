@@ -34,7 +34,7 @@ fn inputs(frame: &Active, id: &str, now: Timestamp) -> Result<Vec<Input>, FetchE
     let rows = snapshot.accounts.get(id).ok_or(FetchError::Empty)?;
     let saved = library.saved(id).map_err(|_| FetchError::Conflict)?;
     rows.iter()
-        .filter(|a| a.login.enabled() && a.mode == Mode::Proxy)
+        .filter(|a| can_list(a))
         .take(MAX_SEATS)
         .map(|account| {
             let key = &account.login.key;
@@ -101,22 +101,13 @@ async fn read(
         model: None,
         test_off: false,
     };
-    let mut ready = check.ready(rt)?;
+    let ready = check.ready(rt)?;
     if ready.row.record.get() != input.record.get() {
         return Err(Error::Conflict);
     }
     input.project = Some(ready.project.clone());
-    if !ready.token.live {
-        let host = renewals.ok_or(Error::Unavailable)?;
-        host.renew(input.key.clone(), ready.token.observed.clone())
-            .await?;
-        let after = check.ready(rt)?;
-        if after.project != ready.project || !after.token.live {
-            return Err(Error::Conflict);
-        }
-        input.record = after.row.record.clone();
-        ready = after;
-    }
+    let ready = check.before_send(rt, ready, renewals).await?;
+    input.record = ready.row.record.clone();
     let models = metadata::list(rt, &ready).await?;
     if !check.unchanged(rt, &ready) {
         return Err(Error::Conflict);
