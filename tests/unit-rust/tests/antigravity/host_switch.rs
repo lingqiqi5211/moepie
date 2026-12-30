@@ -28,6 +28,9 @@ use std::{
 };
 use tokio::{sync::watch, time::timeout};
 
+#[path = "host_policy.rs"]
+mod policy;
+
 struct Probe {
     desktop: Desktop,
     writer: Mutex<Option<Process>>,
@@ -402,6 +405,85 @@ async fn guard_stops_when_only_the_saved_legacy_refresh_changes() {
     assert_eq!(saved.unified.unwrap().raw(), PAYLOAD);
 
     switch.assert_external_selection().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_does_not_restore_a_removed_saved_legacy_grant() {
+    let (home, runtime, key) = scene(true);
+    let mut switch = DualSwitch::start(home, runtime.clone(), key.clone()).await;
+    assert_legacy_login(
+        &switch.selected_legacy,
+        "seat@example.invalid",
+        "saved-legacy",
+    );
+    edit_saved(&runtime, &key, json!({"auth": null}), None);
+    let current = saved_store(&runtime, &key).get(&key).unwrap();
+    let saved = Saved::read(&current).unwrap();
+    assert!(saved.auth.is_none());
+    assert_eq!(saved.unified.unwrap().raw(), PAYLOAD);
+
+    let old_unified = switch.writeback();
+    timeout(Duration::from_secs(31), switch.status.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let status = *switch.status.borrow_and_update();
+    switch.host.shutdown().await;
+
+    assert_eq!(fs::read_to_string(switch.home.path(LEGACY)).unwrap(), OLD);
+    assert_eq!(
+        fs::read_to_string(switch.home.path(UNIFIED)).unwrap(),
+        old_unified
+    );
+    assert!(!switch.home.path(SELECTOR).exists());
+    assert_eq!(status, Status::Failed(Error::Conflict));
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_stops_when_a_saved_grant_matches_the_retained_desktop_slot() {
+    let (home, runtime, key) = scene(false);
+    let desktop = PAYLOAD.replace("access-fixture", "desktop-access");
+    put(&home, LEGACY, OLD);
+    put(&home, UNIFIED, &desktop);
+    put(&home, SELECTOR, "");
+    let location = Location::files(home.home());
+    let host = SwitchHost::selected(
+        runtime.clone(),
+        location,
+        Probe::new(Desktop::PresentOrUnknown),
+    );
+    let mut status = host.status();
+    let receipt = host.switch(key.clone()).await.unwrap();
+    assert_eq!(
+        receipt.notice,
+        SwitchNotice::DesktopKeepsItsLogin {
+            agy_also_keeps_its_login: true
+        }
+    );
+    assert_eq!(*status.borrow_and_update(), Status::Watching);
+    let selected_legacy = fs::read_to_string(home.path(LEGACY)).unwrap();
+    assert_legacy_login(&selected_legacy, "seat@example.invalid", "saved-legacy");
+    assert_eq!(fs::read_to_string(home.path(UNIFIED)).unwrap(), desktop);
+
+    edit_saved(&runtime, &key, json!({"agyUnified": PAYLOAD}), None);
+    let current = saved_store(&runtime, &key).get(&key).unwrap();
+    let saved = Saved::read(&current).unwrap();
+    assert_eq!(saved.auth.unwrap().refresh_token, "saved-legacy");
+    let retained = Token::parse(&desktop).unwrap();
+    assert!(saved.unified.unwrap().same_login(&retained));
+
+    put(&home, LEGACY, OLD);
+    timeout(Duration::from_secs(31), status.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let observed = *status.borrow_and_update();
+    host.shutdown().await;
+
+    assert_eq!(fs::read_to_string(home.path(LEGACY)).unwrap(), OLD);
+    assert_eq!(fs::read_to_string(home.path(UNIFIED)).unwrap(), desktop);
+    assert!(home.path(SELECTOR).is_file());
+    assert_eq!(observed, Status::Failed(Error::Conflict));
 }
 
 #[tokio::test(start_paused = true)]

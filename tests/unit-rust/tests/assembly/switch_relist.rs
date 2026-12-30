@@ -51,7 +51,7 @@ impl Clock for Relist {
     }
 }
 
-async fn recheck(edit_proxy: bool) {
+fn saved_account() -> (tempfile::TempDir, AccountKey) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     Inputs::initialize(root, GatewaySettings::default()).unwrap();
@@ -68,6 +68,12 @@ async fn recheck(edit_proxy: bool) {
         "on": true, "auth": {"refresh_token": "fixture-chosen"}
     }]);
     fs::write(root.join("logins.json"), rows.to_string()).unwrap();
+    (dir, key)
+}
+
+async fn recheck(edit_proxy: bool) {
+    let (dir, key) = saved_account();
+    let root = dir.path();
     let old = json!({
         "token": {"refresh_token": "fixture-old"}, "id_token_email": "old@example.invalid"
     });
@@ -106,6 +112,32 @@ async fn recheck(edit_proxy: bool) {
         assert_eq!(result, Ok(GuardStatus::Watching));
         assert_eq!(fs::read(&slot).unwrap(), chosen);
     }
+}
+
+#[test]
+fn local_account_checkout_rejects_a_replaced_library_with_the_same_inputs() {
+    let (dir, key) = saved_account();
+    let clock = Arc::new(Relist::default());
+    let runtime = Runtime::open(dir.path(), clock.clone()).unwrap();
+    let pinned = runtime.pin();
+    let mut replacement = Runtime::open(dir.path(), clock).unwrap().pin();
+    let replacement = Arc::get_mut(&mut replacement).unwrap();
+    // Reuse the provider inputs while keeping the independently assembled library.
+    Arc::get_mut(&mut replacement.generation)
+        .unwrap()
+        .local_inputs = pinned.generation.local_inputs.clone();
+    assert!(Arc::ptr_eq(
+        &pinned.generation.local_inputs,
+        &replacement.generation.local_inputs
+    ));
+    let original = pinned.accounts.as_ref().unwrap();
+    let replaced = replacement.accounts.as_ref().unwrap();
+    assert!(!Arc::ptr_eq(original, replaced));
+    let checked = original.saved(&key.provider).unwrap().get(&key).unwrap();
+    let fresh = replaced.saved(&key.provider).unwrap().get(&key).unwrap();
+    assert_eq!(checked.record.get(), fresh.record.get());
+
+    assert!(!pinned.same_local_accounts(replacement));
 }
 
 #[tokio::test]
