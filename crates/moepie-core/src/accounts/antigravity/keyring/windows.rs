@@ -91,3 +91,7 @@ fn keyring_error(error: KeyringError) -> Error {
         _ => Error::Storage,
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../../tests/unit-rust/src/private/antigravity_windows.rs"]
+mod tests;

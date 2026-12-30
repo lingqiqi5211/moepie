@@ -238,8 +238,13 @@ On GitHub-hosted macOS only, run `cargo test --locked --offline -p moepie-unit-t
 `github_temporary_keychain` requires a GitHub-hosted Mac and names a new
 temporary keychain explicitly. The Linux address tests can be selected with
 `cargo test --locked --offline -p moepie-core --lib antigravity::keyring::linux`.
-The isolated Windows Credential Manager and Linux Secret Service checks
-require their respective platform sessions.
+The two ignored `moepie-core` tests run only on GitHub-hosted machines.
+`github_temporary_wincred` uses a random target prefix and checks the raw
+Credential Manager item and its local persistence. `github_temporary_secret_service`
+uses a temporary home, a private D-Bus session and an unlocked GNOME login
+keyring. A second session checks the item in the login collection and verifies
+its bytes. Both fallback files must stay absent.
+Both tests check byte-exact replacement, a stale expected value and deletion.
 
 The following references use 0.1.17 and the device and proxy changes in
 `75456ba9fe`. Go names omit `Test`. Rust names are under `signin` unless marked.
