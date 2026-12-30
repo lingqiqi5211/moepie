@@ -53,6 +53,7 @@ fn logged_host(s: &TestSandbox, mode: &'static str, specs: &[&str], log: Logger)
     };
     Host::new(
         Launch {
+            credentials: None,
             command,
             log,
             limits,

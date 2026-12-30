@@ -1,8 +1,6 @@
 use super::{Record, insert, open};
 
-#[path = "../../../support/home.rs"]
-#[allow(dead_code)]
-mod home;
+use crate::test_home as home;
 
 #[test]
 fn budget_and_export_share_the_ledger_writer() {

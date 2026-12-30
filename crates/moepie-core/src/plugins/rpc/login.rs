@@ -67,11 +67,11 @@ fn fingerprint(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(format!("{:x}", digest.finalize())))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WriteGuard {
-    config: ConfigRevision,
-    before: u64,
+    pub(in crate::plugins) config: ConfigRevision,
+    pub(in crate::plugins) before: u64,
 }
 impl WriteGuard {
     fn new(config: ConfigRevision, end: Instant) -> Result<Self> {

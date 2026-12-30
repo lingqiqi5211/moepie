@@ -182,7 +182,7 @@ async fn plugin_lapse_from_request_survives_reopen_and_is_cleared_by_model_evide
 }
 
 #[tokio::test]
-async fn plugin_lapse_worker_retries_after_a_busy_auth_marker_without_a_new_notice() {
+async fn plugin_lapse_worker_retries_after_a_busy_auth_lock_without_a_new_notice() {
     let s = TestSandbox::new();
     start_fixture(&s, true);
     let service = Service::start(&s).await;
@@ -195,16 +195,16 @@ async fn plugin_lapse_worker_retries_after_a_busy_auth_marker_without_a_new_noti
     let original = json!([{"id":left.id,"agent":"plugin:example-local","home":SEAT,
         "user":"person","on":true,"lapsed":"Sign in again","future":[1,2]}]);
     fs::write(&logins, original.to_string()).unwrap();
-    let writer = ActiveWriter::hold(s.path("plugin-auth.json.lock"), b"synthetic active writer");
+    let writer = ActiveWriter::hold(
+        s.path("plugin-auth.json.commit.lock"),
+        b"synthetic active writer",
+    );
     marker(&s, "list-renewed", true);
     let service = Service::open(&s, token).await;
     assert_availability(&service, false).await;
     assert!(s.path("list-said-reached").is_file());
     assert_eq!(fs::read_to_string(&logins).unwrap(), original.to_string());
-    assert_eq!(
-        fs::read(s.path("plugin-auth.json.lock")).unwrap(),
-        b"synthetic active writer"
-    );
+    writer.assert_held();
     marker(&s, "list-renewed", false);
     writer.release();
     let mut expected = original;

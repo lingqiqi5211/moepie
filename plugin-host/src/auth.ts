@@ -1,17 +1,15 @@
-import { packageBound, seatBody } from "./seat.ts";
 import { isUtf8 } from "node:buffer";
-import { closeSync, fstatSync, fsyncSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, type BigIntStats } from "node:fs";
-import type { AuthVersion } from "./wire.ts";
+import { createHash } from "node:crypto";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync, type BigIntStats } from "node:fs";
 import { resolve } from "node:path";
+import { initAuth, Refusal, saveAuth } from "./auth-commit.ts";
+import { confidential } from "./pipes.ts";
+import { packageBound, seatBody } from "./seat.ts";
+import type { AuthChange, AuthKind, AuthVersion } from "./wire.ts";
 
-// OpenCode factories may call client.auth.set before init returns. Preserve the
-// 0.1.x exclusive-create lock across retiring hosts and re-read under the lock.
 // Capture policy before any plugin runs. A change starts a new generation.
 export const publicOnly = process.env.MOEPIE_PLUGIN_PUBLIC_ONLY === "1";
-const file = resolve("plugin-auth.json");
-export { file as authFile };
-const lock = file + ".lock";
-export const authWriteWait = 20_000;
+export const authFile = resolve("plugin-auth.json");
 
 function steady<T>(attempt: () => T): T {
   for (let i = 0; ; i++) {
@@ -21,43 +19,6 @@ function steady<T>(attempt: () => T): T {
       if (process.platform !== "win32" || i >= 50 || !code || !["EPERM", "EACCES", "EBUSY"].includes(code)) throw e;
       Bun.sleepSync(10);
     }
-  }
-}
-
-function tryAcquire(marker: string, end: number) {
-  try { steady(() => writeFileSync(lock, marker, { flag: "wx", mode: 0o600 })); }
-  catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() > end) throw failure("Cannot lock saved sign-ins", e);
-    try {
-      if (Date.now() - statSync(lock).mtimeMs > 10_000) {
-        const owner = readFileSync(lock, "utf8");
-        if (Date.now() - statSync(lock).mtimeMs > 10_000 && readFileSync(lock, "utf8") === owner) unlinkSync(lock);
-      }
-    } catch { /* another writer just finished */ }
-    return false;
-  }
-  return true;
-}
-
-function save(path: string, bytes: string | Uint8Array, previous?: AuthVersion) {
-  const tmp = `${path}.${crypto.randomUUID()}.tmp`;
-  const fd = openSync(tmp, "wx", 0o600);
-  try {
-    try {
-      writeFileSync(fd, bytes);
-      if (previous && fstatSync(fd, { bigint: true }).mtimeNs <= BigInt(previous.modified)) {
-        // Keep a version change even if the clock or filesystem rounds two
-        // replacements to the same time. Verify the resulting timestamp.
-        const next = Number(BigInt(previous.modified) / 1_000_000n + 2n) / 1000;
-        utimesSync(tmp, next, next);
-        if (fstatSync(fd, { bigint: true }).mtimeNs <= BigInt(previous.modified)) throw new Error("Saved sign-in version did not advance");
-      }
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
-    steady(() => renameSync(tmp, path));
-  } catch (e) {
-    try { unlinkSync(tmp); } catch { /* preserve the write error */ }
-    throw e;
   }
 }
 
@@ -72,7 +33,7 @@ function parse(bytes: Buffer): Record<string, unknown> | undefined {
 
 function recover() {
   try {
-    const backup = parse(steady(() => readFileSync(file + ".bak")));
+    const backup = parse(steady(() => readFileSync(authFile + ".bak")));
     if (backup) return backup;
   } catch { /* keep the local path out of the plugin error */ }
   throw new Error("Cannot read saved sign-ins");
@@ -83,21 +44,17 @@ function failure(message: string, cause: unknown) {
   return Object.assign(new Error(message), { code: error?.code, syscall: error?.syscall });
 }
 
-function state() {
-  let current: Buffer | undefined;
-  try { current = steady(() => readFileSync(file)); }
-  catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw failure("Cannot read saved sign-ins", e);
-  }
-  // Deletion is intentional in 0.1.x. Start empty and leave any old backup alone.
-  const own = current === undefined ? {} : parse(current);
-  return { current, healthy: !!own, all: own ?? recover() };
-}
-
 // Trusted host code only. Each read parses a new snapshot. Hooks see one slot.
 export function readAuth() {
   if (publicOnly) throw new Error("Account discovery disabled");
-  return state().all;
+  let current: Buffer;
+  try { current = steady(() => readFileSync(authFile)); }
+  catch (e) {
+    // Deletion is intentional in 0.1.x. Leave any old backup alone.
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw failure("Cannot read saved sign-ins", e);
+  }
+  return parse(current) ?? recover();
 }
 
 function version(stat: BigIntStats): AuthVersion | undefined {
@@ -111,7 +68,7 @@ function version(stat: BigIntStats): AuthVersion | undefined {
 
 export function authVersion() {
   if (publicOnly) return;
-  try { return version(steady(() => statSync(file, { bigint: true }))); }
+  try { return version(steady(() => statSync(authFile, { bigint: true }))); }
   catch { return; }
 }
 
@@ -121,21 +78,13 @@ export function sameVersion(a: AuthVersion | undefined, b: AuthVersion | undefin
 
 const changes: { before: AuthVersion; after: AuthVersion; slots: string[] }[] = [];
 
-function changed(before: AuthVersion | undefined, slots: string[]) {
-  const after = authVersion();
-  if (before && after && !sameVersion(before, after)) {
-    if (changes.length === 64) changes.shift();
-    changes.push({ before, after, slots });
-  }
-  return after;
-}
-
 export function followAuth(key: string, observed: AuthVersion) {
-  // Only this Bun's uninterrupted chain proves that an edit belonged to
-  // another slot. Rust still compares the last proven version under lock.
+  // Receipts for independent saves can arrive out of order. Only an
+  // uninterrupted chain of this host's receipts can attest to other slots.
   let latest = observed;
-  for (const change of changes) {
-    if (!sameVersion(change.before, latest)) continue;
+  for (let i = 0; i < changes.length; i++) {
+    const change = changes.find(entry => sameVersion(entry.before, latest));
+    if (!change) return latest;
     if (change.slots.includes(key)) return;
     latest = change.after;
   }
@@ -153,7 +102,7 @@ export function continuingAuth(key: string, began: AuthVersion) {
 export function observeAuth() {
   if (publicOnly) throw new Error("Account discovery disabled");
   let fd: number;
-  try { fd = steady(() => openSync(file, "r")); }
+  try { fd = steady(() => openSync(authFile, "r")); }
   catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return { all: {} as Record<string, unknown> };
     throw failure("Cannot read saved sign-ins", e);
@@ -166,83 +115,57 @@ export function observeAuth() {
   } finally { closeSync(fd); }
 }
 
-type Decision<T> = { result: T } | { result: T; id: string; body?: object; duplicates?: string[]; reconnect?: boolean;
-  saved?: (version: AuthVersion | undefined) => void };
-
-// A decision without an id is a pure refusal, even for a damaged primary.
-// A decision with an id and no body deletes the slot. No hooks run under lock.
-type Decide<T> = (snapshot: Readonly<Record<string, unknown>>) => Decision<T>;
-
-export function editAuth<T>(decide: Decide<T>): T {
-  if (publicOnly) throw new Error("Account discovery disabled");
-  const marker = crypto.randomUUID(), end = Date.now() + authWriteWait;
-  while (!tryAcquire(marker, end)) Bun.sleepSync(5);
-  return editLocked(marker, decide);
-}
-
-// Login operations must still receive abort, retirement and shutdown frames
-// while a legacy writer holds the lock. The decision is synchronous once held.
-export async function editAuthWhenReady<T>(check: () => void, decide: Decide<T>): Promise<T> {
-  if (publicOnly) throw new Error("Account discovery disabled");
-  const marker = crypto.randomUUID(), end = Date.now() + authWriteWait;
-  for (;;) {
-    check();
-    if (tryAcquire(marker, end)) return editLocked(marker, decide);
-    await Bun.sleep(5);
-  }
-}
-
-function editLocked<T>(marker: string, decide: Decide<T>): T {
-  let failed = false;
+export function copyAuth(body: object | undefined) {
+  if (body === undefined) return;
   try {
-    const { current, healthy, all } = state();
-    const edit = decide(structuredClone(all));
-    if (!("id" in edit)) return edit.result;
-    const { id, body, duplicates = [], reconnect, saved } = edit;
-    const previous = Object.hasOwn(all, id) ? all[id] : undefined;
-    const unchanged = healthy && !duplicates.length && JSON.stringify(previous) === JSON.stringify(body);
-    if (unchanged && !reconnect) {
-      if (saved) saved(authVersion());
-      return edit.result;
-    }
-    const prior = current && authVersion();
-    if (unchanged && current) {
-      // A re-login is a new authorization even when the stored bytes match.
-      save(file, current, prior);
-      const after = changed(prior, [id]);
-      saved?.(after);
-      return edit.result;
-    }
-    for (const key of duplicates) delete all[key];
-    if (body) Object.defineProperty(all, id, { value: body, enumerable: true, configurable: true });
-    else delete all[id];
-    const bytes = JSON.stringify(all, null, 2) + "\n";
-    if (current !== undefined) save(healthy ? file + ".bak" : `${file}.bad-${crypto.randomUUID()}`, current);
-    save(file, bytes, prior);
-    const after = changed(prior, [id, ...duplicates]);
-    saved?.(after);
-    return edit.result;
-  } catch (error) {
-    failed = true;
-    if (error instanceof Error && error.message === "Cannot read saved sign-ins") throw error;
-    throw failure("Cannot update saved sign-ins", error);
-  } finally {
-    try {
-      steady(() => {
-        if (readFileSync(lock, "utf8") === marker) unlinkSync(lock);
-      });
-    } catch (error) { if (!failed) throw failure("Cannot unlock saved sign-ins", error); }
-  }
+    const copy: unknown = confidential(() => JSON.parse(JSON.stringify(body)));
+    if (copy && typeof copy === "object" && !Array.isArray(copy)) return copy as Record<string, unknown>;
+  } catch { /* serialization errors may contain credential text */ }
+  throw new Refusal("invalid_request");
 }
 
-export function changeAuth(id: string, body?: object) {
-  // Plugin objects can implement getters or toJSON. Serialize before taking the lock.
-  const copy = body && JSON.parse(JSON.stringify(body));
-  if (body && (!copy || typeof copy !== "object")) throw new Error("Invalid sign-in");
-  editAuth(all => {
-    const previous = Object.hasOwn(all, id) ? all[id] : undefined;
-    // Imports, config callbacks and detached hooks have no selected seat.
-    if (packageBound(previous)) throw new Error("Select the saved sign-in first");
-    return { id, body: copy && seatBody(copy, previous), result: undefined };
-  });
+export function renewMarker(key: string, owns: () => boolean) {
+  const digest = createHash("sha256").update(key).digest("hex").slice(0, 16);
+  if (!owns()) throw new Refusal("account_changed");
+  try {
+    const fd = openSync(`${authFile}.renew-${digest}.lock`, "r");
+    try {
+      const bytes = Buffer.alloc(256);
+      const size = readSync(fd, bytes, 0, bytes.length, null);
+      if (size > 0 && size < bytes.length && isUtf8(bytes.subarray(0, size)) && owns()) {
+        return bytes.toString("utf8", 0, size);
+      }
+    } finally { closeSync(fd); }
+  } catch { /* the marker is no longer usable */ }
+  throw new Refusal("account_changed");
+}
+
+export function authChange(all: Record<string, unknown>, change: {
+  key: string; body?: object; duplicates?: string[]; markers?: Record<string, string>; reconnect?: boolean;
+}): AuthChange {
+  const { key, body, duplicates = [], markers = {}, reconnect = false } = change;
+  const expected: AuthChange["expected"] = Object.create(null);
+  for (const slot of [key, ...duplicates]) expected[slot] = Object.hasOwn(all, slot) ? JSON.stringify(all[slot]) : null;
+  return { key, body: body && JSON.stringify(body), expected, markers, reconnect };
+}
+
+export async function commitAuth(kind: AuthKind, change: AuthChange, options?: Parameters<typeof saveAuth>[2]) {
+  if (publicOnly) throw new Refusal("invalid_state");
+  const { previous, version } = await saveAuth(kind, change, options);
+  if (kind !== "check" && previous && version && !sameVersion(previous, version)) {
+    if (changes.length === 64) changes.shift();
+    changes.push({ before: previous, after: version, slots: Object.keys(change.expected) });
+  }
+  return { previous, version };
+}
+
+export async function changeAuth(index: number, id: string, body?: object) {
+  if (publicOnly) throw new Refusal("invalid_state");
+  initAuth(index);
+  const copy = copyAuth(body);
+  const all = readAuth();
+  const prior = Object.hasOwn(all, id) ? all[id] : undefined;
+  // Imports and config callbacks have no selected seat.
+  if (packageBound(prior)) throw new Refusal("account_changed");
+  await commitAuth("set", authChange(all, { key: id, body: copy && seatBody(copy, prior) }));
 }

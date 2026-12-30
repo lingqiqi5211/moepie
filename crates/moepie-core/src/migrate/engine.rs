@@ -131,15 +131,32 @@ pub(super) fn cleanup(path: &Path, p: &dyn Progress) -> Result<()> {
     Ok(())
 }
 
-/// Every running version holds an OS lock on a `run-` file until it exits.
+pub(super) const COOPERATING: &str = "run-auth-";
+
+/// Migration excludes every running version. The credential writer only
+/// excludes programs that still write with a disposable timestamp marker.
 pub(super) fn idle(root: &Path) -> Result<()> {
+    check_leases(root, |_| true)
+}
+
+pub(crate) fn legacy_idle(root: &Path) -> Result<()> {
+    check_leases(root, |name| {
+        !name
+            .strip_prefix(COOPERATING)
+            .is_some_and(|token| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
+}
+
+fn check_leases(root: &Path, include: impl Fn(&str) -> bool) -> Result<()> {
     let runtime = root.join(RUNTIME);
     if !exists(&runtime)? {
         return Ok(());
     }
     for item in fs::read_dir(runtime)? {
         let item = item?;
-        if item.file_name().to_string_lossy().starts_with("run-") {
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("run-") && include(&name) {
             let path = item.path();
             exists(&path)?;
             let lease = match fs::File::open(path) {
@@ -727,3 +744,7 @@ impl Upgrade for Migration<'_> {
         self.finish(&root, self.revert(&root))
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/migrate_lease.rs"]
+mod tests;

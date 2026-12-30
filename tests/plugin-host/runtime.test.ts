@@ -4,10 +4,9 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { Renewals, checkEvery, heavyAfter, heldMemory } from "../../plugin-host/src/lifetime.ts";
 import { valid } from "../../plugin-host/src/pipes.ts";
-import type { FromHost, ToHost } from "../../plugin-host/src/wire.ts";
+import { connect, type Reply, type Request } from "./hosts.ts";
 
-const entry = resolve(import.meta.dir, "../../plugin-host/src/main.ts");
-async function run(files: string[], react: (frame: FromHost, write: (frame: ToHost) => void) => void, damaged = false) {
+async function run(files: string[], react: (frame: Reply, write: (frame: Request) => void) => void, damaged = false) {
   const cwd = mkdtempSync(resolve(tmpdir(), "host-test-"));
   const auth = resolve(cwd, "plugin-auth.json");
   writeFileSync(damaged ? auth + ".bak" : auth, JSON.stringify({ old: { type: "api", key: "dummy" } }));
@@ -17,32 +16,21 @@ async function run(files: string[], react: (frame: FromHost, write: (frame: ToHo
     writeFileSync(target, file);
     return { spec: `plugin-${index}`, target, options: { index } };
   });
-  const proc = Bun.spawn([process.execPath, "--no-install", entry], {
-    cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: {
-      HOME: cwd, USERPROFILE: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd, XDG_CONFIG_HOME: cwd,
-      SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, BUN_DISABLE_TELEMETRY: "1",
-      HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9",
-    },
+  const { child: proc, auth: peer, frames: incoming, send: write } = connect(cwd, false, {
+    HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9",
   });
-  const write = (msg: ToHost) => { proc.stdin.write(JSON.stringify(msg) + "\n"); void proc.stdin.flush(); };
   const timer = setTimeout(() => proc.kill(), 4000);
   const logs = new Response(proc.stderr).text();
-  const frames: FromHost[] = [];
+  const frames: Reply[] = [];
   try {
     write({ v: "1", id: 1, method: "init", params: { directory: cwd, plugins, serial: false, heavyMb: 512, prefer: { p: "plugin-0" }, config: { tag: "first" }, providerOptions: {} } });
-    let pending = "";
-    for await (const chunk of proc.stdout) {
-      pending += Buffer.from(chunk).toString();
-      const lines = pending.split("\n");
-      pending = lines.pop()!;
-      for (const line of lines) {
-        const frame = JSON.parse(line) as FromHost;
-        frames.push(frame);
-        react(frame, write);
-      }
+    for await (const frame of incoming) {
+      frames.push(frame);
+      react(frame, write);
     }
-    expect(pending).toBe("");
-    return { frames, code: await proc.exited, stderr: await logs, auth: JSON.parse(readFileSync(auth, "utf8")) };
+    const stderr = await logs;
+    expect(stderr).not.toContain("fixture-private");
+    return { frames, code: await proc.exited, stderr, auth: JSON.parse(readFileSync(auth, "utf8")), saves: peer.seen };
   } finally {
     clearTimeout(timer);
     if (proc.exitCode == null) proc.kill();
@@ -55,7 +43,7 @@ test("shared factories and ordered config keep functions, switch ownership and o
   const result = await run([
     `export default async (ctx, opts) => {
       await Bun.sleep(30);
-      await ctx.client.auth.set({path:{id:'other'},body:{type:'api',key:'fixture'}});
+      await ctx.client.auth.set({path:{id:'other'},body:{type:'api',key:'fixture-private-init'}});
       console.log('first log'); console.warn({body:'private'});
       return { auth:{provider:'p',options:[{key:'a', label:'A',default:true}]}, config(c){c.fn=()=>c.tag+opts.index} };
     }`,
@@ -77,7 +65,11 @@ test("shared factories and ordered config keep functions, switch ownership and o
     { spec: "plugin-1", provides: ["p"], ok: true, reason: null },
     { spec: "plugin-2", provides: [], ok: false, reason: "bad config" },
   ]);
-  expect(result.auth).toEqual({ old: { type: "api", key: "dummy" }, other: { type: "api", key: "fixture" } });
+  expect(result.auth).toEqual({ old: { type: "api", key: "dummy" }, other: { type: "api", key: "fixture-private-init" } });
+  expect(result.saves).toEqual([{
+    v: "1", id: 1, type: "saveAuth", serial: 1, kind: "set", index: 0, before: expect.any(Number),
+    change: { key: "other", body: '{"type":"api","key":"fixture-private-init"}', expected: { other: null }, markers: {}, reconnect: false },
+  }]);
   expect(result.frames.at(-1)).toEqual({ v: "1", id: 3, type: "stopped" });
   expect(result.code).toBe(0);
 });
@@ -169,6 +161,29 @@ test("RSS must remain over the limit after GC and the startup grace", () => {
   held = 700;
   expect(check(720, 500)).toBe(500);
   expect(collections).toBe(2);
+});
+
+test("a reservation reply must name one call and ticket with a boolean decision", () => {
+  const base = { v: "1", method: "authReserved", id: 2, ticket: 1, granted: false };
+  expect(valid(base)).toBe(true);
+  expect(valid({ ...base, granted: true })).toBe(true);
+  for (const edit of [{ ticket: 0 }, { ticket: 2 ** 32 }, { granted: 1 }, { serial: 1 }, { granted: undefined }]) {
+    expect(valid({ ...base, ...edit })).toBe(false);
+  }
+});
+
+test("Bun accepts only the private receipt shape for authResult", () => {
+  const base = { v: "1", method: "authResult", id: 2, serial: 1, status: "ok" };
+  expect(valid(base)).toBe(true);
+  const version = { modified: "1700000000000000000", size: 42, inode: "1" };
+  expect(valid({ ...base, previous: version, version: { ...version, modified: "1700000000000000001" } })).toBe(true);
+  expect(valid({ ...base, version: { modified: version.modified, size: 0, created: version.modified, inode: null } })).toBe(true);
+  for (const extra of [
+    { v: 1 }, { id: 0 }, { serial: 0 }, { serial: 2 ** 32 }, { serial: 1.5 }, { status: "saved" },
+    { type: "authResult" }, { change: { body: "fixture-private" } }, { path: "plugin-auth.json" },
+    { version: { ...version, size: -1 } }, { version: { ...version, modified: 42 } },
+    { version: { ...version, created: "2" } }, { previous: { ...version, extra: 1 } },
+  ]) expect(valid({ ...base, ...extra })).toBe(false);
 });
 
 test("Bun checks the shared request examples and rejects unknown fields", async () => {

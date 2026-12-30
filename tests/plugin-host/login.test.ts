@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Form, LoginRequest, WriteGuard } from "../../plugin-host/src/wire.ts";
 import { Sandbox } from "./hosts.ts";
@@ -10,7 +10,6 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 export default async ({ client, magpie }) => ({ auth: {
   provider: 'local',
   same(a, b) {
-    if (existsSync('plugin-auth.json.lock')) throw Error('lock');
     if (a.uid === 'race') {
       const all = JSON.parse(readFileSync('plugin-auth.json','utf8'));
       all.local = { type: 'api', key: 'fixture-private-new' };
@@ -153,8 +152,15 @@ test("re-login favors its own stable slot and removes only explicit duplicates i
   const pending = await login(host, send)(target);
   expect(pending.account).toBe("local#b");
   const concurrent = { ...box.read(), foreign: { x: [1] }, "local#c": prior("updated", "u2") };
+  host.auth.paused = true;
+  const id = send({ method: "commitLogin", handle: pending.handle });
+  const save = await host.auth.until("saveAuth");
+  expect(save).toMatchObject({ id, kind: "login", binding, change: { key: "local#b", reconnect: true } });
+  expect(save.change.expected).toEqual({ local: JSON.stringify(concurrent.local), "local#b": JSON.stringify(concurrent["local#b"]) });
+  expect(Object.keys(save.change.markers).sort()).toEqual(["local", "local#b"]);
   box.save(concurrent);
-  send({ method: "commitLogin", handle: pending.handle }); await host.until("saved");
+  host.auth.finish(save);
+  await host.until("saved");
   expect(box.read(".bak")).toEqual(concurrent);
   expect(box.read()).toEqual({ "local#b": expect.objectContaining({ accountId: "old", access: "fixture-private-good" }),
     "local#c": concurrent["local#c"], foreign: { x: [1] } });
@@ -318,41 +324,84 @@ function guarded(box: Sandbox, before = Date.now() + 5000): WriteGuard {
   return { before, config };
 }
 
-test("a commit deadline crossed after taking the auth marker is a clean refusal", async () => {
-  await using box = new Sandbox();
-  box.plugin("local", `import { existsSync } from 'node:fs';
-    export default () => {
-      const now = Date.now;
-      Date.now = () => now() + (existsSync('expire-on-lock') && existsSync('plugin-auth.json.lock') ? 60_000 : 0);
-      return { auth: { provider: 'local', methods: [{ type: 'api' }] } };
-    };`);
+test("an expired login guard refuses before submitting the save", async () => {
+  await using box = sandbox();
   box.save({ foreign: { preserve: [1, 2] } });
   const host = await box.host(), send = sender(host);
   send({ method: "apiKey", params: form({}, 0), key: "fixture-private-new" });
   const { handle } = await host.until("prepared");
-  const guard = guarded(box, Date.now() + 30_000);
-  writeFileSync(join(box.dir, "expire-on-lock"), "1");
-  send({ method: "commitLogin", handle, guard });
+  send({ method: "commitLogin", handle, guard: guarded(box, Date.now() - 1) });
   expect((await host.until("error")).code).toBe("invalid_state");
+  expect(host.auth.seen).toEqual([]);
   expect(box.read()).toEqual({ foreign: { preserve: [1, 2] } });
   expect(existsSync(box.file + ".bak")).toBe(false);
-  expect(existsSync(box.file + ".lock")).toBe(false);
   send({ method: "shutdown" });
   await host.stopped();
 });
 
-test("waiting writers recheck same-size same-mtime configuration, cancellation and deadlines under the lock", async () => {
+test("a committed login receipt can arrive after the lock wait budget and win against cancellation", async () => {
+  await using box = sandbox();
+  const host = await box.host(), send = sender(host);
+  host.auth.paused = true;
+  send({ method: "apiKey", params: form({}, 0), key: "fixture-private-new" });
+  const { handle } = await host.until("prepared");
+  const id = send({ method: "commitLogin", handle });
+  const save = await host.auth.until("saveAuth");
+  const deliver = host.auth.deferReply(save);
+  // Deliberately outlast both the lock budget and the old 500 ms receipt grace.
+  await Bun.sleep(Math.max(0, save.before + 550 - Date.now()));
+  expect(host.seen.some(f => (f.type === "error" || f.type === "saved") && f.id === id)).toBe(false);
+  const cancelId = send({ method: "cancelLogin", handle });
+  expect(await host.auth.until("cancelAuth")).toEqual({ v: "1", type: "cancelAuth", id, serial: save.serial });
+  deliver();
+  const replies = [await host.until("saved", "error"), await host.until("saved", "error")];
+  expect(replies).toContainEqual({ v: "1", type: "saved", id, account: "local" });
+  expect(replies).toContainEqual({ v: "1", type: "error", id: cancelId, code: "invalid_state", reason: null });
+  expect(box.read().local.key).toBe("fixture-private-new");
+  send({ method: "shutdown" });
+  await host.stopped();
+});
+
+test("a lost cancellation receipt leaves the login outcome unknown without replaying the save", async () => {
+  await using box = sandbox();
+  const host = await box.host(), send = sender(host);
+  host.auth.paused = true;
+  host.auth.dropCancellationReply = true;
+  send({ method: "apiKey", params: form({}, 0), key: "fixture-private-new" });
+  const { handle } = await host.until("prepared");
+  const id = send({ method: "commitLogin", handle });
+  const save = await host.auth.until("saveAuth");
+  const cancelId = send({ method: "cancelLogin", handle });
+  const cancel = await host.auth.until("cancelAuth");
+  expect(cancel).toEqual({ v: "1", type: "cancelAuth", id, serial: save.serial });
+  const replies = [await host.until("error"), await host.until("error")];
+  for (const id of [save.id, cancelId]) {
+    expect(replies).toContainEqual({ v: "1", type: "error", id, code: "auth_unknown", reason: null });
+  }
+  expect(host.auth.seen).toEqual([save, cancel]);
+  expect(existsSync(box.file)).toBe(false);
+  send({ method: "shutdown" });
+  await host.stopped();
+});
+
+test("pending login and logout saves honor config changes, cancellation and short deadlines", async () => {
   await using box = sandbox();
   box.save({ foreign: { preserve: [1,2] } });
-  const setting = join(box.dir, "settings.json"), lock = box.file + ".lock";
+  const setting = join(box.dir, "settings.json");
   writeFileSync(setting, '{"proxy":"one"}');
   const time = new Date(1730000000000);
   utimesSync(setting, time, time);
   const before = statSync(setting);
   const host = await box.host(), send = sender(host);
-  const held = async () => {
-    send({ method: "ping" }); await host.until("pong");
-    expect(readFileSync(lock, "utf8")).toBe("synthetic writer");
+  host.auth.paused = true;
+  let next = 0;
+  const held = async (id: number) => {
+    const pending = await host.auth.until("saveAuth", next);
+    next = host.auth.seen.indexOf(pending) + 1;
+    expect(pending.id).toBe(id);
+    send({ method: "ping" });
+    await host.until("pong");
+    return pending;
   };
   const prepared = async () => {
     send({ method: "apiKey", params: form({ email: "demo" }, 0), key: "fixture-private-new" });
@@ -360,38 +409,49 @@ test("waiting writers recheck same-size same-mtime configuration, cancellation a
   };
   const beforeWrite = guarded(box);
   const handle = await prepared();
-  writeFileSync(lock, "synthetic writer", { flag: "wx" });
-  send({ method: "commitLogin", handle, guard: beforeWrite });
-  await held();
+  const raced = await held(send({ method: "commitLogin", handle, guard: beforeWrite }));
   writeFileSync(setting, '{"proxy":"two"}');
   utimesSync(setting, time, time);
   expect(statSync(setting).size).toBe(before.size);
   expect(statSync(setting).mtimeMs).toBe(before.mtimeMs);
-  unlinkSync(lock);
+  host.auth.finish(raced);
   expect((await host.until("error")).code).toBe("account_changed");
   expect(box.read()).toEqual({ foreign: { preserve: [1,2] } });
   expect(existsSync(box.file + ".bak")).toBe(false);
 
   const cancelled = await prepared();
-  writeFileSync(lock, "synthetic writer", { flag: "wx" });
-  send({ method: "commitLogin", handle: cancelled, guard: guarded(box) });
-  await held();
-  send({ method: "cancelLogin", handle: cancelled });
-  await host.until("ack");
-  unlinkSync(lock);
-  expect(["invalid_state", "account_changed"]).toContain((await host.until("error")).code);
+  const writing = await held(send({ method: "commitLogin", handle: cancelled, guard: guarded(box) }));
+  const cancelId = send({ method: "cancelLogin", handle: cancelled });
+  expect(await host.auth.until("cancelAuth", next)).toEqual({ v: "1", type: "cancelAuth", id: writing.id, serial: writing.serial });
+  const replies = [await host.until("ack", "error"), await host.until("ack", "error")];
+  expect(replies).toContainEqual({ v: "1", id: cancelId, type: "ack" });
+  expect(replies).toContainEqual({ v: "1", id: writing.id, type: "error", code: "cancelled", reason: null });
   expect(box.read()).toEqual({ foreign: { preserve: [1,2] } });
 
   const expired = await prepared();
-  writeFileSync(lock, "synthetic writer", { flag: "wx" });
-  send({ method: "commitLogin", handle: expired, guard: guarded(box, Date.now() + 750) });
-  await held();
-  expect((await host.until("error")).code).toBe("invalid_state");
-  unlinkSync(lock);
+  const loginGuard = guarded(box, Date.now() + 750);
+  const saving = await held(send({ method: "commitLogin", handle: expired, guard: loginGuard }));
+  expect(saving.before).toBe(loginGuard.before);
+  await Bun.sleep(Math.max(0, saving.before - Date.now()) + 1);
+  host.auth.finish(saving);
+  expect((await host.until("error")).code).toBe("auth_busy");
   expect(box.read()).toEqual({ foreign: { preserve: [1,2] } });
 
+  for (const [status, code] of [["busy", "auth_busy"], ["legacy", "auth_legacy"], ["unsupported", "auth_unsupported"],
+      ["failed", "interrupted"], ["unknown", "auth_unknown"]] as const) {
+    const rejected = await prepared();
+    const request = await held(send({ method: "commitLogin", handle: rejected, guard: guarded(box) }));
+    host.auth.finish(request, status);
+    expect(await host.until("error")).toEqual({ v: "1", id: request.id, type: "error", code, reason: null });
+    send({ method: "commitLogin", handle: rejected });
+    expect((await host.until("error")).code).toBe("invalid_state");
+    expect(host.auth.seen.slice(next)).toEqual([]);
+    expect(box.read()).toEqual({ foreign: { preserve: [1,2] } });
+    expect(existsSync(box.file + ".bak")).toBe(false);
+  }
+
   const savedHandle = await prepared();
-  send({ method: "commitLogin", handle: savedHandle, guard: guarded(box) });
+  host.auth.finish(await held(send({ method: "commitLogin", handle: savedHandle, guard: guarded(box) })));
   await host.until("saved");
   send({ method: "cancelLogin", handle: savedHandle });
   expect((await host.until("error")).code).toBe("invalid_state");
@@ -400,22 +460,22 @@ test("waiting writers recheck same-size same-mtime configuration, cancellation a
   const params = { ...form(), account: "local", binding };
   const { index: _, inputs: _inputs, ...target } = params;
   const saved = box.read(), backup = box.read(".bak");
-  writeFileSync(lock, "synthetic writer", { flag: "wx" });
-  send({ method: "signOut", params: target, guard: guarded(box, Date.now() + 750) });
-  await held();
-  expect((await host.until("error")).code).toBe("invalid_state");
-  unlinkSync(lock);
+  const logoutGuard = guarded(box, Date.now() + 750);
+  const logout = await held(send({ method: "signOut", params: target, guard: logoutGuard }));
+  expect(logout.before).toBe(logoutGuard.before);
+  expect(logout).toMatchObject({ kind: "logout", binding, change: { key: "local", expected: { local: JSON.stringify(saved.local) } } });
+  expect(logout.change).not.toHaveProperty("body");
+  await Bun.sleep(Math.max(0, logout.before - Date.now()) + 1);
+  host.auth.finish(logout);
+  expect((await host.until("error")).code).toBe("auth_busy");
   expect(box.read()).toEqual(saved);
   expect(box.read(".bak")).toEqual(backup);
-  writeFileSync(lock, "synthetic writer", { flag: "wx" });
-  const id = send({ method: "signOut", params: target, guard: guarded(box) });
-  await held();
-  host.send({ v: "1", id, method: "abort" });
-  await held();
-  unlinkSync(lock);
+  const aborted = await held(send({ method: "signOut", params: target, guard: guarded(box) }));
+  host.send({ v: "1", id: aborted.id, method: "abort" });
+  expect(await host.auth.until("cancelAuth", next)).toEqual({ v: "1", type: "cancelAuth", id: aborted.id, serial: aborted.serial });
   expect(box.read()).toEqual(saved);
   expect(box.read(".bak")).toEqual(backup);
-  send({ method: "signOut", params: target, guard: guarded(box) });
+  host.auth.finish(await held(send({ method: "signOut", params: target, guard: guarded(box) })));
   await host.until("ack");
   expect(box.read()).toEqual({ foreign: { preserve: [1,2] } });
   send({ method: "shutdown" }); await host.stopped();

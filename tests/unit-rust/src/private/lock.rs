@@ -5,66 +5,7 @@ use std::{
     time::Duration,
 };
 
-use super::{ExclusiveMarker, FileLock, StaleMarker};
-
-#[cfg(windows)]
-#[test]
-fn only_windows_contention_keeps_a_failed_marker_attempt_pending() {
-    for code in [32, 33] {
-        let error = io::Error::from_raw_os_error(code);
-        assert!(ExclusiveMarker::is_busy(&error));
-    }
-    assert!(!ExclusiveMarker::is_busy(&io::Error::from_raw_os_error(5)));
-    assert!(ExclusiveMarker::is_busy(&ErrorKind::AlreadyExists.into()));
-}
-
-#[test]
-fn a_fresh_auth_marker_is_left_for_its_writer() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("plugin-auth.json.lock");
-    for owner in ["", "active"] {
-        fs::write(&path, owner).unwrap();
-        let result = ExclusiveMarker::try_take(path.clone());
-        assert!(matches!(result, Err(ref err) if err.kind() == ErrorKind::AlreadyExists));
-        assert_eq!(fs::read(&path).unwrap(), owner.as_bytes());
-    }
-}
-
-#[test]
-fn a_stale_auth_marker_cannot_remove_a_different_owner_with_the_same_timestamp() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("plugin-auth.json.lock");
-    let old = std::time::SystemTime::now() - Duration::from_secs(11);
-    let write = |owner| {
-        let mut file = fs::File::create(&path).unwrap();
-        std::io::Write::write_all(&mut file, owner).unwrap();
-        file.set_modified(old).unwrap();
-    };
-    write(b"old-owner");
-    let stale = StaleMarker::read(&path).unwrap();
-    write(b"new-owner");
-    assert_eq!(
-        fs::metadata(&path).unwrap().modified().unwrap(),
-        stale.modified
-    );
-    let error = stale.remove_if_unchanged(&path).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-    assert_eq!(fs::read(&path).unwrap(), b"new-owner");
-}
-
-#[test]
-fn a_touched_auth_marker_is_no_longer_stale() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("plugin-auth.json.lock");
-    let file = fs::File::create(&path).unwrap();
-    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(11))
-        .unwrap();
-    let stale = StaleMarker::read(&path).unwrap();
-    file.set_modified(std::time::SystemTime::now()).unwrap();
-    let error = stale.remove_if_unchanged(&path).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-    assert!(path.is_file());
-}
+use super::FileLock;
 
 #[test]
 fn a_failed_name_lookup_keeps_the_local_lock() {
@@ -160,6 +101,35 @@ fn lockless_volumes_can_still_update() {
             .unwrap()
         );
     }
+}
+
+impl FileLock {
+    // The reservation left by take_open when the mount lacks a lock service.
+    pub(crate) fn process_only(path: &Path) -> Self {
+        Self::reserve(path, Duration::ZERO, Path::canonicalize).unwrap()
+    }
+}
+
+#[test]
+fn a_process_only_reservation_does_not_grant_a_protected_system_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("plugin-auth.json.commit.lock");
+    fs::write(&path, b"lock identifier").unwrap();
+    let guard = FileLock::process_only(&path);
+    assert!(!guard.cross_process());
+    assert_eq!(
+        guard.verify_system(&path).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"lock identifier");
+    assert_eq!(
+        FileLock::try_take_system(&path).unwrap_err().kind(),
+        ErrorKind::TimedOut
+    );
+    drop(guard);
+    let system = FileLock::try_take_system(&path).unwrap();
+    assert!(system.cross_process());
+    system.verify_system(&path).unwrap();
 }
 
 #[test]

@@ -23,3 +23,7 @@ pub mod routes;
 #[doc(hidden)]
 pub mod secrets;
 pub mod usage;
+
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/private/home.rs"]
+mod test_home;

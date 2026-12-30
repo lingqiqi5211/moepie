@@ -13,8 +13,8 @@ pub(in crate::plugins) struct Packet {
     pub charge: Option<Charge>,
 }
 impl Packet {
-    pub(in crate::plugins) fn new(msg: ToHost) -> Result<Self> {
-        let mut bytes = serde_json::to_vec(&msg).map_err(|_| Failure::Protocol)?;
+    pub(in crate::plugins) fn new(msg: &ToHost) -> Result<Self> {
+        let mut bytes = serde_json::to_vec(msg).map_err(|_| Failure::Protocol)?;
         if bytes.len() > MAX_LINE_BYTES {
             return Err(Failure::Protocol.into());
         }
@@ -144,6 +144,7 @@ impl Pending {
 #[derive(Default)]
 struct State {
     last: u32,
+    auth: credentials::Book,
     pending: BTreeMap<Id, Pending>,
     // An empty entry reserves wire order while the caller prepares its frame.
     openings: BTreeMap<Id, Option<Packet>>,
@@ -164,6 +165,7 @@ impl State {
         Ok(id)
     }
     fn discard(&mut self, id: Id, abort: bool) {
+        self.auth.discard(id);
         let sent = self.openings.remove(&id).is_none();
         self.uploads.retain(|(key, _)| *key != id);
         self.credits.retain(|key| *key != id);
@@ -171,7 +173,7 @@ impl State {
             return;
         };
         if !self.dead && sent && abort && !matches!(call.phase, Phase::Done) {
-            let mut packet = Packet::new(ToHost::Abort { v: Version::V1, id }).expect("abort");
+            let mut packet = Packet::new(&ToHost::Abort { v: Version::V1, id }).expect("abort");
             packet.charge = call.charge.take();
             self.controls.push_back(packet);
         }
@@ -192,7 +194,7 @@ impl State {
                         let n = std::mem::take(&mut call.consumed);
                         call.credit += n;
                         return Some(
-                            Packet::new(ToHost::Credit {
+                            Packet::new(&ToHost::Credit {
                                 v: Version::V1,
                                 id,
                                 n,
@@ -233,6 +235,64 @@ pub(in crate::plugins) struct Channel {
     pub drained: Notify,
 }
 impl Channel {
+    pub(in crate::plugins) fn new(root: Option<std::path::PathBuf>) -> Self {
+        Self {
+            state: Mutex::new(State {
+                auth: credentials::Book::new(root),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    pub(in crate::plugins) fn initializing(&self, id: Id, index: usize, until: Option<Instant>) {
+        self.lock().auth.initializing(id, index, until);
+    }
+
+    pub(in crate::plugins) fn initialized(
+        &self,
+        plugins: &[Outcome],
+        prefer: &std::collections::BTreeMap<String, String>,
+    ) {
+        self.lock().auth.initialized(plugins, prefer);
+    }
+
+    pub(in crate::plugins) fn credential(
+        self: &Arc<Self>,
+        frame: FromHost,
+    ) -> std::result::Result<(), Failure> {
+        let mut state = self.lock();
+        // Keep replies out of the ordinary call window, including during
+        // shutdown. Bound unsolicited error replies if the host stops reading.
+        if state.dead || state.controls.len() >= MAX_CALLS * 2 {
+            return Err(Failure::Protocol);
+        }
+        let id = match &frame {
+            FromHost::ReserveAuth { id, .. } | FromHost::SaveAuth { id, .. } => Some(*id),
+            _ => None,
+        };
+        if id.is_some_and(|id| id.get() > state.last || state.openings.contains_key(&id)) {
+            return Err(Failure::Protocol);
+        }
+        if let Some(reply) = state.auth.dispatch(Arc::downgrade(self), frame)? {
+            state
+                .controls
+                .push_back(Packet::new(&reply).map_err(|_| Failure::Protocol)?);
+            self.ready.notify_one();
+        }
+        Ok(())
+    }
+
+    pub(in crate::plugins) fn saved(&self, serial: Id, result: credentials::ResultOfSave) {
+        let mut state = self.lock();
+        if let Some(reply) = state.auth.complete(serial, result) {
+            state
+                .controls
+                .push_back(Packet::new(&reply).expect("bounded credential receipt"));
+            self.ready.notify_one();
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -251,7 +311,7 @@ impl Channel {
             ToHost::Abort { id, .. } => Some(*id),
             _ => None,
         };
-        let packet = Packet::new(msg).map_err(|_| Failure::Protocol)?;
+        let packet = Packet::new(&msg).map_err(|_| Failure::Protocol)?;
         let mut state = self.lock();
         if state.dead {
             return Err(Failure::Exit);
@@ -299,7 +359,13 @@ impl Channel {
         );
         Ok(id)
     }
-    pub(super) fn open(&self, id: Id, packet: Packet, total: Option<usize>) -> Result<()> {
+    pub(super) fn open(
+        &self,
+        id: Id,
+        packet: Packet,
+        total: Option<usize>,
+        (request, end): (&ToHost, Instant),
+    ) -> Result<()> {
         let mut state = self.lock();
         let call = state.pending.get_mut(&id).ok_or(Failure::Stopped)?;
         call.charge = packet.charge.clone();
@@ -310,6 +376,7 @@ impl Channel {
             };
         }
         *state.openings.get_mut(&id).ok_or(Failure::Stopped)? = Some(packet);
+        state.auth.begin(id, request, end);
         self.ready.notify_one();
         Ok(())
     }
@@ -364,7 +431,8 @@ impl Channel {
         let premature = state.openings.contains_key(&id)
             || (!matches!(frame, FromHost::Error { .. })
                 && state.uploads.iter().any(|(key, _)| *key == id));
-        let Some(call) = state.pending.get_mut(&id) else {
+        let State { pending, auth, .. } = &mut *state;
+        let Some(call) = pending.get_mut(&id) else {
             return Ok(());
         };
         if matches!(call.phase, Phase::Done) {
@@ -373,6 +441,7 @@ impl Channel {
         let result = if premature {
             Err(Failure::Protocol.into())
         } else {
+            auth.reply(id, &frame)?;
             call.accept(frame)
         };
         let abort = matches!(result, Err(Error::Host(_)));
@@ -393,13 +462,16 @@ impl Channel {
     }
     pub(in crate::plugins) fn retire(&self) {
         let mut state = self.lock();
+        let notify = self.logins.load(Ordering::Acquire)
+            || !state.pending.is_empty()
+            || state.auth.has_recent();
+        state.auth.retire();
         if !self.closing.send_replace(true)
-            && self.logins.load(Ordering::Acquire)
+            && notify
             && !state.dead
-            && !state.pending.is_empty()
             && let Ok(id) = state.allocate()
         {
-            let packet = Packet::new(ToHost::RetireLogins { v: Version::V1, id }).expect("retire");
+            let packet = Packet::new(&ToHost::RetireLogins { v: Version::V1, id }).expect("retire");
             state.openings.insert(id, Some(packet));
             self.ready.notify_one();
         }
@@ -427,9 +499,67 @@ impl Channel {
         }
         state.pending.clear();
         if state.dead {
+            state.auth.disconnect();
             state.controls.clear();
             state.openings.clear();
         }
         self.ready.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retire_sends_retire_logins_when_pending_empty_and_recent_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = Channel::new(Some(dir.path().to_path_buf()));
+        let (tx, _rx) = mpsc::channel(4);
+        let call_id = channel.register(tx, true).unwrap();
+        let req = ToHost::Fetch {
+            v: Version::V1,
+            id: call_id,
+            window: WINDOW,
+            params: Box::new(Fetch {
+                provider: "demo".into(),
+                account: "demo".into(),
+                binding: "seat".into(),
+                model: "m".into(),
+                path: "/".into(),
+                method: "GET".into(),
+                proxy: "direct".into(),
+                ..Default::default()
+            }),
+            body: None,
+            body_bytes: None,
+        };
+        let packet = Packet::new(&req).unwrap();
+        channel
+            .open(
+                call_id,
+                packet,
+                None,
+                (&req, Instant::now() + Duration::from_secs(5)),
+            )
+            .unwrap();
+        let _opening = channel.write().await;
+        channel.release(call_id);
+        assert!(channel.empty());
+        let abort = channel.write().await;
+        assert!(
+            std::str::from_utf8(&abort.bytes)
+                .unwrap()
+                .contains(r#""method":"abort""#)
+        );
+        channel.retire();
+        let next = tokio::time::timeout(Duration::from_secs(1), channel.write())
+            .await
+            .expect("retire() must enqueue RetireLogins when recent is non-empty");
+        assert!(
+            std::str::from_utf8(&next.bytes)
+                .unwrap()
+                .contains(r#""method":"retireLogins""#)
+        );
     }
 }

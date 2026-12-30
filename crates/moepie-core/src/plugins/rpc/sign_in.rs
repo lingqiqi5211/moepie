@@ -17,9 +17,9 @@ pub struct SignInProof {
     pub(in crate::plugins) version: AuthVersion,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::plugins) struct AuthVersion {
+pub struct AuthVersion {
     pub modified: String,
     pub size: u64,
     pub created: Option<String>,

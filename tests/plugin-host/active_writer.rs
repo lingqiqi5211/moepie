@@ -1,56 +1,56 @@
-//! Hold a synthetic plugin-auth writer across real host starts and reloads.
+//! Hold the real system lock across host starts and reloads.
 use std::{
-    fs::{self, File},
-    io::{self, Write},
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, Write},
     path::PathBuf,
-    sync::mpsc::{self, RecvTimeoutError, Sender},
-    thread::{self, JoinHandle},
     time::{Duration, SystemTime},
 };
 
 pub(super) struct ActiveWriter {
     path: PathBuf,
     owner: &'static [u8],
-    stop: Sender<()>,
-    beat: Option<JoinHandle<io::Result<()>>>,
+    file: File,
 }
 
 impl ActiveWriter {
     pub(super) fn hold(path: PathBuf, owner: &'static [u8]) -> Self {
-        let mut file = File::create_new(&path).unwrap();
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 3);
+        let mut file = options.open(&path).unwrap();
+        file.try_lock().unwrap();
+        file.set_len(0).unwrap();
         file.write_all(owner).unwrap();
-        let (stop, end) = mpsc::channel();
-        // Tokio time may be paused. Touch only the original file, never a
-        // replacement at the same path. A missing marker must fail the test.
-        let beat = thread::spawn(move || {
-            while let Err(RecvTimeoutError::Timeout) = end.recv_timeout(Duration::from_secs(2)) {
-                file.set_modified(SystemTime::now())?;
-            }
-            Ok(())
-        });
-        Self {
-            path,
-            owner,
-            stop,
-            beat: Some(beat),
-        }
+        file.set_modified(SystemTime::now() - Duration::from_secs(20))
+            .unwrap();
+        Self { path, owner, file }
     }
 
-    pub(super) fn release(mut self) {
-        let _ = self.stop.send(());
-        self.beat.take().unwrap().join().unwrap().unwrap();
+    pub(super) fn assert_held(&self) {
+        let named = fs::symlink_metadata(&self.path).unwrap();
+        let held = self.file.metadata().unwrap();
+        assert!(named.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!((named.dev(), named.ino()), (held.dev(), held.ino()));
+        }
+        #[cfg(windows)]
+        assert_eq!(named.created().unwrap(), held.created().unwrap());
+        // On Windows the held range excludes reads through a second handle.
+        let mut file = &self.file;
+        let mut bytes = Vec::new();
+        file.rewind().unwrap();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, self.owner);
+    }
+
+    pub(super) fn release(self) {
+        self.assert_held();
+        self.file.unlock().unwrap();
         assert_eq!(fs::read(&self.path).unwrap(), self.owner);
-        fs::remove_file(&self.path).unwrap();
-    }
-}
-
-impl Drop for ActiveWriter {
-    fn drop(&mut self) {
-        // An assertion before release must also stop the thread before the
-        // sandbox is removed. Leave the original panic intact.
-        if let Some(beat) = self.beat.take() {
-            let _ = self.stop.send(());
-            let _ = beat.join();
-        }
     }
 }

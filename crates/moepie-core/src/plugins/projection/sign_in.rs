@@ -1,46 +1,16 @@
 use super::*;
-use crate::{accounts::PluginLapse, fs_store::ExclusiveMarker, plugins::SignIn};
-use std::{
-    fs::Metadata,
-    time::{SystemTime, UNIX_EPOCH},
+use crate::{
+    accounts::PluginLapse,
+    plugins::{
+        SignIn,
+        credentials::{Status, disk},
+    },
 };
 struct Lapse<'a> {
     provider: &'a rpc::Provider,
     position: usize,
     said: SignIn,
     version: &'a rpc::AuthVersion,
-}
-
-fn nanos(time: std::io::Result<SystemTime>) -> Option<u128> {
-    Some(time.ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos())
-}
-
-fn matches_version(file: &Metadata, version: &rpc::AuthVersion) -> bool {
-    if !file.is_file()
-        || file.len() != version.size
-        || !nanos(file.modified()).is_some_and(|modified| version.modified.parse() == Ok(modified))
-    {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        version.created.is_none()
-            && version.inode.as_deref().and_then(|n| n.parse::<u64>().ok()) == Some(file.ino())
-    }
-    #[cfg(windows)]
-    {
-        version.inode.is_none()
-            && nanos(file.created()).is_some_and(|created| {
-                version
-                    .created
-                    .as_deref()
-                    .and_then(|n| n.parse::<u128>().ok())
-                    == Some(created)
-            })
-    }
-    #[cfg(not(any(unix, windows)))]
-    false
 }
 
 fn seat<'a>(
@@ -216,31 +186,24 @@ impl Published {
             nonce: !slot.seat.is_empty(),
             expired: said == SignIn::Expired,
         };
-        let mut marker = None;
-        let mut busy = false;
+        let mut guard = None;
+        let mut retry = false;
         let result = Library::note_plugin_lapse(root, clock, lapsed, || {
-            marker = Some(
-                match ExclusiveMarker::try_take(root.join("plugin-auth.json.lock")) {
-                    Ok(owned) => owned,
-                    Err(error) => {
-                        busy = ExclusiveMarker::is_busy(&error);
-                        return Err(accounts::Error::Conflict);
-                    }
-                },
-            );
-            if !root
-                .join("plugin-auth.json")
-                .metadata()
-                .is_ok_and(|file| matches_version(&file, version))
-                || !current()
-            {
-                return Err(accounts::Error::Conflict);
-            }
-            Ok(())
+            let check = disk::try_lock(root).and_then(|held| {
+                if !held.matches_version(version) || !current() {
+                    return Err(Status::Changed);
+                }
+                held.verify()?;
+                guard = Some(held);
+                Ok(())
+            });
+            check.map_err(|status| {
+                retry = matches!(status, Status::Busy | Status::Legacy);
+                accounts::Error::Conflict
+            })
         });
-        // Release the marker after the logins lock, including any Windows
-        // retries required to remove our marker.
-        drop(marker);
-        if busy { Ok(None) } else { result.map(Some) }
+        // The credential version remains pinned until logins.json is replaced.
+        drop(guard);
+        if retry { Ok(None) } else { result.map(Some) }
     }
 }

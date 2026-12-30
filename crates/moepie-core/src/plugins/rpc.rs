@@ -9,7 +9,7 @@ mod relay;
 pub use readings::{Card, Outcome as CheckinOutcome, Reading, Resets, Reward, Target, Window};
 pub use relay::Bridge;
 mod sign_in;
-pub(super) use sign_in::AuthVersion;
+pub use sign_in::AuthVersion;
 pub use sign_in::{MovedLapse, SignInNotice, SignInProof};
 mod upload;
 
@@ -333,9 +333,9 @@ impl Snapshot {
         let mut ticket = self.ticket(false, end).await?;
         let mut msg = request(Version::V1, ticket.id);
         ticket.channel.relays.prepare(&mut msg);
-        ticket
-            .channel
-            .open(ticket.id, dispatch::Packet::new(msg)?, None)?;
+        let packet = dispatch::Packet::new(&msg)?;
+        ticket.channel.open(ticket.id, packet, None, (&msg, end))?;
+        drop(msg);
         let Message::Reply(frame) = timeout_at(end, ticket.receive())
             .await
             .map_err(|_| Failure::Timeout)??

@@ -15,7 +15,8 @@ type Reply = Extract<LoginRequest, { method: "callback" }>["reply"];
 type Attempt = {
   start: ReturnType<typeof observe>; auth: Auth; expires: number; timer: ReturnType<typeof setTimeout>;
   pi?: PiLogin; route: Pick<Target, "proxy" | "global">;
-  finish?: (reply: Reply) => unknown; plan?: ReturnType<typeof prepareLogin>; saving?: boolean;
+  finish?: (reply: Reply) => unknown; plan?: ReturnType<typeof prepareLogin>;
+  saving?: { cancel: AbortController; result: Promise<string> };
 };
 
 async function prompt(m: Method, inputs: Form["inputs"]): Promise<Question | null> {
@@ -82,6 +83,7 @@ export class Logins {
     const attempt = this.attempts.get(handle);
     if (attempt) {
       clearTimeout(attempt.timer);
+      attempt.saving?.cancel.abort();
       attempt.pi?.cancel();
       delete attempt.pi;
       delete attempt.finish;
@@ -102,18 +104,29 @@ export class Logins {
     return a;
   }
 
-  private write(signal: AbortSignal, guard: WriteGuard | undefined, live: () => boolean, claim: () => void = () => {}) {
-    const active = () => !signal.aborted && !this.retired && live() && (!guard || Date.now() < guard.before);
-    return {
-      check: () => { if (!active()) throw new Refusal("invalid_state"); },
-      allowed: () => {
-        if (!active() || (guard && !matchesConfig(guard)) || !active()) return false;
-        // Claim in the synchronous section. A later cancel may not report that
-        // an attempt was discarded after its write has already started.
-        claim();
-        return true;
-      },
+  private write(signal: AbortSignal, guard?: WriteGuard, expires = Infinity) {
+    const before = Math.min(guard?.before ?? Infinity, expires);
+    const check = () => {
+      if (this.retired || Date.now() >= before) throw new Refusal("invalid_state");
+      if (signal.aborted) throw new Refusal("cancelled");
     };
+    return { signal, before, check, verify: () => {
+      check();
+      if (guard && !matchesConfig(guard)) throw new Refusal("account_changed");
+      check();
+    } };
+  }
+
+  private async cancel(handle: string, attempt: Attempt) {
+    const pending = attempt.saving;
+    if (!pending) { this.drop(handle); return; }
+    pending.cancel.abort();
+    try { await pending.result; }
+    catch (error) {
+      if (error instanceof Refusal && error.code === "cancelled") return;
+      throw error;
+    }
+    throw new Refusal("invalid_state");
   }
 
   async run(request: LoginRequest, signal: AbortSignal): Promise<LoginReply> {
@@ -123,23 +136,24 @@ export class Logins {
     if (request.method === "signOut") {
       const owner = this.context.owners.get(request.params.provider);
       if (!owner) throw new Refusal("unsupported");
-      await signOut(accounts, request.params, this.write(signal, request.guard, () => true), owner.spec);
+      await signOut(accounts, request.params, this.write(signal, request.guard), owner.spec);
       return { type: "ack" };
     }
     if ("handle" in request) {
       const { handle } = request;
       const a = this.current(handle, signal);
       if (request.method === "cancelLogin") {
-        this.drop(handle);
+        await this.cancel(handle, a);
         return { type: "ack" };
       }
       if (request.method === "commitLogin") {
         const plan = a.plan;
         if (!plan || a.saving) throw new Refusal("invalid_state");
-        a.saving = true;
-        const write = this.write(signal, request.guard, () => this.attempts.get(handle) === a && Date.now() < a.expires,
-          () => this.drop(handle));
-        try { return { type: "saved", account: await saveLogin(accounts, plan, write) }; }
+        const cancel = new AbortController();
+        const write = this.write(AbortSignal.any([signal, cancel.signal]), request.guard, a.expires);
+        const result = saveLogin(accounts, plan, write);
+        a.saving = { cancel, result };
+        try { return { type: "saved", account: await result }; }
         finally { this.drop(handle); }
       }
       const finish = a.finish;

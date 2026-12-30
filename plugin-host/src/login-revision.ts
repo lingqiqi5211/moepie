@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import type { WriteGuard } from "./wire.ts";
 
 // Fixed paths shared with rpc::login::ConfigRevision. Capture them before any
-// plugin loads. Only the host uses the fingerprint, under its auth write lock.
+// plugin loads. Bun checks before sending the change and Rust checks at commit.
 const files = ["plugins.json", "plugins.json.bak", "settings.json", "v2/providers.json", "v2/gateway.json"].map(x => resolve(x));
 const limit = 8 << 20;
 

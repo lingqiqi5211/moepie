@@ -3,16 +3,19 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { format } from "node:util";
 import { validGuard } from "./login-revision.ts";
-import type { FromHost, ToHost } from "./wire.ts";
+import { authStatuses, type AuthResult, type FromHost, type ToHost } from "./wire.ts";
 
 const stdout = process.stdout.write.bind(process.stdout);
-const limit = 32 << 20;
+export const frameLimit = 32 << 20;
 
 // Keep one writer. Awaiting the callback before entering a factory also makes
 // its progress visible if the very next instruction exits or never returns.
 export function send(frame: FromHost): Promise<void> {
   const line = JSON.stringify(frame);
-  if (Buffer.byteLength(line) > limit) process.exit(1);
+  if (Buffer.byteLength(line) > frameLimit) {
+    if (frame.type === "saveAuth") throw new Error("Sign-in change exceeds the pipe limit");
+    process.exit(1);
+  }
   return new Promise((done) => stdout(line + "\n", (error) => error ? process.exit(1) : done()));
 }
 
@@ -80,6 +83,11 @@ export function drainLogs(): Promise<void> {
   });
 }
 
+// Fixed categories only. Plugin-controlled data is never logged from a private hook.
+export function lateDiagnostic(saved: boolean) {
+  writeLog(saved ? "plugin_auth_late_saved\n" : "plugin_auth_late_rejected\n");
+}
+
 const privateHook = new AsyncLocalStorage<boolean>();
 export function confidential<T>(fn: () => T) { return privateHook.run(true, fn); }
 
@@ -110,10 +118,22 @@ const policy = (x: unknown) => x === undefined || (object(x) && fields(x, ["http
   && typeof x.http === "string" && typeof x.https === "string" && (x.system === undefined || typeof x.system === "boolean")
   && Array.isArray(x.bypass) && x.bypass.every(v => typeof v === "string"));
 
+const identity = (x: unknown) => typeof x === "string" && /^[1-9][0-9]{0,19}$/.test(x);
+// Rust may encode the other platform's file identity as null.
+function authVersion(x: unknown) {
+  return object(x) && fields(x, ["modified", "size", "created", "inode"]) && identity(x.modified)
+    && typeof x.size === "number" && Number.isSafeInteger(x.size) && x.size >= 0
+    && ((identity(x.created) && x.inode == null) || (identity(x.inode) && x.created == null));
+}
+
 export function valid(x: unknown): x is ToHost {
   if (!object(x) || x.v !== "1" || !uint(x.id) || !x.id) return false;
   const only = (...keys: string[]) => fields(x, ["method", "v", "id", ...keys]);
   switch (x.method) {
+    case "authReserved": return only("ticket", "granted") && uint(x.ticket) && x.ticket > 0 && typeof x.granted === "boolean";
+    case "authResult": return only("serial", "status", "previous", "version") && uint(x.serial) && x.serial > 0
+      && authStatuses.includes(x.status as AuthResult["status"])
+      && (x.previous === undefined || authVersion(x.previous)) && (x.version === undefined || authVersion(x.version));
     case "init": {
       const p = x.params;
       return only("params") && object(p) && fields(p, ["plugins", "directory", "config", "prefer", "providerOptions", "serial", "heavyMb"])
@@ -180,7 +200,7 @@ export async function readFrames(dispatch: (request: ToHost) => void) {
       const end = bytes.indexOf(10, start);
       const part = bytes.subarray(start, end < 0 ? bytes.length : end);
       size += part.length;
-      if (size > limit) process.exit(1);
+      if (size > frameLimit) process.exit(1);
       parts.push(part);
       if (end < 0) break;
       const frame: unknown = JSON.parse(decoder.decode(Buffer.concat(parts, size)));

@@ -36,8 +36,10 @@ async fn busy_notice_during_move(action: AfterMove) {
         }
     };
     fs::write(&logins, original.to_string()).unwrap();
-    let marker_path = s.path("plugin-auth.json.lock");
-    let writer = ActiveWriter::hold(marker_path.clone(), b"synthetic active writer");
+    let writer = ActiveWriter::hold(
+        s.path("plugin-auth.json.commit.lock"),
+        b"synthetic active writer",
+    );
     if let Some(notice) = initial_notice {
         marker(&s, notice, true);
     }
@@ -79,7 +81,7 @@ async fn busy_notice_during_move(action: AfterMove) {
     assert_eq!(control.address(), Some(after));
     service.base = format!("http://{after}/v1");
     wait_for_marker(&s, &format!("lapse-host-{}", after.port())).await;
-    assert_eq!(fs::read(&marker_path).unwrap(), b"synthetic active writer");
+    writer.assert_held();
     assert_eq!(fs::read_to_string(&logins).unwrap(), original.to_string());
 
     let auth = s.path("plugin-auth.json");
@@ -164,7 +166,7 @@ async fn busy_notice_during_move(action: AfterMove) {
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("pending renewal was lost (listener moved after {listener_moved:?}, marker released after {released:?})"));
+        .unwrap_or_else(|_| panic!("pending renewal was lost (listener moved after {listener_moved:?}, lock released after {released:?})"));
         assert_availability(&service, true).await;
     } else if matches!(action, AfterMove::Expire | AfterMove::RequestExpiry) {
         let mut saved = timeout(Duration::from_secs(4), async {
@@ -175,7 +177,7 @@ async fn busy_notice_during_move(action: AfterMove) {
                 }
                 sleep(Duration::from_millis(20)).await;
             }
-        }).await.unwrap_or_else(|_| panic!("pending expiry was lost (listener moved after {listener_moved:?}, marker released after {released:?})"));
+        }).await.unwrap_or_else(|_| panic!("pending expiry was lost (listener moved after {listener_moved:?}, lock released after {released:?})"));
         saved[0].as_object_mut().unwrap().remove("lapsed");
         assert_eq!(saved, original);
         assert_availability(&service, false).await;
@@ -192,7 +194,7 @@ async fn busy_notice_during_move(action: AfterMove) {
             })
             .await
             .is_err(),
-            "a superseded renewal changed preferences after releasing the marker at {released:?}"
+            "a superseded renewal changed preferences after releasing the lock at {released:?}"
         );
         assert!(
             !s.path("logins.json.bak").exists(),

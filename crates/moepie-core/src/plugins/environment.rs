@@ -104,6 +104,7 @@ impl Environment {
             "lifetime.ts",
             "context.ts",
             "auth.ts",
+            "auth-commit.ts",
             "accounts.ts",
             "seat.ts",
             "refresh.ts",
@@ -133,6 +134,7 @@ impl Environment {
                 .arg(directory.join("main.ts"))
         });
         Ok(Launch {
+            credentials: (!public_only).then(|| self.root.clone()),
             command,
             log,
             limits: Limits::default(),

@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
-    fs::{self, File, OpenOptions},
-    io::{self, ErrorKind, Write},
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, ErrorKind, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     thread,
@@ -26,6 +26,69 @@ pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Read a regular file and its metadata from one handle. The protected store
+/// uses literal paths so a symlink cannot bypass the directory's writer lock.
+pub(crate) fn read_regular(path: &Path) -> io::Result<Option<(Vec<u8>, Metadata)>> {
+    patiently(|| {
+        let Some(named) = regular_metadata_once(path)? else {
+            return Ok(None);
+        };
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options
+                .share_mode(7) // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+                .custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        }
+        let mut file = options.open(path)?;
+        let before = file.metadata()?;
+        check_regular(&before)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let after = file.metadata()?;
+        if after.len() != bytes.len() as u64
+            || after.modified()? != before.modified()?
+            || before.modified()? != named.modified()?
+        {
+            return Err(io::Error::other("file changed during read"));
+        }
+        Ok(Some((bytes, after)))
+    })
+}
+
+pub(crate) fn regular_metadata(path: &Path) -> io::Result<Option<Metadata>> {
+    patiently(|| regular_metadata_once(path))
+}
+
+fn regular_metadata_once(path: &Path) -> io::Result<Option<Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            check_regular(&meta)?;
+            Ok(Some(meta))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn check_regular(meta: &Metadata) -> io::Result<()> {
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(meta) & 0x0400 != 0 {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    if !meta.is_file() {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(())
 }
 
 /// The full path of an existing file, with its links followed.
@@ -55,27 +118,52 @@ pub fn write_atomic(path: &Path, data: &[u8], access: Access) -> io::Result<()> 
     if read(&path)?.is_some_and(|now| now == data) && !open_to_others(&path, access) {
         return Ok(());
     }
+    replace(&path, data, access, None)
+}
+
+/// Replace the literal destination even when its bytes already match. When
+/// supplied, the old timestamp is a strict lower bound on the new version.
+pub(crate) fn replace_private(
+    path: &Path,
+    data: &[u8],
+    modified_after: Option<SystemTime>,
+) -> io::Result<()> {
+    regular_metadata(path)?;
+    replace(path, data, Access::Private, modified_after)
+}
+
+fn replace(
+    path: &Path,
+    data: &[u8],
+    access: Access,
+    modified_after: Option<SystemTime>,
+) -> io::Result<()> {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
     fs::create_dir_all(dir)?;
 
-    let (mut file, temp) = Temp::create(&path)?;
+    let (mut file, temp) = Temp::create(path)?;
     file.write_all(data)?;
     #[cfg(unix)]
-    set_mode(&file, &path, access)?;
+    set_mode(&file, path, access)?;
+    #[cfg(not(unix))]
+    let _ = access;
+    if let Some(previous) = modified_after {
+        advance_modified(&file, previous)?;
+    }
     // On the disk before it is renamed: a machine that went down between the two
     // left files at their full length with every byte zero.
     file.sync_all()?;
     drop(file);
-    patiently(|| fs::rename(&temp.0, &path))?;
+    patiently(|| fs::rename(&temp.0, path))?;
     // The rename itself reaches the disk with the folder. The new file is in
     // place either way, so failing here fails nothing.
     #[cfg(unix)]
     let _ = File::open(dir).and_then(|dir| dir.sync_all());
 
-    remove_stale_temps(&path, dir);
+    remove_stale_temps(path, dir);
     Ok(())
 }
 
@@ -95,6 +183,21 @@ pub(crate) fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
     #[cfg(unix)]
     let _ = File::open(dir).and_then(|dir| dir.sync_all());
     Ok(())
+}
+
+fn advance_modified(file: &File, previous: SystemTime) -> io::Result<()> {
+    if file.metadata()?.modified()? > previous {
+        return Ok(());
+    }
+    // Start close to the old timestamp, with room for coarser filesystems.
+    for step in [Duration::from_millis(2), Duration::from_secs(2)] {
+        let next = previous.checked_add(step).ok_or(ErrorKind::InvalidData)?;
+        file.set_modified(next)?;
+        if file.metadata()?.modified()? > previous {
+            return Ok(());
+        }
+    }
+    Err(io::Error::other("replacement timestamp did not advance"))
 }
 
 /// Check the prerequisites for an atomic replacement without touching the
@@ -154,8 +257,7 @@ fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 }
 
 fn is_sharing_violation(e: &io::Error) -> bool {
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+    matches!(e.raw_os_error(), Some(32 | 33)) // SHARING_VIOLATION or LOCK_VIOLATION
 }
 
 /// The file at the end of the symlinks at `path`, there or not.

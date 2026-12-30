@@ -508,7 +508,7 @@ async fn next_sign_in(published: &Published) -> Option<rpc::SignInNotice> {
 }
 
 #[tokio::test]
-async fn plugin_sign_in_retries_only_after_the_synthetic_auth_marker_is_released() {
+async fn plugin_sign_in_retries_only_after_the_legacy_auth_marker_is_removed() {
     let s = TestSandbox::new();
     let (host, published) = lapse_listing(&s, "renewed").await;
     let root = s.path("data");
@@ -517,17 +517,21 @@ async fn plugin_sign_in_retries_only_after_the_synthetic_auth_marker_is_released
     let original = json!([{"id":LAPSE_SEAT,"agent":"plugin:local","home":"local",
         "user":"example", "on":true, "lapsed":"Sign in again", "future":[1,2]}]);
     fs::write(&logins, original.to_string()).unwrap();
-    fs::write(&marker, "synthetic active writer").unwrap();
+    fs::write(&marker, "legacy writer").unwrap();
+    let writer = fs::OpenOptions::new().write(true).open(&marker).unwrap();
+    writer
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(11))
+        .unwrap();
+    let modified = writer.metadata().unwrap().modified().unwrap();
+    drop(writer);
     let [notice]: [_; 1] = published.take_sign_in().try_into().ok().unwrap();
     assert!(
         published
             .note_sign_in(&root, Arc::new(SystemClock), &notice, || true)
             .is_err()
     );
-    assert_eq!(
-        fs::read_to_string(&marker).unwrap(),
-        "synthetic active writer"
-    );
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "legacy writer");
+    assert_eq!(fs::metadata(&marker).unwrap().modified().unwrap(), modified);
     assert_eq!(fs::read_to_string(&logins).unwrap(), original.to_string());
     fs::remove_file(&marker).unwrap();
 

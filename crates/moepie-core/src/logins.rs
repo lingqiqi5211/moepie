@@ -80,6 +80,12 @@ pub enum Error {
     ClaudeShortLink,
     #[error("account storage changed, private recovery copy retained")]
     Recovery,
+    #[error("plugin credentials are busy, changes were not saved. Please try again")]
+    AuthBusy,
+    #[error("quit the previous Moepie version before saving plugin sign-ins")]
+    AuthLegacy,
+    #[error("plugin sign-ins require a file system with cross-process locking")]
+    AuthUnsupported,
     #[error("too many pending operations")]
     Busy,
 }

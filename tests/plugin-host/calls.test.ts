@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import type { Fetch, FromHost, ToHost } from "../../plugin-host/src/wire.ts";
+import type { Fetch } from "../../plugin-host/src/wire.ts";
+import { connect, type Reply, type Request } from "./hosts.ts";
 
 const source = `export default ({magpie}) => ({
   provider: { id: 'local', async models() {
@@ -25,33 +26,18 @@ const source = `export default ({magpie}) => ({
 const params: Fetch = { provider: "local", account: "", model: "model", method: "POST", path: "/stall", session: "", headers: {}, proxy: "direct" };
 const fetch = { v: "1", id: 2, method: "fetch", params, window: 524288 } as const;
 
-async function run(react: (frame: FromHost, send: (msg: ToHost) => void) => void) {
+async function run(react: (frame: Reply, send: (msg: Request) => void) => void) {
   const cwd = mkdtempSync(resolve(tmpdir(), "provider-test-"));
   const target = resolve(cwd, "fixture.ts");
   writeFileSync(target, source);
-  const entry = resolve(import.meta.dir, "../../plugin-host/src/main.ts");
-  const proc = Bun.spawn([process.execPath, "--no-install", entry], {
-    cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: {
-      HOME: cwd, USERPROFILE: cwd, XDG_CONFIG_HOME: cwd, TMPDIR: cwd, TEMP: cwd, TMP: cwd,
-      SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, BUN_DISABLE_TELEMETRY: "1",
-    },
-  });
+  const { child: proc, auth, frames, send } = connect(cwd);
   const timer = setTimeout(() => proc.kill(), 5000);
   const logs = new Response(proc.stderr).text();
-  const send = (msg: ToHost) => { proc.stdin.write(JSON.stringify(msg) + "\n"); void proc.stdin.flush(); };
   try {
     send({ v: "1", id: 1, method: "init", params: { directory: cwd, config: {}, plugins: [{ spec: "fixture", target }],
       providerOptions: {}, prefer: {}, heavyMb: 0, serial: false } });
-    let pending = "";
-    for await (const bytes of proc.stdout) {
-      const lines = (pending + Buffer.from(bytes).toString()).split("\n");
-      pending = lines.pop()!;
-      for (const line of lines) {
-        expect(line.includes("fixture-private")).toBe(false);
-        react(JSON.parse(line), send);
-      }
-    }
-    expect(pending).toBe("");
+    for await (const frame of frames) react(frame, send);
+    expect(auth.seen).toEqual([]);
     expect(await proc.exited).toBe(0);
     expect(await logs).not.toContain("fixture-private");
   } finally {

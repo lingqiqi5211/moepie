@@ -9,6 +9,19 @@ export type SignInProof = { binding: string; seat: string; order: number; versio
 // Positive uint32, local to this pipe pair. Abort and expire target existing IDs.
 type Call = { v: "1"; id: number };
 
+export type AuthKind = "login" | "logout" | "set" | "late" | "renew" | "check";
+export type AuthChange = {
+  key: string; body?: string; expected: Record<string, string | null>;
+  markers: Record<string, string>; reconnect: boolean; observed?: AuthVersion;
+};
+export const authStatuses = ["ok", "busy", "changed", "cancelled", "legacy", "unsupported", "failed", "unknown"] as const;
+export type AuthResultVersion = { modified: string; size: number; created?: string | null; inode?: string | null };
+export type AuthReserved = Call & { method: "authReserved"; ticket: number; granted: boolean };
+export type AuthResult = Call & {
+  method: "authResult"; serial: number; status: typeof authStatuses[number];
+  previous?: AuthResultVersion; version?: AuthResultVersion;
+};
+
 export type Plugin = { spec: string; target: string; options?: Config | null };
 export type Phase = "import" | "config";
 export type PiIncompatibility = "pi-zcode@0.1.4" | "@rahularya01/pi-cursor@1.4.39";
@@ -66,7 +79,7 @@ export type LoginReply =
   | { type: "saved"; account: string }
   | { type: "ack" };
 
-export type ToHost = Call & (
+export type ToHost = AuthResult | AuthReserved | (Call & (
   | LoginRequest
   | { method: "retireLogins" }
   | ({ method: "providers" } & ListingRoutes)
@@ -81,7 +94,7 @@ export type ToHost = Call & (
   | { method: "setProviderOptions"; options: ProviderOptions }
   | { method: "abort" }
   | { method: "shutdown" }
-);
+));
 
 export type ErrorCode =
   | "invalid_state"
@@ -89,11 +102,17 @@ export type ErrorCode =
   | "config_failed"
   | "cancelled"
   | "unsupported" | "account_changed" | "invalid_request" | "proxy" | "refused" | "interrupted"
+  | "auth_busy" | "auth_legacy" | "auth_unsupported" | "auth_unknown"
   | "internal";
 
 export type FromHost =
   | (Call & (
       | LoginReply
+      | { type: "saveAuth"; serial: number; kind: AuthKind; change: AuthChange; before: number;
+          binding?: string; index?: number; ticket?: number }
+      | { type: "cancelAuth"; serial: number }
+      | { type: "reserveAuth"; ticket: number; key: string; binding?: string }
+      | { type: "releaseAuth"; ticket: number }
       | { type: "usage"; reading: ReturnType<typeof import("./projection.ts").reading> }
       | { type: "checkin"; reward: ReturnType<typeof import("./projection.ts").reward> }
       | { type: "providers"; providers: Provider[] }
