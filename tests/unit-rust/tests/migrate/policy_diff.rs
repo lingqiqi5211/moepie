@@ -135,9 +135,13 @@ fn old(exe: &Path, root: &Path, mirror_only: bool) -> Value {
         .env("T18_ROOT", root)
         .env("T18_MIRROR_ONLY", if mirror_only { "1" } else { "0" })
         .env("HOME", &home)
+        // Go reads USERPROFILE on Windows even with an explicit XDG cache.
+        .env("USERPROFILE", &home)
         .env("XDG_CONFIG_HOME", base)
         .env("XDG_CACHE_HOME", &cache)
         .env("TMPDIR", &cache)
+        .env("TEMP", &cache)
+        .env("TMP", &cache)
         .env("TZ", "UTC")
         .output()
         .unwrap();
