@@ -272,10 +272,29 @@ pub fn family_rows<'a>(
         .filter(move |m| split(&m.model.id).0 == family)
 }
 
+fn has_variants(models: &[Experience], id: &str) -> bool {
+    family_rows(models, id).nth(1).is_some()
+}
+
+impl Experience {
+    /// Display labels help select an experience. Only a distinct variant of a
+    /// multi-model family also fixes the thinking level sent to Google.
+    pub fn fixed_level(&self, models: &[Experience]) -> Option<&str> {
+        let id = self.model.id.as_str();
+        (!self.level.is_empty() && split(id).0 != id && has_variants(models, id))
+            .then_some(self.level.as_str())
+    }
+}
+
 pub fn pick<'a>(models: &'a [Experience], id: &str, effort: &str) -> Option<&'a Experience> {
     let variants = family_rows(models, id);
     if !split(id).1.is_empty() {
-        return variants.clone().find(|m| m.model.id == id);
+        // A saved variant must still exist. An explicit effort can reselect
+        // a sibling, while a request without one preserves the saved ID.
+        let saved = variants.clone().find(|m| m.model.id == id)?;
+        if effort.is_empty() {
+            return Some(saved);
+        }
     }
     let levels: Vec<String> = variants
         .clone()
@@ -304,7 +323,7 @@ pub fn catalog(models: &[Experience]) -> Vec<Model> {
             if !seen.insert(family) {
                 return None;
             }
-            if family_rows(models, family).nth(1).is_none() {
+            if !has_variants(models, &row.model.id) {
                 return Some(row.model.clone());
             }
             let mut model = pick(models, family, "").unwrap_or(row).model.clone();

@@ -80,15 +80,17 @@ fn legacy_routes(models: Value) -> Router {
 }
 
 fn unified_routes() -> Router {
+    unified_experiences(json!([
+        {"name":"gemini-3.7-flash-minimal","model":{}},
+        {"name":"gemini-3.7-flash-high","model":{}}
+    ]))
+}
+
+fn unified_experiences(rows: Value) -> Router {
     Router::new()
         .route(
             "/v1alpha:fetchConfig",
-            get(|| async {
-                Json(json!({"availableExperiences":[
-                    {"name":"gemini-3.7-flash-minimal","model":{}},
-                    {"name":"gemini-3.7-flash-high","model":{}}
-                ]}))
-            }),
+            get(move || async move { Json(json!({"availableExperiences":rows})) }),
         )
         .route(
             "/v1alpha:fetchQuotaStatus",
@@ -135,14 +137,79 @@ async fn unified_minimal_flash_uses_the_effort_of_the_selected_experience() {
 }
 
 #[tokio::test]
-async fn explicit_variant_is_routable_after_the_quota_read() {
-    let id = "gemini-3.7-flash-high";
-    let data = generate(agy_row(), unified_routes(), id, "low").await;
+async fn standalone_display_name_does_not_force_the_thinking_level() {
+    let id = "gemini-pro-agent";
+    let routes = unified_experiences(json!([
+        {"name":id,"model":{"displayName":"Gemini 3.1 Pro (High)"}}
+    ]));
+    let data = generate(agy_row(), routes, id, "low").await;
     assert_eq!(data["aicode"]["experience"], id);
     assert_eq!(
         data["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "low"
+    );
+}
+
+#[tokio::test]
+async fn lone_suffixed_model_does_not_force_the_thinking_level() {
+    let id = "gemini-3.1-pro-low";
+    let data = generate(legacy(), legacy_routes(json!({(id):{}})), id, "high").await;
+    assert_eq!(data["model"], id);
+    assert_eq!(
+        data["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
         "high"
     );
+}
+
+#[tokio::test]
+async fn named_base_can_be_selected_without_overriding_the_client_effort() {
+    let routes = legacy_routes(json!({
+        (FAMILY):{"displayName":"Gemini 3.7 Flash (Medium)"},
+        "gemini-3.7-flash-high":{"displayName":"Gemini 3.7 Flash (High)"}
+    }));
+    let data = generate(legacy(), routes, FAMILY, "low").await;
+    assert_eq!(data["model"], FAMILY);
+    assert_eq!(
+        data["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "low"
+    );
+}
+
+#[tokio::test]
+async fn explicit_effort_overrides_a_saved_variant_id() {
+    let routes = legacy_routes(json!({"gemini-3.7-flash-low":{},"gemini-3.7-flash-high":{}}));
+    let data = generate(legacy(), routes, "gemini-3.7-flash-high", "low").await;
+    assert_eq!(data["model"], "gemini-3.7-flash-low");
+    assert_eq!(
+        data["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "low"
+    );
+}
+
+#[tokio::test]
+async fn explicit_variant_is_routable_after_the_quota_read() {
+    let id = "gemini-3.7-flash-high";
+    let data = generate(agy_row(), unified_routes(), id, "low").await;
+    // The nearest available level to low is minimal, even for an old saved ID.
+    assert_eq!(data["aicode"]["experience"], "gemini-3.7-flash-minimal");
+    assert_eq!(
+        data["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "minimal"
+    );
+}
+
+#[test]
+fn explicit_effort_does_not_make_an_unknown_variant_routable() {
+    let rows = models::decode(CONFIG.as_bytes()).unwrap();
+    assert!(models::pick(&rows, "gemini-3.7-flash-xhigh", "high").is_none());
+}
+
+#[tokio::test]
+async fn saved_variant_without_effort_keeps_its_id_and_omits_thinking() {
+    let id = "gemini-3.7-flash-minimal";
+    let data = generate(agy_row(), unified_routes(), id, "").await;
+    assert_eq!(data["aicode"]["experience"], id);
+    assert!(data["generationConfig"]["thinkingConfig"].is_null());
 }
 
 #[tokio::test(start_paused = true)]

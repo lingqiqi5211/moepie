@@ -358,14 +358,14 @@ pub(crate) async fn sign(
     let prefs = &frame.generation.settings.preferences;
     let original = prefs.original(agent, model);
     let unified = ready.token.unified.is_some();
-    // The subscription tier belongs to model discovery only. The selected
-    // experience determines thinking even when a wire override renames it.
+    // Subscription tiers only affect discovery. Resolve any fixed thinking
+    // level before a wire override can rename the selected variant.
     let (variant, tier) = if agent == antigravity::ID {
         let picked = antigravity::models::pick(&info.experiences, original, &c.row.member.effort)
             .ok_or(Error::Missing)?;
         (
             picked.model.id.clone(),
-            (!picked.level.is_empty()).then(|| picked.level.clone()),
+            picked.fixed_level(&info.experiences).map(str::to_owned),
         )
     } else {
         (
