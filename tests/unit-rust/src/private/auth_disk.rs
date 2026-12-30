@@ -469,6 +469,30 @@ fn late_rotation_rejects_identity_change() {
 }
 
 #[test]
+fn late_rotation_rejects_package_reassignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let prior = r#"{"type":"oauth","access":"old","refresh":"ref","__moepiePackage":"owner"}"#;
+    let initial = format!(r#"{{"seed":{prior}}}"#);
+    fs::write(root.join(AUTH), &initial).unwrap();
+    let version = file_version(&fs::metadata(root.join(AUTH)).unwrap()).unwrap();
+    for body in [
+        r#"{"type":"oauth","access":"new","refresh":"rot","__moepiePackage":"other"}"#,
+        r#"{"type":"oauth","access":"new","refresh":"rot"}"#,
+    ] {
+        let mut change = edit("seed", Some(prior), Some(body));
+        change.observed = Some(version.clone());
+        status(
+            commit(&lock(root), Kind::Late, &change, || {
+                panic!("package change reached claim")
+            }),
+            Status::Changed,
+        );
+        assert_eq!(fs::read_to_string(root.join(AUTH)).unwrap(), initial);
+    }
+}
+
+#[test]
 fn late_with_stale_observed_version_is_rejected_under_lock() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

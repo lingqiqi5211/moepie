@@ -20,13 +20,17 @@ function fixture() {
   const slots = new Map<string, unknown>([[slot, structuredClone(stored)]]);
   const signIns = new Map<string, number>();
   const lifetime = new Renewals(async count => { events.push(count); });
+  const reservations: { key: string; binding?: string }[] = [];
   let ticket = 0;
   const host = () => new Refreshes({ file,
     read: key => slots.get(key),
     signIn: (key: string) => signIns.get(key) ?? 0,
     observe: key => ({ row: slots.get(key), version }),
     continuing: (_, began) => began,
-    reserve: (key, binding) => ({ id: 1, ticket: ++ticket, key, binding, confirm: async () => {}, release: lifetime.begin() }),
+    reserve(key, binding) {
+      reservations.push({ key, binding });
+      return { id: 1, ticket: ++ticket, key, binding, confirm: async () => {}, release: lifetime.begin() };
+    },
     async commit(key, { seen, owns }, body) {
       if (!owns() || revision(slots.get(key)) !== seen) return { saved: false };
       if (body) { slots.set(key, body); events.push("saved"); }
@@ -35,7 +39,7 @@ function fixture() {
     notify(key, result) { events.push(`${key}:${result}`); },
   });
   const bump = (key: string) => signIns.set(key, (signIns.get(key) ?? 0) + 1);
-  return { dir, file, events, slots, signIns, bump, lifetime, host,
+  return { dir, file, events, reservations, slots, signIns, bump, lifetime, host,
     [Symbol.dispose]() { rmSync(dir, { recursive: true, force: true, maxRetries: 10 }); } };
 }
 
@@ -137,9 +141,11 @@ test("refresh checks the selected row separately from the call binding", async (
   expect(await host.fresh(slot, hook, live, "call-binding", seen)).toBe("changed");
   expect(exchanges).toBe(0);
   expect(f.events).toEqual([]);
+  expect(f.reservations).toEqual([]);
   expect(f.slots.get(slot)).toEqual(replacement);
   f.slots.set(slot, selected);
   expect(await host.fresh(slot, hook, live, "call-binding", seen)).toBe("renewed");
+  expect(f.reservations).toEqual([{ key: slot, binding: "call-binding" }]);
   expect(exchanges).toBe(1);
   expect(f.slots.get(slot)).toEqual({ ...selected, ...rotated, type: "oauth" });
 });

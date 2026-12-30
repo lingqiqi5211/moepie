@@ -87,6 +87,7 @@ async fn launch(
     mode: &str,
     home: &TestSandbox,
     log: Logs,
+    configure: impl FnOnce(&mut Init),
 ) -> (Host, Snapshot, Listed) {
     let file = home.path("late.ts");
     fs::write(&file, SOURCE).unwrap();
@@ -128,7 +129,7 @@ async fn launch(
                 .arg(&tee)
         });
     }
-    let init = Init {
+    let mut init = Init {
         plugins: ["other", "seed"]
             .map(|id| Plugin {
                 spec: id.into(),
@@ -147,6 +148,7 @@ async fn launch(
         heavy_mb: 0,
         gateway: None,
     };
+    configure(&mut init);
     let mut listing = Listed::new(&case.root, &init);
     let host = Host::new(launch, init);
     let snapshot = timeout(LIMIT, host.get()).await.unwrap().unwrap();
@@ -272,7 +274,7 @@ async fn scenario(mode: &str) {
     fs::write(&file, initial.to_string()).unwrap();
     let home = TestSandbox::create();
     let logs = Logs::default();
-    let (host, snapshot, listing) = launch(case, mode, &home, logs.clone()).await;
+    let (host, snapshot, listing) = launch(case, mode, &home, logs.clone(), |_| {}).await;
     let snapshot = Arc::new(snapshot);
     let published = listing.current();
     let accounts = &published.serving("seed").unwrap().1.accounts;
@@ -343,6 +345,78 @@ async fn scenario(mode: &str) {
     }
     timeout(LIMIT, host.shutdown()).await.unwrap().unwrap();
     assert_saved_and_logs(case, mode, &initial, &logs);
+}
+
+const COMMUNITY: &str = "@magpie-community/opencode-seed-auth";
+
+async fn package_rotation(specs: &[&str], prefer: Option<&str>) {
+    let rig = Rig::new();
+    let case = &rig.case;
+    let original = json!({"seed":{"type":"oauth","accountId":"same","access":"synthetic-old",
+        "refresh":"synthetic-refresh","__moepiePackage":COMMUNITY}});
+    fs::write(case.root.join("plugin-auth.json"), original.to_string()).unwrap();
+    let home = TestSandbox::create();
+    let logs = Logs::default();
+    let (host, snapshot, listing) = launch(case, "returned", &home, logs.clone(), |init| {
+        // Each installed package declares the same provider with its own client.
+        let plugin = init.plugins[1].clone();
+        init.plugins = specs
+            .iter()
+            .map(|spec| Plugin {
+                spec: (*spec).into(),
+                ..plugin.clone()
+            })
+            .collect();
+        if let Some(spec) = prefer {
+            init.prefer.insert("seed".into(), spec.into());
+        }
+    })
+    .await;
+    let snapshot = Arc::new(snapshot);
+    let published = listing.current();
+    let selected = published.serving("seed");
+    if let Some((_, provider)) = selected {
+        // Release the detached rotation only after the response has ended.
+        fetch(&snapshot, &provider.accounts[0].binding, "/rotate").await;
+        case.signal("release");
+        case.wait("done").await;
+        snapshot.providers(end()).await.unwrap();
+    }
+    timeout(LIMIT, host.shutdown()).await.unwrap().unwrap();
+    if specs == ["other"] {
+        assert!(selected.is_none());
+        assert_eq!(case.auth(), original);
+    } else {
+        assert_eq!(selected.unwrap().1.spec, format!("{COMMUNITY}@2"));
+        assert_saved_and_logs(case, "returned", &original, &logs);
+        assert_eq!(case.auth()["seed"]["__moepiePackage"], COMMUNITY);
+    }
+    assert!(published.take_sign_in().is_empty());
+    for plugin in &snapshot.plugins {
+        assert_eq!(
+            plugin.provides.contains(&"seed".into()),
+            plugin.spec != "other"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bound_package_late_rotation_with_outdated_preference() {
+    package_rotation(
+        &[&format!("{COMMUNITY}@2"), "other"],
+        Some(&format!("{COMMUNITY}@1")),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn bound_package_late_rotation_with_unrelated_preference() {
+    package_rotation(&["other", &format!("{COMMUNITY}@2")], Some("other")).await;
+}
+
+#[tokio::test]
+async fn bound_package_missing_has_no_auth_owner() {
+    package_rotation(&["other"], None).await;
 }
 
 macro_rules! late_case {

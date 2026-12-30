@@ -70,6 +70,21 @@ test("only the selected community package can use an imported seat", async () =>
   expect(JSON.stringify(host.seen)).not.toContain("fixture-private");
 });
 
+test("reselecting after config failure drops previously eligible declarations", async () => {
+  await using box = new Sandbox();
+  box.save({ factory: { type: "api", key: "fixture-private-one", __moepiePackage: community } });
+  box.plugin("other", `export default () => {
+    const auth = { provider: 'initial' };
+    return { auth, config() { auth.provider = 'factory'; } };
+  }`);
+  box.plugin("failed", `export default () => ({ config() { throw Error('config failed'); } })`);
+  const host = await box.host(9000, false, ["failed"]);
+  const init = host.seen.find(f => f.type === "initialized");
+  expect(init?.plugins[0]).toEqual({ spec: "other", provides: [], ok: true, reason: null });
+  host.send({ v: "1", id: 2, method: "providers" });
+  expect((await host.until("providers")).providers).toEqual([]);
+});
+
 test("password prompts keep their type and pass private answers only to the login hook", async () => {
   await using box = new Sandbox();
   box.plugin("local", `
