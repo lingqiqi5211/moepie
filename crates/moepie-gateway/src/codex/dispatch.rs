@@ -1,7 +1,7 @@
 //! A signed attempt uses the pinned network and the runner's permit/deadline.
 use super::{
     Failure,
-    host::{Checkout, Refresh, Signed},
+    host::{Checkout, Loopback, Refresh, Signed},
     limits, upstream,
 };
 use crate::{
@@ -14,7 +14,14 @@ use reqwest::{Request, Response, Url};
 pub(crate) enum Attempt {
     Codex(upstream::Prepared, String, Option<Box<Checkout>>),
     Http(Request),
-    Google(Request),
+    Google {
+        request: Request,
+        proxy: Option<String>,
+        loopback: Option<Loopback>,
+        project: String,
+        unified: bool,
+        wire: String,
+    },
     Copilot(
         Request,
         Box<crate::copilot::Turn>,
@@ -27,7 +34,7 @@ impl Attempt {
     pub fn url(&self) -> &Url {
         match self {
             Self::Codex(p, ..) => p.request.url(),
-            Self::Google(r) | Self::Http(r) | Self::Copilot(r, ..) => r.url(),
+            Self::Google { request: r, .. } | Self::Http(r) | Self::Copilot(r, ..) => r.url(),
             Self::Refresh(url, _) => url,
         }
     }
@@ -85,8 +92,31 @@ impl Attempt {
                 (req, token)
             }
             (Self::Http(req), Login::Vertex { token }) if c.provider.is_vertex() => (req, token),
-            (Self::Google(req), Login::Google { id, token, .. })
-                if matches!(upstream::agent(c, &id)?, "gemini" | "antigravity") =>
+            // The project is embedded in the body. A replacement token must
+            // still belong to the same project and Google API as that body.
+            (
+                Self::Google {
+                    request: req,
+                    proxy: prior,
+                    project: original,
+                    unified: was_unified,
+                    wire: sent,
+                    ..
+                },
+                Login::Google {
+                    id,
+                    token,
+                    proxy,
+                    project,
+                    unified,
+                    wire,
+                    ..
+                },
+            ) if *prior == proxy
+                && *original == project
+                && *was_unified == unified
+                && (wire.is_empty() || *sent == wire)
+                && matches!(upstream::agent(c, &id)?, "gemini" | "antigravity") =>
             {
                 (req, token)
             }
@@ -110,7 +140,7 @@ impl Attempt {
                 }
                 &p.request
             }
-            Self::Http(r) | Self::Google(r) | Self::Copilot(r, ..) => r,
+            Self::Http(r) | Self::Google { request: r, .. } | Self::Copilot(r, ..) => r,
             Self::Refresh(..) => return &[],
         };
         req.body()
@@ -146,7 +176,14 @@ impl Attempt {
                 }
                 d.execute(&g.client, req, None).await
             }
-            Self::Google(r) => google(d.execute(&g.client, replace(r)?, None).await?),
+            Self::Google { request: r, proxy, loopback, .. } => {
+                let mut request = replace(r)?;
+                if let Some(loopback) = loopback {
+                    loopback.apply(request.url_mut());
+                }
+                let policy = Dispatch { proxy: proxy.as_deref(), ..*d };
+                google(policy.execute_fixed(&g.client, request).await?)
+            }
             Self::Copilot(r, turn, dest) => {
                 if turn.session.rejected() {
                     return Err(SendError::Transport);

@@ -37,6 +37,7 @@ fn request_proxy<'a>(
     use crate::{codex::dispatch::Attempt, send::Backend};
     match backend {
         Backend::Account(Attempt::Copilot(_, turn, _)) => turn.proxy.as_deref(),
+        Backend::Account(Attempt::Google { proxy, .. }) => proxy.as_deref(),
         Backend::Account(attempt) => attempt
             .checkout()
             .map_or(fallback, |account| account.proxy.as_deref()),
@@ -241,7 +242,13 @@ impl Request {
         let Lane { c, ask } = lane;
         let dest = prepared.delivery.dest;
         self.row.effort = self.sent_effort(c, ask, prepared);
-        self.begin(c, &model.upstream, prepared.body.len());
+        let upstream = match &prepared.backend {
+            crate::send::Backend::Account(crate::codex::dispatch::Attempt::Google {
+                wire, ..
+            }) => wire,
+            _ => &model.upstream,
+        };
+        self.begin(c, upstream, prepared.body.len());
         let rules = self.rules(
             c,
             dest,

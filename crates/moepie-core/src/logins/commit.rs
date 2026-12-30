@@ -139,6 +139,24 @@ impl Ticket {
             Some(draft),
         )
     }
+    pub fn begin_virtual_gemini(
+        library: Arc<Library>,
+        target: AccountKey,
+        revision: Option<String>,
+        choice: Option<Choice>,
+    ) -> Result<Self, Error> {
+        let draft = crate::accounts::gemini::provider();
+        if target.provider != draft.id {
+            return Err(Error::Conflict);
+        }
+        Self::open(
+            library,
+            target,
+            revision.unwrap_or_else(|| draft.revision()),
+            choice,
+            Some(draft),
+        )
+    }
     fn add_builtin(library: Arc<Library>, draft: ProviderSettings) -> Result<Self, Error> {
         let target = AccountKey {
             provider: draft.id.clone(),
@@ -176,6 +194,12 @@ impl Ticket {
         }
         if target.provider == crate::accounts::antigravity::ID
             && (!crate::accounts::antigravity::eligible(&set)
+                || (pending.is_some() && set.get(&target.provider).is_some()))
+        {
+            return Err(Error::Revision);
+        }
+        if target.provider == crate::accounts::gemini::ID
+            && (!crate::accounts::gemini::eligible(&set)
                 || (pending.is_some() && set.get(&target.provider).is_some()))
         {
             return Err(Error::Revision);
@@ -417,7 +441,10 @@ impl Ticket {
         if different_seat
             && matches!(
                 agent,
-                crate::accounts::claude::ID | copilot::ID | crate::accounts::antigravity::ID
+                crate::accounts::claude::ID
+                    | copilot::ID
+                    | crate::accounts::antigravity::ID
+                    | crate::accounts::gemini::ID
             )
         {
             return Err(Error::Conflict);
@@ -476,10 +503,16 @@ impl Ticket {
         }
         let index = self.match_target((agent, rows), &existing, &new.seat, &name)?;
         let fields = &mut new.fields;
-        if agent == crate::accounts::antigravity::ID
-            && let Some(i) = index
-        {
-            crate::accounts::antigravity::merge_login(&rows[i], fields)?;
+        if let Some(i) = index {
+            match agent {
+                crate::accounts::antigravity::ID => {
+                    crate::accounts::antigravity::merge_login(&rows[i], fields)?;
+                }
+                crate::accounts::gemini::ID => {
+                    crate::accounts::gemini::merge_login(&rows[i], fields)?;
+                }
+                _ => {}
+            }
         }
         for (key, value) in [("agent", agent), ("user", new.user.as_str())] {
             fields.insert(key.into(), to_raw_value(value).map_err(|_| Error::Storage)?);

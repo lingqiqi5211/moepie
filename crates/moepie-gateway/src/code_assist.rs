@@ -15,7 +15,40 @@ use moepie_protocol::{
 use reqwest::{Request, Url};
 use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    env::consts::{ARCH, OS},
+};
+
+pub const GEMINI_VERSION: &str = "0.61.0";
+
+pub fn user_agent(agent: &str, model: &str) -> String {
+    if agent == "antigravity" {
+        let os = if OS == "macos" { "darwin" } else { OS };
+        let arch = match ARCH {
+            "x86_64" => "amd64",
+            "aarch64" => "arm64",
+            _ => ARCH,
+        };
+        return format!("antigravity/hub/2.9.1 {os}/{arch}");
+    }
+    let platform = match OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        _ => OS,
+    };
+    let arch = match ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        _ => ARCH,
+    };
+    let model = if model.is_empty() {
+        "gemini-2.5-pro"
+    } else {
+        model
+    };
+    format!("GeminiCLI/{GEMINI_VERSION}/{model} ({platform}; {arch}; terminal)")
+}
 
 type Fields = BTreeMap<String, Box<RawValue>>;
 

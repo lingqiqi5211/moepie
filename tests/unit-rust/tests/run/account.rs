@@ -180,25 +180,25 @@ impl Accounts for Host {
                 Credential::Account { id, .. } => id.clone(),
                 _ => c.provider.id.clone(),
             };
-            self.refreshed.lock().unwrap().push(id.clone());
+            let call = {
+                let mut calls = self.refreshed.lock().unwrap();
+                calls.push(id.clone());
+                calls.len()
+            };
             if self.failure == "no_route" {
                 self.fail_next_read
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
             if matches!(id.as_str(), "a" | "first") {
                 match self.failure {
-                    "renew_revoked" if self.refreshed.lock().unwrap().len() == 2 => {
-                        return Err(Refresh::Revoked);
-                    }
+                    "renew_revoked" if call == 2 => return Err(Refresh::Revoked),
                     "revoked" => return Err(Refresh::Revoked),
                     "timeout" => return Err(Refresh::Timeout),
                     "unavailable" => return Err(Refresh::Unavailable),
                     _ => (),
                 }
             }
-            let token = if matches!(self.failure, "rewrite" | "continue")
-                && self.refreshed.lock().unwrap().len() > 1
-            {
+            let token = if matches!(self.failure, "rewrite" | "continue") && call > 1 {
                 format!("sk-rotated-{id}")
             } else if !id.is_ascii() {
                 // Login IDs can be Unicode, but the fixture's bearer token must be ASCII.
@@ -222,10 +222,18 @@ impl Accounts for Host {
                     token,
                     project: "fixture".into(),
                     user_agent: "test".into(),
-                    unified: self.failure == "gemini-unified",
-                    wire: String::new(),
+                    unified: self.failure == "gemini-unified"
+                        || self.failure == "gemini-api-change" && call > 1,
+                    variant: String::new(),
+                    wire: if self.failure == "gemini-wire-change" && call > 1 {
+                        "gemini-other".into()
+                    } else {
+                        String::new()
+                    },
                     tier: None,
                     prompt_as_written: false,
+                    proxy: None,
+                    loopback: None,
                 },
             })
         })
@@ -287,6 +295,14 @@ impl Network for Loopback {
                 .map_err(|_| NetworkError::Timeout)?
                 .map_err(|_| NetworkError::Unreachable)
         })
+    }
+    fn send_fixed<'a>(
+        &'a self,
+        request: reqwest::Request,
+        proxy: Option<&'a str>,
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'a, Result<reqwest::Response, NetworkError>> {
+        self.send_until(request, proxy, deadline)
     }
     fn retire(&self, _: &reqwest::Url, _: Option<&str>) {}
 }

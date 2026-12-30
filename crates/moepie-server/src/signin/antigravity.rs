@@ -1,13 +1,18 @@
 //! agy provides the unified grant and rotates it inside an isolated home.
+mod legacy;
+
 use super::{
     Adapter, Challenge, Credential, Grant, Material, Method, Network, Operation, Poll, Refresh,
     Registry, Rotation, blocking, child_proxy::ChildProxy, lock,
 };
 use crate::live::{Frame, Runtime};
+pub(crate) use legacy::LegacyClient;
 use moepie_core::{
     accounts::{
         AccountKey, Discovery, Library, SavedLogin, Store, StoredSource,
-        antigravity::{self, Cli, Desktop, Home, Location, Saved, Switch, SwitchNotice, Token},
+        antigravity::{
+            self, Cli, Desktop, Home, Location, Saved, Switch, SwitchNotice, Token, Track,
+        },
     },
     clock::Clock,
     logins::{Connection, Error, Secret, Ticket, proxy::Choice},
@@ -69,6 +74,15 @@ impl Login {
         Ticket::begin_virtual_antigravity(Arc::new(library), target, None, None)
     }
 
+    pub(crate) async fn usage(&self, net: &Network, token: &Token) -> Result<Vec<u8>, Error> {
+        let proxy = self.proxy(net).await?;
+        let home = self.cli.home(&self.root)?;
+        let report = home.report(token, |cmd| proxy.apply(cmd)).await;
+        proxy.close().await;
+        home.close()?;
+        report
+    }
+
     async fn proxy(&self, net: &Network) -> Result<ChildProxy, Error> {
         let target = Url::parse(vendor::GOOGLE_AUTHORIZE).map_err(|_| Error::Unavailable)?;
         timeout(
@@ -87,8 +101,17 @@ impl Login {
 
 pub(super) fn register(registry: &mut Registry, runtime: &Runtime) {
     if let Some(login) = &runtime.antigravity {
-        registry.register(antigravity::ID, login.clone(), Some(login.clone()));
+        registry.register(antigravity::ID, login.clone(), None);
     }
+    registry.refresh.insert(
+        antigravity::ID.into(),
+        Arc::new(Renewal {
+            clock: runtime.clock.clone(),
+            cli: runtime.antigravity.clone(),
+            legacy: runtime.legacy_antigravity.clone(),
+            fixture: runtime.google_fixture,
+        }),
+    );
 }
 
 impl Adapter for Login {
@@ -128,7 +151,14 @@ impl Adapter for Login {
     }
 }
 
-impl Refresh for Login {
+struct Renewal {
+    clock: Arc<dyn Clock>,
+    cli: Option<Arc<Login>>,
+    legacy: Option<Arc<LegacyClient>>,
+    fixture: Option<moepie_gateway::codex::host::Loopback>,
+}
+
+impl Refresh for Renewal {
     fn inspect(&self, row: &SavedLogin) -> Result<Credential, Error> {
         credential(&Saved::read(row)?.renewable(row, self.clock.now())?)
     }
@@ -137,19 +167,43 @@ impl Refresh for Login {
         Box::pin(async move {
             let saved = Saved::read(row)?;
             let token = saved.renewable(row, self.clock.now())?;
-            let proxy = self.proxy(net).await?;
-            let home = self.cli.home(&self.root)?;
-            let fresh = home
-                .renew(&token, |cmd| proxy.apply(cmd), || self.clock.now())
-                .await;
-            proxy.close().await;
-            home.close()?;
-            let fresh = fresh?;
+            // Choose one owner before the exchange. Never retry a possibly
+            // spent refresh token through another client after a failure.
+            let fresh = match (&self.legacy, token.track()) {
+                (Some(client), Track::Legacy) => {
+                    let grant = client.refresh(net, &token, self.fixture).await?;
+                    grant.apply(row, self.clock.now())?
+                }
+                _ => {
+                    let login = self.cli.as_deref().ok_or(Error::Unavailable)?;
+                    login.renew(net, &token).await?
+                }
+            };
+            let material = match token.track() {
+                Track::Legacy => Material::Auth {
+                    auth: fresh.legacy_patch(row, self.clock.now())?,
+                    plan: None,
+                },
+                Track::Unified => Material::Antigravity(saved.renewed(&fresh)?),
+            };
             Ok(Rotation {
-                material: Material::Antigravity(saved.renewed(&fresh)?),
+                material,
                 credential: credential(&fresh)?,
             })
         })
+    }
+}
+
+impl Login {
+    async fn renew(&self, net: &Network, token: &Token) -> Result<Token, Error> {
+        let proxy = self.proxy(net).await?;
+        let home = self.cli.home(&self.root)?;
+        let fresh = home
+            .renew(token, |cmd| proxy.apply(cmd), || self.clock.now())
+            .await;
+        proxy.close().await;
+        home.close()?;
+        fresh
     }
 }
 

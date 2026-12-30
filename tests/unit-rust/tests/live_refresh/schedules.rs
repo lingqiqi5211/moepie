@@ -135,6 +135,60 @@ async fn disabled_rows_never_allocate_a_schedule() {
     assert!(!lists.schedules.contains_key("disabled"));
 }
 
+#[tokio::test]
+async fn non_proxy_google_seats_do_not_consume_the_initial_listing_attempt() {
+    use moepie_core::{
+        accounts::{Store, antigravity},
+        gateway_settings::Inputs,
+    };
+    struct Fixed;
+    impl Clock for Fixed {
+        fn now(&self) -> Timestamp {
+            Timestamp::UNIX_EPOCH + SECOND * 100_000
+        }
+    }
+    for mode in ["acp", "switch"] {
+        let root = std::env::temp_dir().join(format!("live-google-{mode}-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        Inputs::initialize(&root, Default::default()).unwrap();
+        let file = ProviderFile::open(&root.join("v2/providers.json")).unwrap();
+        let mut provider = antigravity::provider();
+        provider.accounts.insert(
+            "defaultMode".into(),
+            serde_json::value::to_raw_value(mode).unwrap(),
+        );
+        file.insert(provider.clone()).unwrap();
+        std::fs::write(root.join("logins.json"), br#"[{"id":"fixture","user":"seat@example.invalid","on":true,"agent":"antigravity","auth":{"access_token":"local-fixture","refresh_token":"local-refresh","expiry_date":1}}]"#).unwrap();
+        let runtime = Runtime::open(&root, Arc::new(Fixed)).unwrap();
+        let frame = runtime.pin();
+        let now = runtime.clock.now();
+        let accounts = frame
+            .accounts
+            .as_ref()
+            .unwrap()
+            .snapshot(&frame.generation.local_inputs, now)
+            .unwrap();
+        assert!(accounts.accounts["antigravity"][0].login.enabled());
+        let (_sender, mut stop) = watch::channel(());
+        let mut lists = spawn_blocking(move || {
+            let mut lists = Lists::default();
+            lists.beat(&runtime, &mut stop, &Notify::new(), &Reports::default());
+            lists
+        })
+        .await
+        .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            lists
+                .schedules
+                .get_mut("antigravity")
+                .unwrap()
+                .initial_due(&provider, None, true, now),
+            "{mode} consumed the first proxy listing"
+        );
+    }
+}
+
 fn failing_store(root: &std::path::Path, now: Timestamp) -> Runtime {
     use moepie_core::{catalog::Model, gateway_settings::Inputs};
     struct Fixed(Timestamp);

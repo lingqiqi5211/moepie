@@ -63,9 +63,13 @@ pub enum Login {
         project: String,
         user_agent: String,
         unified: bool,
+        /// The selected variant shapes the payload even when the wire ID is overridden.
+        variant: String,
         wire: String,
         tier: Option<String>,
         prompt_as_written: bool,
+        proxy: Option<String>,
+        loopback: Option<Loopback>,
     },
     Vertex {
         token: String,

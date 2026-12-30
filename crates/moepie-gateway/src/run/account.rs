@@ -72,13 +72,8 @@ impl Request {
         if self.relaying() {
             return Some(Provider::account(&c.provider, None));
         }
-        if self
-            .frame
-            .plugins
-            .as_ref()
-            .is_some_and(|p| p.owns(&c.provider.id))
-        {
-            return crate::plugins::provider(&self.frame, c);
+        if crate::plugins::uses(&self.frame, c, self.now()) {
+            return crate::plugins::provider(&self.frame, c, self.now());
         }
         if let Some(provider) = self.claude_provider(c) {
             return Some(provider);
@@ -248,6 +243,14 @@ impl Request {
             .accounts
             .as_ref()
             .ok_or(Refresh::Unavailable)?;
+        let mut selected;
+        let c = if agent(c) == "antigravity" {
+            selected = c.clone();
+            selected.row.member.effort = self.requested_effort(c);
+            &selected
+        } else {
+            c
+        };
         tokio::time::timeout_at(
             self.attempt + Duration::from_secs(30),
             host.sign(&self.frame, c, self.now(), self.plan.test_off),
@@ -288,21 +291,17 @@ impl Request {
         if !adapter(&model.provider) {
             let mut prepared =
                 prepare::prepare(&self.g, model, &local, pending, self.wire_options(c))?;
-            if self
-                .frame
-                .plugins
-                .as_ref()
-                .is_some_and(|p| p.owns(&c.provider.id))
-            {
-                prepared.backend = crate::plugins::Call::new(&self.frame, c, &self.session.id)
-                    .and_then(|call| call.prepare(prepared.backend))
-                    .ok_or_else(|| {
-                        Box::new(crate::failure(
-                            StatusCode::BAD_GATEWAY,
-                            "plugin route unavailable",
-                            ask.protocol,
-                        ))
-                    })?;
+            if crate::plugins::is_endpoint(&model.provider) {
+                prepared.backend =
+                    crate::plugins::Call::new(&self.frame, c, &self.session.id, self.now())
+                        .and_then(|call| call.prepare(prepared.backend))
+                        .ok_or_else(|| {
+                            Box::new(crate::failure(
+                                StatusCode::BAD_GATEWAY,
+                                "plugin route unavailable",
+                                ask.protocol,
+                            ))
+                        })?;
                 prepared.delta = None;
             }
             return Ok(prepared);
@@ -668,9 +667,12 @@ impl Turn<'_> {
                 project,
                 user_agent,
                 unified,
+                variant,
                 wire,
                 tier,
                 prompt_as_written,
+                proxy,
+                loopback,
             } => {
                 use crate::code_assist::{self, Login, Variant};
                 let login = Login {
@@ -682,13 +684,20 @@ impl Turn<'_> {
                 };
                 let nonce = crate::translate::identity().0;
                 let v = Variant {
-                    sent: name,
+                    sent: if variant.is_empty() { name } else { &variant },
                     wire: if wire.is_empty() { name } else { &wire },
                     tier: tier.as_deref(),
                     prompt_as_written,
                     nonce: &nonce,
                 };
-                Attempt::Google(code_assist::prepare(c, &login, &v, request).map_err(|_| bad(ask))?)
+                Attempt::Google {
+                    request: code_assist::prepare(c, &login, &v, request).map_err(|_| bad(ask))?,
+                    proxy,
+                    loopback,
+                    project,
+                    unified,
+                    wire: v.wire.to_owned(),
+                }
             }
             Login::Vertex { token } if c.provider.is_vertex() => {
                 let data = if dest == Protocol::Gemini {

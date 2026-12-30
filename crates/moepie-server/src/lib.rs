@@ -25,7 +25,7 @@ pub mod tls;
 #[doc(hidden)]
 pub mod wsl;
 
-pub use gateway::Running;
+pub use gateway::{GoogleReading, Running, google_usage};
 #[doc(hidden)]
 pub use moepie_gateway::claude_bridge::claude_tool_child;
 pub use openapi::{openapi, openapi_json};

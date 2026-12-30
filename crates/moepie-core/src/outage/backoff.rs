@@ -276,6 +276,7 @@ impl Rest {
             ask_at: None,
             agent: t.agent.into(),
             user: t.user.into(),
+            window_scope: None,
             counted: Vec::new(),
             step: 0,
             probing: false,
@@ -374,8 +375,10 @@ pub(super) fn plan(
     }
     r.message = message.into();
     r.remote = remote(t, why, h);
-    let pooled =
-        why == Quota && t.account() && o.allowance.is_some_and(|a| a.pooled(t.model, share, now));
+    let pooled = why == Quota
+        && t.account()
+        && (matches!(t.agent, "gemini" | "antigravity")
+            || o.allowance.is_some_and(|a| a.pooled(t.model, share, now)));
     if r.remote
         || pooled
         || matches!(why, Unserved | Overloaded)
@@ -456,6 +459,9 @@ impl Times<'_> {
             _ => r.other(t, self, o),
         };
         r.until = now.after(d);
+        if r.by == By::Window {
+            r.window_scope = o.allowance.and_then(|a| a.window_scope.clone());
+        }
         r.vendor_time |= matches!(r.by, By::RetryAfter | By::Resets | By::Window);
         if guess {
             r.first = prev.is_none_or(|p| !matches!(p.reason, Credit | Quota));

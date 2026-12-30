@@ -7,6 +7,8 @@ use serde_json::Value;
 mod host;
 #[path = "antigravity/switch.rs"]
 mod switch;
+#[path = "antigravity/timeline.rs"]
+mod timeline;
 
 const PAYLOAD: &str = r#"{"token":{"access_token":"access-fixture","refresh_token":"refresh-fixture","expiry":"2030-01-01T07:30:00+05:30","fixture":7},"auth_method":"consumer","unified":true,"id_token_email":"Seat@example.invalid","tier_display_name":"Fixture plan","desktopField":true}"#;
 
@@ -25,6 +27,31 @@ fn cli_payload_round_trips_and_expiry_is_milliseconds() {
     let mut expected: Value = serde_json::from_str(PAYLOAD).unwrap();
     expected["token"]["expiry"] = forced["token"]["expiry"].clone();
     assert_eq!(forced, expected);
+}
+
+#[test]
+fn legacy_observation_ignores_time_remaining_but_detects_credential_changes() {
+    let mut grant = Auth {
+        access_token: "legacy-access-fixture".to_owned(),
+        refresh_token: "legacy-refresh-fixture".to_owned(),
+        expiry_ms: 1_893_463_200_123,
+        ..Default::default()
+    };
+    let at = |grant: &Auth, time: &str| {
+        grant
+            .as_token("seat@example.invalid", "", time.parse().unwrap())
+            .unwrap()
+    };
+    let early = at(&grant, "2030-01-01T01:45:00Z");
+    let late = at(&grant, "2030-01-01T01:59:00Z");
+    let expired = at(&grant, "2030-01-01T02:01:00Z");
+    assert_ne!(early.raw(), late.raw());
+    let observed = early.observed().unwrap();
+    assert!(observed == late.observed().unwrap());
+    assert!(observed == expired.observed().unwrap());
+    grant.access_token.push('2');
+    let newer = at(&grant, "2030-01-01T01:59:00Z");
+    assert!(observed != newer.observed().unwrap());
 }
 
 #[test]

@@ -5,6 +5,7 @@ use moepie_core::{
         Discovery, Library, Store, antigravity,
         claude::{self, Cli, Location},
         codex::{self, Codex, View},
+        gemini,
     },
     catalog::{self, tariff::PriceBook},
     clock::{Clock, TimeZone, Timestamp},
@@ -63,6 +64,7 @@ pub struct Frame {
     pub(crate) claude_virtual: bool,
     pub(crate) codex_virtual: bool,
     pub(crate) antigravity_virtual: bool,
+    pub(crate) gemini_virtual: bool,
     pub(crate) plugins: crate::plugins::View,
     account_problem: Option<Discovery>,
     account_deadline: Option<Timestamp>,
@@ -124,11 +126,14 @@ pub struct Runtime {
     pub(crate) codex: Option<Codex>,
     pub(crate) claude: Option<Arc<crate::signin::claude::Login>>,
     pub(crate) antigravity: Option<Arc<crate::signin::antigravity::Login>>,
+    pub(crate) legacy_antigravity: Option<Arc<crate::signin::antigravity::LegacyClient>>,
     // Set only by the in-crate assembly tests, never loaded from settings.
     pub(crate) codex_fixture: Option<std::net::SocketAddrV4>,
     pub(crate) copilot_fixture: Option<moepie_gateway::copilot::Loopback>,
+    pub(crate) google_fixture: Option<moepie_gateway::codex::host::Loopback>,
     pub(crate) copilot_cli: Option<PathBuf>,
     pub(crate) copilot: crate::gateway::copilot::Cache,
+    pub(crate) google: crate::gateway::google::Cache,
     zone: TimeZone,
     pub(crate) plugins: crate::plugins::Directory,
     slot: RwLock<Arc<Frame>>,
@@ -185,10 +190,27 @@ impl Runtime {
         self.copilot_fixture = Some(endpoint);
         self
     }
+    #[doc(hidden)]
+    pub fn with_google_fixture(mut self, endpoint: moepie_gateway::codex::host::Loopback) -> Self {
+        self.google_fixture = Some(endpoint);
+        self
+    }
     /// The process host can offer its local, already authenticated Copilot CLI.
     pub fn with_copilot_cli(mut self, directory: PathBuf) -> Self {
         self.copilot_cli = Some(directory);
         self
+    }
+    /// A trusted host that owns the original registration can renew its
+    /// existing grants directly. Never source a registration from a login row.
+    #[doc(hidden)]
+    pub fn with_legacy_antigravity_client(
+        mut self,
+        id: String,
+        secret: String,
+    ) -> Result<Self, moepie_core::logins::Error> {
+        let client = crate::signin::antigravity::LegacyClient::new(id, secret)?;
+        self.legacy_antigravity = Some(Arc::new(client));
+        Ok(self)
     }
     #[doc(hidden)]
     pub fn with_antigravity(mut self, cli: moepie_core::accounts::antigravity::Cli) -> Self {
@@ -217,6 +239,7 @@ impl Runtime {
                 claude: discover_claude(&inputs, claude.as_deref(), now, None),
                 codex: discover(&inputs, codex.as_ref(), root, now),
                 antigravity: discover_antigravity(&inputs, root, &clock, now, false),
+                gemini: discover_gemini(&inputs, root, &clock, now, false),
             };
             let sources = Sources {
                 root,
@@ -233,10 +256,13 @@ impl Runtime {
                     codex,
                     claude,
                     antigravity: None,
+                    legacy_antigravity: None,
                     codex_fixture: None,
                     copilot_fixture: None,
+                    google_fixture: None,
                     copilot_cli: None,
                     copilot: Default::default(),
+                    google: Default::default(),
                     clock,
                     zone,
                     plugins,
@@ -297,6 +323,13 @@ impl Runtime {
                     now,
                     old.local_views.antigravity,
                 ),
+                gemini: discover_gemini(
+                    &data,
+                    &self.root,
+                    &self.clock,
+                    now,
+                    old.local_views.gemini,
+                ),
             };
             let local_changed = accounts_changed
                 || !old.version.same_contents(&data.version)
@@ -320,6 +353,7 @@ impl Runtime {
                     claude_virtual: old.claude_virtual,
                     codex_virtual: old.codex_virtual,
                     antigravity_virtual: old.antigravity_virtual,
+                    gemini_virtual: old.gemini_virtual,
                     plugins: old.plugins.clone(),
                     account_problem: old.account_problem,
                     account_deadline: old.account_deadline,
@@ -366,7 +400,26 @@ struct LocalViews {
     codex: Option<Arc<View>>,
     claude: Option<Arc<claude::View>>,
     antigravity: bool,
+    gemini: bool,
 }
+fn discover_gemini(
+    data: &Inputs,
+    root: &Path,
+    clock: &Arc<dyn Clock>,
+    now: Timestamp,
+    previous: bool,
+) -> bool {
+    data.skipped.is_empty()
+        && data.providers.get(gemini::ID).is_none()
+        && gemini::eligible(&data.providers)
+        && data
+            .settings
+            .provider_off_until
+            .get(gemini::ID)
+            .is_none_or(|at| *at <= now)
+        && gemini::has_saved(root, clock.clone(), previous).unwrap_or(previous)
+}
+
 fn discover_antigravity(
     data: &Inputs,
     root: &Path,
@@ -499,7 +552,7 @@ impl Sources<'_> {
 fn add_virtual_providers(
     providers: &mut Arc<ProviderSet>,
     local_views: &LocalViews,
-) -> (bool, bool, bool) {
+) -> (bool, bool, bool, bool) {
     let claude_virtual = providers.get(claude::ID).is_none()
         && local_views.claude.as_ref().is_some_and(|v| v.present());
     if claude_virtual {
@@ -516,7 +569,16 @@ fn add_virtual_providers(
             .providers
             .push(antigravity::provider());
     }
-    (claude_virtual, codex_virtual, antigravity_virtual)
+    let gemini_virtual = local_views.gemini;
+    if gemini_virtual {
+        Arc::make_mut(providers).providers.push(gemini::provider());
+    }
+    (
+        claude_virtual,
+        codex_virtual,
+        antigravity_virtual,
+        gemini_virtual,
+    )
 }
 
 fn assemble(
@@ -529,7 +591,7 @@ fn assemble(
     let configured = data.providers.clone();
     // Bind local sources after discovering virtual providers, but before the
     // plugin directory adds its own pools. Only disk settings drive relisting.
-    let (claude_virtual, codex_virtual, antigravity_virtual) =
+    let (claude_virtual, codex_virtual, antigravity_virtual, gemini_virtual) =
         add_virtual_providers(&mut data.providers, &sources.local);
     // Reuse the library and its projection key together. A plugin catalog
     // refresh must neither read a new login file under an old key nor evict
@@ -602,6 +664,7 @@ fn assemble(
         claude_virtual,
         codex_virtual,
         antigravity_virtual,
+        gemini_virtual,
         plugins,
         account_problem,
         account_deadline,

@@ -344,6 +344,37 @@ impl Projection {
             .serving(&self.publication.providers[seats.index].id)
     }
 
+    /// Match a built-in account's email in the pinned plugin publication and
+    /// return the key used to resolve that seat's exact binding.
+    pub fn account_by_user(&self, provider: &str, user: &str) -> Option<&AccountKey> {
+        let (id, seats) = self
+            .channels
+            .iter()
+            .find(|(_, seats)| self.publication.providers[seats.index].id == provider)?;
+        let snapshot = self.accounts.as_ref()?;
+        if !matches!(
+            snapshot.discovery,
+            accounts::Discovery::Enabled | accounts::Discovery::Recovered
+        ) || snapshot.unavailable.contains(id)
+        {
+            return None;
+        }
+        let (index, slot) = seats.by_email(user)?;
+        let seat = snapshot
+            .accounts
+            .get(id)?
+            .iter()
+            .find(|row| seats.position(&row.login.key.id) == Some(index))?;
+        // Legacy seats have no nonce to bind their saved login to this slot.
+        // Their projected user must still agree with the published identity.
+        if !seat.login.enabled()
+            || (slot.seat.is_empty() && !seat.login.user.trim().eq_ignore_ascii_case(user.trim()))
+        {
+            return None;
+        }
+        Some(&seat.login.key)
+    }
+
     pub fn max_accounts(&self, id: &str) -> Option<usize> {
         let (_, provider) = self.serving(id)?;
         (provider.max_accounts != 0).then_some(provider.max_accounts as usize)

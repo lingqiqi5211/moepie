@@ -99,17 +99,27 @@ pub const GOOGLE_RETRY_INFO: &str = "type.googleapis.com/google.rpc.RetryInfo";
 pub const GOOGLE_AUTHORIZE_HOST: &str = "accounts.google.com";
 pub const GOOGLE_AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const GOOGLE_AUTHORIZE_PATHS: [&str; 2] = ["/o/oauth2/auth", "/o/oauth2/v2/auth"];
+pub const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
+pub const GOOGLE_USER_INFO: &str = "https://www.googleapis.com/oauth2/v2/userinfo?alt=json";
+// Installed-app registration used by Gemini CLI.
+pub const GEMINI_OAUTH_CLIENT: &str =
+    "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com";
+pub const GEMINI_SIGNIN_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile";
 // Fixed account endpoints, independent of catalog presets and key relays.
 pub const CLAUDE_MESSAGES: &str = "https://api.anthropic.com/v1/messages";
 pub const CODEX_ISSUER: &str = "https://auth.openai.com";
 pub const CODEX_CLAIMS: &str = "https://api.openai.com/auth";
 pub const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub const OPENAI_BASE: &str = "https://api.openai.com/v1";
+pub const CODE_ASSIST_BASE: &str = "https://cloudcode-pa.googleapis.com";
+pub const ANTIGRAVITY_CODE_ASSIST_BASE: &str = "https://daily-cloudcode-pa.googleapis.com";
 pub const CODE_ASSIST: &str =
     "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
 pub const ANTIGRAVITY: &str =
     "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
 pub const AI_CODE: &str = "https://aicode.googleapis.com/v1beta:streamGenerateContent?alt=sse";
+pub const AI_CODE_CONFIG: &str = "https://aicode.googleapis.com/v1alpha:fetchConfig";
+pub const AI_CODE_QUOTA: &str = "https://aicode.googleapis.com/v1alpha:fetchQuotaStatus";
 const XAI_API: &str = "api.x.ai";
 pub const CHATGPT: &str = "chatgpt.com";
 const AZURE_OPENAI: &str = ".openai.azure.com";

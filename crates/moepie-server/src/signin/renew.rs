@@ -7,6 +7,7 @@ use crate::live::{Frame, Runtime};
 use moepie_core::{
     accounts::{
         AccountKey, Discovery, Error as StoreError, SavedLogin, SavedLogins, Store, antigravity,
+        gemini,
     },
     clock::Timestamp,
     logins::{Error, Observed, Secret, proxy::Route, rotation_lock},
@@ -182,11 +183,13 @@ fn checkout(rt: &Runtime, key: &AccountKey) -> Result<Checkout, Error> {
     let frame = rt.pin();
     let providers = &frame.generation.local_inputs;
     providers.get(&key.provider).ok_or(Error::Conflict)?;
-    if key.provider == antigravity::ID && !super::antigravity::available(&frame, rt.clock.now()) {
+    let now = rt.clock.now();
+    if (key.provider == antigravity::ID && !super::antigravity::available(&frame, now))
+        || (key.provider == gemini::ID && !super::gemini::available(&frame, now))
+    {
         return Err(Error::Conflict);
     }
     let store = frame.accounts.as_ref().ok_or(Error::Storage)?;
-    let now = rt.clock.now();
     let before = store.snapshot(providers, now)?;
     if !matches!(before.discovery, Discovery::Enabled | Discovery::Recovered) {
         return Err(Error::Storage);

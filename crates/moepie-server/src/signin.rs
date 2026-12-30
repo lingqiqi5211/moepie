@@ -9,6 +9,7 @@ pub mod claude;
 pub mod codex;
 pub mod copilot;
 mod flows;
+pub mod gemini;
 mod renew;
 use crate::live::Runtime;
 use crate::outbound::Clients;
@@ -39,6 +40,7 @@ impl Registry {
         claude::register(&mut registry, rt);
         copilot::register(&mut registry, rt);
         antigravity::register(&mut registry, rt);
+        gemini::register(&mut registry, rt);
         registry
     }
     pub fn register(

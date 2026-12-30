@@ -232,6 +232,7 @@ pub struct Rest {
     pub ask_at: Option<Timestamp>,
     pub agent: String,
     pub user: String,
+    pub(crate) window_scope: Option<std::sync::Weak<()>>,
     pub(crate) counted: Vec<(String, u32)>,
     pub(crate) step: usize,
     pub(crate) probing: bool,

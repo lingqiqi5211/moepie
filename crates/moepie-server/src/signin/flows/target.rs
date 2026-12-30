@@ -1,5 +1,5 @@
 use super::*;
-use moepie_core::accounts::copilot;
+use moepie_core::accounts::{copilot, gemini};
 
 impl SignIns {
     /// The management caller forwards the existing `AccountInput.host` for a
@@ -77,6 +77,9 @@ impl Work {
             (agy.ticket(&frame, target, revision, choice)?, None, None)
         } else if target.provider == copilot::ID {
             let ticket = super::super::copilot::ticket(&runtime, &frame, target, revision, choice)?;
+            (ticket, None, None)
+        } else if target.provider == gemini::ID {
+            let ticket = super::super::gemini::ticket(&runtime, &frame, target, revision, choice)?;
             (ticket, None, None)
         } else {
             let library = frame.accounts.clone().ok_or(Error::Storage)?;

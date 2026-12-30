@@ -1,9 +1,6 @@
 # Google account request and reply coverage
 
-Scope is the pure part of stages 6 (prepare) and 8–9 (interpret a reply).
-There is no gateway hook yet. The reference is `internal/gateway` at
-`53919f2f82` (0.1.17). The destination modules are under
-`moepie-protocol/src/quirks`. Tests below are in `tests/unit-rust/tests`.
+The protocol coverage below maps stage 6 (prepare) and stages 8–9 (interpret a reply) to `moepie-protocol/src/quirks`. The C2 section covers the account and gateway integration. The reference is `53919f2f82` (0.1.17).
 
 ## Function inventory
 
@@ -51,6 +48,39 @@ Names omit the `Test` prefix. The map separates library assertions from HTTP che
 | gemini_level, gemini_image, gemini_function_parts, gemini_gen_config, gemini_image_config, gemini_native_tools — GeminiLaterGenerationsToldALevel, GeminiImageModelReturnsItsImage, GeminiFunctionResponseImageReachesUpstream, GeminiGenConfigReachesTheGeminiAPI, GeminiImageConfigReachesTheGeminiAPI, ChatGoogleTools | Shared Gemini behavior in `gemini_requests::{levels_and_budgets,tools_and_generation_config,result_json_and_image_follow_the_call}`, `gemini_replies::media_between_blocks_keeps_indices_and_order`. Account behavior in `account_levels`, `google_tools`, `grounding_and_media`, `parallel_results`. |
 | gemini_relay_cut, gemini_schema — GeminiRelayEndedShort, GeminiToolTypes | Native relay and API-key rules are covered by `quirks-coverage.md`. |
 | antigravity_turned_away, antigravity_cloak — AntigravityTurnsAwayClaudeCodesSystemPrompt, AntigravityCloakClaudeCode2316, AntigravityCloakRewordsEveryLineItTurnsAway, AntigravityHermesHint, AntigravityAnswersHermesAndCodexByDefault, OnlyAntigravityIsSentThePromptReworded, AntigravityDSHAtPathsGoReworded, AntigravityCloakOmpLine, AntigravityCloakLineWrappedOrWidened, AntigravityCloaksTheLineInAUsersTurn | `prompt_refusal`, `prompt_scope`, `path_instructions_only_change_in_system_text` cover prompt, account and wording together. Foreseen skips and HTTP hints belong to 3c-4. |
+
+## C2 account and gateway integration
+
+| Reference | Implementation and regression coverage |
+| --- | --- |
+| `internal/provider/google.go`, Google OAuth | `accounts/gemini.rs` and server `signin/gemini.rs` use the shared account ticket, callback and refresh host. `google_assist::gemini_independent_login_and_rotation_preserve_project_setting` supplies a synthetic authorization code and checks the rotated grant alongside the saved project. |
+| `internal/cli/accounts_cli.go`, `SetGoogleProject` | `accounts project <gemini\|antigravity> <email> <project-id>` resolves one account in the specified agent. It uses a case-insensitive email and trims both arguments. An empty project restores discovery. `independent_gemini_requests_use_project_edits_and_wire_mapping` checks the three project states on the wire. `project_edits_reject_stale_or_ambiguous_rows_and_preserve_other_agents` checks conflicts and field preservation. |
+| `internal/gateway/codeassist.go`, `internal/provider/agy_aicode.go` | Gateway `code_assist` sends the Gemini project and CLI wire model. AI Code receives the request fields and `aicode.experience`. Server `gateway/google` rechecks the admitted account after metadata or renewal and uses the C1 adapter for unified renewal. `unified_forward_uses_selected_experience_and_acp_never_downgrades_to_http` checks the AI Code request and the failure path when the ACP seat is unavailable. |
+| `internal/provider/agy_usage.go`, AI Code quota reports, `internal/gateway/agy_quota_test.go` | `accounts/antigravity/{models,quota}.rs` joins model variants to the account's windows. An isolated `agy` report supplies the reading when the host has the CLI installed. Otherwise the runtime reads AI Code. `report_keeps_a_live_grant_and_refuses_a_read_after_rotation` checks that this CLI read does not cause or publish a renewal. The Google route tests cover model-specific rest after a first 429, use of the sampled reset, and a request to another pool on the same account. |
+| `internal/provider/agy_acp.go` | ACP looks up a unique email in the pinned `agy-cli` publication, ignoring case and surrounding spaces. Dispatch uses the matched seat's stable ID and binding. `plugin_gateway::serving::agy` checks marked and legacy seats, disabled accounts and ambiguous or missing emails. A failed match sends no request to either plugin seat or the HTTP provider. D4 handles explicit import and switch scheduling. |
+| Antigravity switch history | `accounts::antigravity::timeline` reads existing events and records confirmed changes. `antigravity::timeline` covers ordering, retention and a damaged-file write refusal. D4 owns the caller after a confirmed system switch. |
+
+F1 can call `moepie_server::google_usage(&Runtime, &AccountKey).await` for an enabled Gemini or Antigravity proxy account. `GoogleReading` contains its plan, observation time and model windows. A window identifies its pool, covered model IDs, remaining fraction, reset and duration. `None` means the sample is unavailable. The planning cache uses each account's record, provider revision and connection generation, with a 60-second sample lifetime.
+
+### Model choice and renewal
+
+| Behavior | Regression coverage |
+| --- | --- |
+| Legacy Code Assist and unified AI Code group sibling variants under one public model. A lone model keeps its ID and display name. A saved variant ID is retained when the client omits effort. An explicit effort selects the nearest available sibling. Only a distinct variant in a multi-model family fixes the thinking level on the wire. The base ID and standalone models use the client's effort under the usual Gemini rules. Subscription tiers only affect discovery. | `google_assist::variants` checks both request formats, a mixed account pool, display names with levels, a lone suffixed ID, a named base and saved variant IDs with and without explicit effort. It also checks the seat's model list because a lone unlisted seat can still serve a request. |
+| Signing, account catalog refresh and explicit usage reads share the service's renewal coordinator. A grant with at most 120 seconds left needs renewal. After one exchange a live grant is usable even if its lifetime is short. Background sampling skips grants that need renewal. | `google_assist::freshness` checks forwarding with 121, 120 and 119 seconds left. Two simultaneous usage reads share a single exchange. A runtime without the coordinator returns no reading when renewal is due. |
+| Only enabled proxy accounts qualify for the initial Google catalog refresh. When a region refuses a request, the gateway uses the proxy selected for that attempt. | `non_proxy_google_seats_do_not_consume_the_initial_listing_attempt` covers ACP and switch modes. `regional_refusal_retires_the_actual_google_route` checks an explicit proxy, a direct route and an inherited route. |
+
+### Account changes while a request is running
+
+| Behavior | Regression coverage |
+| --- | --- |
+| Existing legacy Antigravity rows renew in their original slot. A host that supplies the original OAuth registration takes that path. Otherwise an isolated `agy` must support the legacy slot. The service chooses one client before the exchange. An unavailable client leaves the row intact. New sign-ins still use unified credentials. | `google_assist::legacy` checks conditional persistence, preservation of the project, refresh token, unknown fields and neighboring rows, and refusal to overwrite a new unified sidecar. `antigravity::host::existing_legacy_login_renews_via_the_cli_without_a_google_fixture` checks the isolated CLI path with a local stand-in. `legacy_observation_ignores_time_remaining_but_detects_credential_changes` compares absolute expiry and credential fields. |
+| A local rename resolves to the original model before choosing a variant. The explicit wire override changes the transmitted name while the variant determines thinking. The ledger uses the transmitted name if the reply omits its version. | `google_assist::wire` exercises provider patterns, individual wire overrides, the request body and the resulting ledger row. |
+| A correction can replay a Google request only while its project, API, wire model and proxy still agree. A later request uses the updated project. | `google_assist::lifecycle::retry_does_not_reuse_a_google_body_after_a_project_edit` and `run::account::retry::corrected_google_request_stays_on_the_original_api_and_wire_model` include an unchanged-route control. |
+| A project change invalidates the previous sampled quota window. Listener shutdown cancels and joins outstanding usage reads. | `google_assist::lifecycle` exercises project changes during a model rest and shutdown with a blocked loopback response. |
+| For a populated Google account catalog, the first scheduled check is after two minutes. Later checks are hourly. Entries at least 45 minutes old are eligible. The worker considers up to 16 enabled proxy seats. It can carry forward observations for the same seat, user and project during a transient error. If a missing observation might own an existing model, the pooled cache stays intact. | `google_assist::catalog` covers the first check, partial failures, disabling seats, changed projects, automatic groups and shutdown. The worker rechecks provider and account inputs before writing the model cache. The account files and cache are separate transactions. |
+
+The cases above use synthetic home directories and ephemeral loopback services. The production endpoints, Google browser approval and installed `agy` are outside this verification. Real legacy renewal depends on a compatible CLI or a host registered for the existing grant.
 
 ## Differential checks
 

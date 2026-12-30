@@ -216,6 +216,8 @@ impl Library {
                     && (!p.id.eq_ignore_ascii_case(super::copilot::ID)
                         || super::copilot::eligible(providers))
                     && (p.id != antigravity::ID || antigravity::eligible(providers))
+                    && (!p.id.eq_ignore_ascii_case(super::gemini::ID)
+                        || super::gemini::eligible(providers))
             })
             .map(|p| -> Arc<dyn Source> {
                 views
@@ -498,7 +500,7 @@ impl Library {
             loaded.rows.encode_rotation(original, source.agent(), old)?
         } else if matches!(
             target,
-            Some(codex::ID | claude::ID | super::copilot::ID | antigravity::ID)
+            Some(codex::ID | claude::ID | super::copilot::ID | antigravity::ID | super::gemini::ID)
         ) {
             loaded.rows.encode_targeted(loaded.bytes.as_deref())?
         } else {

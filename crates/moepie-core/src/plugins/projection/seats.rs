@@ -67,6 +67,29 @@ impl Seats {
         self.positions.get()?.get(id).copied()
     }
 
+    pub(super) fn by_email(&self, user: &str) -> Option<(usize, &rpc::Account)> {
+        let email = user.trim();
+        if !email.contains('@') || email.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return None;
+        }
+        // Count matches before checking eligibility. A hidden or disabled seat
+        // with the same email still makes it unsafe to choose another seat.
+        let mut matches = self.publication.providers[self.index]
+            .accounts
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.account_id.trim().eq_ignore_ascii_case(email));
+        let (index, slot) = matches.next()?;
+        if matches.next().is_some()
+            || slot.public
+            || slot.binding.is_empty()
+            || slot.account_id.contains(char::is_control)
+        {
+            return None;
+        }
+        Some((index, slot))
+    }
+
     /// A sign-in can clear a saved lapse before the model hooks have returned.
     /// Keep the pin and preferences, but do not route the old binding again.
     pub(super) fn suspend_replaced(&self, rows: &mut [accounts::Account]) {
