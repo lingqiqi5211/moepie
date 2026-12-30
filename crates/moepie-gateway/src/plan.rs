@@ -292,6 +292,51 @@ pub struct Target<'a> {
     pub root: Option<(&'a Group, &'a [Member])>,
 }
 
+impl Target<'_> {
+    /// Mirror Expansion::provider before any balances are known. A cap can
+    /// introduce a containing group even without an explicit fallback.
+    pub(crate) fn reading_providers(
+        &self,
+        generation: &Generation,
+        identity: Option<&Identity>,
+        direct_only: bool,
+    ) -> std::collections::HashSet<String> {
+        let groups = &generation.groups;
+        let mut ids = std::collections::HashSet::new();
+        if let Some((group, members)) = self.root {
+            if identity.is_none_or(|key| key.allows_group(groups, group, members)) {
+                ids.extend(members.iter().map(|m| m.provider.clone()));
+            }
+        } else if let Some((provider, model)) = groups.resolve(&self.target)
+            && identity.is_none_or(|key| key.allows_model(groups, &provider, &model))
+        {
+            if !direct_only {
+                let direct = format!("{provider}/{model}");
+                for id in groups
+                    .fallback_ids(&provider)
+                    .into_iter()
+                    .chain(groups.groups_after(&direct))
+                {
+                    if let Some((_, members)) = groups.find(&id) {
+                        ids.extend(
+                            members
+                                .iter()
+                                .filter(|m| identity.is_none_or(|key| key.allows_member(groups, m)))
+                                .map(|m| m.provider.clone()),
+                        );
+                    } else if let Some((p, m)) = groups.route(&id)
+                        && identity.is_none_or(|key| key.allows_model(groups, &p, &m))
+                    {
+                        ids.insert(p);
+                    }
+                }
+            }
+            ids.insert(provider);
+        }
+        ids
+    }
+}
+
 /// Resolve spelling and stand-ins without touching the scheduler or session.
 /// This is internal discovery. Authorization still happens in plan.
 pub fn resolve<'a>(

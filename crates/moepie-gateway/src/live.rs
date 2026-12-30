@@ -1,6 +1,6 @@
 //! Immutable routing inputs. Mutable cooldowns, affinity and reservations live outside.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use crate::plan::{Account, Cap, Directory, Readings};
 use futures_util::future::BoxFuture;
@@ -107,13 +107,23 @@ impl Frame {
         source: Option<&dyn Accounts>,
         now: Timestamp,
     ) -> Option<Readings> {
+        self.route_readings(source, now, None).await
+    }
+
+    pub(crate) async fn route_readings(
+        &self,
+        source: Option<&dyn Accounts>,
+        now: Timestamp,
+        providers: Option<&HashSet<String>>,
+    ) -> Option<Readings> {
         let mut readings = if let Some(source) = source {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                source.frame_readings(self, now),
-            )
-            .await
-            .ok()??
+            let pending = match providers {
+                Some(ids) => source.route_readings(self, now, ids),
+                None => source.frame_readings(self, now),
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), pending)
+                .await
+                .ok()??
         } else {
             self.subscription_readings(now)?
         };
@@ -266,6 +276,15 @@ impl Subscriptions {
     }
 
     pub fn read(&self, generation: &Generation, now: Timestamp) -> Option<Readings> {
+        Some(self.pinned(generation, now).0)
+    }
+
+    /// Start all supplementary observations from the same account snapshot.
+    pub fn pinned(
+        &self,
+        generation: &Generation,
+        now: Timestamp,
+    ) -> (Readings, Option<Arc<Snapshot>>) {
         let Ok(snapshot) = self.snapshot(generation, now) else {
             let mut readings = Readings::default();
             for p in &generation.providers.providers {
@@ -274,9 +293,10 @@ impl Subscriptions {
                     readings.accounts.insert(p.id.clone(), Vec::new());
                 }
             }
-            return Some(readings);
+            return (readings, None);
         };
-        Some(self.read_snapshot(generation, snapshot, now))
+        let readings = self.read_snapshot(generation, snapshot.clone(), now);
+        (readings, Some(snapshot))
     }
 
     pub fn read_snapshot(
@@ -398,6 +418,16 @@ pub trait Accounts: Send + Sync {
         now: Timestamp,
     ) -> BoxFuture<'a, Option<Readings>> {
         self.readings(&frame.generation, now)
+    }
+    /// Limit optional usage lookups to possible routes. The host must retain
+    /// the full pinned account projection for authorization and accounting.
+    fn route_readings<'a>(
+        &'a self,
+        frame: &'a Frame,
+        now: Timestamp,
+        _providers: &'a HashSet<String>,
+    ) -> BoxFuture<'a, Option<Readings>> {
+        self.frame_readings(frame, now)
     }
     /// A known sealed checkpoint restricts retries even across compatible logins.
     /// Resolve this once outside the scheduler lock.

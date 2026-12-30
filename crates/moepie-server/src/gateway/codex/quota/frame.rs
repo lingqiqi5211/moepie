@@ -9,37 +9,46 @@ impl Host {
         frame: &Frame,
         now: Timestamp,
     ) -> Option<Readings> {
+        let Some(subscriptions) = &frame.subscriptions else {
+            return frame.subscription_readings(now);
+        };
+        let (readings, snapshot) = subscriptions.pinned(&frame.generation, now);
+        Some(self.supplement(frame, readings, snapshot).await)
+    }
+
+    pub(in crate::gateway) async fn supplement(
+        &self,
+        frame: &Frame,
+        mut readings: Readings,
+        snapshot: Option<Arc<Snapshot>>,
+    ) -> Readings {
+        let Some(snapshot) = snapshot else {
+            return readings;
+        };
         let Some(provider) = frame
             .generation
             .providers
             .get(ID)
             .filter(|p| p.account_only)
         else {
-            return frame.subscription_readings(now);
+            return readings;
         };
         let initial = self.runtime.pin();
-        let Some(subscriptions) = &frame.subscriptions else {
-            return frame.subscription_readings(now);
-        };
-        let Ok(snapshot) = subscriptions.snapshot(&frame.generation, now) else {
-            return frame.subscription_readings(now);
-        };
-        let mut readings = subscriptions.read_snapshot(&frame.generation, snapshot.clone(), now);
         let Ok(mut settings) = self.maintenance_settings().await else {
-            return Some(without_codex(readings));
+            return without_codex(readings);
         };
         if !matches!(
             snapshot.discovery,
             Discovery::Enabled | Discovery::Recovered
         ) || snapshot.unavailable.contains(ID)
         {
-            return Some(readings);
+            return readings;
         }
         if !Arc::ptr_eq(
             &frame.generation.local_inputs,
             &initial.generation.local_inputs,
         ) {
-            return Some(without_codex(readings));
+            return without_codex(readings);
         }
         let policy = Arc::new(RoutePolicy::new(&frame.generation, provider));
         let mut reads = Vec::new();
@@ -84,7 +93,7 @@ impl Host {
         if !reads.is_empty() {
             let _ = tokio::time::timeout(ROUTING_WAIT, finish(reads)).await;
             let Ok(current) = self.maintenance_settings().await else {
-                return Some(without_codex(readings));
+                return without_codex(readings);
             };
             settings = current;
         }
@@ -100,14 +109,14 @@ impl Host {
                 && matches!(current.discovery, Discovery::Enabled | Discovery::Recovered)
                 && !current.unavailable.contains(ID)
         }) else {
-            return Some(without_codex(readings));
+            return without_codex(readings);
         };
         if !Arc::ptr_eq(&snapshot, &current) {
             update_pool(&mut readings, &snapshot, &current, &active.generation);
         }
         self.quotas
             .project(&mut readings, &current, &policy, (now, &settings));
-        Some(readings)
+        readings
     }
 }
 

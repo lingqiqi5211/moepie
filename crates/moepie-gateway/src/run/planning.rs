@@ -23,11 +23,11 @@ fn unavailable() -> NoRoute {
     }
 }
 impl Request {
-    async fn readings(&mut self) -> Result<(), NoRoute> {
+    async fn readings(&mut self, providers: &HashSet<String>) -> Result<(), NoRoute> {
         let services = self.g.services();
         self.readings = self
             .frame
-            .account_readings(services.accounts.as_deref(), self.now())
+            .route_readings(services.accounts.as_deref(), self.now(), Some(providers))
             .await
             .ok_or_else(unavailable)?;
         if let Some(b) = &services.billing {
@@ -76,9 +76,14 @@ impl Request {
             (enabled(g) || ms.iter().any(|m| m.via.iter().any(|sub| enabled(sub))))
                 && super::compact::matches(ask.headers, &self.ir)
         });
+        let providers = resolved.reading_providers(
+            generation,
+            self.g.identity.as_deref(),
+            self.g.backend.compact() || self.g.claude_probe,
+        );
         self.budget_model = resolved.target;
         self.reserve_key(ask).await?;
-        self.readings()
+        self.readings(&providers)
             .await
             .map_err(|e| self.no_route(e, ask.protocol))?;
         self.choose(ask, compact)

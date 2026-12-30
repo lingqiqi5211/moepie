@@ -455,8 +455,12 @@ pub(super) fn readings(
     frame: &Frame,
     readings: &mut Readings,
     tasks: &UsageTasks,
+    wanted: impl Fn(&str) -> bool,
 ) {
     for id in [gemini::ID, antigravity::ID] {
+        if !wanted(id) {
+            continue;
+        }
         let Some(rows) = readings.accounts.get_mut(id) else {
             continue;
         };

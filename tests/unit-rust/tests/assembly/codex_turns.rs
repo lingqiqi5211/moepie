@@ -1,4 +1,6 @@
 //! The production host, listener and ledger, with only the vendor addresses replaced.
+#[path = "codex_coexistence.rs"]
+mod coexistence;
 #[path = "codex_maintenance.rs"]
 mod maintenance;
 #[path = "codex_rejections.rs"]
@@ -187,6 +189,10 @@ struct Vendor {
 }
 impl Vendor {
     async fn start(expiry: Expiry, usage_percent: u8) -> Self {
+        Self::with_routes(expiry, usage_percent, Router::new()).await
+    }
+
+    async fn with_routes(expiry: Expiry, usage_percent: u8, extra: Router) -> Self {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let SocketAddr::V4(addr) = socket.local_addr().unwrap() else {
             unreachable!()
@@ -195,6 +201,7 @@ impl Vendor {
         let calls = Arc::new(Calls::default());
         let [turns, quotas, oauth, models, api] = std::array::from_fn(|_| calls.clone());
         let routes = maintenance::reset_routes(&calls)
+            .merge(extra)
             .route(RESPONSES, post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
                 let rejected = if headers["authorization"] == "Bearer stale-one" {
                     match expiry {
@@ -308,6 +315,10 @@ impl Rig {
     }
 
     async fn with_caps(vendor: &Vendor, caps: [u8; 2]) -> Self {
+        Self::open(vendor, Self::prepare_home(vendor, caps, &[MODEL])).await
+    }
+
+    fn prepare_home(vendor: &Vendor, caps: [u8; 2], models: &[&str]) -> TestSandbox {
         let home = TestSandbox::create();
         Inputs::initialize(
             home.home(),
@@ -319,7 +330,8 @@ impl Rig {
         .unwrap();
         KeyStore::create(&home.path("v2").join(access::FILE_NAME)).unwrap();
         let mut p = codex::provider();
-        p.models.push(MODEL.into());
+        p.models
+            .extend(models.iter().map(|&model| model.to_owned()));
         p.routing
             .insert("routing".into(), to_raw_value("order").unwrap());
         if caps != [0, 0] {
@@ -350,13 +362,24 @@ impl Rig {
             {"id":"one","user":MAIL,"agent":"codex","auth":one,"on":true},
             {"id":"two","user":SECOND_USER,"agent":"codex","auth":auth("ws-two", "second"),"on":true}
         ]).to_string()).unwrap();
-        Self::open(vendor, home).await
+        home
     }
 
     async fn open(vendor: &Vendor, home: TestSandbox) -> Self {
+        Self::open_with_copilot(vendor, home, None).await
+    }
+
+    async fn open_with_copilot(
+        vendor: &Vendor,
+        home: TestSandbox,
+        copilot: Option<moepie_gateway::copilot::Loopback>,
+    ) -> Self {
         let local = Codex::isolated(home.home(), home.path(".codex"), None);
         let mut runtime = Runtime::with_codex(home.home(), Arc::new(SystemClock), local).unwrap();
         runtime.codex_fixture = Some(vendor.addr);
+        if let Some(endpoint) = copilot {
+            runtime = runtime.with_copilot_fixture(endpoint);
+        }
         let runtime = Arc::new(runtime);
         let server = GatewayServer::open(
             runtime.clone(),
@@ -500,9 +523,15 @@ impl Rig {
     async fn before_quota_deadline(
         turn: impl std::future::Future<Output = reqwest::Response>,
     ) -> reqwest::Response {
+        Self::with_routing_clock_paused(Duration::from_secs(30), turn).await
+    }
+
+    async fn with_routing_clock_paused<T>(
+        wall_limit: Duration,
+        turn: impl std::future::Future<Output = T>,
+    ) -> T {
         let (release, gate) = std::sync::mpsc::channel::<()>();
-        let mut watchdog =
-            tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(30)));
+        let mut watchdog = tokio::task::spawn_blocking(move || gate.recv_timeout(wall_limit));
         tokio::time::pause();
         let start = tokio::time::Instant::now();
         let response = tokio::select! {

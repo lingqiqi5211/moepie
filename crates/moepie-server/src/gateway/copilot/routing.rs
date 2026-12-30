@@ -1,15 +1,77 @@
 //! Dispatch each admitted account operation to the host that owns the seat.
 use super::*;
 use crate::gateway::{current_readings, google};
-use moepie_core::allowance::Limit;
+use moepie_core::{accounts::codex::ID as CODEX, allowance::Limit};
 use moepie_gateway::{
     codex::host::{Catalog, Checkout, Refresh as SignError},
     live::Accounts,
     plan::Readings,
 };
-use std::{future::Future, pin::Pin};
+use std::{collections::HashSet, future::Future, pin::Pin};
 
 type Work<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+impl Host {
+    async fn observe(
+        &self,
+        frame: &Frame,
+        now: Timestamp,
+        providers: Option<&HashSet<String>>,
+    ) -> Option<Readings> {
+        let Some(subscriptions) = &frame.subscriptions else {
+            return frame.subscription_readings(now);
+        };
+        let wanted = |id: &str| providers.is_none_or(|ids| ids.contains(id));
+        let (mut readings, snapshot) = subscriptions.pinned(&frame.generation, now);
+        google::readings(&self.runtime, frame, &mut readings, &self.google, wanted);
+        let pools = readings.accounts.clone();
+        let codex = async {
+            match self.codex.as_ref().filter(|_| wanted(CODEX)) {
+                Some(host) => host.supplement(frame, readings, snapshot).await,
+                None => readings,
+            }
+        };
+        let Some(rows) = pools.get(ID).filter(|_| wanted(ID)) else {
+            return Some(codex.await);
+        };
+
+        // Both waits spend the same routing budget. Only the Codex pool can
+        // change during its refresh, so Copilot row indices remain pinned.
+        let mut samples = Vec::new();
+        let copilot = async {
+            for (index, row) in rows.iter().enumerate().filter(|(_, row)| !row.disabled) {
+                let key = AccountKey {
+                    provider: ID.into(),
+                    id: row.id.clone(),
+                };
+                if let Some(usage) =
+                    Self::usage(&self.runtime, &frame.generation, key, row.user.clone()).await
+                {
+                    samples.push((index, usage));
+                }
+            }
+        };
+        let (mut readings, _) = tokio::join!(
+            codex,
+            tokio::time::timeout(Duration::from_millis(750), copilot),
+        );
+        drop(pools);
+        if !samples.is_empty()
+            && let Some(rows) = readings.accounts.get_mut(ID)
+        {
+            for (index, usage) in samples {
+                let row = &mut rows[index];
+                if !usage.plan.is_empty() {
+                    row.plan = usage.plan;
+                }
+                readings
+                    .allowances
+                    .insert(format!("{ID}@{}", row.id.to_lowercase()), usage.allowance);
+            }
+        }
+        Some(readings)
+    }
+}
 
 impl Accounts for Host {
     fn readings<'a>(
@@ -25,39 +87,16 @@ impl Accounts for Host {
         frame: &'a Frame,
         now: Timestamp,
     ) -> Work<'a, Option<Readings>> {
-        Box::pin(async move {
-            let mut readings = if let Some(codex) = &self.codex {
-                codex.frame_readings(frame, now).await?
-            } else {
-                frame.subscription_readings(now)?
-            };
-            google::readings(&self.runtime, frame, &mut readings, &self.google);
-            let Some(rows) = readings.accounts.get_mut(ID) else {
-                return Some(readings);
-            };
-            // This is an optional planning observation. Slow seats must not
-            // spend the routing deadline or suppress unrelated providers.
-            let reading = async {
-                for row in rows.iter_mut().filter(|row| !row.disabled) {
-                    let key = AccountKey {
-                        provider: ID.into(),
-                        id: row.id.clone(),
-                    };
-                    if let Some(usage) =
-                        Self::usage(&self.runtime, &frame.generation, key, row.user.clone()).await
-                    {
-                        if !usage.plan.is_empty() {
-                            row.plan = usage.plan;
-                        }
-                        readings
-                            .allowances
-                            .insert(format!("{ID}@{}", row.id.to_lowercase()), usage.allowance);
-                    }
-                }
-            };
-            let _ = tokio::time::timeout(Duration::from_millis(750), reading).await;
-            Some(readings)
-        })
+        Box::pin(self.observe(frame, now, None))
+    }
+
+    fn route_readings<'a>(
+        &'a self,
+        frame: &'a Frame,
+        now: Timestamp,
+        providers: &'a HashSet<String>,
+    ) -> Work<'a, Option<Readings>> {
+        Box::pin(self.observe(frame, now, Some(providers)))
     }
 
     fn sign<'a>(
