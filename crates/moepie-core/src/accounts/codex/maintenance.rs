@@ -189,6 +189,7 @@ pub fn expiry_allowance(
         .any(|l| window(l) && l.used > 0. && l.resets.is_none_or(|t| t > now));
     Allowance {
         limits,
+        window_scope: None,
         reset_runs_out: ends.filter(|t| used && *t > now),
         reset_lead: lead,
     }

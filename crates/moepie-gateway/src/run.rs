@@ -365,7 +365,7 @@ impl Request {
                     for c in order.week_candidates(self) {
                         if self.codex_week_reset(&c).await {
                             order.reset_spent = true;
-                            wire::configure(&self.g, &c);
+                            wire::configure(self, &c);
                             order.retry_reset(c);
                             break;
                         }
