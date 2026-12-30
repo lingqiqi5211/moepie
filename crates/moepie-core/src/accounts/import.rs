@@ -202,7 +202,6 @@ fn plan(
         return Err(ImportError::Limit);
     }
     let mut plan = Vec::new();
-    let mut seen = HashMap::new();
     for (index, input) in contents.iter().enumerate() {
         let file = index + 1;
         let parsed = match input {
@@ -218,7 +217,6 @@ fn plan(
                 for (i, value) in entries.iter().enumerate() {
                     let candidate = parse::entry(provider, value)
                         .and_then(|entry| Candidate::new(provider, entry, now));
-                    let candidate = deduplicate(&mut plan, &mut seen, candidate);
                     plan.push(Planned {
                         file,
                         entry: Some(i + 1),
@@ -238,29 +236,41 @@ fn plan(
             }
         }
     }
+    deduplicate(provider, &mut plan);
     Ok(plan)
 }
 
-fn deduplicate(
-    plan: &mut [Planned],
-    seen: &mut HashMap<[u8; 32], (usize, String)>,
-    candidate: Result<Candidate, Issue>,
-) -> Result<Candidate, Issue> {
-    use std::collections::hash_map::Entry;
-    let candidate = candidate?;
-    match seen.entry(candidate.mark()) {
-        Entry::Vacant(slot) => {
-            slot.insert((plan.len(), candidate.seat.clone()));
-            Ok(candidate)
+fn deduplicate(provider: Provider, plan: &mut [Planned]) {
+    let mut primary = HashMap::new();
+    let mut access = HashMap::new();
+    let mut issues = vec![None; plan.len()];
+    for (index, row) in plan.iter().enumerate() {
+        let Ok(candidate) = &row.candidate else {
+            continue;
+        };
+        let (key, extra) = candidate::credential_keys(provider, &candidate.patch);
+        let claim = (index, candidate.seat.as_str());
+        let group = primary.entry(key).or_insert_with(Vec::new);
+        if !group.is_empty() {
+            issues[index] = Some(Issue::Duplicate);
         }
-        Entry::Occupied(slot) => {
-            let (first, seat) = slot.get();
-            if *seat == candidate.seat && plan[*first].candidate.is_ok() {
-                Err(Issue::Duplicate)
-            } else {
-                plan[*first].candidate = Err(Issue::IdentityConflict);
-                Err(Issue::IdentityConflict)
+        group.push(claim);
+        if let Some(token) = extra {
+            access.entry(token).or_insert_with(Vec::new).push(claim);
+        }
+    }
+    // Check every claim before discarding duplicates. A later entry may
+    // contradict the first owner through either token, even across files.
+    for group in primary.values().chain(access.values()) {
+        if group.iter().any(|(_, seat)| *seat != group[0].1) {
+            for &(index, _) in group {
+                issues[index] = Some(Issue::IdentityConflict);
             }
+        }
+    }
+    for (row, issue) in plan.iter_mut().zip(issues) {
+        if let Some(issue) = issue {
+            row.candidate = Err(issue);
         }
     }
 }

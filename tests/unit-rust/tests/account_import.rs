@@ -12,6 +12,9 @@ use moepie_unit_tests::{ManualClock, TestSandbox};
 use serde_json::{Value, json};
 use std::{fs, io, path::Path, sync::Arc};
 
+#[path = "account_import/claude.rs"]
+mod claude;
+
 fn sandbox() -> TestSandbox {
     let sandbox = TestSandbox::new();
     ProviderFile::create(&sandbox.path("v2/providers.json")).unwrap();
@@ -170,6 +173,18 @@ fn cli(root: &Path, args: &[&str], ask: impl FnOnce() -> io::Result<String>) -> 
         panic!("expected management command");
     };
     command.execute_with_prompt(root, time().now(), ask)
+}
+
+#[test]
+fn cli_import_rejects_unknown_options_before_checking_discovery() {
+    let s = sandbox();
+    fs::write(s.path("settings.json"), r#"{"noAccountDiscovery":true}"#).unwrap();
+    let invalid = cli(s.home(), &["accounts", "import", "cc", "--unknown"], || {
+        panic!("invalid arguments must not prompt")
+    })
+    .unwrap_err();
+    assert!(invalid.to_string().contains("Invalid management arguments"));
+    assert!(!s.path("logins.json").exists());
 }
 
 #[test]

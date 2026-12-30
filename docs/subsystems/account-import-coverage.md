@@ -4,11 +4,12 @@
 selected UTF-8 JSON files. It prompts before opening the files unless `--yes`
 is present. `chatgpt` and `cc` are provider aliases. `--access-only` remains
 available for Codex. Use `--` before a file name that starts with a hyphen.
-The CLI rejects directories, non-regular file entries and directly selected
-symbolic links. It reports one-based file and entry positions, so a damaged
-file does not hide results from a different selection. Exit 0 means that at
-least one entry was added, updated or already present. A batch with only
-refusals exits 1.
+The CLI checks options and the file selection before reading discovery
+settings or prompting. It rejects directories, non-regular file entries and
+directly selected symbolic links. It reports one-based file and entry
+positions, so a damaged file does not hide results from another file. Exit 0
+means that at least one entry was added, updated or already present. A batch
+with only refusals exits 1.
 
 `accounts::import::files` takes the selected text and unreadable-file markers
 from an authorized caller. It parses a single object, an array or an object
@@ -36,13 +37,20 @@ stored as due for renewal. Later use through the normal Claude backend may
 renew the saved sign-in and affect the source app. Bare refresh tokens and
 exports that need an online identity lookup are outside this offline flow.
 
-Within the batch, a repeated Codex access token or Claude refresh token is
-a duplicate. If a shared credential claims different seats, both claims are
-refused. Existing identity uses the canonical seat, including the Codex
-workspace and the Claude organization where available. Reimport of a saved
-credential keeps the account and its status. A different Codex credential can
-replace a lapsed access-only row or one with an older expiry. A different
-Claude credential needs a later known expiry. Hidden rows, held sign-ins,
+The importer checks all claims across the selected files before writing.
+A repeated Codex access token or Claude refresh token for the same seat
+counts as a duplicate. If different seats claim the same access token or
+Claude refresh token, every conflicting claim is refused. The same ownership
+check applies to saved accounts. Unrelated entries can still be imported.
+Seat identity includes the Codex workspace and the Claude organization
+where available.
+
+Reimport of a saved credential keeps the account and its status. A different
+Codex credential can replace a lapsed access-only row or one with an older
+expiry. A new Claude refresh token may replace the previous one even when
+the access token is unchanged. The replacement needs a later known expiry
+unless the current sign-in is marked as lapsed and the refusal refers to
+that credential or carries no version. Hidden rows, held sign-ins,
 Codex homes reserved in the saved store and conflicting ownership are
 protected. Updates preserve the stable account ID and unrelated settings.
 Claude aliases fill an available name without displacing a saved alias or
@@ -63,4 +71,7 @@ that partial result separately.
 | `TestAccountsImport` | `cli_import_requires_consent_and_reports_only_selected_files` checks the management command with synthetic files. |
 | Account store and batch safety | `corrupt_store_recovers_only_with_a_private_good_backup`, `reserves_named_providers_and_bounds_the_entire_batch_before_writing`, `a_provider_backup_failure_reports_saved_logins_and_retries_without_rewriting_them`. |
 
-The regression tests are in `tests/unit-rust/tests/account_import.rs`.
+`tests/unit-rust/tests/account_import.rs` covers the CLI, including invalid
+options with discovery disabled. Its `account_import/claude.rs` module covers
+conflicting claims in both file orders, chains of conflicts, saved owners,
+refresh rotation, lapsed credentials, stale refusals and local ownership.

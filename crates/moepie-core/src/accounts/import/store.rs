@@ -1,4 +1,7 @@
-use super::{Candidate, Issue, Outcome, Planned, Provider, ResultRow, parse::text};
+use super::{
+    Candidate, Issue, Outcome, Planned, Provider, ResultRow, candidate::credential_keys,
+    parse::text,
+};
 use crate::{
     accounts::{Error, Library, Replacement, SavedLogin, claude, codex, records::source_rows},
     clock::Timestamp,
@@ -138,18 +141,23 @@ fn prepare<'a>(
     };
     let mut workspaces = Vec::with_capacity(rows.len());
     let mut previous = None;
+    let (key, access) = credential_keys(provider, &candidate.patch);
     for row in rows {
         let saved_seat = seat(row).map_err(|_| Issue::IdentityConflict)?;
         let raw: Value =
             serde_json::from_str(row.record.get()).map_err(|_| Issue::IdentityConflict)?;
-        let equal = same_credential(provider, &candidate.patch, &raw);
+        let (saved_key, saved_access) = credential_keys(provider, &raw);
+        let equal = key == saved_key;
         if saved_seat == candidate.seat
             || equal && same_legacy_claude_seat(provider, &candidate.patch, &raw)
         {
             if previous.replace((row, raw, equal)).is_some() {
                 return Err(Issue::IdentityConflict);
             }
-        } else if equal || ambiguous_claude_seat(provider, &candidate.patch, &raw) {
+        } else if equal
+            || (access.is_some() && access == saved_access)
+            || ambiguous_claude_seat(provider, &candidate.patch, &raw)
+        {
             return Err(Issue::IdentityConflict);
         }
         workspaces.push(Workspace {
@@ -211,7 +219,7 @@ fn replace<'a>(
                     .as_i64()
                     .unwrap_or(0)
             };
-            if expiry(&patch) <= 1 || expiry(&patch) <= expiry(&raw) {
+            if !claude::lapsed(&raw) && (expiry(&patch) <= 1 || expiry(&patch) <= expiry(&raw)) {
                 return Err(Issue::SavedSignIn);
             }
             merge_claude(&mut patch, raw);
@@ -265,17 +273,6 @@ fn merge_claude(patch: &mut Value, mut previous: Value) {
     if patch["plan"] == "" && previous["plan"].is_string() {
         patch["plan"] = previous["plan"].take();
     }
-}
-
-fn same_credential(provider: Provider, first: &Value, other: &Value) -> bool {
-    let (slot, fields) = match provider {
-        Provider::Codex => ("tokens", ["access_token", ""]),
-        Provider::Claude => ("claudeAiOauth", ["accessToken", "refreshToken"]),
-    };
-    fields.iter().filter(|name| !name.is_empty()).any(|name| {
-        let a = text(&first["auth"][slot], &[*name]);
-        !a.is_empty() && a == text(&other["auth"][slot], &[*name])
-    })
 }
 
 fn same_legacy_claude_seat(provider: Provider, first: &Value, other: &Value) -> bool {

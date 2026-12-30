@@ -32,6 +32,7 @@ pub(super) fn run(
         "claude" | "cc" => Provider::Claude,
         _ => return Err(invalid()),
     };
+    let (paths, yes) = selected_files(provider, tail)?;
     moepie_core::accounts::discovery_disabled(root)
         .and_then(|off| {
             if off {
@@ -41,7 +42,6 @@ pub(super) fn run(
             }
         })
         .map_err(|problem| failure(1, problem.to_string()))?;
-    let (paths, yes) = selected_files(provider, tail)?;
     if !yes {
         crate::output(match provider {
             Provider::Codex => {

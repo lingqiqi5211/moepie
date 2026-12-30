@@ -7,7 +7,22 @@ use crate::{
     clock::Timestamp,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+// The first token identifies a repeated import. Claude's access token can
+// also expose conflicting owners, but can stay the same across a rotation.
+pub(super) fn credential_keys(provider: Provider, row: &Value) -> (&str, Option<&str>) {
+    let auth = &row["auth"];
+    match provider {
+        Provider::Codex => (text(&auth["tokens"], &["access_token"]), None),
+        Provider::Claude => {
+            let oauth = &auth["claudeAiOauth"];
+            let access = text(oauth, &["accessToken"]);
+            (
+                text(oauth, &["refreshToken"]),
+                (!access.is_empty()).then_some(access),
+            )
+        }
+    }
+}
 
 pub(super) struct Candidate {
     pub seat: String,
@@ -30,16 +45,6 @@ impl Candidate {
             Provider::Codex => Self::codex(entry, now),
             Provider::Claude => Self::claude(entry, now),
         }
-    }
-
-    pub fn mark(&self) -> [u8; 32] {
-        let auth = &self.patch["auth"];
-        let token = if self.patch["agent"] == codex::ID {
-            text(&auth["tokens"], &["access_token"])
-        } else {
-            text(&auth["claudeAiOauth"], &["refreshToken"])
-        };
-        Sha256::digest(token).into()
     }
 
     fn codex(entry: Entry<'_>, now: Timestamp) -> Result<Self, Issue> {
