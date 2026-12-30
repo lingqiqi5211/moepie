@@ -95,9 +95,41 @@ pub struct Switch {
     root: PathBuf,
     before: Entries,
     after: Entries,
+    selected_grants: [bool; 2],
     displaced: [Vec<Observed>; 2],
     notice: SwitchNotice,
     marker: String,
+}
+
+fn grants(row: &SavedLogin, now: Timestamp) -> Result<[Option<Token>; 2], Error> {
+    if row.login.key.provider != ID
+        || row.hidden
+        || row.login.paused
+        || row.login.off_until.is_some_and(|at| at > now)
+        || (!row.login.on && row.login.off_until.is_none())
+    {
+        return Err(Error::Conflict);
+    }
+    let saved = Saved::read(row)?;
+    if row.login.lapsed.is_some() || saved.held || saved.access_only {
+        return Err(Error::Conflict);
+    }
+    let unified = match saved.unified_for(row, now) {
+        Ok(token) => Some(token),
+        Err(Error::Missing) => None,
+        Err(error) => return Err(error),
+    };
+    let legacy = match &saved.auth {
+        Some(auth)
+            if !saved.refused
+                && auth.track()? == Track::Legacy
+                && !auth.refresh_token.is_empty() =>
+        {
+            Some(auth.as_token(&row.login.user, &row.login.plan, now)?)
+        }
+        _ => None,
+    };
+    Ok([legacy, unified])
 }
 
 impl Switch {
@@ -109,30 +141,8 @@ impl Switch {
         desktop: Desktop,
         now: Timestamp,
     ) -> Result<Self, Error> {
-        if row.login.key.provider != ID
-            || row.hidden
-            || row.login.paused
-            || row.login.off_until.is_some_and(|at| at > now)
-            || (!row.login.on && row.login.off_until.is_none())
-        {
-            return Err(Error::Conflict);
-        }
-        let saved = Saved::read(row)?;
-        let unified = match saved.unified_for(row, now) {
-            Ok(token) => Some(token),
-            Err(Error::Missing) => None,
-            Err(error) => return Err(error),
-        };
-        let legacy = match &saved.auth {
-            Some(auth)
-                if !saved.refused
-                    && auth.track()? == Track::Legacy
-                    && !auth.refresh_token.is_empty() =>
-            {
-                Some(auth.as_token(&row.login.user, &row.login.plan, now)?)
-            }
-            _ => None,
-        };
+        let [legacy, unified] = grants(row, now)?;
+        let selected_grants = [legacy.is_some(), unified.is_some()];
         let before = location.snapshot().await?;
         let mut after = before.clone();
         if let Some(token) = legacy {
@@ -165,6 +175,7 @@ impl Switch {
             root: root.into(),
             before,
             after,
+            selected_grants,
             displaced,
             notice,
             marker: nonce()?,
@@ -287,6 +298,47 @@ impl Switch {
         previously_running: bool,
         check: impl Future<Output = Result<(), Error>>,
     ) -> Result<GuardStatus, Error> {
+        self.watch(previously_running, async { check.await.map(|()| None) })
+            .await
+    }
+
+    /// Recheck the saved grants under the same lock as the displaced writer.
+    pub async fn recheck_saved(
+        &mut self,
+        previously_running: bool,
+        check: impl Future<Output = Result<(SavedLogin, Timestamp), Error>>,
+    ) -> Result<GuardStatus, Error> {
+        self.watch(previously_running, async { check.await.map(Some) })
+            .await
+    }
+
+    fn restoration(&self, row: &SavedLogin, now: Timestamp) -> Result<Entries, Error> {
+        let mut restore = self.after.clone();
+        // A retained Desktop slot can belong to another account. Only compare
+        // grants installed by this switch, including the unselected legacy one.
+        let saved = grants(row, now).map_err(|_| Error::Conflict)?;
+        for (slot, fresh) in SLOTS.into_iter().zip(saved) {
+            if self.selected_grants[slot as usize] != fresh.is_some() {
+                return Err(Error::Conflict);
+            }
+            let Some(fresh) = fresh else { continue };
+            let last = self.after.get(slot).ok_or(Error::Conflict)?;
+            let observed = Token::parse(&last.raw)?;
+            if !observed.same_login(&fresh) {
+                return Err(Error::Conflict);
+            }
+            if fresh.live_at(now) && fresh.expiry > observed.expiry {
+                restore.set(slot, Some(self.location.encode(fresh.raw())));
+            }
+        }
+        Ok(restore)
+    }
+
+    async fn watch(
+        &mut self,
+        previously_running: bool,
+        check: impl Future<Output = Result<Option<(SavedLogin, Timestamp)>, Error>>,
+    ) -> Result<GuardStatus, Error> {
         if !previously_running || !self.has_displaced_logins() {
             return Ok(GuardStatus::Stopped(None));
         }
@@ -294,7 +346,10 @@ impl Switch {
         if !self.is_current()? {
             return Ok(GuardStatus::Stopped(None));
         }
-        check.await?;
+        let restore = match check.await? {
+            Some((row, now)) => self.restoration(&row, now)?,
+            None => self.after.clone(),
+        };
         let current = self.location.snapshot().await?;
         let mut target = current.clone();
         for slot in SLOTS {
@@ -305,7 +360,7 @@ impl Switch {
             if !actual.is_some_and(|login| self.displaced[slot as usize].contains(&login)) {
                 return Ok(GuardStatus::Stopped(self.after.change_to(&current)));
             }
-            target.set(slot, self.after.get(slot).cloned());
+            target.set(slot, restore.get(slot).cloned());
         }
         // A selector-only edit may be an explicit choice made in the CLI.
         // When a displaced login also came back, restore the selection with it.

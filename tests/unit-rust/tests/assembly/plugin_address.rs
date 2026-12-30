@@ -103,6 +103,9 @@ async fn moving_during_login_invalidates_the_origin_even_when_the_files_match() 
 #[path = "../../../plugin-host/active_writer.rs"]
 mod active_writer;
 
+#[path = "switch_relist.rs"]
+mod switch_relist;
+
 mod lapse_handoff {
     use super::active_writer::ActiveWriter;
     use super::*;

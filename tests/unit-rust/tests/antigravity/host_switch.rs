@@ -4,21 +4,26 @@ use super::{
 };
 use moepie_core::{
     accounts::{
-        AccountKey,
-        antigravity::{Token, Track, timeline},
+        AccountKey, LoginState, Replacement, SavedLogins,
+        antigravity::{Entry, EntryOp, Saved, Token, Track, timeline},
+        google_project,
     },
     clock::Clock,
-    logins::Error,
+    logins::{Error, Secret},
 };
 use moepie_server::{
+    live::Runtime,
     management::account_switch::{Process, ProcessProbe, Processes, Status, SwitchHost},
     signin::Operation,
 };
 use moepie_unit_tests::TestSandbox;
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::to_raw_value};
 use std::{
     fs,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use tokio::{sync::watch, time::timeout};
@@ -45,6 +50,28 @@ impl ProcessProbe for Probe {
                 writers: self.writer.lock().unwrap().clone().into_iter().collect(),
             })
         })
+    }
+}
+
+#[derive(Default)]
+struct CountingEntries {
+    memory: Memory,
+    writes: AtomicUsize,
+}
+
+impl Entry for CountingEntries {
+    fn read(&self, slot: Slot) -> EntryOp<'_, Option<Secret>> {
+        self.memory.read(slot)
+    }
+
+    fn change<'a>(
+        &'a self,
+        slot: Slot,
+        expected: Option<&'a [u8]>,
+        replacement: Option<&'a [u8]>,
+    ) -> EntryOp<'a, ()> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.memory.change(slot, expected, replacement)
     }
 }
 
@@ -123,6 +150,319 @@ async fn guard_restores_both_slots_and_selector_after_legacy_writeback() {
     assert_unified_selected(&home, &location).await;
     assert_switch_event(&home, "old-unified@example.invalid");
     host.shutdown().await;
+}
+
+struct DualSwitch {
+    home: TestSandbox,
+    location: Location,
+    host: SwitchHost,
+    status: watch::Receiver<Status>,
+    selected_legacy: String,
+}
+
+impl DualSwitch {
+    async fn start(home: TestSandbox, runtime: Arc<Runtime>, key: AccountKey) -> Self {
+        put(&home, LEGACY, OLD);
+        put(&home, UNIFIED, login("old@example.invalid", "old-unified"));
+        put(&home, SELECTOR, "");
+        let location = Location::files(home.home());
+        let host = SwitchHost::selected(runtime, location.clone(), Probe::new(Desktop::Absent));
+        let mut status = host.status();
+        let receipt = host.switch(key).await.unwrap();
+        assert_eq!(receipt.notice, SwitchNotice::Unified);
+        assert_eq!(receipt.timeline_error, None);
+        assert_eq!(*status.borrow_and_update(), Status::Watching);
+        let selected_legacy = fs::read_to_string(home.path(LEGACY)).unwrap();
+        assert_eq!(
+            Token::parse(&selected_legacy).unwrap().user(),
+            "seat@example.invalid"
+        );
+        assert_unified_selected(&home, &location).await;
+        assert_switch_event(&home, "old@example.invalid");
+        Self {
+            home,
+            location,
+            host,
+            status,
+            selected_legacy,
+        }
+    }
+
+    fn writeback(&self) -> String {
+        let old_unified = login("old@example.invalid", "old-unified");
+        put(&self.home, LEGACY, OLD);
+        put(&self.home, UNIFIED, &old_unified);
+        fs::remove_file(self.home.path(SELECTOR)).unwrap();
+        old_unified
+    }
+
+    async fn assert_restored(&mut self, unified: &str) {
+        self.writeback();
+        assert_guard_rechecked(&mut self.status).await;
+        assert_eq!(
+            fs::read_to_string(self.home.path(LEGACY)).unwrap(),
+            self.selected_legacy
+        );
+        assert_eq!(
+            fs::read_to_string(self.home.path(UNIFIED)).unwrap(),
+            unified
+        );
+        assert!(self.home.path(SELECTOR).is_file());
+        assert_eq!(
+            self.location.active().await.unwrap().unwrap().raw(),
+            unified
+        );
+        assert_switch_event(&self.home, "old@example.invalid");
+    }
+
+    async fn assert_external_selection(mut self) {
+        let old_unified = self.writeback();
+        timeout(Duration::from_secs(31), self.status.changed())
+            .await
+            .expect("guard did not report a recheck")
+            .unwrap();
+        let status = *self.status.borrow_and_update();
+        assert!(
+            matches!(
+                status,
+                Status::Idle | Status::Failed(Error::Conflict | Error::Refused)
+            ),
+            "guard did not stop: {status:?}"
+        );
+        assert_eq!(fs::read_to_string(self.home.path(LEGACY)).unwrap(), OLD);
+        assert_eq!(
+            fs::read_to_string(self.home.path(UNIFIED)).unwrap(),
+            old_unified
+        );
+        assert!(!self.home.path(SELECTOR).exists());
+        assert_eq!(self.location.active().await.unwrap().unwrap().raw(), OLD);
+        self.host.shutdown().await;
+    }
+}
+
+fn saved_store(runtime: &Runtime, key: &AccountKey) -> Arc<dyn SavedLogins> {
+    runtime
+        .pin()
+        .accounts
+        .as_ref()
+        .unwrap()
+        .saved(&key.provider)
+        .unwrap()
+}
+
+fn edit_saved(runtime: &Runtime, key: &AccountKey, patch: Value, state: Option<LoginState>) {
+    let store = saved_store(runtime, key);
+    let previous = store.get(key).unwrap();
+    let patch = to_raw_value(&patch).unwrap();
+    let keys = store
+        .save(
+            &[Replacement {
+                previous: Some(&previous),
+                record: &patch,
+                state,
+            }],
+            Fixed.now(),
+        )
+        .unwrap();
+    assert_eq!(keys.as_slice(), std::slice::from_ref(key));
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_restores_dual_selection_after_saved_project_edit() {
+    let (home, runtime, key) = scene(true);
+    let mut switch = DualSwitch::start(home, runtime, key.clone()).await;
+    google_project::Edit::open(
+        switch.home.home(),
+        Arc::new(Fixed),
+        &key.provider,
+        "seat@example.invalid",
+    )
+    .unwrap()
+    .set("fixture-project")
+    .unwrap();
+
+    switch.assert_restored(PAYLOAD).await;
+    switch.host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_restores_newest_bytes_after_same_grant_renewal() {
+    let (home, runtime, key) = scene(true);
+    let mut switch = DualSwitch::start(home, runtime.clone(), key.clone()).await;
+    let renewed = PAYLOAD
+        .replace("access-fixture", "saved-renewal")
+        .replace("2030-01-01", "2030-01-02");
+    let store = saved_store(&runtime, &key);
+    let previous = store.get(&key).unwrap();
+    let token = Token::parse(&renewed).unwrap();
+    let saved = Saved::read(&previous).unwrap();
+    assert!(saved.unified.as_ref().unwrap().same_login(&token));
+    let rotation = saved.renewed(&token).unwrap();
+    store
+        .renew_antigravity(&previous, &rotation, Fixed.now())
+        .unwrap();
+    let current = store.get(&key).unwrap();
+    let record: Value = serde_json::from_str(current.record.get()).unwrap();
+    assert_eq!(record["agyUnified"], renewed);
+    assert_eq!(record["renewed"], Fixed.now().to_string());
+
+    switch.assert_restored(&renewed).await;
+
+    let newer_live = renewed
+        .replace("saved-renewal", "live-renewal")
+        .replace("2030-01-02", "2030-01-03");
+    put(&switch.home, UNIFIED, &newer_live);
+    assert_guard_rechecked(&mut switch.status).await;
+    switch.assert_restored(&newer_live).await;
+    switch.host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_waits_for_writeback_before_restoring_newer_saved_bytes() {
+    let (home, runtime, key) = scene(true);
+    let displaced = [
+        Some(OLD.as_bytes().to_vec()),
+        Some(login("old@example.invalid", "old-unified").into_bytes()),
+    ];
+    let backend = Arc::new(CountingEntries::default());
+    *backend.memory.slots.lock().unwrap() = displaced.clone();
+    put(&home, SYSTEM_SELECTOR, "");
+    let location = Location::keyring(home.home(), Platform::Linux, backend.clone());
+    let host = SwitchHost::selected(
+        runtime.clone(),
+        location.clone(),
+        Probe::new(Desktop::Absent),
+    );
+    let mut status = host.status();
+    let receipt = host.switch(key.clone()).await.unwrap();
+    assert_eq!(receipt.notice, SwitchNotice::Unified);
+    assert_eq!(receipt.timeline_error, None);
+    assert_eq!(*status.borrow_and_update(), Status::Watching);
+    assert_eq!(location.active().await.unwrap().unwrap().raw(), PAYLOAD);
+    let mut selected = backend.memory.slots.lock().unwrap().clone();
+    let writes_after_switch = backend.writes.load(Ordering::Relaxed);
+
+    let renewed = PAYLOAD
+        .replace("access-fixture", "saved-renewal")
+        .replace("2030-01-01", "2030-01-02");
+    let store = saved_store(&runtime, &key);
+    let previous = store.get(&key).unwrap();
+    let token = Token::parse(&renewed).unwrap();
+    let rotation = Saved::read(&previous).unwrap().renewed(&token).unwrap();
+    store
+        .renew_antigravity(&previous, &rotation, Fixed.now())
+        .unwrap();
+
+    assert_guard_rechecked(&mut status).await;
+    assert_eq!(backend.writes.load(Ordering::Relaxed), writes_after_switch);
+    assert_eq!(*backend.memory.slots.lock().unwrap(), selected);
+    assert!(home.path(SYSTEM_SELECTOR).is_file());
+    assert_eq!(location.active().await.unwrap().unwrap().raw(), PAYLOAD);
+    assert_switch_event(&home, "old@example.invalid");
+
+    *backend.memory.slots.lock().unwrap() = displaced;
+    fs::remove_file(home.path(SYSTEM_SELECTOR)).unwrap();
+    assert_guard_rechecked(&mut status).await;
+    selected[Slot::Unified as usize] = Some(renewed.as_bytes().to_vec());
+    assert_eq!(*backend.memory.slots.lock().unwrap(), selected);
+    assert!(home.path(SYSTEM_SELECTOR).is_file());
+    assert_eq!(location.active().await.unwrap().unwrap().raw(), renewed);
+    assert_switch_event(&home, "old@example.invalid");
+    host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_stops_when_saved_login_has_a_new_refresh_grant() {
+    let (home, runtime, key) = scene(true);
+    let switch = DualSwitch::start(home, runtime.clone(), key.clone()).await;
+    let new_grant = PAYLOAD.replace("refresh-fixture", "new-login-grant");
+    edit_saved(&runtime, &key, json!({"agyUnified": new_grant}), None);
+
+    switch.assert_external_selection().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_stops_when_only_the_saved_legacy_refresh_changes() {
+    let (home, runtime, key) = scene(true);
+    let switch = DualSwitch::start(home, runtime.clone(), key.clone()).await;
+    assert_legacy_login(
+        &switch.selected_legacy,
+        "seat@example.invalid",
+        "saved-legacy",
+    );
+    edit_saved(
+        &runtime,
+        &key,
+        json!({"auth": {"refresh_token": "new-legacy-grant"}}),
+        None,
+    );
+    let current = saved_store(&runtime, &key).get(&key).unwrap();
+    let saved = Saved::read(&current).unwrap();
+    assert_eq!(saved.auth.unwrap().refresh_token, "new-legacy-grant");
+    assert_eq!(saved.unified.unwrap().raw(), PAYLOAD);
+
+    switch.assert_external_selection().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_stops_when_saved_login_is_disabled() {
+    let (home, runtime, key) = scene(true);
+    let switch = DualSwitch::start(home, runtime.clone(), key.clone()).await;
+    edit_saved(
+        &runtime,
+        &key,
+        json!({}),
+        Some(LoginState {
+            on: false,
+            paused: false,
+            off_until: None,
+        }),
+    );
+
+    switch.assert_external_selection().await;
+}
+
+async fn guard_stops_after_policy_edit(patch: Value) {
+    let (home, runtime, key) = scene(true);
+    let switch = DualSwitch::start(home, runtime.clone(), key.clone()).await;
+    edit_saved(&runtime, &key, patch, None);
+    switch.assert_external_selection().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_stops_when_the_login_requires_sign_in_again() {
+    guard_stops_after_policy_edit(json!({"lapsed": "Sign in again"})).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_stops_when_the_grant_becomes_access_only() {
+    guard_stops_after_policy_edit(json!({"accessOnly": true})).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_stops_when_the_grant_becomes_held() {
+    guard_stops_after_policy_edit(json!({"held": true})).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_stops_when_saved_grant_is_refused() {
+    let (home, runtime, key) = scene(true);
+    // A legacy refusal also applies to the unified track when they share a grant.
+    edit_saved(
+        &runtime,
+        &key,
+        json!({"auth": {"refresh_token": "refresh-fixture"}}),
+        None,
+    );
+    let switch = DualSwitch::start(home, runtime.clone(), key.clone()).await;
+    edit_saved(
+        &runtime,
+        &key,
+        json!({"refused": "revoked:invalid_grant"}),
+        None,
+    );
+
+    switch.assert_external_selection().await;
 }
 
 #[tokio::test(start_paused = true)]

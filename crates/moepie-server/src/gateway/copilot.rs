@@ -158,7 +158,11 @@ impl Check {
         }
         let store = library.saved(ID)?;
         let row = store.get(&self.key)?;
-        if row.hidden || !Arc::ptr_eq(generation, &runtime.pin().generation) {
+        let after = library.snapshot(&generation.local_inputs, now)?;
+        if row.hidden
+            || !Arc::ptr_eq(&snapshot, &after)
+            || !frame.same_local_accounts(&runtime.pin())
+        {
             return Err(Error::Conflict);
         }
         let auth = Auth::saved(&row)?;

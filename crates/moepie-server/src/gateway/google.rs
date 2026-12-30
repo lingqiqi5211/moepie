@@ -241,7 +241,7 @@ impl Check<'_> {
         if row.hidden
             || row.login.user != self.user
             || !Arc::ptr_eq(&after, &snapshot)
-            || !Arc::ptr_eq(&frame, &rt.pin())
+            || !frame.same_local_accounts(&rt.pin())
         {
             return Err(Error::Conflict);
         }

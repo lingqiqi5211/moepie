@@ -198,7 +198,7 @@ fn checkout(rt: &Runtime, key: &AccountKey) -> Result<Checkout, Error> {
     let row = handle.get(key)?;
     let after = store.snapshot(providers, now)?;
     if !Arc::ptr_eq(&before, &after)
-        || !Arc::ptr_eq(&frame, &rt.pin())
+        || !frame.same_local_accounts(&rt.pin())
         || row.login.key != *key
         || row.hidden
     {

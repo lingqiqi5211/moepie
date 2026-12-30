@@ -271,7 +271,6 @@ pub struct AppliedSwitch {
     change: Switch,
     runtime: Arc<Runtime>,
     key: AccountKey,
-    saved: SavedLogin,
     revision: String,
 }
 
@@ -293,10 +292,16 @@ impl AppliedSwitch {
             change,
             runtime,
             key,
-            saved,
             revision,
         };
-        let check = applied.check();
+        let current = applied.checked_login();
+        let check = async move {
+            let (fresh, _) = current.await?;
+            if fresh.record.get() != saved.record.get() {
+                return Err(Error::Conflict);
+            }
+            Ok(())
+        };
         let notice = applied.change.apply_after(previous, check).await?;
         Ok((applied, notice))
     }
@@ -333,24 +338,25 @@ impl AppliedSwitch {
 
     /// Retain the guard across a temporary keyring access error.
     pub async fn recheck_observed(&mut self) -> Result<GuardStatus, Error> {
-        let check = self.check();
-        self.change.recheck_observed(true, check).await
+        self.change.recheck_saved(true, self.checked_login()).await
     }
 
     /// A false process probe or a changed external login ends this guard.
     pub async fn recheck(mut self, displaced_process_alive: bool) -> Result<Option<Self>, Error> {
-        let check = self.check();
-        if self.change.recheck(displaced_process_alive, check).await? {
-            Ok(Some(self))
-        } else {
-            Ok(None)
-        }
+        let check = self.checked_login();
+        let state = self
+            .change
+            .recheck_saved(displaced_process_alive, check)
+            .await?;
+        Ok((state == GuardStatus::Watching).then_some(self))
     }
 
-    fn check(&self) -> impl Future<Output = Result<(), Error>> + use<> {
+    fn checked_login(
+        &self,
+    ) -> impl Future<Output = Result<(SavedLogin, moepie_core::clock::Timestamp), Error>> + use<>
+    {
         let rt = self.runtime.clone();
         let key = self.key.clone();
-        let expected = self.saved.record.clone();
         let revision = self.revision.clone();
         blocking(move || {
             let (frame, fresh) = checkout(&rt, &key)?;
@@ -359,10 +365,10 @@ impl AppliedSwitch {
                 .local_inputs
                 .get(antigravity::ID)
                 .ok_or(Error::Missing)?;
-            if provider.revision() != revision || fresh.record.get() != expected.get() {
+            if provider.revision() != revision || fresh.login.key != key {
                 return Err(Error::Conflict);
             }
-            Ok(())
+            Ok((fresh, rt.clock.now()))
         })
     }
 }
@@ -385,7 +391,7 @@ fn checkout(runtime: &Runtime, key: &AccountKey) -> Result<(Arc<Frame>, SavedLog
     }
     let saved = library.saved(antigravity::ID)?.get(key)?;
     let after = library.snapshot(providers, now)?;
-    if !Arc::ptr_eq(&before, &after) || !Arc::ptr_eq(&frame, &runtime.pin()) || saved.hidden {
+    if !Arc::ptr_eq(&before, &after) || !frame.same_local_accounts(&runtime.pin()) || saved.hidden {
         return Err(Error::Conflict);
     }
     Ok((frame, saved))

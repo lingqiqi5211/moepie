@@ -107,6 +107,19 @@ impl Frame {
                 .is_some_and(|a| a.disk_changed().unwrap_or(true))
     }
 
+    // A plugin relist or an unchanged forced reload can publish a new frame
+    // while retaining both sides of the same local account checkout.
+    pub(crate) fn same_local_accounts(&self, other: &Self) -> bool {
+        Arc::ptr_eq(
+            &self.generation.local_inputs,
+            &other.generation.local_inputs,
+        ) && self
+            .accounts
+            .as_ref()
+            .zip(other.accounts.as_ref())
+            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+    }
+
     pub(crate) fn same_inputs(&self, other: &Self) -> bool {
         self.version.same_contents(&other.version)
     }
