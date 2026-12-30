@@ -1,11 +1,11 @@
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions, TryLockError},
-    io::{self, ErrorKind, Read, Write},
+    io::{self, ErrorKind},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 /// Keep separate handles in this process serialized even on a lockless mount.
@@ -37,6 +37,28 @@ impl FileLock {
             return Err(ErrorKind::NotFound.into());
         }
         Ok(guard)
+    }
+
+    /// A single protected attempt. Writers requiring interprocess exclusion
+    /// must fail on a mount that can only offer the process-local reservation.
+    pub(crate) fn try_take_system(path: &Path) -> io::Result<FileLock> {
+        let guard = Self::take_open(
+            path,
+            Duration::ZERO,
+            open(path, Open::Protected { create: true })?,
+        )?;
+        guard.verify_system(path)?;
+        Ok(guard)
+    }
+
+    pub(crate) fn verify_system(&self, path: &Path) -> io::Result<()> {
+        if !self.cross_process() {
+            return Err(ErrorKind::Unsupported.into());
+        }
+        if !self.names_file(path)? {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(())
     }
 
     fn take_open(path: &Path, wait: Duration, file: File) -> io::Result<FileLock> {
@@ -152,126 +174,6 @@ impl Drop for FileLock {
     }
 }
 
-// Match the plugin host's ten-second limit for the short auth lock. Legacy
-// hosts leave an empty marker. Current writers use a random owner token.
-struct StaleMarker {
-    owner: Vec<u8>,
-    modified: SystemTime,
-}
-
-impl StaleMarker {
-    fn read(path: &Path) -> io::Result<Self> {
-        #[cfg(unix)]
-        let file = {
-            use std::os::unix::fs::OpenOptionsExt;
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(path)?
-        };
-        #[cfg(windows)]
-        let file = super::pin_file_for_read(path)?;
-        let info = file.metadata()?;
-        #[cfg(windows)]
-        if std::os::windows::fs::MetadataExt::file_attributes(&info) & 0x0400 != 0 {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        if !info.is_file() {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        let modified = info.modified()?;
-        if modified.elapsed().unwrap_or_default() <= Duration::from_secs(10) {
-            return Err(ErrorKind::AlreadyExists.into());
-        }
-        let mut owner = Vec::new();
-        // Read at most a small token even if another program replaced the file.
-        file.take(129).read_to_end(&mut owner)?;
-        if owner.len() > 128 {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        Ok(Self { owner, modified })
-    }
-
-    fn remove_if_unchanged(&self, path: &Path) -> io::Result<()> {
-        let current = Self::read(path)?;
-        if current.modified != self.modified || current.owner != self.owner {
-            return Err(ErrorKind::AlreadyExists.into());
-        }
-        fs::remove_file(path)
-    }
-}
-
-/// Coordinates with the plugin host's existing exclusive-create lock.
-/// Only exclusive creation grants ownership, including after stale recovery.
-pub(crate) struct ExclusiveMarker {
-    path: PathBuf,
-    owner: String,
-}
-
-impl ExclusiveMarker {
-    /// Contention is retried by the sign-in worker, outside the logins lock.
-    /// Access denied can be permanent and must remain a write failure.
-    pub fn is_busy(error: &io::Error) -> bool {
-        #[cfg(windows)]
-        if matches!(error.raw_os_error(), Some(32 | 33)) {
-            return true; // ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION
-        }
-        error.kind() == ErrorKind::AlreadyExists
-    }
-
-    pub fn try_take(path: PathBuf) -> io::Result<Self> {
-        let mut random = [0; 16];
-        getrandom::fill(&mut random).map_err(io::Error::other)?;
-        let owner = format!("{:032x}", u128::from_le_bytes(random));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = match options.open(&path) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                let recovered =
-                    StaleMarker::read(&path).and_then(|marker| marker.remove_if_unchanged(&path));
-                if let Err(error) = recovered
-                    && error.kind() != ErrorKind::NotFound
-                {
-                    return Err(error);
-                }
-                options.open(&path)?
-            }
-            opened => opened?,
-        };
-        if let Err(error) = file.write_all(owner.as_bytes()) {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(error);
-        }
-        Ok(Self { path, owner })
-    }
-}
-
-impl Drop for ExclusiveMarker {
-    fn drop(&mut self) {
-        let remove_owned = || -> io::Result<()> {
-            if fs::read_to_string(&self.path)? == self.owner {
-                fs::remove_file(&self.path)?;
-            }
-            Ok(())
-        };
-        #[cfg(windows)]
-        {
-            for _ in 0..5 {
-                match remove_owned() {
-                    Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    _ => return,
-                }
-            }
-        }
-        let _ = remove_owned();
-    }
-}
-
 enum Open {
     Standard,
     Protected { create: bool },
@@ -293,7 +195,7 @@ fn open(path: &Path, mode: Open) -> io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
         if protected {
-            options.custom_flags(libc::O_NOFOLLOW);
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
     }
     #[cfg(windows)]

@@ -20,6 +20,7 @@ fn peer(s: &TestSandbox) -> Host {
     });
     Host::new(
         Launch {
+            credentials: None,
             command,
             log: Arc::new(|_| {}),
             limits: Limits::default(),

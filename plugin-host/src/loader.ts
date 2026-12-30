@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { authCall } from "./auth-commit.ts";
 import { Context, type Hooks } from "./context.ts";
 import { confidential, send } from "./pipes.ts";
 import { object } from "./projection.ts";
@@ -83,11 +84,19 @@ export class Loader {
   private async step<T>(index: number, phase: Phase, run: () => Promise<T>) {
     const frame = { v: "1", id: this.id, type: "progress", phase, index } as const;
     const expired = Promise.withResolvers<never>();
-    this.pending.set(index, { phase, expire: () => expired.reject(new Error(`${phase} timed out`)) });
+    const controller = new AbortController();
+    this.pending.set(index, { phase, expire: () => {
+      expired.reject(new Error(`${phase} timed out`));
+      controller.abort();
+    } });
     try {
-      await send({ ...frame, done: false });
-      return await Promise.race([expired.promise, run()]);
+      const started = send({ ...frame, done: false }).then(() => {
+        controller.signal.throwIfAborted();
+        return authCall({ id: this.id, index, signal: controller.signal }, run);
+      });
+      return await Promise.race([expired.promise, started]);
     } finally {
+      controller.abort();
       this.pending.delete(index);
       await send({ ...frame, done: true });
     }
@@ -95,7 +104,6 @@ export class Loader {
 
   async start() {
     const { plugins, directory, serial, prefer } = this.init;
-    const input = this.context.input(directory);
     const outcomes: Outcome[] = plugins.map(({ spec }) => ({ spec, provides: [], ok: true, reason: null }));
     const hooks: Hooks[][] = [];
     const failure = (index: number, e: unknown) => {
@@ -106,7 +114,7 @@ export class Loader {
     };
     const one = async (plugin: Plugin, i: number) => {
       try {
-        const result = await this.step(i, "import", () => load(plugin, input));
+        const result = await this.step(i, "import", () => load(plugin, this.context.input(directory, i)));
         if (result.incompatible) {
           const outcome = outcomes[i]!;
           outcome.ok = false;
@@ -133,7 +141,7 @@ export class Loader {
           if (!outcome.provides.includes(id)) outcome.provides.push(id);
           const current = this.context.owners.get(id);
           if (!current || current.spec !== prefer[id] || outcome.spec === prefer[id]) {
-            this.context.owners.set(id, { spec: outcome.spec, hooks: h, manifest: manifests[i]! });
+            this.context.owners.set(id, { spec: outcome.spec, index: i, hooks: h, manifest: manifests[i]! });
           }
         }
       }

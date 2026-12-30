@@ -160,6 +160,7 @@ impl Progress {
                         return Err(Failure::Timeout);
                     }
                     self.expired.insert(index, phase);
+                    s.rpc.initializing(id, index, None);
                     *sent = true;
                     *deadline = now + limits.probe;
                     s.send(
@@ -207,7 +208,11 @@ impl Progress {
                     phase,
                     done,
                     ..
-                } if got == id => self.mark((index, phase), done, init, limits.plugin)?,
+                } if got == id => {
+                    self.mark((index, phase), done, init, limits.plugin)?;
+                    let deadline = self.active.get(&(index, phase)).map(|(at, _)| end.min(*at));
+                    s.rpc.initializing(id, index, deadline);
+                }
                 FromHost::Initialized {
                     id: got,
                     mut plugins,
@@ -238,6 +243,7 @@ impl Progress {
                             (s.log)(&diagnostic(&format!("{}: {}", out.spec, reason)));
                         }
                     }
+                    s.rpc.initialized(&plugins, &init.prefer);
                     return Ok(plugins);
                 }
                 FromHost::Error {

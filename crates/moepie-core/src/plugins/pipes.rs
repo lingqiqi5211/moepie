@@ -142,7 +142,7 @@ impl Session {
             log.clone(),
         ));
         let (tx, frames) = mpsc::channel(8);
-        let rpc = Arc::new(rpc::Channel::default());
+        let rpc = Arc::new(rpc::Channel::new(launch.credentials.clone()));
         let writes = rpc.clone();
         let errors = tx.clone();
         let write = tokio::spawn(async move {
@@ -213,6 +213,10 @@ impl Session {
 
     pub fn event(&mut self, msg: FromHost) -> Result<(), Failure> {
         match msg {
+            FromHost::SaveAuth { .. }
+            | FromHost::ReserveAuth { .. }
+            | FromHost::CancelAuth { .. }
+            | FromHost::ReleaseAuth { .. } => self.rpc.credential(msg)?,
             FromHost::Auth {
                 provider,
                 account,

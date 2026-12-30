@@ -65,7 +65,7 @@ function wrap(obj: object): object {
 export class Context {
   config: Config = { provider: {} };
   readonly plugins: { spec: string; hooks: Hooks }[] = [];
-  readonly owners = new Map<string, { spec: string; hooks: Hooks; manifest?: ObjectMap }>();
+  readonly owners = new Map<string, { spec: string; index?: number; hooks: Hooks; manifest?: ObjectMap }>();
   accounts?: Accounts;
   readonly publicSeats = new Map<string, import("./public.ts").PublicSeat>();
   readonly infos = new Map<string, { binding: string; info: Info }>();
@@ -82,13 +82,17 @@ export class Context {
     return out;
   }
 
-  input(directory: string) {
+  input(directory: string, index: number) {
     const log = async (opts?: Args) => {
       const b = opts?.body ?? opts ?? {};
       console.info(b.message ?? "");
       return { data: true };
     };
-    const change = (id: string, body?: object) => this.accounts ? this.accounts.change(id, body) : changeAuth(id, body);
+    const change = (id: string, body?: object) => {
+      if (!this.accounts) return changeAuth(index, id, body);
+      const owner = this.owners.get(id.split("#")[0]!)?.index;
+      return this.accounts.change(id, body, undefined, owner === index ? index : undefined);
+    };
     const client = wrap({
       auth: {
         set: async (opts?: Args) => {

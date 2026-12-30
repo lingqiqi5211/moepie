@@ -100,11 +100,12 @@ impl Ticket {
             *body = STANDARD.encode(bytes);
         }
         let packet = encode(&msg, len, charge.clone())?;
-        drop(msg);
         if Instant::now() >= end {
             return Err(Failure::Timeout.into());
         }
-        self.channel.open(id, packet, split.then_some(n))?;
+        self.channel
+            .open(id, packet, split.then_some(n), (&msg, end))?;
+        drop(msg);
         if split {
             for (i, part) in bytes.chunks(FRAME).enumerate() {
                 if Instant::now() >= end {

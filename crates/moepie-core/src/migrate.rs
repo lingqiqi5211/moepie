@@ -38,6 +38,7 @@ pub enum Error {
 pub(crate) mod attribution;
 pub use attribution::Attribution;
 mod engine;
+pub(crate) use engine::legacy_idle;
 mod failed;
 mod host;
 pub use host::SystemHost;

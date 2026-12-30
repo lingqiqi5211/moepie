@@ -85,7 +85,7 @@ impl Migration<'_> {
         let _gate = self.enter(root)?;
         let mut token = [0; 16];
         getrandom::fill(&mut token).map_err(|_| Error::Storage)?;
-        let name = format!("run-{:032x}", u128::from_be_bytes(token));
+        let name = format!("{}{:032x}", engine::COOPERATING, u128::from_be_bytes(token));
         let path = root.join(engine::RUNTIME).join(name);
         if exists(&path)? {
             return Err(Error::Conflict);

@@ -62,6 +62,8 @@ impl Default for Limits {
 
 #[derive(Clone)]
 pub struct Launch {
+    /// Selected by Rust at launch. The host never supplies a storage path.
+    pub credentials: Option<std::path::PathBuf>,
     pub command: Arc<dyn Fn() -> crate::proc::Command + Send + Sync>,
     pub log: Logger,
     pub limits: Limits,

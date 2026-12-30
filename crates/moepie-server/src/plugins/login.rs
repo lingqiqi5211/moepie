@@ -172,6 +172,9 @@ fn problem(error: rpc::Error) -> Error {
     match error {
         rpc::Error::Host(Failure::Timeout) => Error::Timeout,
         rpc::Error::Host(Failure::Busy) | rpc::Error::Full => Error::Busy,
+        rpc::Error::Operation(ErrorCode::AuthBusy) => Error::AuthBusy,
+        rpc::Error::Operation(ErrorCode::AuthLegacy) => Error::AuthLegacy,
+        rpc::Error::Operation(ErrorCode::AuthUnsupported) => Error::AuthUnsupported,
         rpc::Error::Operation(ErrorCode::AccountChanged) => Error::Conflict,
         rpc::Error::Operation(ErrorCode::InvalidRequest) => Error::Callback,
         rpc::Error::Operation(ErrorCode::Proxy) => Error::Proxy,
@@ -186,7 +189,9 @@ fn write_error(error: rpc::Error) -> LoginError {
         rpc::Error::Host(
             Failure::Timeout | Failure::Stopped | Failure::Exit | Failure::Protocol,
         )
-        | rpc::Error::Operation(ErrorCode::Interrupted) => LoginError::Unconfirmed,
+        | rpc::Error::Operation(ErrorCode::Interrupted | ErrorCode::AuthUnknown) => {
+            LoginError::Unconfirmed
+        }
         _ => problem(error).into(),
     }
 }

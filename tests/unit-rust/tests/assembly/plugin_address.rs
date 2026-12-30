@@ -185,6 +185,7 @@ mod lapse_handoff {
                     }),
                     log: Arc::new(|_| {}),
                     limits: Default::default(),
+                    credentials: None,
                 },
                 files.init.clone(),
             );
@@ -283,6 +284,13 @@ mod lapse_handoff {
             self.worker.runtime.root.join("plugin-auth.json.lock")
         }
 
+        fn commit_lock(&self) -> std::path::PathBuf {
+            self.worker
+                .runtime
+                .root
+                .join("plugin-auth.json.commit.lock")
+        }
+
         fn prefs(&self) -> Value {
             serde_json::from_slice(&fs::read(self.worker.runtime.root.join("logins.json")).unwrap())
                 .unwrap()
@@ -308,12 +316,12 @@ mod lapse_handoff {
         at_fixed_time(async {
             let before = f.prefs();
             f.notice(SignIn::Renewed);
-            // Separate writers own the marker on successive worker ticks.
+            // Separate handles own the system lock on successive worker ticks.
             for _ in 0..5 {
-                fs::write(f.marker(), b"synthetic writer").unwrap();
+                let writer = ActiveWriter::hold(f.commit_lock(), b"synthetic writer");
                 assert!(!f.worker.apply_lapses().await);
                 assert_eq!(f.prefs(), before);
-                fs::remove_file(f.marker()).unwrap();
+                writer.release();
                 tokio::time::advance(Duration::from_secs(1)).await;
             }
             assert!(
@@ -392,9 +400,14 @@ mod lapse_handoff {
                 drop(handle);
                 assert_eq!(fs::read(&path).unwrap(), owner);
                 tokio::time::advance(Duration::from_secs(1)).await;
+                assert!(!f.worker.apply_lapses().await);
+                assert_eq!(f.prefs(), before);
+                assert_eq!(fs::read(&path).unwrap(), owner);
+                fs::remove_file(&path).unwrap();
+                tokio::time::advance(Duration::from_secs(1)).await;
                 assert!(
                     f.worker.apply_lapses().await,
-                    "lost the notice after Windows contention (share_delete={share_delete})"
+                    "lost the notice after removing the Windows legacy lock (share_delete={share_delete})"
                 );
             })
             .await;
@@ -405,16 +418,18 @@ mod lapse_handoff {
     }
 
     #[tokio::test]
-    async fn a_stale_auth_marker_cannot_block_sign_in_without_a_bun_writer() {
+    async fn a_stale_auth_marker_blocks_writes_without_losing_the_notice() {
         for (expired, owner) in [(true, ""), (false, "ab7db74e-aaa0-4be2-8e5a-c275f1d38a96")] {
             let mut f = Fixture::new("lapse-crash", !expired).await;
-            fs::write(f.marker(), owner).unwrap();
-            fs::OpenOptions::new()
-                .write(true)
-                .open(f.marker())
-                .unwrap()
+            let before = f.prefs();
+            let path = f.marker();
+            fs::write(&path, owner).unwrap();
+            let handle = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            handle
                 .set_modified(SystemTime::now() - Duration::from_secs(11))
                 .unwrap();
+            let modified = handle.metadata().unwrap().modified().unwrap();
+            drop(handle);
             f.notice(if expired {
                 SignIn::Expired
             } else {
@@ -422,20 +437,22 @@ mod lapse_handoff {
             });
             at_fixed_time(async {
                 for _ in 0..3 {
-                    if f.worker.apply_lapses().await {
-                        break;
-                    }
+                    assert!(!f.worker.apply_lapses().await);
+                    assert_eq!(f.prefs(), before);
+                    assert_eq!(fs::read(&path).unwrap(), owner.as_bytes());
+                    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
                     tokio::time::advance(Duration::from_secs(1)).await;
                 }
+                fs::remove_file(&path).unwrap();
+                assert!(
+                    f.worker.apply_lapses().await,
+                    "lost the notice while the legacy lock existed"
+                );
             })
             .await;
             f.worker.host.shutdown().await.unwrap();
-            assert_eq!(
-                f.prefs()[0]["lapsed"].is_string(),
-                expired,
-                "stale marker blocked the write"
-            );
-            assert!(!f.marker().try_exists().unwrap());
+            assert_eq!(f.prefs()[0]["lapsed"].is_string(), expired);
+            assert!(!path.try_exists().unwrap());
         }
     }
 
@@ -444,7 +461,7 @@ mod lapse_handoff {
         for expired in [true, false] {
             let mut f = Fixture::new("lapse-crash", !expired).await;
             at_fixed_time(async {
-                let writer = ActiveWriter::hold(f.marker(), b"synthetic writer");
+                let writer = ActiveWriter::hold(f.commit_lock(), b"synthetic writer");
                 let before = f.prefs();
                 f.notice(if expired {
                     SignIn::Expired
@@ -472,7 +489,7 @@ mod lapse_handoff {
     async fn delayed_disk_work_rechecks_identity_instead_of_elapsed_time() {
         let mut f = Fixture::new("lapse-crash", false).await;
         at_fixed_time(async {
-            let writer = ActiveWriter::hold(f.marker(), b"synthetic writer");
+            let writer = ActiveWriter::hold(f.commit_lock(), b"synthetic writer");
             f.notice(SignIn::Expired);
             assert!(!f.worker.apply_lapses().await);
             let mut batch = Vec::new();
@@ -503,7 +520,7 @@ mod lapse_handoff {
     async fn shutdown_discards_the_retry_without_waiting_for_the_writer() {
         let mut f = Fixture::new("lapse-crash", true).await;
         let before = f.prefs();
-        let writer = ActiveWriter::hold(f.marker(), b"synthetic writer");
+        let writer = ActiveWriter::hold(f.commit_lock(), b"synthetic writer");
         f.notice(SignIn::Renewed);
         f.move_listener().await;
         Fixture::answer(&mut f.worker).await;
@@ -518,7 +535,7 @@ mod lapse_handoff {
         .await
         .expect("shutdown waited for the auth writer")
         .unwrap();
-        assert_eq!(fs::read(f.marker()).unwrap(), b"synthetic writer");
+        writer.assert_held();
         writer.release();
         assert_eq!(f.prefs(), before);
     }
@@ -528,7 +545,7 @@ mod lapse_handoff {
         for mode in ["lapse-crash", "lapse-heavy"] {
             let mut f = Fixture::new(mode, true).await;
             at_fixed_time(async {
-                let writer = ActiveWriter::hold(f.marker(), b"synthetic writer");
+                let writer = ActiveWriter::hold(f.commit_lock(), b"synthetic writer");
                 let before = f.prefs();
                 f.notice(SignIn::Renewed);
                 assert!(!f.worker.apply_lapses().await);
@@ -558,7 +575,7 @@ mod lapse_handoff {
         for busy in [false, true] {
             let mut f = Fixture::new("lapse-crash", false).await;
             at_fixed_time(async {
-                let writer = busy.then(|| ActiveWriter::hold(f.marker(), b"synthetic writer"));
+                let writer = busy.then(|| ActiveWriter::hold(f.commit_lock(), b"synthetic writer"));
                 let before = f.prefs();
                 f.notice(SignIn::Expired);
                 // The worker sees the address event before consuming the notice.
@@ -578,7 +595,7 @@ mod lapse_handoff {
                 assert_eq!(
                     f.prefs()[0]["lapsed"],
                     "Sign in again",
-                    "auth marker busy: {busy}"
+                    "auth lock busy: {busy}"
                 );
             })
             .await;

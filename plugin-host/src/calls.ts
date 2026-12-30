@@ -1,3 +1,4 @@
+import { authCall, endAuthCall } from "./auth-commit.ts";
 import type { Context } from "./context.ts";
 import { Logins } from "./login.ts";
 import { send } from "./pipes.ts";
@@ -150,9 +151,14 @@ export class Calls {
   }
 
   async start(frame: Open) {
-    const { v, id } = frame;
+    const { id } = frame;
     const call = new Call(id);
     this.active.set(id, call);
+    return authCall({ id, signal: call.controller.signal }, () => this.run(frame, call));
+  }
+
+  private async run(frame: Open, call: Call) {
+    const { v, id } = frame;
     try {
       if (frame.method === "providers") {
         const result = await providers(this.context, call.controller.signal, frame);
@@ -163,6 +169,7 @@ export class Calls {
         const value = await through(frame.params.proxy, () => quota(this.context, frame.method, frame.params, call.controller.signal), frame.params.global);
         const result = frame.method === "usage" ? { v, id, type: "usage" as const, reading: reading(value) }
           : { v, id, type: "checkin" as const, reward: reward(value) };
+        endAuthCall();
         if (this.active.delete(id)) await send(result);
         return;
       }
@@ -178,6 +185,7 @@ export class Calls {
         const response = await request(this.context, frame.params, body, call.controller.signal, found => { proof = found; });
         await call.reply(response, proof);
       }, frame.params.global);
+      endAuthCall();
       if (this.active.delete(id)) await send({ v, id, type: "end" });
     } catch (error) {
       this.fail(call, error instanceof Refusal ? error.code : "interrupted");

@@ -1,16 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { authFile, changeAuth, continuingAuth, editAuthWhenReady, followAuth, observeAuth, readAuth } from "./auth.ts";
+import { authChange, authFile, commitAuth, continuingAuth, copyAuth, followAuth, observeAuth, readAuth, renewMarker, sameVersion } from "./auth.ts";
+import { authWait, endedAuth, Refusal, reserveAuth, waitEndedAuth, type AuthReservation } from "./auth-commit.ts";
 import type { Renewals } from "./lifetime.ts";
-import { send } from "./pipes.ts";
+import { lateDiagnostic, send } from "./pipes.ts";
 import { object, text } from "./projection.ts";
 import { forHook, seatBody, seatRef } from "./seat.ts";
 import { lockRenew } from "./renew-lock.ts";
 import { Refreshes, revision, type Refresh } from "./refresh.ts";
-import type { AuthVersion, ErrorCode, SignIn, SignInProof } from "./wire.ts";
-
-export class Refusal extends Error {
-  constructor(readonly code: ErrorCode) { super(code); }
-}
+import type { AuthVersion, SignIn, SignInProof } from "./wire.ts";
+export { Refusal } from "./auth-commit.ts";
 
 const own = (all: Readonly<Record<string, unknown>>, key: string) => Object.hasOwn(all, key) ? all[key] : undefined;
 const read = (key: string) => own(readAuth(), key);
@@ -28,9 +26,10 @@ export function identity(value: unknown) {
     accountId: [row.key, row.access, row.refresh].includes(name) ? "" : name.slice(0, 200) };
 }
 
-type Scope = { key: string; seen: string; readonly?: boolean; signal?: AbortSignal; lifetime?: Renewals; owner?: Accounts;
-  authWrites?: Promise<void>;
-};
+type Scope = { key: string; seen: string; signIn: number; binding?: string; readonly?: boolean; signal?: AbortSignal; lifetime?: Renewals;
+  owner?: Accounts; authWrites?: Promise<void>; saved?: boolean; expired?: boolean;
+  original?: { seen: string; version: AuthVersion; binding: string; seat: string } };
+type Renewal = { seen: string; signIn: number; owns: () => boolean; reservation: AuthReservation; began?: AuthVersion };
 type Binding = { seen: string; id: string };
 const scope = new AsyncLocalStorage<Scope>();
 
@@ -42,7 +41,7 @@ export function account(id: string) {
 export function signingIn<T>(key: string, hook: () => T) {
   // The successful return value is staged. Neither a hook nor one of its
   // detached timers can save anything before the revision check.
-  return scope.run({ key, seen: "", readonly: true }, hook);
+  return scope.run({ key, seen: "", signIn: 0, readonly: true }, hook);
 }
 
 // A lazy Pi iterator can outlive the stack that selected its seat. Capture only
@@ -55,26 +54,28 @@ export function piSeat(id: string) {
   function checked() {
     if (!live || active!.signal?.aborted) throw new Refusal("invalid_state");
     const row = read(key);
-    if (!row || revision(row) !== active!.seen) throw new Refusal("account_changed");
+    if (!row || owner.signInOf(key) !== active!.signIn || revision(row) !== active!.seen) throw new Refusal("account_changed");
     return forHook(row);
   }
   return { key, signal: active.signal, revision: () => active.seen,
     read: checked, close() { live = false; },
     async modify(decide: (prior: Record<string, unknown>) => Promise<object | undefined>) {
       checked();
-      const seen = active.seen, saved = lifetime.begin();
+      const seen = active.seen, signIn = active.signIn;
+      const reservation = reserveAuth(key, active.binding, lifetime, active.signal);
       try {
         const lock = await lockRenew(authFile, key);
         try {
+          await reservation.confirm();
           const prior = checked();
-          if (active.seen !== seen) throw new Refusal("account_changed");
+          if (active.seen !== seen || owner.signInOf(key) !== signIn) throw new Refusal("account_changed");
           const next = await decide(prior);
           // A rotation already dispatched may finish after cancellation. The
-          // revision check in change still protects a new login or removal.
-          if (active.seen !== seen || !lock.owns()) throw new Refusal("account_changed");
-          if (next !== undefined) await scope.run(active, () => owner.change(id, next, { seen, owns: lock.owns }));
+          // revision and signIn checks in change still protect a new login or removal.
+          if (active.seen !== seen || owner.signInOf(key) !== signIn || !lock.owns()) throw new Refusal("account_changed");
+          if (next !== undefined) await scope.run(active, () => owner.change(id, next, { seen, signIn, owns: lock.owns, reservation }));
         } finally { lock.release(); }
-      } finally { await saved(); }
+      } finally { await reservation.release(); }
     },
     async remove() { checked(); await scope.run(active, () => owner.change(id)); },
   };
@@ -82,37 +83,64 @@ export function piSeat(id: string) {
 
 export class Accounts {
   private readonly bindings = new Map<string, Binding>();
+  private readonly signIns = new Map<string, number>();
   private readonly refreshes: Refreshes;
   private order = 0;
+  private retired = false;
+  retire() { this.retired = true; }
+  signInOf(key: string) { return this.signIns.get(key) ?? 0; }
+  private bumpSignIn(key: string) { this.signIns.set(key, this.signInOf(key) + 1); }
+  invalidateSignIn(keys: Iterable<string>) {
+    for (const key of keys) this.bumpSignIn(key);
+  }
   constructor(private readonly lifetime: Renewals, private readonly invalidate?: (key: string) => void) {
-    this.refreshes = new Refreshes({ file: authFile, read, continuing: continuingAuth,
+    this.refreshes = new Refreshes({ file: authFile, read, signIn: key => this.signInOf(key), continuing: continuingAuth,
       observe: key => {
         const { all, version } = observeAuth();
         return { row: own(all, key), version };
       },
-      commit: (key, { seen, began, owns }, body) => editAuthWhenReady(() => undefined, all => {
-        if (!owns() || revision(own(all, key)) !== seen) return { result: { saved: false } };
-        if (!body) {
-          const version = began && continuingAuth(key, began);
-          return { result: { saved: !!version, version } };
+      reserve: (key, binding) => reserveAuth(key, binding, lifetime),
+      commit: async (key, renewal, body) => {
+        try { return await this.commitRenewal(key, renewal, body); }
+        catch (error) {
+          if (error instanceof Refusal && error.code === "account_changed") return { saved: false };
+          throw error;
         }
-        // An unrelated slot may have rotated while this one held its lock.
-        // Keep both writes and attest to the newly saved credential revision.
-        const result: { saved: boolean; version?: AuthVersion } = { saved: true };
-        return { id: key, body, result, saved: (next: AuthVersion | undefined) => { result.version = next; } };
-      }),
-      notify: (key, said, seen, next, version) => {
+      },
+      notify: (key, said, seen, next, version, signIn) => {
         const current = next ?? seen;
         try {
+          if (this.signInOf(key) !== signIn) return;
           const observed = observeAuth(), row = own(observed.all, key);
-          if (revision(row) !== current) return;
+          if (this.signInOf(key) !== signIn || revision(row) !== current) return;
           if (next) this.changed(key, next);
           const binding = this.bind(key, current);
           const proof = this.proof(key, binding, seatRef(provider(key), row), version);
           this.tell(key, binding, said, proof);
         } catch { /* The account can disappear while renewal settles. */ }
       },
-    }, lifetime);
+    });
+  }
+
+  private async commitRenewal(key: string, { seen, signIn, began, owns, reservation }: Renewal, body?: object) {
+    const before = Date.now() + authWait;
+    const save = async () => {
+      const all = readAuth();
+      if (this.signInOf(key) !== signIn || revision(own(all, key)) !== seen) throw new Refusal("account_changed");
+      if (!body && (!began || !continuingAuth(key, began))) return { saved: false };
+      const change = authChange(all, { key, body, markers: { [key]: renewMarker(key, owns) } });
+      const { previous, version } = await commitAuth(body ? "renew" : "check", change, { before, reservation });
+      if (body) return { saved: true, version };
+      // The failure came from the original credential. Its evidence may only
+      // advance past successful, known edits to other slots.
+      const checked = began && followAuth(key, began);
+      return { saved: sameVersion(checked, previous ?? version), version };
+    };
+    try { return await save(); }
+    catch (error) {
+      if (!body || !(error instanceof Refusal) || error.code !== "auth_busy" || Date.now() >= before) throw error;
+      return await save();
+    }
   }
 
   private bind(key: string, seen: string) {
@@ -150,7 +178,7 @@ export class Accounts {
     void send({ v: "1", type: "signIn", provider: provider(key), account: key, binding, said, ...(proof ? { proof } : {}) });
   }
 
-  reconnected(key: string, row: unknown, version?: AuthVersion) {
+  private reconnected(key: string, row: unknown, version?: AuthVersion) {
     this.bindings.delete(key);
     this.invalidate?.(key);
     const seen = revision(row);
@@ -159,63 +187,218 @@ export class Accounts {
     this.tell(key, binding, "renewed", this.proof(key, binding, seatRef(provider(key), row), version));
   }
 
-  changed(key: string, seen: string) {
+  saved(key: string, row: unknown, login?: { duplicates: string[]; reconnect: boolean; version?: AuthVersion }) {
+    if (login) {
+      this.bumpSignIn(key);
+      for (const duplicate of login.duplicates) this.bumpSignIn(duplicate);
+    }
+    try {
+      const observed = observeAuth(), seen = revision(row);
+      if (revision(own(observed.all, key)) === seen) {
+        if (login?.reconnect) {
+          const proven = login.version && sameVersion(followAuth(key, login.version), observed.version);
+          this.reconnected(key, row, proven ? login.version : undefined);
+        } else this.changed(key, seen);
+      }
+      for (const duplicate of login?.duplicates ?? []) {
+        if (!Object.hasOwn(observed.all, duplicate)) this.changed(duplicate, revision(undefined));
+      }
+    } catch { /* The acknowledged save is durable even if its credential is no longer readable. */ }
+  }
+
+  private changed(key: string, seen: string) {
     const binding = this.bind(key, seen);
     void send({ v: "1", type: "auth", provider: provider(key), account: key, binding });
     return binding;
   }
 
-  async change(id: string, body?: object, renewal?: { seen: string; owns: () => boolean }) {
-    const active = scope.getStore();
-    if (!active) return changeAuth(id, body);
-    const { key } = active;
-    if (active.readonly || (id !== key && id !== provider(key))) throw new Refusal("account_changed");
-    const copy = body && JSON.parse(JSON.stringify(body));
-    if (body && (!copy || typeof copy !== "object")) throw new Refusal("invalid_request");
-    const saved = renewal ? undefined : this.lifetime.begin();
-    const priorWrite = active.authWrites, currentWrite = Promise.withResolvers<void>();
-    active.authWrites = currentWrite.promise;
+  // Never open an exchange for a detached hook. A result it already received
+  // may replace exactly the OAuth row observed when this request selected it.
+  private async finishRotation(
+    active: Scope,
+    id: string,
+    index: number | undefined,
+    body: object | undefined,
+    pending: Promise<void>,
+    markLost: () => void,
+  ) {
+    const { key, original } = active;
+    let saved = false, replacedRefresh = false;
     try {
-      await priorWrite;
-      const next = await editAuthWhenReady(() => undefined, all => {
-        const prior = own(all, key);
-        const seen = active.seen;
-        if ((renewal && (renewal.seen !== seen || !renewal.owns())) || revision(prior) !== seen) return { result: undefined };
-        const stored = copy && seatBody(copy, prior);
-        return { id: key, body: stored, result: { seen, next: revision(stored) } };
-      });
-      if (!next) throw new Refusal("account_changed");
-      active.seen = next.next;
-      if (next.seen !== next.next) this.changed(key, next.next);
+      if (this.retired || index === undefined || active.owner !== this || !original || !active.binding || !body ||
+          active.readonly || (id !== key && id !== provider(key))) throw new Refusal("invalid_state");
+      const copy = copyAuth(body)!;
+      await pending;
+      const prepare = () => {
+        const all = readAuth(), prior = object(own(all, key));
+        if (this.retired || active.saved || this.signInOf(key) !== active.signIn ||
+            this.bindings.get(key)?.id !== original.binding || revision(prior) !== original.seen ||
+            prior.type !== "oauth" || copy.type !== "oauth" || prior.accountId !== copy.accountId || prior.email !== copy.email ||
+            prior.uid !== copy.uid ||
+            object(prior.metadata).email !== object(copy.metadata).email ||
+            object(prior.metadata).accountId !== object(copy.metadata).accountId ||
+            object(prior.metadata).uid !== object(copy.metadata).uid) throw new Refusal("account_changed");
+        const present = (x: unknown) => typeof x === "string" && x.trim().length > 0;
+        const changed = (field: string) => present(copy[field]) && prior[field] !== copy[field];
+        for (const field of ["refresh", "access"]) {
+          if (present(prior[field]) && !present(copy[field])) throw new Refusal("invalid_state");
+        }
+        if (!changed("refresh") && !changed("access")) throw new Refusal("invalid_state");
+        // A short-lived access token can be requested again with the old refresh.
+        replacedRefresh = present(prior.refresh) && changed("refresh");
+        const observed = followAuth(key, original.version);
+        if (!observed) throw new Refusal("account_changed");
+        const stored = seatBody(copy, prior);
+        return { stored, change: { ...authChange(all, { key, body: stored }), observed } };
+      };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { stored, change } = prepare();
+        try {
+          await commitAuth("late", change, { binding: active.binding, owner: index });
+          saved = true;
+          active.saved = true;
+          this.saved(key, stored);
+          return;
+        } catch (error) {
+          if (attempt === 0 && !this.retired && error instanceof Refusal &&
+              (error.code === "auth_busy" || error.code === "account_changed")) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            continue;
+          }
+          throw error;
+        }
+      }
+    } catch (error) {
+      if (replacedRefresh && original && !this.retired) markLost();
+      throw error;
+    } finally { lateDiagnostic(saved); }
+  }
+
+  private async reportLost(active: Scope, key: string, original: NonNullable<Scope["original"]>) {
+    const limit = performance.now() + 15_000;
+    while (active.authWrites) {
+      const remain = limit - performance.now();
+      if (remain <= 0) break;
+      const tail = active.authWrites;
+      let timer: ReturnType<typeof setTimeout>;
+      const done = await Promise.race([
+        tail.then(() => true, () => true),
+        new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), remain); }),
+      ]);
+      clearTimeout(timer!);
+      if (!done) break;
+    }
+    if (this.retired || active.saved || active.expired || this.signInOf(key) !== active.signIn) return;
+    active.expired = true;
+    this.lostRotation(key, original);
+  }
+
+  private lostRotation(key: string, original: NonNullable<Scope["original"]>) {
+    if (this.retired) return;
+    try {
+      const { all, version } = observeAuth();
+      if (!sameVersion(version, followAuth(key, original.version)) || revision(own(all, key)) !== original.seen) return;
+      const proof = this.proof(key, original.binding, original.seat, original.version);
+      if (proof) this.tell(key, original.binding, "expired", proof);
+    } catch { /* Without evidence the current login must remain untouched. */ }
+  }
+
+  private enqueueWrite(active: Scope) {
+    const priorWrite = active.authWrites ?? Promise.resolve();
+    const ownWrite = Promise.withResolvers<void>();
+    // Preserve priorWrite in the queue tail even if this write fails fast.
+    const tail = priorWrite.then(() => ownWrite.promise, () => ownWrite.promise);
+    active.authWrites = tail;
+    const finish = () => {
+      ownWrite.resolve();
+      void tail.finally(() => { if (active.authWrites === tail) delete active.authWrites; });
+    };
+    return { priorWrite, finish };
+  }
+
+  async change(id: string, body?: object, renewal?: Renewal, index?: number) {
+    const active = scope.getStore();
+    if (!active) throw new Refusal("invalid_state");
+    const { key } = active;
+    if (!renewal && endedAuth()) {
+      const { priorWrite, finish } = this.enqueueWrite(active);
+      let lost = false;
+      try {
+        return await this.finishRotation(active, id, index, body, priorWrite, () => { lost = true; });
+      } finally {
+        finish();
+        if (lost && active.original) await this.reportLost(active, key, active.original);
+      }
+    }
+    if (active.readonly || active.owner !== this || this.signInOf(key) !== active.signIn ||
+        (id !== key && id !== provider(key))) throw new Refusal("account_changed");
+    const copy = copyAuth(body);
+    const reservation = renewal?.reservation ?? reserveAuth(key, active.binding, this.lifetime, active.signal);
+    const { priorWrite, finish } = this.enqueueWrite(active);
+    let lost = false;
+    try {
+      // Request admission while the call is live. Even a denied operation
+      // stays behind its predecessor so a third update cannot overtake it.
+      try { if (!renewal) await reservation.confirm(); }
+      catch (error) {
+        // The parent enqueues Abort before denying a reservation for a discarded
+        // call, or may deny just past the call deadline before Abort arrives.
+        // Wait for the call to finish, then allow only one unadmitted late save.
+        if (!renewal && error instanceof Refusal && error.code === "cancelled") {
+          if (reservation.denied && await waitEndedAuth()) {
+            return await this.finishRotation(active, id, index, copy, priorWrite, () => { lost = true; });
+          }
+          lateDiagnostic(false);
+        }
+        throw error;
+      } finally { await priorWrite; }
+      const all = readAuth(), prior = own(all, key), seen = active.seen;
+      if (this.signInOf(key) !== active.signIn || revision(prior) !== seen ||
+          (renewal && (renewal.seen !== seen || renewal.signIn !== active.signIn || !copy))) throw new Refusal("account_changed");
+      const stored = copy && seatBody(copy, prior);
+      if (renewal) await this.commitRenewal(key, renewal, stored);
+      else await commitAuth("set", authChange(all, { key, body: stored }), { reservation });
+      const next = revision(stored);
+      active.seen = next;
+      if (seen !== next) {
+        active.saved = true;
+        this.saved(key, stored);
+      }
     } finally {
-      if (active.authWrites === currentWrite.promise) delete active.authWrites;
-      currentWrite.resolve();
-      await saved?.();
+      finish();
+      if (!renewal) await reservation.release();
+      if (lost && active.original) await this.reportLost(active, key, active.original);
     }
   }
 
   async select(key: string, hook: Refresh, signal: AbortSignal, expected?: string) {
     const before = read(key);
     const seen = revision(before);
+    const beganSignIn = this.signInOf(key);
     const prior = this.bindings.get(key);
     if (!before || (expected !== undefined && (prior?.id !== expected || prior.seen !== seen))) throw new Refusal("account_changed");
-    const status = await scope.run({ key, seen, readonly: true }, () => this.refreshes.fresh(key, hook, signal));
+    const status = await scope.run({ key, seen, signIn: beganSignIn, readonly: true }, () => this.refreshes.fresh(key, hook, signal, expected));
     signal.throwIfAborted();
     if (status === "failed") throw new Refusal("interrupted");
+    const signIn = this.signInOf(key);
+    if (expected !== undefined && signIn !== beganSignIn) throw new Refusal("account_changed");
     const observed = observeAuth(), current = own(observed.all, key), after = revision(current);
     if (!current || (expected !== undefined && after !== seen &&
         (status !== "renewed" || this.bindings.get(key)?.seen !== after))) throw new Refusal("account_changed");
-    const selected = { key, seen: after, owner: this, lifetime: this.lifetime, signal };
+    const binding = this.observedBinding(key, after), seat = seatRef(provider(key), current);
+    const original = observed.version && { seen: after, version: observed.version, binding, seat };
+    const selected = { key, seen: after, signIn, binding: expected, owner: this, lifetime: this.lifetime, signal, original };
     const get = async () => {
       const auth = read(key);
       // A cached loader may call get again after client.auth.set on this
       // request. Follow that request only, never another slot or revision.
       const active = scope.getStore();
-      const seen = active?.key === key && !active.readonly ? active.seen : selected.seen;
-      if (revision(auth) !== seen) throw new Refusal("account_changed");
+      const same = active?.key === key && !active.readonly;
+      const expectedSeen = same ? active.seen : selected.seen;
+      const expectedSignIn = same ? active.signIn : selected.signIn;
+      if (this.signInOf(key) !== expectedSignIn || revision(auth) !== expectedSeen) throw new Refusal("account_changed");
       return auth && forHook(auth);
     };
-    const binding = this.observedBinding(key, after), seat = seatRef(provider(key), current);
     const proof = () => this.proof(key, binding, seat, observed.version);
     const finishProof = (captured: SignInProof) => {
       if (this.bindings.get(key)?.id !== binding) return;

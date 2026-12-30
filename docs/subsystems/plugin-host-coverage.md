@@ -80,13 +80,63 @@ the count. Getting a snapshot or answering a probe does not. Coalesce
 simultaneous starts. Gateway exit prevents restarts and drains active and
 retiring hosts.
 
+## Private sign-in saves
+
+Bun sends one proposed change and its comparison values over the existing
+session pipes. Rust selects the directory and validates the operation, seat
+and binding against the initiating request. The storage queue admits up to
+192 jobs and 64 MiB of changes across sessions. Jobs for one directory run
+in sequence. The pipe reader never waits for file IO or a free call slot.
+
+- A renewal acquires the per-seat marker before asking for `reserveAuth`.
+  Rust returns `authReserved` with the call ID, ticket and a boolean grant.
+  The hook can exchange the token only after a positive reply. A retiring
+  session may grant an admitted call until it finishes or its deadline
+  expires. A cancelled call cannot obtain a new ticket. `releaseAuth` ends
+  the reservation after the outcome is known.
+- `saveAuth` names the original call and a monotonically increasing serial.
+  The private `authResult` echoes both and reports a status and optional file
+  versions. No credential data goes to ordinary replies or the event stream.
+  Bun handles both kinds of receipt during startup and shutdown, ahead of
+  ordinary request ID checks. A reserved exchange can save after shutdown
+  starts, within the existing grace period.
+- A queued login or logout can send `cancelAuth`. The store arbitrates
+  cancellation against the final decision to write. `auth_busy` means the
+  change has not been applied. `auth_unknown` requires checking the saved
+  state before another attempt. `auth_legacy` means the previous version
+  must exit, or its remaining lock needs migration review. `auth_unsupported`
+  means this filesystem cannot provide the required cross-process lock.
+
+[Protocol tests](../../tests/plugin-host/auth-commit.test.ts) exercise
+refused reservations, cancellation, control traffic and saturation.
+[Service tests](../../tests/unit-rust/src/private/auth_service.rs) run the
+embedded host through reload, cancellation and delayed shutdown.
+
+Known boundaries of the current save model:
+- Within a single host session, active `set`, `piSeat.modify`, renewals,
+  `signOut`, `auth_unknown`, and queued write-lock races verify per-seat login
+  generations across both Bun and the Rust write lock so concurrent saves to
+  unrelated seats never interfere. Only a re-login performed by another host
+  (a separate OS process, or the new/old host during a brief reload overlap,
+  including while recovering from `.bak`) where the target seat compares
+  identical under row comparison (`JSON.stringify`-visible values) can still
+  allow an in-flight call on that seat to commit; re-logins whose target seat
+  differs under row comparison are still rejected.
+- Late saves (`Kind::Late`) verify the whole-file version via `followAuth`. If
+  a separate host process writes only an unrelated seat while a call is
+  finishing late, that late save can still be rejected without emitting an
+  expired sign-in notice.
+- `reportLost` caps its wait on pending writes in the same call at 15 s; if an
+  earlier write stalls past that cap, an expired sign-in notice can be missed.
+
 ## Events, errors and diagnostics
 
 Events are one-way with no ID or waiting period. They cannot extend a call.
 
-- `renewing.count` is the current number of sign-ins whose rotated credentials
-  have not been saved. E2 must increment before renewal and decrement after the
-  save. On shutdown stop admission and wait for zero, subject to the total cap.
+- `renewing.count` counts in-flight credential operations that must finish
+  before exit. Increment before waiting for a renewal marker and decrement
+  after releasing the reservation. Shutdown closes admission and waits for
+  zero within the total cap.
 - `heavy.count` reports held RSS in MiB once. Check every minute after ten
   minutes of uptime. Above the limit run a full GC and report only if still
   above it. Use 512 MiB or half the container limit rounded down in MiB,
@@ -96,8 +146,8 @@ Events are one-way with no ID or waiting period. They cannot extend a call.
   -1 clears). Keep provider and account scopes distinct. Readings age out after
   five minutes. Bound each scope at 1000 models and each provider at 200 accounts.
 
-`error` shares the call deadline. Codes are `invalid_state`, `load_failed`,
-`config_failed`, `cancelled` and `internal`. Timeout, exit and protocol errors
+`error` shares the call deadline. `ErrorCode` in `plugin-host/src/wire.ts`
+contains the common, provider and sign-in errors. Timeout, exit and protocol errors
 are local to Rust. Treat all reason text and stderr as private input. Before
 logging or display strip controls, suppress request bodies and account data,
 redact credentials and local paths with core outage rules, then clip to 2048
@@ -279,8 +329,8 @@ the actual JavaScript host.
 | `CheckBunWaitsAndKeepsTheFloor`, `CheckBunSetsAsideOneThatFailsItsTry`, `TryBunOnRealBun` | `release_feed_waits_two_days_and_quarantines_a_failed_trial`, `cached_runtime_uses_the_proxy_process_name` |
 | `BunIsGivenTheSystemsRoots`, `BunReadsTheSystemsStore`, `BunTrustsTheSystemsStore` | `system_trust_is_passed_to_the_child_and_respects_overrides` checks the child environment. `bun_verifies_loopback_tls_with_the_supplied_roots` checks rejection and acceptance with test roots. Native store contents require separate platform validation. |
 | `PluginReportsModelLoad`, `PluginReportsAccountLoad`, `ModelLoadGoesStale`, `AccountLoadsKeptApart`, `AccountLoadsCapped` | `model_load_scopes_age_and_caps`, `upgrade_reuses_manifests_auth_and_local_install`, JS shared factory test |
-| Windows auth file sharing | `python -I -B tests/plugin-host/auth_sharing.py` blocks reads, replacement and lock deletion separately. After a 90 ms unlock conflict it checks both logins, the backup, lock removal and an immediate second write. Persistent conflicts report the unlink error unless the write itself failed. Only the owner retries release (50 retries, 10 ms apart). Stale-lock cleanup rechecks age before each deletion. |
-| `ZeroedPluginAuthReadFromBackup` and sign-in recovery | `auth.test.ts` covers first write, deletion, healthy backup rotation, exact preservation of damaged bytes and refusal to overwrite two unreadable copies. A missing primary means no accounts. Its backup stays untouched. Both files must decode as valid UTF-8 before use, even inside JSON strings. On recovery, an unchanged value or deletion of an absent entry still repairs the primary. A missing or unreadable backup after damage gives the same path-free error. The shared factory test exercises recovery through a live plugin. |
+| Windows auth file sharing | [auth_sharing.rs](../../tests/unit-rust/src/private/auth_sharing.rs) runs under `cargo test`. Four real handle conflicts hold up reads or replacement for 120 ms or through the retry limit. Each case verifies the primary, backup, stable lock file, immediate relocking and a subsequent save. |
+| `ZeroedPluginAuthReadFromBackup` and sign-in recovery | `auth.test.ts` covers the Bun reader. [auth_disk.rs](../../tests/unit-rust/src/private/auth_disk.rs) exercises Rust backup rotation, exact preservation of damaged bytes, identical re-login and refusal to overwrite two unreadable copies. Deletion of the primary leaves the backup alone. Recovery requires valid UTF-8 and a valid object. |
 | `TwoPluginsOneProvider`, `PluginOptions`, `ZeroedPluginListReadFromBackup` | JS shared factory tests, `legacy_list_backup_and_registry_precedence`, `upgrade_reuses_manifests_auth_and_local_install` |
 | `RegistryPrecedence`, `SetRegistryRefusesWhatIsntOne`, `BunTakesTheUsersRegistry`, `LookupsAskTheUsersRegistry`, `ResolveCommunityNames`, `ResolveRefusesWhatItCantName`, `ResolveListUnread`, `GitPluginLeavesTheTypedTokenOut`, `OldPluginTokensLeftOut` | `legacy_list_backup_and_registry_precedence`, `resolution_and_git_credentials_are_safe`, `legacy_null_lists_and_repository_userinfo`, `local_registry_install_update_and_remove` |
 | `pruneDist`, `mendDist` | `dist_prunes_only_unreferenced_archives`, `dist_keeps_both_lock_and_manifest_references`, `dist_reconciles_stale_package_resolution` cover #3622, duplicate sources of references, and Unix links. |

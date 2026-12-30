@@ -35,8 +35,6 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
       - run: bun run check
-      - if: runner.os == 'Windows'
-        run: python -I -B tests/plugin-host/auth_sharing.py
 
   # macOS without a Mac, which GitHub often has none of for hours: iDroid stands
   # in for the system on an ARM Linux machine. mac.yml has the real one. All that
@@ -147,7 +145,7 @@ jobs:
               # wake a missed child exit. Keep these tests concurrent.
               exec python3 -I -B /work/workspace/tests/support/idroid.py "$@"
               ;;
-            moepie_server-*|plugin_gateway-*|signin-*|signin_security-*|codex_signin-*|claude-*)
+            moepie_core-*|moepie_server-*|plugin_gateway-*|signin-*|signin_security-*|codex_signin-*|claude-*)
               # A command deadline kills the helper, but waiting for its exit
               # is still asynchronous. Keep its descriptors private and give
               # Tokio the same wakeups as the plugin processes.

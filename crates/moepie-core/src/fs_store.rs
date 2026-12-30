@@ -13,8 +13,7 @@ mod state;
 
 pub(crate) use append::{AppendFile, prepare_private, restrict_private};
 pub use atomic::{Access, read, write_atomic};
-pub(crate) use atomic::{probe_replace, resolve};
-pub(crate) use lock::ExclusiveMarker;
+pub(crate) use atomic::{probe_replace, read_regular, regular_metadata, replace_private, resolve};
 pub use lock::FileLock;
 pub use state::{Loaded, StateFile, StoreError};
 

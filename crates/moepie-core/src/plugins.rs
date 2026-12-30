@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub mod bun;
+mod credentials;
+pub use credentials::{Change as AuthChange, Kind as AuthKind, Status as AuthStatus};
 pub mod environment;
 mod host;
 pub mod listed;
@@ -102,6 +104,22 @@ pub struct Outcome {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ToHost {
+    AuthReserved {
+        v: Version,
+        id: Id,
+        ticket: Id,
+        granted: bool,
+    },
+    AuthResult {
+        v: Version,
+        id: Id,
+        serial: Id,
+        status: AuthStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<rpc::AuthVersion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<rpc::AuthVersion>,
+    },
     Prompt {
         v: Version,
         id: Id,
@@ -231,6 +249,10 @@ pub enum ToHost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    AuthBusy,
+    AuthLegacy,
+    AuthUnsupported,
+    AuthUnknown,
     Unsupported,
     AccountChanged,
     InvalidRequest,
@@ -255,6 +277,38 @@ pub enum SignIn {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FromHost {
+    SaveAuth {
+        v: Version,
+        id: Id,
+        serial: Id,
+        kind: AuthKind,
+        change: Box<AuthChange>,
+        before: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<Id>,
+    },
+    CancelAuth {
+        v: Version,
+        id: Id,
+        serial: Id,
+    },
+    ReserveAuth {
+        v: Version,
+        id: Id,
+        ticket: Id,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<String>,
+    },
+    ReleaseAuth {
+        v: Version,
+        id: Id,
+        ticket: Id,
+    },
     Prompt {
         v: Version,
         id: Id,
