@@ -585,7 +585,8 @@ export default () => {
     record(await h.until("end", "error"));
   }
   const newBody = h.seen
-    .filter(f => f.type === "chunk" && f.id === newFetch.id)
+    .filter(f => f.type === "chunk")
+    .filter(f => f.id === newFetch.id)
     .map(f => Buffer.from(f.data, "base64").toString())
     .join("");
   const expiredNotices = h.seen.filter(f => f.type === "signIn" && f.said === "expired");
