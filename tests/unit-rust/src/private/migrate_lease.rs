@@ -63,9 +63,13 @@ fn legacy_guard_sees_active_process(root: &Path) -> bool {
 #[test]
 fn cooperating_lease_still_excludes_legacy_migration_and_matches_run_prefix() {
     let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    let config = dir.path().join("config");
-    let beside = dir.path().join("app");
+    let base = dir.path();
+    // macOS may put the temporary directory behind a link such as /tmp.
+    #[cfg(not(windows))]
+    let base = base.canonicalize().unwrap();
+    let home = base.join("home");
+    let config = base.join("config");
+    let beside = base.join("app");
     let root = config.join("moepie");
     fs::create_dir_all(&home).unwrap();
     fs::create_dir_all(&config).unwrap();
