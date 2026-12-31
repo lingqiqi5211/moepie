@@ -129,6 +129,10 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
     if !init.cross_process() {
         return Err(Error::Invalid("usage initialization requires file locking"));
     }
+    // The lock creates the directory on first use. Narrow it before SQLite
+    // can create its own WAL and shared-memory files, including on upgrades.
+    #[cfg(windows)]
+    crate::fs_store::protect_directory(dir)?;
     let file = dir.join(FILE);
     let fresh = prepare_private(&file)?;
     let clean = !fresh && super::clean::consume(dir);

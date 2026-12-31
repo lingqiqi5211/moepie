@@ -143,7 +143,11 @@ fn run(cmd: Command) -> io::Result<()> {
             .into_iter()
             .filter_map(|name| env::var_os(name).map(|value| (name.into(), value)))
             .collect();
-            runtime.configure_plugins(user.cache(), vars)?;
+            #[cfg(windows)]
+            let cache = user.prepare_cache()?;
+            #[cfg(not(windows))]
+            let cache = user.cache();
+            runtime.configure_plugins(cache, vars)?;
             run_gateway(serve::run(runtime, env))
         }
         Command::ImportLegacy { .. } | Command::Rollback => installation(|i| i.explicit(&cmd)),

@@ -233,6 +233,18 @@ impl User<'_> {
             self.paths.cache.join("moepie")
         }
     }
+    /// Prepare the cache for startup. Status and uninstall only resolve its name.
+    pub fn prepare_cache(&self) -> io::Result<PathBuf> {
+        self.validate()?;
+        let dir = self.cache();
+        if self.protected(&dir) {
+            return Err(io::Error::other("unsafe cache directory"));
+        }
+        self.ops.directory(&dir)?;
+        #[cfg(windows)]
+        moepie_core::fs_store::protect_root(&dir, &self.paths.home)?;
+        Ok(dir)
+    }
     pub fn logs(&self) -> PathBuf {
         if self.portable() {
             return self.root.join("logs");

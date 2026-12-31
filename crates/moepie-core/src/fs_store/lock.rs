@@ -199,18 +199,32 @@ fn open(path: &Path, mode: Open) -> io::Result<File> {
         }
     }
     #[cfg(windows)]
-    if protected {
+    {
         use std::os::windows::fs::OpenOptionsExt;
-        options
-            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
-            .custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        options.create(false).custom_flags(0x0020_0000);
+        if protected {
+            options.share_mode(3); // FILE_SHARE_READ | FILE_SHARE_WRITE
+        }
     }
-    match options.open(path) {
+    let acquire = || {
+        #[cfg(windows)]
+        return super::atomic::patiently(|| {
+            if !create || !super::windows::reserve(path)? {
+                super::restrict_private(path)?;
+            }
+            let file = options.open(path)?;
+            super::windows::check_file(&file)?;
+            Ok(file)
+        });
+        #[cfg(not(windows))]
+        options.open(path)
+    };
+    match acquire() {
         Err(e) if !protected && e.kind() == ErrorKind::NotFound => {
             if let Some(dir) = path.parent() {
                 fs::create_dir_all(dir)?;
             }
-            options.open(path)
+            acquire()
         }
         result => result,
     }

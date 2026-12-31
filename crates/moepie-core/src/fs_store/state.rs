@@ -1,6 +1,5 @@
 use std::{
     ffi::OsString,
-    fs::OpenOptions,
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -225,16 +224,22 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
             return Ok(());
         }
         let stamp = self.clock.now().strftime("%Y%m%d-%H%M%S").to_string();
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        #[cfg(windows)]
+        let create = |p: PathBuf| super::windows::create(&p, None, Access::Private);
+        #[cfg(not(windows))]
+        let create = |p: PathBuf| {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(p)
+        };
         for n in 1..1000 {
             let suffix = match n {
                 1 => format!(".bad-{stamp}"),
                 n => format!(".bad-{stamp}-{n}"),
             };
-            match options.open(beside(path, &suffix)) {
+            match create(beside(path, &suffix)) {
                 Ok(mut file) => {
                     file.write_all(bytes)?;
                     return file.sync_all();

@@ -82,6 +82,10 @@ impl Migration<'_> {
         if !exists(root)? {
             tree::directory(root, self.progress)?;
         }
+        // Only the active installation may change permissions. Selection,
+        // previews and attempts to admit stale data must be read-only.
+        #[cfg(windows)]
+        crate::fs_store::protect_root(root, &env.home)?;
         let _gate = self.enter(root)?;
         let mut token = [0; 16];
         getrandom::fill(&mut token).map_err(|_| Error::Storage)?;

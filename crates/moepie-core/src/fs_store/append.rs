@@ -1,14 +1,20 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
+
+#[cfg(not(windows))]
+use std::fs;
+use std::fs::OpenOptions;
 
 fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
     options
 }
 
@@ -16,6 +22,11 @@ fn private_options() -> OpenOptions {
 /// Never open and close an existing SQLite file here. On Unix that could
 /// release another connection's process-wide POSIX locks on the same inode.
 pub(crate) fn prepare_private(path: &Path) -> io::Result<bool> {
+    #[cfg(windows)]
+    if super::windows::reserve(path)? {
+        return Ok(true);
+    }
+    #[cfg(not(windows))]
     match private_options().create_new(true).open(path) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
@@ -26,6 +37,12 @@ pub(crate) fn prepare_private(path: &Path) -> io::Result<bool> {
 }
 
 /// Tighten an existing regular file without replacing it or creating a new one.
+#[cfg(windows)]
+pub(crate) fn restrict_private(path: &Path) -> io::Result<()> {
+    super::windows::restrict(path)
+}
+
+#[cfg(not(windows))]
 pub(crate) fn restrict_private(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() {
@@ -48,7 +65,10 @@ pub(crate) struct AppendFile(File);
 impl AppendFile {
     pub fn open(path: &Path) -> io::Result<Self> {
         prepare_private(path)?;
-        Ok(Self(private_options().append(true).open(path)?))
+        let file = private_options().append(true).open(path)?;
+        #[cfg(windows)]
+        super::windows::check_file(&file)?;
+        Ok(Self(file))
     }
 
     pub fn len(&self) -> io::Result<i64> {

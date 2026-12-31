@@ -11,8 +11,8 @@ use std::{
 /// Who may read a file written here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
-    /// Only this user, whatever the file allowed before. Unix only: on Windows
-    /// the folder's permissions decide.
+    /// Owner-only on Unix. On Windows, remove general grants on local ACL
+    /// volumes while preserving access granted to specific accounts.
     Private,
     /// As the file allows now; a new one as the system makes them.
     Shared,
@@ -144,12 +144,10 @@ fn replace(
     };
     fs::create_dir_all(dir)?;
 
-    let (mut file, temp) = Temp::create(path)?;
+    let (mut file, temp) = Temp::beside(path, access)?;
     file.write_all(data)?;
     #[cfg(unix)]
     set_mode(&file, path, access)?;
-    #[cfg(not(unix))]
-    let _ = access;
     if let Some(previous) = modified_after {
         advance_modified(&file, previous)?;
     }
@@ -239,7 +237,7 @@ fn with_probe<F, Cleanup>(
 
 /// Windows refuses to open a file that is being replaced, and to replace one
 /// that is open, for the few milliseconds either takes.
-fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub(super) fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     const TRIES: u32 = 50;
     let mut result = attempt();
     if cfg!(windows) {
@@ -377,7 +375,12 @@ fn open_to_others(path: &Path, access: Access) -> bool {
         && fs::metadata(path).is_ok_and(|now| now.permissions().mode() & 0o077 != 0)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn open_to_others(path: &Path, access: Access) -> bool {
+    access == Access::Private && super::windows::exposed(path)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn open_to_others(_: &Path, _: Access) -> bool {
     false
 }
@@ -399,17 +402,28 @@ struct Temp(PathBuf);
 
 impl Temp {
     fn create(path: &Path) -> io::Result<(File, Temp)> {
+        Self::beside(path, Access::Private)
+    }
+
+    fn beside(path: &Path, access: Access) -> io::Result<(File, Temp)> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        #[cfg(windows)]
+        let create = |temp: &Path| super::windows::create(temp, Some(path), access);
+        #[cfg(not(windows))]
+        let create = |temp: &Path| {
+            let _ = access;
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(temp)
+        };
         loop {
             let mut name = temp_prefix(path)?;
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
             name.push(format!("{}-{count}.tmp", std::process::id()));
             let temp = path.with_file_name(name);
-            match options.open(&temp) {
+            match create(&temp) {
                 Ok(file) => return Ok((file, Temp(temp))),
                 // left by a crashed process that had this id
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}

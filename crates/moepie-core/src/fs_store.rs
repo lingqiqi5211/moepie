@@ -10,6 +10,12 @@ mod lock;
 mod signatures;
 pub use signatures::Signatures;
 mod state;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::directory as protect_directory;
+#[cfg(windows)]
+pub use windows::protect_root;
 
 pub(crate) use append::{AppendFile, prepare_private, restrict_private};
 pub use atomic::{Access, read, write_atomic};

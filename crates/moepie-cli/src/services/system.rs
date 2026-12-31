@@ -28,10 +28,7 @@ impl System<'_> {
             os: super::Os::Windows,
             ops: self,
         };
-        user.validate()?;
-        let dir = user.cache();
-        self.directory(&dir)?;
-        let path = dir.join("serve.log");
+        let path = user.prepare_cache()?.join("serve.log");
         check(&path)?;
         let record = format!(
             "Background gateway failed ({:?}). Run moepie serve for details.\n",
