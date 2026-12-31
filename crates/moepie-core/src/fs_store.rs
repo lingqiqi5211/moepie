@@ -17,7 +17,7 @@ pub(crate) use windows::directory as protect_directory;
 #[cfg(windows)]
 pub use windows::protect_root;
 
-pub(crate) use append::{AppendFile, prepare_private, restrict_private};
+pub(crate) use append::{AppendFile, open_private, prepare_private, restrict_private};
 pub use atomic::{Access, read, write_atomic};
 pub(crate) use atomic::{
     create_private, probe_replace, read_regular, regular_metadata, replace_private, resolve,
@@ -40,7 +40,8 @@ pub fn pin_directory_for_read(path: &std::path::Path) -> std::io::Result<std::fs
         .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
         .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
         .open(path)?;
-    if directory.metadata()?.file_attributes() & 0x0400 != 0 {
+    let info = directory.metadata()?;
+    if !info.is_dir() || info.file_attributes() & 0x0400 != 0 {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     Ok(directory)

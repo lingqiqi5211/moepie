@@ -21,6 +21,10 @@ use windows_sys::Win32::{
     },
 };
 
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/private/windows_descriptor.rs"]
+mod tests;
+
 fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
         Err(io::Error::last_os_error())
@@ -29,16 +33,18 @@ fn check(ok: i32) -> io::Result<()> {
     }
 }
 
-#[allow(unsafe_code)]
 pub fn remote_drive(letter: u8) -> bool {
     let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    #[allow(unsafe_code)]
     // SAFETY: root is a NUL-terminated UTF-16 string, borrowed for this call.
-    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+    unsafe {
+        GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE
+    }
 }
 
-#[allow(unsafe_code)]
 pub fn persistent(file: &File) -> io::Result<bool> {
     let mut flags = 0;
+    #[allow(unsafe_code)]
     // SAFETY: file outlives the call. Only the flags output is requested.
     unsafe {
         check(GetVolumeInformationByHandleW(
@@ -70,9 +76,20 @@ impl Sid {
         &self.0
     }
 
-    #[allow(unsafe_code)]
+    fn parse(words: &[u32]) -> io::Result<Self> {
+        let head = *words.first().ok_or(InvalidData)?;
+        let count = (head >> 8) as u8;
+        if head as u8 != 1 || count > 15 {
+            return Err(InvalidData.into());
+        }
+        Ok(Self(
+            words.get(..count as usize + 2).ok_or(InvalidData)?.to_vec(),
+        ))
+    }
+
     pub fn current() -> io::Result<Self> {
         let mut token = null_mut();
+        #[allow(unsafe_code)]
         // SAFETY: OpenProcessToken initializes a fresh closeable handle on success.
         // The process pseudo-handle is borrowed, only the token is owned.
         let token = unsafe {
@@ -93,8 +110,9 @@ impl Sid {
             tail: [0; 17],
         };
         let mut used = 0;
-        // SAFETY: the aligned buffer holds TOKEN_USER plus the largest SID. On
-        // success the SID points inside this buffer. Copy it before either drops.
+        #[allow(unsafe_code)]
+        // SAFETY: the token is live and User has TOKEN_USER's alignment and
+        // room for SECURITY_MAX_SID_SIZE more bytes. The API retains nothing.
         unsafe {
             check(GetTokenInformation(
                 token.as_raw_handle(),
@@ -103,12 +121,23 @@ impl Sid {
                 size_of::<User>() as u32,
                 &mut used,
             ))?;
-            let sid = user.head.User.Sid;
-            let len = GetLengthSid(sid) as usize / 4;
-            Ok(Self(
-                std::slice::from_raw_parts(sid.cast::<u32>(), len).to_vec(),
-            ))
         }
+        // Use the returned pointer only as an offset into the owned tail.
+        // A null, misaligned or out-of-range pointer cannot be dereferenced.
+        let start = user
+            .head
+            .User
+            .Sid
+            .addr()
+            .checked_sub(user.tail.as_ptr().addr())
+            .ok_or(InvalidData)?;
+        let end = (used as usize)
+            .checked_sub(std::mem::offset_of!(User, tail))
+            .ok_or(InvalidData)?;
+        if !start.is_multiple_of(4) || used as usize > size_of::<User>() {
+            return Err(InvalidData.into());
+        }
+        Self::parse(user.tail.get(start / 4..end / 4).ok_or(InvalidData)?)
     }
 }
 
@@ -128,6 +157,9 @@ impl Ace {
     }
     pub fn kind(&self) -> u8 {
         self.0[0] as u8
+    }
+    pub fn denied(&self) -> bool {
+        matches!(self.kind(), 1 | 6 | 10 | 12) // deny, object, callback and callback object
     }
     pub fn flags(&self) -> u8 {
         (self.0[0] >> 8) as u8
@@ -155,6 +187,8 @@ impl Ace {
 pub struct Access {
     pub owner: Sid,
     pub protected: bool,
+    /// An absent or NULL DACL grants full access. An empty ACL grants none.
+    pub unrestricted: bool,
     pub entries: Vec<Ace>,
 }
 
@@ -167,13 +201,13 @@ fn at(words: &[u32], offset: u32) -> io::Result<&[u32]> {
     words.get((offset / 4) as usize..).ok_or(InvalidData.into())
 }
 
-#[allow(unsafe_code)]
 pub fn read(file: &File) -> io::Result<Access> {
     let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
     let mut words = vec![0_u32; 128];
     let mut used = 0;
     loop {
         let size = size_of_val(words.as_slice()) as u32;
+        #[allow(unsafe_code)]
         // SAFETY: the file is borrowed and the complete writable buffer is
         // DWORD-aligned. No pointers to its contents survive a resize.
         let result = unsafe {
@@ -194,15 +228,26 @@ pub fn read(file: &File) -> io::Result<Access> {
         }
         words.resize(used.div_ceil(4) as usize, 0);
     }
+    parse(&words, used)
+}
+
+fn parse(buffer: &[u32], used: u32) -> io::Result<Access> {
+    if used < 20 || !used.is_multiple_of(4) {
+        return Err(InvalidData.into());
+    }
+    let words = buffer.get(..used as usize / 4).ok_or(InvalidData)?;
     let control = (words[0] >> 16) as u16;
-    let owner = at(&words, words[1])?;
-    let count = ((owner.first().ok_or(InvalidData)? >> 8) & 255) as usize;
-    let owner = Sid(owner.get(..count + 2).ok_or(InvalidData)?.to_vec());
+    let owner = Sid::parse(at(words, words[1])?)?;
+    let unrestricted = words[4] == 0 || control & SE_DACL_PRESENT == 0;
     let mut entries = Vec::new();
-    if words[4] != 0 {
-        let acl = at(&words, words[4])?;
-        let count = acl.get(1).ok_or(InvalidData)? & 65535;
-        let mut data = &acl[2..];
+    if !unrestricted {
+        let acl = at(words, words[4])?;
+        let bytes = acl.first().ok_or(InvalidData)? >> 16;
+        if !bytes.is_multiple_of(4) {
+            return Err(InvalidData.into());
+        }
+        let mut data = acl.get(2..bytes as usize / 4).ok_or(InvalidData)?;
+        let count = acl[1] & 65535;
         for _ in 0..count {
             let size = data.first().ok_or(InvalidData)? >> 16;
             if size < 4 || !size.is_multiple_of(4) {
@@ -217,6 +262,7 @@ pub fn read(file: &File) -> io::Result<Access> {
     }
     Ok(Access {
         owner,
+        unrestricted,
         entries,
         protected: control & SE_DACL_PROTECTED != 0,
     })
@@ -228,7 +274,6 @@ pub enum Scope {
     FolderOnly,
 }
 
-#[allow(unsafe_code)]
 pub fn apply(file: &File, entries: &[Ace], scope: Scope) -> io::Result<()> {
     let mut words = vec![ACL_REVISION_DS, entries.len() as u32];
     for ace in entries {
@@ -245,6 +290,7 @@ pub fn apply(file: &File, entries: &[Ace], scope: Scope) -> io::Result<()> {
             Scope::Inherit => UNPROTECTED_DACL_SECURITY_INFORMATION,
             _ => PROTECTED_DACL_SECURITY_INFORMATION,
         };
+    #[allow(unsafe_code)]
     // SAFETY: words owns the full aligned ACL, with length and count derived
     // from the opaque entries. Neither call retains the ACL or file handle.
     unsafe {

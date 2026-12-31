@@ -8,13 +8,12 @@ use std::{
 use std::fs;
 use std::fs::OpenOptions;
 
+#[cfg(not(windows))]
 fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
     options
 }
 
@@ -58,17 +57,31 @@ pub(crate) fn restrict_private(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Open for shared use after the exclusive creator has set the permissions.
+/// A permissions error is final. Only a concurrent creator needs a retry.
+pub(crate) fn open_private(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(options, 0x0020_0000);
+    let open = || {
+        prepare_private(path)?;
+        let file = options.open(path)?;
+        #[cfg(windows)]
+        super::windows::check_file(&file)?;
+        Ok(file)
+    };
+    #[cfg(windows)]
+    return super::windows::wait_for_creator(std::time::Duration::from_millis(500), open);
+    #[cfg(not(windows))]
+    open()
+}
+
 /// The caller serializes writers. An interrupted append can leave a prefix
 /// of the bytes, which the caller must verify before resuming.
 pub(crate) struct AppendFile(File);
 
 impl AppendFile {
     pub fn open(path: &Path) -> io::Result<Self> {
-        prepare_private(path)?;
-        let file = private_options().append(true).open(path)?;
-        #[cfg(windows)]
-        super::windows::check_file(&file)?;
-        Ok(Self(file))
+        open_private(path, File::options().read(true).write(true).append(true)).map(Self)
     }
 
     pub fn len(&self) -> io::Result<i64> {

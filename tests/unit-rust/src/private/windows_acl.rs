@@ -254,6 +254,41 @@ fn verbatim_profile_names_and_junction_ancestors_are_out_of_bounds() {
 }
 
 #[test]
+fn a_traverse_only_parent_does_not_block_protecting_data() {
+    let base = fixture();
+    let parent = base.path().join("installed");
+    let root = parent.join("data");
+    fs::create_dir_all(&root).unwrap();
+    let before = rules(&parent);
+    let locked = powershell(
+        &parent,
+        r#"
+$acl = [IO.Directory]::GetAccessControl($p,'Access')
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me,'ListDirectory','Deny'))
+[IO.Directory]::SetAccessControl($p,$acl)
+ReadRules $p
+"#,
+    );
+    let list = fs_store::pin_directory_for_read(&parent);
+    let protected = fs_store::protect_root(&root, &base.path().join("home"));
+    powershell(
+        &parent,
+        &format!(
+            r#"
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetSecurityDescriptorSddlForm('{before}','Access')
+[IO.Directory]::SetAccessControl($p,$acl)
+"#
+        ),
+    );
+    assert!(locked.contains("(D;"));
+    assert_eq!(list.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    protected.unwrap();
+    closed(&rules(&root));
+}
+
+#[test]
 fn an_ancestor_without_write_dac_still_allows_a_private_root() {
     let base = fixture();
     let parent = base.path().join("installed");

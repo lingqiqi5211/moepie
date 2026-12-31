@@ -8,6 +8,7 @@ use std::{
     io::{self, ErrorKind},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, Prefix},
+    time::{Duration, Instant},
 };
 
 const INHERITED: u8 = 0x10;
@@ -54,6 +55,11 @@ fn broad(sid: &[u32]) -> bool {
     )
 }
 
+fn unsupported(e: &io::Error) -> bool {
+    // Some virtual volume drivers do not implement the volume flags query.
+    matches!(e.raw_os_error(), Some(1 | 50)) || e.kind() == ErrorKind::Unsupported
+}
+
 struct Rules {
     full: [Sid; 3],
     access: acl::Access,
@@ -61,8 +67,11 @@ struct Rules {
 
 impl Rules {
     fn read(file: &File) -> io::Result<Option<Self>> {
-        if !acl::persistent(file)? {
-            return Ok(None);
+        match acl::persistent(file) {
+            Ok(true) => (),
+            Ok(false) => return Ok(None),
+            Err(e) if unsupported(&e) => return Ok(None),
+            Err(e) => return Err(e),
         }
         let full = [Sid::current()?, Sid::system(), Sid::administrators()];
         let access = acl::read(file)?;
@@ -71,11 +80,12 @@ impl Rules {
             .then_some(Self { full, access }))
     }
 
-    fn exposed(&self) -> bool {
-        self.access
-            .entries
-            .iter()
-            .any(|e| e.allowed().is_some_and(|(sid, _)| broad(sid)))
+    fn exposed(&self, directory: bool) -> bool {
+        self.access.unrestricted
+            || self.access.entries.iter().any(|e| {
+                (!directory || e.flags() & INHERITED != 0)
+                    && e.allowed().is_some_and(|(sid, _)| broad(sid))
+            })
     }
 
     // Only inherited grants to general groups can be narrowed on an
@@ -110,7 +120,7 @@ impl Rules {
                 keep.push(entry.with_rights(mask, flags | INHERIT_ONLY));
             }
         }
-        keep.sort_by_key(|entry| entry.kind() != 1);
+        keep.sort_by_key(|entry| !entry.denied());
         acl::apply(file, &keep, Scope::FolderOnly)
     }
 
@@ -126,7 +136,7 @@ impl Rules {
             keep.push(entry.explicit());
         }
         // Denials must precede grants when inheritance becomes explicit.
-        keep.sort_by_key(|entry| entry.kind() != 1);
+        keep.sort_by_key(|entry| !entry.denied());
         let flags = if directory { DOWN } else { 0 };
         for who in self.full {
             if !keep
@@ -175,7 +185,7 @@ fn previous(path: &Path) -> io::Result<Option<Rules>> {
 
 pub(super) fn exposed(path: &Path) -> bool {
     // A failed inspection cannot justify skipping a private replacement.
-    previous(path).map_or(true, |old| old.is_some_and(|rules| rules.exposed()))
+    previous(path).map_or(true, |old| old.is_some_and(|rules| rules.exposed(false)))
 }
 
 /// An exclusive CREATE_NEW. No data is written until the handle's DACL is
@@ -193,7 +203,14 @@ pub(super) fn create(path: &Path, replaces: Option<&Path>, access: Access) -> io
         // GENERIC_READ | GENERIC_WRITE plus the right to set the new DACL.
         options.access_mode(0xc000_0000 | WRITE_DAC);
     }
-    let file = options.open(path)?;
+    let file = match options.open(path) {
+        // Retry an unsupported access mask, never a denial. initialize still
+        // enforces the full policy on a volume that actually supports ACLs.
+        Err(e) if here && (unsupported(&e) || e.kind() == ErrorKind::InvalidInput) => {
+            options.access_mode(0xc000_0000).open(path)?
+        }
+        result => result?,
+    };
     if here && let Err(error) = initialize(&file, replaces, access) {
         drop(file);
         let _ = fs::remove_file(path);
@@ -211,7 +228,9 @@ fn initialize(file: &File, replaces: Option<&Path>, access: Access) -> io::Resul
     if access == Access::Private {
         return old.unwrap_or(inherited).protect(file, false);
     }
-    if let Some(old) = old {
+    // A NULL DACL has no explicit permissions to copy. A shared replacement
+    // takes the directory's defaults in this case, as in 0.1.x.
+    if let Some(old) = old.filter(|rules| !rules.access.unrestricted) {
         let mut entries = old.access.entries;
         if old.access.protected {
             return acl::apply(file, &entries, Scope::Protected);
@@ -234,14 +253,83 @@ pub(super) fn reserve(path: &Path) -> io::Result<bool> {
     }
 }
 
+pub(super) fn wait_for_creator(
+    wait: Duration,
+    open: impl Fn() -> io::Result<File>,
+) -> io::Result<File> {
+    let start = Instant::now();
+    loop {
+        match open() {
+            Err(e) if super::atomic::is_sharing_violation(&e) => {
+                let left = wait.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(left.min(Duration::from_millis(5)));
+            }
+            result => return result,
+        }
+    }
+}
+
 pub(super) fn restrict(path: &Path) -> io::Result<()> {
     if let Some(old) = previous(path)?
-        && (!old.access.protected || old.exposed())
+        && (!old.access.protected || old.exposed(false))
     {
         let handle = existing(path, WRITE_DAC)?;
         check(&handle, false)?;
         if let Some(rules) = Rules::read(&handle)? {
             rules.protect(&handle, false)?;
+        }
+    }
+    Ok(())
+}
+
+// Compare components without resolving directory links. A verbatim disk
+// prefix and a plain one name the same drive, even with different casing.
+fn same_part(a: Component<'_>, b: Component<'_>) -> bool {
+    match (a, b) {
+        (Component::Prefix(a), Component::Prefix(b)) => match (a.kind(), b.kind()) {
+            (
+                Prefix::Disk(x) | Prefix::VerbatimDisk(x),
+                Prefix::Disk(y) | Prefix::VerbatimDisk(y),
+            ) => x.eq_ignore_ascii_case(&y),
+            _ => a == b,
+        },
+        (Component::Normal(a), Component::Normal(b)) => {
+            a == b || a.to_string_lossy().to_uppercase() == b.to_string_lossy().to_uppercase()
+        }
+        _ => a == b,
+    }
+}
+
+fn pin(part: &Path) -> io::Result<File> {
+    match super::pin_directory_for_read(part) {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            // A traverse-only parent need not be listable. Request execute
+            // access so Windows still enforces the no-delete share mode.
+            let file = OpenOptions::new()
+                .access_mode(0x20 | 0x80) // FILE_TRAVERSE | FILE_READ_ATTRIBUTES
+                .share_mode(3)
+                .custom_flags(BACKUP_SEMANTICS | NO_FOLLOW)
+                .open(part)?;
+            check(&file, true)?;
+            Ok(file)
+        }
+        result => result,
+    }
+}
+
+fn hold_above(path: &Path) -> io::Result<()> {
+    let file = existing(path, 0)?;
+    check(&file, true)?;
+    if let Some(old) = Rules::read(&file)?
+        && old.access.entries.iter().any(Rules::movable)
+    {
+        let file = existing(path, WRITE_DAC)?;
+        check(&file, true)?;
+        if let Some(current) = Rules::read(&file)? {
+            current.hold(&file)?;
         }
     }
     Ok(())
@@ -254,9 +342,20 @@ pub fn protect_root(path: &Path, home: &Path) -> io::Result<()> {
     if !path.is_absolute()
         || !home.is_absolute()
         || path.file_name().is_none()
-        || home.starts_with(path)
-        || path.components().any(|p| p == Component::ParentDir)
+        || path
+            .components()
+            .chain(home.components())
+            .any(|p| matches!(p, Component::ParentDir | Component::CurDir))
     {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let common = path
+        .components()
+        .zip(home.components())
+        .take_while(|&(a, b)| same_part(a, b))
+        .count();
+    let depth = path.components().count() - common;
+    if depth == 0 {
         return Err(ErrorKind::InvalidInput.into());
     }
     if !local(path)? {
@@ -264,22 +363,20 @@ pub fn protect_root(path: &Path, home: &Path) -> io::Result<()> {
     }
     let parts: Vec<_> = path
         .ancestors()
-        .take_while(|p| p.file_name().is_some() && !home.starts_with(p))
+        .take(depth)
+        .take_while(|p| p.file_name().is_some())
         .collect();
     let mut held = Vec::with_capacity(parts.len());
     for part in parts.iter().rev() {
-        held.push(super::pin_directory_for_read(part)?);
+        held.push(pin(part)?);
     }
     for parent in parts[1..].iter().rev() {
-        let file = existing(parent, 0)?;
-        if let Some(old) = Rules::read(&file)?
-            && old.access.entries.iter().any(Rules::movable)
+        // Installed parents may be administered by someone else. Inability
+        // to narrow one must not prevent protecting the application root.
+        if let Err(e) = hold_above(parent)
+            && e.kind() != ErrorKind::PermissionDenied
         {
-            let file = existing(parent, WRITE_DAC)?;
-            check(&file, true)?;
-            if let Some(current) = Rules::read(&file)? {
-                current.hold(&file)?;
-            }
+            return Err(e);
         }
     }
     directory(path)
@@ -294,12 +391,12 @@ pub(crate) fn directory(path: &Path) -> io::Result<()> {
     let handle = existing(path, 0)?;
     check(&handle, true)?;
     if let Some(old) = Rules::read(&handle)?
-        && !old.access.protected
+        && old.exposed(true)
     {
         let handle = existing(path, WRITE_DAC)?;
         check(&handle, true)?;
         if let Some(rules) = Rules::read(&handle)?
-            && !rules.access.protected
+            && rules.exposed(true)
         {
             rules.protect(&handle, true)?;
         }

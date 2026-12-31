@@ -25,8 +25,7 @@ pub(in crate::plugins) fn directory(path: &Path) -> bool {
 
 fn lock_file(dir: &Path) -> io::Result<File> {
     let path = dir.join(".host.lock");
-    fs_store::prepare_private(&path)?;
-    File::open(path)
+    fs_store::open_private(&path, File::options().read(true))
 }
 
 pub(in crate::plugins) fn pin(cache: &Path, exe: &Path) -> io::Result<Option<File>> {

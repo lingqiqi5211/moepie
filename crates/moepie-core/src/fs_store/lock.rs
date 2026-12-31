@@ -221,22 +221,10 @@ fn open(path: &Path, mode: Open, wait: Duration) -> io::Result<File> {
         }
     };
     #[cfg(windows)]
+    // Keep the original deadline even when we have to make a missing parent.
     let acquire = {
-        // An exclusive creator holds this name while applying the DACL.
-        // A single probe must return busy without sleeping in an async caller.
         let start = Instant::now();
-        move || loop {
-            match acquire() {
-                Err(e) if super::atomic::is_sharing_violation(&e) => {
-                    let left = wait.saturating_sub(start.elapsed());
-                    if left.is_zero() {
-                        return Err(ErrorKind::TimedOut.into());
-                    }
-                    thread::sleep(left.min(Duration::from_millis(5)));
-                }
-                result => return result,
-            }
-        }
+        move || super::windows::wait_for_creator(wait.saturating_sub(start.elapsed()), acquire)
     };
     match acquire() {
         Err(e) if !protected && e.kind() == ErrorKind::NotFound => {
