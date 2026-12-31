@@ -144,17 +144,14 @@ fn replace(
     };
     fs::create_dir_all(dir)?;
 
-    let (mut file, temp) = Temp::beside(path, access)?;
-    file.write_all(data)?;
-    #[cfg(unix)]
-    set_mode(&file, path, access)?;
-    if let Some(previous) = modified_after {
-        advance_modified(&file, previous)?;
-    }
-    // On the disk before it is renamed: a machine that went down between the two
-    // left files at their full length with every byte zero.
-    file.sync_all()?;
-    drop(file);
+    let temp = write_temp(Temp::beside(path, Some(access))?, data, |file| {
+        #[cfg(unix)]
+        set_mode(file, path, access)?;
+        if let Some(previous) = modified_after {
+            advance_modified(file, previous)?;
+        }
+        Ok(())
+    })?;
     patiently(|| fs::rename(&temp.0, path))?;
     // The rename itself reaches the disk with the folder. The new file is in
     // place either way, so failing here fails nothing.
@@ -165,6 +162,21 @@ fn replace(
     Ok(())
 }
 
+// Keep the tuple intact on every failure. Its first field must close before
+// Temp::drop can remove an exclusively opened Windows file.
+fn write_temp(
+    mut pair: (File, Temp),
+    data: &[u8],
+    prepare: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<Temp> {
+    pair.0.write_all(data)?;
+    prepare(&pair.0)?;
+    // A rename before sync can leave a full length file of zeroes after power loss.
+    pair.0.sync_all()?;
+    drop(pair.0);
+    Ok(pair.1)
+}
+
 /// Publish a complete private file only while the destination is absent.
 /// A hard link fails atomically if another writer created it first.
 pub(crate) fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
@@ -173,10 +185,7 @@ pub(crate) fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    let (mut file, temp) = Temp::create(path)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    drop(file);
+    let temp = write_temp(Temp::create(path)?, data, |_| Ok(()))?;
     patiently(|| fs::hard_link(&temp.0, path))?;
     #[cfg(unix)]
     let _ = File::open(dir).and_then(|dir| dir.sync_all());
@@ -402,16 +411,22 @@ struct Temp(PathBuf);
 
 impl Temp {
     fn create(path: &Path) -> io::Result<(File, Temp)> {
-        Self::beside(path, Access::Private)
+        Self::beside(path, None)
     }
 
-    fn beside(path: &Path, access: Access) -> io::Result<(File, Temp)> {
+    fn beside(path: &Path, replace: Option<Access>) -> io::Result<(File, Temp)> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         #[cfg(windows)]
-        let create = |temp: &Path| super::windows::create(temp, Some(path), access);
+        let create = |temp: &Path| {
+            super::windows::create(
+                temp,
+                replace.map(|_| path),
+                replace.unwrap_or(Access::Private),
+            )
+        };
         #[cfg(not(windows))]
         let create = |temp: &Path| {
-            let _ = access;
+            let _ = replace;
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
