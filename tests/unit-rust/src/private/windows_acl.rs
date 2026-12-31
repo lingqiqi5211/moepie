@@ -85,6 +85,41 @@ fn state_copy_archive_lock_and_log_stay_closed_in_a_shared_folder() {
 }
 
 #[test]
+fn private_replacement_removes_each_general_allow_but_preserves_denies() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("grants");
+    fs::write(&file, b"sample").unwrap();
+    let list = powershell(
+        &file,
+        r#"
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$groups = 'S-1-1-0','S-1-2-0','S-1-2-1','S-1-5-2','S-1-5-3','S-1-5-4','S-1-5-7',
+    'S-1-5-11','S-1-5-13','S-1-5-14','S-1-5-15','S-1-5-113','S-1-5-32-545',
+    'S-1-5-32-546','S-1-5-32-547','S-1-15-2-1','S-1-15-2-2',
+    'S-1-5-21-1-2-3-513','S-1-5-21-1-2-3-514','S-1-5-21-1-2-3-515'
+$rules = "D:P(D;;FW;;;BG)(A;;FA;;;$me)(A;;FR;;;S-1-5-21-1-2-3-1234)"
+foreach ($sid in $groups) { $rules += "(A;;FR;;;$sid)" }
+$acl = [Security.AccessControl.FileSecurity]::new()
+$acl.SetSecurityDescriptorSddlForm($rules,'Access')
+[IO.File]::SetAccessControl($p,$acl)
+ReadRules $p
+"#,
+    );
+    assert_eq!(list.matches("(A;").count(), 22, "{list}");
+    assert!(open_to_others(&file, Access::Private));
+    write_atomic(&file, b"sample", Access::Private).unwrap();
+    let after = rules(&file);
+    assert!(after.starts_with("D:P"), "{after}");
+    let (_, entries) = after.split_once('(').unwrap();
+    assert!(entries.starts_with("D;;FW;;;BG)"), "{after}");
+    assert_eq!(after.matches("(A;").count(), 4, "{after}");
+    for who in ["SY", "BA", NAMED] {
+        assert!(after.contains(&format!(";;;{who})")), "{after}");
+    }
+    assert!(!open_to_others(&file, Access::Private));
+}
+
+#[test]
 fn a_shared_replacement_keeps_the_acl_the_user_chose() {
     let dir = fixture();
     let path = dir.path().join("shared");

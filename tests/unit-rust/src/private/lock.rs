@@ -63,6 +63,34 @@ fn protected_lock_detects_or_prevents_name_reuse() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn an_exclusive_creator_consumes_only_the_callers_lock_budget() {
+    use std::{os::windows::fs::OpenOptionsExt, time::Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("creating.lock");
+    let creator = fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    // The system lock is probed by a caller that supplies its own wait loop.
+    let start = Instant::now();
+    let busy = FileLock::try_take_system(&path).unwrap_err();
+    assert_eq!(busy.kind(), ErrorKind::TimedOut, "{:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_millis(450));
+    let wait = Duration::from_millis(30);
+    let start = Instant::now();
+    let busy = FileLock::take(&path, wait).unwrap_err();
+    assert_eq!(busy.kind(), ErrorKind::TimedOut);
+    assert!(start.elapsed() >= wait);
+    drop(creator);
+    let held = FileLock::try_take_system(&path).unwrap();
+    held.verify_system(&path).unwrap();
+}
+
 #[test]
 fn a_protected_lookup_does_not_create_a_missing_parent_or_file() {
     let temp = tempfile::tempdir().unwrap();
