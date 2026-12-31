@@ -254,7 +254,7 @@ pub(super) fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Re
     result
 }
 
-fn is_sharing_violation(e: &io::Error) -> bool {
+pub(super) fn is_sharing_violation(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(32 | 33)) // SHARING_VIOLATION or LOCK_VIOLATION
 }
 

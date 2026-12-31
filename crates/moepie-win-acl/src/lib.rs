@@ -161,7 +161,7 @@ pub struct Access {
 // SECURITY_DESCRIPTOR_RELATIVE contains byte offsets, never pointers. Read
 // owner and DACL using checked word slices, including the variable-size ACEs.
 fn at(words: &[u32], offset: u32) -> io::Result<&[u32]> {
-    if offset < 20 || offset % 4 != 0 {
+    if offset < 20 || !offset.is_multiple_of(4) {
         return Err(InvalidData.into());
     }
     words.get((offset / 4) as usize..).ok_or(InvalidData.into())
@@ -205,7 +205,7 @@ pub fn read(file: &File) -> io::Result<Access> {
         let mut data = &acl[2..];
         for _ in 0..count {
             let size = data.first().ok_or(InvalidData)? >> 16;
-            if size < 4 || size % 4 != 0 {
+            if size < 4 || !size.is_multiple_of(4) {
                 return Err(InvalidData.into());
             }
             let (entry, tail) = data

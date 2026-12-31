@@ -22,7 +22,7 @@ impl FileLock {
     /// A busy writer times out. On a filesystem without a lock service, only
     /// writers in this process are serialized. Never remove the lock file.
     pub fn take(path: &Path, wait: Duration) -> io::Result<FileLock> {
-        Self::take_open(path, wait, open(path, Open::Standard)?)
+        Self::take_open(path, wait, Open::Standard)
     }
 
     /// The caller owns the parent directory and decides whether to create
@@ -32,7 +32,7 @@ impl FileLock {
         wait: Duration,
         create: bool,
     ) -> io::Result<FileLock> {
-        let guard = Self::take_open(path, wait, open(path, Open::Protected { create })?)?;
+        let guard = Self::take_open(path, wait, Open::Protected { create })?;
         if !guard.names_file(path)? {
             return Err(ErrorKind::NotFound.into());
         }
@@ -42,11 +42,7 @@ impl FileLock {
     /// A single protected attempt. Writers requiring interprocess exclusion
     /// must fail on a mount that can only offer the process-local reservation.
     pub(crate) fn try_take_system(path: &Path) -> io::Result<FileLock> {
-        let guard = Self::take_open(
-            path,
-            Duration::ZERO,
-            open(path, Open::Protected { create: true })?,
-        )?;
+        let guard = Self::take_open(path, Duration::ZERO, Open::Protected { create: true })?;
         guard.verify_system(path)?;
         Ok(guard)
     }
@@ -61,10 +57,12 @@ impl FileLock {
         Ok(())
     }
 
-    fn take_open(path: &Path, wait: Duration, file: File) -> io::Result<FileLock> {
+    fn take_open(path: &Path, wait: Duration, mode: Open) -> io::Result<FileLock> {
         let start = Instant::now();
-        let mut guard = Self::reserve(path, wait, Path::canonicalize)?;
-        if wait_for_lock(wait.saturating_sub(start.elapsed()), || file.try_lock())? {
+        let remaining = || wait.saturating_sub(start.elapsed());
+        let file = open(path, mode, wait)?;
+        let mut guard = Self::reserve(path, remaining(), Path::canonicalize)?;
+        if wait_for_lock(remaining(), || file.try_lock())? {
             guard.file = Some(file);
         }
         Ok(guard)
@@ -179,7 +177,7 @@ enum Open {
     Protected { create: bool },
 }
 
-fn open(path: &Path, mode: Open) -> io::Result<File> {
+fn open(path: &Path, mode: Open, wait: Duration) -> io::Result<File> {
     let (protected, create) = match mode {
         Open::Standard => (false, true),
         Open::Protected { create } => (true, create),
@@ -208,16 +206,37 @@ fn open(path: &Path, mode: Open) -> io::Result<File> {
     }
     let acquire = || {
         #[cfg(windows)]
-        return super::atomic::patiently(|| {
+        {
             if !create || !super::windows::reserve(path)? {
                 super::restrict_private(path)?;
             }
             let file = options.open(path)?;
             super::windows::check_file(&file)?;
             Ok(file)
-        });
+        }
         #[cfg(not(windows))]
-        options.open(path)
+        {
+            let _ = wait;
+            options.open(path)
+        }
+    };
+    #[cfg(windows)]
+    let acquire = {
+        // An exclusive creator holds this name while applying the DACL.
+        // A single probe must return busy without sleeping in an async caller.
+        let start = Instant::now();
+        move || loop {
+            match acquire() {
+                Err(e) if super::atomic::is_sharing_violation(&e) => {
+                    let left = wait.saturating_sub(start.elapsed());
+                    if left.is_zero() {
+                        return Err(ErrorKind::TimedOut.into());
+                    }
+                    thread::sleep(left.min(Duration::from_millis(5)));
+                }
+                result => return result,
+            }
+        }
     };
     match acquire() {
         Err(e) if !protected && e.kind() == ErrorKind::NotFound => {
