@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(windows)]
+#[path = "windows_acl.rs"]
+mod windows_acl;
+
 #[test]
 fn service_probe_accepts_only_the_active_host_address() {
     use moepie_server::{
