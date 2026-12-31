@@ -155,7 +155,7 @@ pub(super) fn target(c: &Candidate, vendor: Vendor) -> outage::Target<'_> {
         ..Default::default()
     };
     match &c.credential {
-        Credential::Key(k) => t.allowance_id = &k.id,
+        Credential::Key(_) => t.allowance_id = &c.row.key,
         Credential::Account { agent, user, .. } => {
             t.agent = agent;
             t.user = user;
@@ -381,6 +381,12 @@ impl Request {
                 f.rested = true;
             }
         });
+        if f.rested
+            && matches!(f.reason, Reason::Quota | Reason::Rate | Reason::Credit)
+            && let Credential::Key(k) = &c.credential
+        {
+            self.stale_key_allowance(&c.provider.id, &k.id, now);
+        }
         if f.reason != Reason::Other
             && let Some(reply) = &mut f.reply
         {

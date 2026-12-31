@@ -5,12 +5,43 @@ use moepie_core::{
 };
 use std::fs;
 
+#[path = "quota_allowance.rs"]
+mod allowance;
+
+#[path = "quota_account_plans.rs"]
+mod account_plans;
 #[path = "quota_compat.rs"]
 mod compat;
+#[path = "quota_key_policy.rs"]
+mod key_policy;
 #[path = "quota_order.rs"]
 mod order;
+#[path = "quota_peer.rs"]
+mod peer;
 #[path = "quota_plugin.rs"]
 mod plugin;
+#[path = "quota_queue_generation.rs"]
+mod queue_generation;
+#[path = "quota_renewal.rs"]
+mod renewal;
+#[path = "quota_seats.rs"]
+mod seats;
+#[path = "quota_vendors.rs"]
+mod vendors;
+#[path = "quota_wallet.rs"]
+mod wallet;
+#[path = "quota_wallet_amounts.rs"]
+mod wallet_amounts;
+#[path = "quota_wallet_dual.rs"]
+mod wallet_dual;
+#[path = "quota_wallet_modes.rs"]
+mod wallet_modes;
+#[path = "quota_wallet_scope.rs"]
+mod wallet_scope;
+#[path = "quota_wallet_shared.rs"]
+mod wallet_shared;
+#[path = "quota_wire_reader.rs"]
+mod wire_reader;
 
 const CARDS: &str = "/v1/magpie/quotas/cards";
 const KEPT: &str = "/v1/magpie/quotas?kept=1";

@@ -68,6 +68,7 @@ enum Source {
 type Outcome = Result<SocketAddr, Problem>;
 #[derive(Clone)]
 pub struct Control {
+    gateway: moepie_gateway::Gateway,
     listener: Handle,
     gate: Arc<RwLock<()>>,
     keys: KeyStore,
@@ -84,6 +85,16 @@ impl Copy {
     }
 }
 impl Control {
+    pub async fn local_peer_quota_refresh(
+        &self,
+        provider: &str,
+        user: &str,
+    ) -> Vec<serde_json::Value> {
+        self.gateway.local_peer_quota_refresh(provider, user).await
+    }
+    pub async fn local_peer_quota_history(&self, days: &str) -> Vec<serde_json::Value> {
+        self.gateway.local_peer_quota_history(days).await
+    }
     pub fn keys(&self) -> KeyStore {
         self.keys.clone()
     }
@@ -200,6 +211,7 @@ impl GatewayServer {
         }
         let (applied, changes) = watch::channel(bound);
         let control = Control {
+            gateway: running.gateway.clone(),
             listener,
             keys,
             gate: Arc::default(),

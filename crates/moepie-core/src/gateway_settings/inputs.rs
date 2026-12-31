@@ -147,7 +147,9 @@ impl Inputs {
             File::cache(root.join("settings.json")),
             File::cache(root.join("settings.json.bak")),
         ];
-        let settings = Arc::new(GatewayFile::open(root)?.snapshot().settings.clone());
+        let mut settings = GatewayFile::open(root)?.snapshot().settings.clone();
+        settings.quota_reads_asked = GatewaySettings::legacy_quota_reads_asked(root);
+        let settings = Arc::new(settings);
         let mut groups = (*groups::GroupFile::open(&group_path)?.snapshot()).clone();
         let (mut providers, mut skipped) = load_providers(&provider_path)?;
         let mut listings = HashMap::new();
@@ -199,6 +201,7 @@ impl Inputs {
         hash.update([
             u8::from(sources.problem.is_some()),
             u8::from(listing_problem),
+            u8::from(settings.quota_reads_asked),
         ]);
         let source = if sources.problem.is_some() {
             metadata.with_added_extension("bak")

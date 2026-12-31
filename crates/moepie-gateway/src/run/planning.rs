@@ -6,7 +6,12 @@ use crate::{
 };
 use moepie_core::routes::{Mode, Planning, TimeZone, groups::RuleRequest};
 use moepie_protocol::request::TextOnly;
-use std::{cell::RefCell, collections::HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
+
+mod key_allowances;
 
 pub(super) fn shutting_down(ask: &Ask<'_>) -> Response {
     crate::failure(
@@ -24,9 +29,10 @@ fn unavailable() -> NoRoute {
     }
 }
 impl Request {
-    async fn readings(&mut self, providers: &HashSet<String>) -> Result<(), NoRoute> {
+    async fn readings(&mut self, models: &HashMap<String, HashSet<String>>) -> Result<(), NoRoute> {
         let services = self.g.services();
-        let scope = ReadingScope::for_route(providers, self.g.identity.as_deref());
+        let providers = models.keys().cloned().collect();
+        let scope = ReadingScope::for_route(&providers, self.g.identity.as_deref());
         self.readings = self
             .frame
             .route_readings(services.accounts.as_deref(), self.now(), scope)
@@ -43,6 +49,7 @@ impl Request {
                 .ok_or_else(unavailable)?,
             );
         }
+        self.key_allowances(models);
         Ok(())
     }
     pub(super) fn no_route(&self, e: NoRoute, protocol: Protocol) -> Response {
@@ -80,10 +87,10 @@ impl Request {
         });
         // The Claude probe accepts direct Claude routes only. Compact requests
         // may still name a group, but cannot use direct-model fallbacks.
-        let providers = if self.g.claude_probe {
-            HashSet::new()
+        let models = if self.g.claude_probe {
+            HashMap::new()
         } else {
-            resolved.reading_providers(
+            resolved.reading_models(
                 generation,
                 self.g.identity.as_deref(),
                 self.g.backend.compact(),
@@ -91,7 +98,7 @@ impl Request {
         };
         self.budget_model = resolved.target;
         self.reserve_key(ask).await?;
-        self.readings(&providers)
+        self.readings(&models)
             .await
             .map_err(|e| self.no_route(e, ask.protocol))?;
         self.choose(ask, compact)

@@ -1,4 +1,7 @@
+mod account_plan;
+mod keys;
 mod plugin;
+mod stepfun;
 
 use super::{Runtime, codex, copilot, google};
 use moepie_core::{
@@ -9,13 +12,15 @@ use moepie_core::{
 };
 use moepie_gateway::{
     live::Frame,
-    own::quotas::{Reader, Reading, Request},
+    own::quotas::{PlanRead, Reader, Reading, Request},
 };
 use std::{future::Future, pin::Pin, sync::Arc};
 
 pub(super) struct Host {
     pub runtime: Arc<Runtime>,
     pub codex: Option<Arc<codex::Host>>,
+    pub stepfun: tokio::sync::Mutex<()>,
+    pub command_plans: keys::CommandPlans,
 }
 
 impl Reader for Host {
@@ -27,6 +32,25 @@ impl Reader for Host {
         mode: Request,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Reading>, Failure>> + Send + 'a>> {
         Box::pin(self.read(frame, account, user, mode))
+    }
+
+    fn sample_key<'a>(
+        &'a self,
+        frame: &'a Frame,
+        account: &'a AccountKey,
+        kind: moepie_core::quotas::key::Kind,
+        account_plan: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Card>, Failure>> + Send + 'a>> {
+        Box::pin(keys::read(self, frame, account, kind, account_plan))
+    }
+
+    fn sample_account_plan<'a>(
+        &'a self,
+        frame: &'a Frame,
+        account: &'a AccountKey,
+        user: &'a str,
+    ) -> PlanRead<'a> {
+        Box::pin(account_plan::read(self, frame, account, user))
     }
 }
 

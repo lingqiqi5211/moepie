@@ -140,6 +140,42 @@ pub fn plugin_sdk_base(npm: &str) -> Option<&'static str> {
     })
 }
 
+pub const ARK_USAGE_HOST: &str = "open.volcengineapi.com";
+pub const TENCENT_USAGE_HOST: &str = "tokenhub.tencentcloudapi.com";
+
+pub fn stepfun_site(host: &str) -> Option<&'static str> {
+    match host {
+        "api.stepfun.ai" => Some("ai"),
+        "api.stepfun.com" => Some("com"),
+        _ => None,
+    }
+}
+
+pub fn stepfun_platform(site: &str) -> Option<(&'static str, &'static str)> {
+    match site {
+        "ai" => Some(("platform.stepfun.ai", "20700")),
+        "com" => Some(("platform.stepfun.com", "10300")),
+        _ => None,
+    }
+}
+
+pub fn cloud_plan_region(host: &str) -> Option<&str> {
+    match host {
+        "tokenhub.tencentmaas.com" => Some("ap-guangzhou"),
+        "tokenhub-intl.tencentmaas.com" => Some("ap-singapore"),
+        _ => None,
+    }
+}
+
+pub fn ark_region(host: &str) -> Option<&str> {
+    let region = host.strip_prefix("ark.")?.strip_suffix(".volces.com")?;
+    (!region.is_empty()
+        && region
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+    .then_some(region)
+}
+
 pub fn azure(host: &str) -> bool {
     [AZURE_OPENAI, AZURE_AI, ".cognitiveservices.azure.com"]
         .iter()
@@ -152,6 +188,14 @@ pub fn azure_catalog(host: &str) -> bool {
 }
 
 pub const DEVIN_API: &str = "https://server.codeium.com";
+
+pub fn glm_team_origin(host: &str) -> Option<&'static str> {
+    match host {
+        "open.bigmodel.cn" => Some("bigmodel.cn"),
+        "api.z.ai" => Some("api.z.ai"),
+        _ => None,
+    }
+}
 
 pub fn zcode_bigmodel(host: &str) -> bool {
     host == "bigmodel.cn" || host.ends_with(".bigmodel.cn")

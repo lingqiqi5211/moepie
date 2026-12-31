@@ -1,11 +1,12 @@
 //! Public quota readings and the legacy snapshot and history files.
 mod history;
+pub mod key;
 mod public;
 mod store;
 
 pub use history::{Point, RETENTION};
 pub use public::*;
-pub use store::{LocatedCard, ReadAttempt, SeatRead, Store};
+pub use store::{KeyClaim, LocatedCard, ReadAttempt, SeatCard, SeatRead, StaleKey, Store};
 
 use crate::clock::Timestamp;
 use regex_lite::Regex;
@@ -80,6 +81,8 @@ pub struct Card {
     pub balance_split: Vec<BalancePart>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub balance_trend: Option<BalanceTrend>,
+    #[serde(skip)]
+    pub wide_balance: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub shared_balance: String,
     #[serde(skip_serializing_if = "String::is_empty")]

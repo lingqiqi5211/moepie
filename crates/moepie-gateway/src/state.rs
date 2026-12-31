@@ -174,6 +174,7 @@ pub struct Services {
     pub accounts: Option<Arc<dyn Accounts>>,
     pub quotas: Arc<moepie_core::quotas::Store>,
     pub quota_reader: Option<Arc<dyn crate::own::quotas::Reader>>,
+    pub(crate) peer_quotas: crate::own::quotas::peer::Cache,
     #[doc(hidden)]
     pub claude: Option<Arc<dyn crate::claude_bridge::Host>>,
     pub affinity: Affinity,
@@ -190,6 +191,7 @@ impl Services {
             accounts: None,
             quotas: Default::default(),
             quota_reader: None,
+            peer_quotas: Default::default(),
             claude: None,
             affinity: Default::default(),
             transport: None,
@@ -228,6 +230,7 @@ impl Services {
             accounts: None,
             quotas: Default::default(),
             quota_reader: None,
+            peer_quotas: Default::default(),
             claude: None,
             affinity: Affinity::open(root.join("affinity.json"), now.as_millisecond()).await,
             transport: None,

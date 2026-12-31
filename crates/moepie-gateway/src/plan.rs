@@ -189,7 +189,7 @@ impl Account {
             || self.agent == "codex" && model.eq_ignore_ascii_case("codex-auto-review")
     }
 }
-fn barred(ids: &Option<Vec<String>>, model: &str, own: &str) -> bool {
+pub(crate) fn barred(ids: &Option<Vec<String>>, model: &str, own: &str) -> bool {
     ids.as_ref()
         .is_some_and(|ids| !ids.is_empty() && !ids.iter().any(|id| id == model || id == own))
 }
@@ -302,20 +302,27 @@ fn decision_model(generation: &Generation, provider: &str, model: &str) -> bool 
 impl Target<'_> {
     /// Mirror Expansion::provider before any balances are known. A cap can
     /// introduce a containing group even without an explicit fallback.
-    pub(crate) fn reading_providers(
+    pub(crate) fn reading_models(
         &self,
         generation: &Generation,
         identity: Option<&Identity>,
         direct_only: bool,
-    ) -> std::collections::HashSet<String> {
+    ) -> HashMap<String, std::collections::HashSet<String>> {
         let groups = &generation.groups;
-        let mut ids = std::collections::HashSet::new();
+        let mut ids = HashMap::<String, std::collections::HashSet<String>>::new();
+        let mut add = |p: &str, m: &str| {
+            ids.entry(p.to_owned()).or_default().insert(m.to_owned());
+        };
         let eligible =
             |p: &str, m: &str| !groups.model_disabled(p, m) && !decision_model(generation, p, m);
         let enabled = |m: &&Member| eligible(&m.provider, &m.model);
         if let Some((group, members)) = self.root {
             if identity.is_none_or(|key| key.allows_group(groups, group, members)) {
-                ids.extend(members.iter().filter(enabled).map(|m| m.provider.clone()));
+                // A grant for the root covers its members. Only nested groups
+                // appear in `via`; the account checks still run per seat.
+                for m in members.iter().filter(enabled) {
+                    add(&m.provider, &m.model);
+                }
             }
         } else if let Some((provider, model)) = groups.resolve(&self.target)
             && eligible(&provider, &model)
@@ -329,22 +336,22 @@ impl Target<'_> {
                     .chain(groups.groups_after(&direct))
                 {
                     if let Some((_, members)) = groups.find(&id) {
-                        ids.extend(
-                            members
-                                .iter()
-                                .filter(enabled)
-                                .filter(|m| identity.is_none_or(|key| key.allows_member(groups, m)))
-                                .map(|m| m.provider.clone()),
-                        );
+                        for m in members
+                            .iter()
+                            .filter(enabled)
+                            .filter(|m| identity.is_none_or(|key| key.allows_member(groups, m)))
+                        {
+                            add(&m.provider, &m.model);
+                        }
                     } else if let Some((p, m)) = groups.route(&id)
                         && eligible(&p, &m)
                         && identity.is_none_or(|key| key.allows_model(groups, &p, &m))
                     {
-                        ids.insert(p);
+                        add(&p, &m);
                     }
                 }
             }
-            ids.insert(provider);
+            add(&provider, &model);
         }
         ids
     }

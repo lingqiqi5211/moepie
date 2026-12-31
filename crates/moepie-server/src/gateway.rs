@@ -199,6 +199,8 @@ impl Running {
                 quotas: Some(Arc::new(quotas::Host {
                     runtime: runtime.clone(),
                     codex: codex.clone(),
+                    stepfun: Default::default(),
+                    command_plans: Default::default(),
                 })),
             },
             client.clone(),

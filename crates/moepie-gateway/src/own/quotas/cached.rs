@@ -1,64 +1,117 @@
-use super::{Read, Source};
+use super::{Read, ScopedCard, Source, wallets::Groups};
 use crate::{live::Frame, own::accounts::pin, plan::Readings};
 use moepie_core::{
     clock::Timestamp,
-    providers::ProviderSettings,
-    quotas::{Card, LocatedCard, Store, user_key},
+    quotas::{Card, LocatedCard, SeatCard, Store, key, user_key},
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::{cell::RefCell, collections::HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
 
 pub(in crate::own) struct Cached<'a> {
     pub frame: &'a Frame,
     pub accounts: &'a Readings,
     pub store: &'a Store,
     pub now: Timestamp,
+    pub peers: &'a [Value],
+    pub unrestricted: bool,
     pub pending: RefCell<Vec<(String, String)>>,
 }
 impl Source for Cached<'_> {
     fn read(&self, query: Read<'_>) -> Vec<Value> {
+        self.scoped(query)
+            .into_iter()
+            .map(|row| row.value)
+            .collect()
+    }
+
+    fn scoped(&self, query: Read<'_>) -> Vec<ScopedCard> {
         if let Read::History {
             since,
             provider,
             user,
         } = query
         {
-            return self.store.history(since, provider, user, self.now);
+            return self
+                .store
+                .history(since, provider, "", self.now)
+                .into_iter()
+                .filter_map(|value| self.history(value, user))
+                .collect();
         }
-        let mut cards: Vec<_> = self
+        let located = self
             .store
-            .located(self.now, Some(self.frame.generation.serial))
+            .located(self.now, Some(self.frame.generation.serial));
+        let groups = self.wallet_groups(&located);
+        let mut cards: Vec<_> = located
             .into_iter()
-            .filter_map(|row| self.card(row))
+            .filter_map(|row| self.card(row, &groups))
             .collect();
+        self.add_balance_notices(&mut cards);
         let serving: HashSet<_> = cards
             .iter()
-            .filter(|(card, _)| !card.off)
-            .map(|(card, _)| card.provider.clone())
+            .filter(|row| !row.card.off)
+            .map(|row| row.card.provider.clone())
             .collect();
-        for (card, _) in &mut cards {
-            card.off &= serving.contains(&card.provider);
+        for row in &mut cards {
+            row.card.off &= serving.contains(&row.card.provider);
         }
-        cards.sort_by_key(|(card, _)| match card.kind.as_str() {
+        cards.sort_by_key(|row| match row.card.kind.as_str() {
             "plan" => 1,
             "balance" => 2,
             _ => 0,
         });
-        cards
+        let hidden = if self.unrestricted {
+            self.store.reconcile_seats(
+                &mut cards
+                    .iter_mut()
+                    .map(|row| SeatCard {
+                        card: &mut row.card,
+                        legacy_user: &row.legacy_user,
+                        glm: row.glm,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            Default::default()
+        };
+        let mut rows: Vec<_> = cards
             .into_iter()
-            .map(|(card, pin)| {
-                let mut value = if matches!(query, Read::Cards) {
-                    json!(card)
-                } else {
-                    card.report(self.now)
-                };
-                if let Some(pin) = pin {
-                    value["pin"] = json!(pin);
-                }
-                value
-            })
-            .collect()
+            .enumerate()
+            .filter(|(index, _)| !hidden.contains(index))
+            .map(
+                |(
+                    _,
+                    LocalCard {
+                        card, pin, owners, ..
+                    },
+                )| {
+                    let mut value = if matches!(query, Read::Cards) {
+                        json!(card)
+                    } else {
+                        card.report(self.now)
+                    };
+                    if let Some(pin) = pin {
+                        value["pin"] = json!(pin);
+                    }
+                    ScopedCard { value, owners }
+                },
+            )
+            .collect();
+        if matches!(query, Read::Live) && !self.peers.is_empty() {
+            rows.extend(self.peers.iter().cloned().map(|value| ScopedCard {
+                value,
+                owners: None,
+            }));
+            rows.sort_by_key(|row| match row.value["kind"].as_str() {
+                Some("plan") => 1,
+                Some("balance") => 2,
+                _ => 0,
+            });
+        }
+        rows
     }
 
     fn remote(&self, id: &str) -> bool {
@@ -69,6 +122,29 @@ impl Source for Cached<'_> {
             .is_some_and(|p| p.is_remote())
     }
 
+    fn refresh_owners(&self, id: &str, user: &str) -> Option<Vec<String>> {
+        if user.trim().is_empty() || self.accounts.accounts.contains_key(id) {
+            return None;
+        }
+        let p = self.frame.generation.providers.get(id)?;
+        if p.account_only || p.is_remote() {
+            return None;
+        }
+        let owners: Vec<_> = p
+            .enabled_keys(self.now)
+            .map(|k| key::key_owner(p, k, self.now))
+            .filter(|owner| owner.selects(user))
+            .flat_map(|owner| owner.owners)
+            .collect();
+        if !owners.is_empty() {
+            return Some(owners);
+        }
+        // Team labels come from the account plan, not from a provider key.
+        key::account::Source::of(p)
+            .filter(|src| src.vendor == key::account::Vendor::Tencent)
+            .map(|_| key::account::owners(p, self.now))
+    }
+
     fn refresh(&self, provider: &str, user: &str) {
         self.pending
             .borrow_mut()
@@ -76,8 +152,103 @@ impl Source for Cached<'_> {
     }
 }
 
+struct LocalCard {
+    card: Card,
+    pin: Option<String>,
+    owners: Option<Vec<String>>,
+    legacy_user: String,
+    glm: bool,
+}
+
 impl Cached<'_> {
-    fn card(&self, row: LocatedCard) -> Option<(Card, Option<String>)> {
+    fn add_balance_notices(&self, cards: &mut Vec<LocalCard>) {
+        for p in &self.frame.generation.providers.providers {
+            if !p.enabled
+                || p.account_only
+                || p.is_remote()
+                || self.accounts.accounts.contains_key(&p.id)
+                || self.accounts.unavailable_accounts.contains(&p.id)
+                || p.enabled_keys(self.now).next().is_none()
+            {
+                continue;
+            }
+            if let Some(mut card) = key::balance_notice(p) {
+                cards.retain(|c| c.card.provider != p.id || c.card.kind != "balance");
+                key::scrub_card(p, &mut card);
+                cards.push(LocalCard {
+                    card,
+                    pin: None,
+                    owners: Some(key::account::owners(p, self.now)),
+                    legacy_user: String::new(),
+                    glm: false,
+                });
+            }
+        }
+    }
+
+    fn history(&self, mut value: Value, wanted: &str) -> Option<ScopedCard> {
+        let id = value["provider"].as_str()?;
+        let p = self.frame.generation.providers.get(id)?;
+        if !p.enabled || p.is_remote() || self.accounts.unavailable_accounts.contains(id) {
+            return None;
+        }
+        let user = value["user"].as_str().unwrap_or_default();
+        if p.account_only || self.accounts.accounts.contains_key(id) {
+            return (wanted.trim().is_empty() || user_key(wanted) == user_key(user)).then_some(
+                ScopedCard {
+                    value,
+                    owners: None,
+                },
+            );
+        }
+        if key::account::Source::of(p).is_some() {
+            if !wanted.trim().is_empty() && user_key(wanted) != user_key(user) {
+                return None;
+            }
+            if !key::public_label(p, user) {
+                value["user"] = json!("");
+            }
+            key::scrub_value(p, &mut value);
+            return Some(ScopedCard {
+                value,
+                owners: Some(key::account::owners(p, self.now)),
+            });
+        }
+        let owner = key::history_owner(p, user, self.now)?;
+        if !owner.selects(wanted) {
+            return None;
+        }
+        if !owner.key.is_empty() {
+            value["pin"] = json!(pin(id, &owner.key));
+        }
+        value["user"] = json!(owner.user);
+        key::scrub_value(p, &mut value);
+        Some(ScopedCard {
+            value,
+            owners: Some(owner.owners),
+        })
+    }
+
+    fn wallet_groups(&self, rows: &[LocatedCard]) -> HashMap<&str, Groups> {
+        if !self.unrestricted {
+            return HashMap::new();
+        }
+        let providers: HashSet<_> = rows
+            .iter()
+            .filter(|r| r.card.kind == "balance" && r.card.wide_balance)
+            .map(|r| r.card.provider.as_str())
+            .collect();
+        self.frame
+            .generation
+            .providers
+            .providers
+            .iter()
+            .filter(|p| providers.contains(p.id.as_str()))
+            .map(|p| (p.id.as_str(), Groups::of(self, p, rows, None)))
+            .collect()
+    }
+
+    fn card(&self, row: LocatedCard, groups: &HashMap<&str, Groups>) -> Option<LocalCard> {
         let LocatedCard {
             tag,
             account_id,
@@ -98,21 +269,56 @@ impl Cached<'_> {
         if !p.enabled || p.is_remote() {
             return None;
         }
-        let id = if let Some(rows) = self.accounts.accounts.get(&p.id) {
-            self.subscription(&mut q, rows, tag, &account_id)?
+        let legacy_user = q.user.clone();
+        let mut glm = false;
+        let (id, owners) = if let Some(rows) = self.accounts.accounts.get(&p.id) {
+            (self.subscription(&mut q, rows, tag, &account_id)?, None)
         } else if p.account_only {
             return None;
+        } else if let Some(cloud) =
+            key::account::Source::of(p).filter(|cloud| cloud.matches_tag(tag))
+        {
+            if !account_id.is_empty() && account_id != cloud.cache_id() {
+                return None;
+            }
+            q.kind = "plan".into();
+            key::scrub_card(p, &mut q);
+            (None, Some(key::account::owners(p, self.now)))
         } else {
             if let Some((kind @ ("plan" | "balance"), _)) = tag.split_once(' ') {
                 q.kind = kind.into();
             }
-            Some(key_pin(p, tag, &mut q.user, self.now)?)
+            let owner = key::kept_owner(p, tag, &q.user, self.now)?;
+            if !account_id.is_empty() && account_id != owner.id {
+                return None;
+            }
+            glm = q.kind == "plan"
+                && p.keys
+                    .iter()
+                    .find(|k| k.id == owner.id)
+                    .and_then(|k| key::Source::of(p, k, key::Kind::Plan).ok().flatten())
+                    .is_some_and(|source| source.is_glm());
+            q.user = owner.user;
+            q.shared_balance = groups
+                .get(provider)
+                .filter(|_| q.kind == "balance")
+                .and_then(|group| group.public_leader(&owner.id))
+                .unwrap_or_default()
+                .to_owned();
+            key::scrub_card(p, &mut q);
+            (Some(owner.key), Some(owner.owners))
         };
         if q.kind.is_empty() {
             q.kind = "subscription".into();
         }
         q.sanitize_error();
-        Some((q, id.map(|id| pin(&p.id, &id))))
+        Some(LocalCard {
+            card: q,
+            pin: id.map(|id| pin(&p.id, &id)),
+            owners,
+            legacy_user,
+            glm,
+        })
     }
 
     fn subscription(
@@ -159,76 +365,4 @@ impl Cached<'_> {
             Some(None)
         }
     }
-}
-
-fn key_pin(p: &ProviderSettings, tag: &str, user: &mut String, now: Timestamp) -> Option<String> {
-    if let Some(("plan" | "balance", digest)) = tag.split_once(' ') {
-        let key = p.enabled_keys(now).find(|key| {
-            let candidate = format!("{:x}", Sha256::digest(key.secret().as_bytes()));
-            candidate.get(..16) == Some(digest)
-        })?;
-        if p.enabled_keys(now).nth(1).is_none() {
-            return user.is_empty().then(|| key.legacy_fingerprint());
-        }
-        let label = key.label.as_deref().filter(|label| !label.is_empty());
-        let mask = legacy_mask(key.secret());
-        if !same_name(user, label.unwrap_or(&mask)) {
-            return None;
-        }
-        // The old mask identifies the entry on disk. The public pin is enough
-        // to identify an unnamed key without exporting its prefix and suffix.
-        if same_name(user, &mask) || same_name(user, key.secret()) {
-            user.clear();
-        }
-        return Some(key.legacy_fingerprint());
-    }
-    // Other named tags (including AccessKeyID-based service plans) do not
-    // identify a generic provider key in the old kept-card inventory.
-    if !tag.is_empty() || !user.trim().is_empty() {
-        return None;
-    }
-    let mut keys = p.enabled_keys(now);
-    let key = keys.next()?;
-    keys.next().is_none().then(|| key.legacy_fingerprint())
-}
-
-fn legacy_mask(secret: &str) -> String {
-    let bytes = secret.as_bytes();
-    if bytes.len() <= 8 {
-        return "•".repeat(bytes.len());
-    }
-    let mut out = String::new();
-    for (index, fragment) in [&bytes[..4], &bytes[bytes.len() - 4..]]
-        .into_iter()
-        .enumerate()
-    {
-        if index != 0 {
-            out.push('…');
-        }
-        for chunk in fragment.utf8_chunks() {
-            out.push_str(chunk.valid());
-            for _ in chunk.invalid() {
-                out.push('�');
-            }
-        }
-    }
-    out
-}
-
-fn same_name(a: &str, b: &str) -> bool {
-    if a.is_ascii() && b.is_ascii() {
-        return a.eq_ignore_ascii_case(b);
-    }
-    let mut right = b.chars();
-    a.chars().all(|left| {
-        right.next().is_some_and(|right| {
-            left.to_lowercase().eq(right.to_lowercase())
-                || left != 'ı'
-                    && right != 'ı'
-                    && left
-                        .to_uppercase()
-                        .flat_map(char::to_lowercase)
-                        .eq(right.to_uppercase().flat_map(char::to_lowercase))
-        })
-    }) && right.next().is_none()
 }
