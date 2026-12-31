@@ -1,7 +1,10 @@
 //! Apply the current managed Codex policy to a request's pinned readings.
 use super::*;
 use moepie_core::accounts::Discovery;
-use moepie_gateway::live::{Frame, ReadingScope, Subscriptions};
+use moepie_gateway::{
+    live::{Frame, ReadingScope, Subscriptions},
+    own::quotas::Request,
+};
 
 impl Host {
     pub(in crate::gateway::codex) async fn read_frame(
@@ -51,18 +54,18 @@ impl Host {
             snapshot.discovery,
             Discovery::Enabled | Discovery::Recovered
         ) || snapshot.unavailable.contains(ID)
+            || !Arc::ptr_eq(
+                &frame.generation.local_inputs,
+                &initial.generation.local_inputs,
+            )
         {
-            return without_codex(readings);
-        }
-        if !Arc::ptr_eq(
-            &frame.generation.local_inputs,
-            &initial.generation.local_inputs,
-        ) {
             return without_codex(readings);
         }
         let policy = Arc::new(RoutePolicy::new(&frame.generation, provider));
         let mut reads = Vec::new();
-        if let Some(rows) = snapshot.accounts.get(ID) {
+        if matches!(Request::automatic(frame), Request::Live)
+            && let Some(rows) = snapshot.accounts.get(ID)
+        {
             for row in rows.iter().filter(|row| {
                 row.login.enabled()
                     && scope.allows_account(ID, &row.login.key.id)
@@ -77,8 +80,8 @@ impl Host {
                 let Some(flight) = self.quotas.claim(
                     &row.login.key,
                     &Arc::downgrade(&snapshot),
-                    &seat.observed,
-                    seat.access_only,
+                    seat,
+                    Request::Live,
                 ) else {
                     continue;
                 };

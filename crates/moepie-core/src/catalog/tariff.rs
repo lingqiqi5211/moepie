@@ -401,6 +401,22 @@ impl Preferences {
 }
 
 impl PriceLookup for PriceBook {
+    fn api_price(&self, provider: &str, model: &str, _: Timestamp) -> Option<Price> {
+        let priced = |p: &Price| p.base.input + p.base.output > 0.;
+        let id = if self.providers.contains_key(provider) {
+            provider
+        } else {
+            self.history.get(provider).map_or(provider, String::as_str)
+        };
+        self.maker(model)
+            .filter(priced)
+            .or_else(|| self.list(id, self.providers.get(id)?, model).filter(priced))
+            .or_else(|| {
+                self.maker(self.same.get(&format!("{id}/{model}"))?.trim())
+                    .filter(priced)
+            })
+    }
+
     fn price(&self, provider: &str, model: &str, at: Timestamp) -> Option<Price> {
         let pid = if self.providers.contains_key(provider) {
             provider

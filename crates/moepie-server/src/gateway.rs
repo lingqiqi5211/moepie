@@ -3,6 +3,7 @@
 mod codex;
 pub(crate) mod copilot;
 pub(crate) mod google;
+mod quotas;
 pub use google::{Reading as GoogleReading, read_usage as google_usage};
 
 use crate::{
@@ -134,6 +135,7 @@ pub struct Running {
     codex: Option<Arc<codex::Host>>,
     google: Arc<google::UsageTasks>,
     plugins: Option<crate::plugins::Serving>,
+    pub(crate) checkins: Option<crate::checkins::Worker>,
     codex_maintenance: Option<codex::maintenance::Worker>,
 }
 impl Running {
@@ -145,6 +147,7 @@ impl Running {
             codex: None,
             google: Default::default(),
             plugins: None,
+            checkins: None,
             codex_maintenance: None,
         })
     }
@@ -192,8 +195,16 @@ impl Running {
         let gateway = directory_gateway(
             &runtime,
             sockets,
-            Some(accounts),
-            claude_host,
+            AccountHosts {
+                routing: Some(accounts),
+                claude: claude_host,
+                quotas: Some(Arc::new(quotas::Host {
+                    runtime: runtime.clone(),
+                    codex: codex.clone(),
+                    stepfun: Default::default(),
+                    command_plans: Default::default(),
+                })),
+            },
             client.clone(),
         )
         .await?;
@@ -201,6 +212,9 @@ impl Running {
         runtime.google.attach(&sign_in.renewals);
         workers.google_renewals(sign_in.renewals.clone());
         let plugins = workers.plugins(runtime.clone(), client);
+        let checkins = plugins
+            .as_ref()
+            .map(|_| crate::checkins::Worker::start(runtime.clone()));
         workers.probes(
             runtime.clock.clone(),
             Arc::new(Probes {
@@ -216,6 +230,7 @@ impl Running {
             codex,
             google,
             plugins,
+            checkins,
         })
     }
 
@@ -230,8 +245,16 @@ impl Running {
             )
         })?;
         let host = Arc::new(login.gateway_host());
-        let gateway =
-            directory_gateway(&runtime, Sockets::default(), None, Some(host), builder()?).await?;
+        let gateway = directory_gateway(
+            &runtime,
+            Sockets::default(),
+            AccountHosts {
+                claude: Some(host),
+                ..AccountHosts::default()
+            },
+            builder()?,
+        )
+        .await?;
         Ok(Self {
             gateway,
             sign_in: None,
@@ -240,6 +263,7 @@ impl Running {
             codex_maintenance: None,
             google: Default::default(),
             plugins: None,
+            checkins: None,
         })
     }
     pub(crate) fn prune(&mut self, keys: moepie_core::access::KeyStore) {
@@ -249,6 +273,11 @@ impl Running {
     }
     /// Call after stopping admission and draining HTTP bodies and sockets.
     pub async fn shutdown(self) -> io::Result<()> {
+        let checkins = match self.checkins {
+            Some(worker) => worker.finish().await,
+            None => Ok(()),
+        };
+        self.gateway.services().drain_subscription_reads().await;
         self.google.shutdown().await;
         let maintenance = if let Some(worker) = self.codex_maintenance {
             bounded("Codex maintenance", worker.stop())
@@ -285,7 +314,7 @@ impl Running {
             services.shutdown(),
         );
         let Some(plugins) = self.plugins else {
-            return drain.await.and(maintenance);
+            return drain.await.and(maintenance).and(checkins);
         };
         // A credential already exchanged may take 15 s to save. Do not put
         // the host under the independent 10 s worker deadline.
@@ -294,6 +323,7 @@ impl Running {
             (result, host) => result.and(host),
         }
         .and(maintenance)
+        .and(checkins)
     }
 }
 
@@ -318,18 +348,25 @@ fn current_readings(
     }
 }
 
+#[derive(Default)]
+struct AccountHosts {
+    routing: Option<Arc<dyn moepie_gateway::live::Accounts>>,
+    claude: Option<Arc<dyn moepie_gateway::claude_bridge::Host>>,
+    quotas: Option<Arc<dyn moepie_gateway::own::quotas::Reader>>,
+}
+
 async fn directory_gateway(
     runtime: &Arc<Runtime>,
     sockets: Sockets,
-    accounts: Option<Arc<dyn moepie_gateway::live::Accounts>>,
-    claude_host: Option<Arc<dyn moepie_gateway::claude_bridge::Host>>,
+    hosts: AccountHosts,
     client: reqwest::Client,
 ) -> io::Result<Gateway> {
     let dir = runtime.root.join("v2");
     let signatures = Arc::new(Signatures::new(&dir));
     let cache = Mutex::new(None::<Arc<Frame>>);
     let source = runtime.clone();
-    let child_loopback = claude_host
+    let child_loopback = hosts
+        .claude
         .as_ref()
         .and(runtime.claude.as_ref())
         .map(|login| login.child_loopback());
@@ -365,8 +402,20 @@ async fn directory_gateway(
         frame
     };
     let mut services = Services::open(&dir, pin(), runtime.clock.clone()).await?;
-    services.accounts = accounts;
-    services.claude = claude_host;
+    if hosts.quotas.is_some() {
+        services.quotas = Arc::new(
+            moepie_core::quotas::Store::open_in(
+                &runtime.root,
+                runtime.clock.now(),
+                runtime.zone().clone(),
+            )
+            .await?,
+        );
+    }
+    services.quota_ledger = Some(Arc::new(quotas::ledger::Local(runtime.root.clone())));
+    services.quota_reader = hosts.quotas;
+    services.accounts = hosts.routing;
+    services.claude = hosts.claude;
     services.transport = Some(Arc::new(Transport::new(
         runtime.pin().connections.clients.clone(),
     )));

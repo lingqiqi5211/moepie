@@ -4,6 +4,8 @@ mod accounts_api;
 mod conversation;
 #[path = "own/oidc_wire.rs"]
 mod oidc_wire;
+#[path = "own/quotas.rs"]
+mod quotas_api;
 #[path = "own/read_only.rs"]
 mod read_only;
 #[path = "own/review.rs"]

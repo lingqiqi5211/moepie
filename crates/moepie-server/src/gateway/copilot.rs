@@ -1,5 +1,7 @@
 //! Check out the admitted Copilot account before and after each upstream wait.
 mod routing;
+mod usage;
+pub use usage::Reading;
 
 use super::codex;
 use crate::{
@@ -11,7 +13,6 @@ use moepie_core::{
         AccountKey, Discovery, SavedLogin, SavedLogins, Store,
         copilot::{self, Auth, ID},
     },
-    allowance::{Allowance, Window},
     catalog::{FetchError, Live, Refresh},
     clock::Timestamp,
     logins::Error,
@@ -24,12 +25,13 @@ use moepie_gateway::{
         usage_request_for,
     },
     live::{Frame, Generation},
+    own::quotas::Request as QuotaRequest,
     plan::{Candidate, Credential},
 };
 use reqwest::Method;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -45,6 +47,7 @@ struct State {
     models: Option<(Instant, ModelList)>,
     pick: Option<Arc<auto::Pick>>,
     usage: Option<(Instant, Timestamp, Entitlement)>,
+    usage_pending: Arc<AtomicBool>,
     policies: std::collections::HashSet<String>,
 }
 
@@ -64,13 +67,6 @@ impl PartialEq for ArcIdentity {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
-}
-
-pub struct Reading {
-    pub observed_at: Timestamp,
-    pub plan: String,
-    pub windows: Vec<Window>,
-    pub allowance: Allowance,
 }
 
 struct Ready {
@@ -473,97 +469,6 @@ impl Host {
             codex: None,
         })
     }
-
-    async fn usage(
-        runtime: &Arc<Runtime>,
-        generation: &Arc<Generation>,
-        key: AccountKey,
-        user: String,
-    ) -> Option<Reading> {
-        let check = Check {
-            generation: generation.clone(),
-            key,
-            user,
-            model: None,
-            test_off: false,
-        };
-        let slot = runtime.copilot.seat(&check.key);
-        let mut state = slot.lock().await;
-        let ready = checked(runtime, &check).await.ok()?;
-        state.bind(&ready);
-        if state
-            .usage
-            .as_ref()
-            .is_none_or(|(until, _, _)| *until <= Instant::now())
-        {
-            let sampled = runtime.clock.now();
-            let fixture = runtime.copilot_fixture;
-            let preferred = state
-                .session
-                .as_ref()
-                .filter(|session| session.uses_cli() && !session.rejected())
-                .and(ready.identity.cli.as_ref());
-            let observed = async {
-                let request = usage_request_for(
-                    preferred.unwrap_or(&ready.identity.auth),
-                    fixture,
-                    preferred.is_some(),
-                );
-                let (status, bytes) = ready.network.send(request).await?;
-                if status == 401
-                    && preferred.is_none()
-                    && let Some(cli) = &ready.identity.cli
-                {
-                    return ready
-                        .network
-                        .send(usage_request_for(cli, fixture, true))
-                        .await;
-                }
-                Ok::<_, Error>((status, bytes))
-            };
-            let (status, bytes) = tokio::time::timeout(Duration::from_secs(2), observed)
-                .await
-                .ok()?
-                .ok()?;
-            if status != 200 {
-                return None;
-            }
-            let quota = serde_json::from_slice(&bytes).ok()?;
-            if checked(runtime, &check).await.ok()?.identity != ready.identity {
-                return None;
-            }
-            state.usage = Some((Instant::now() + Duration::from_secs(60), sampled, quota));
-        }
-        let (_, observed_at, usage) = state.usage.as_ref()?;
-        let windows = usage.windows();
-        let mut allowance = Allowance::from_windows(windows.clone(), runtime.clock.now());
-        let free = state
-            .models
-            .as_ref()
-            .map(|(_, models)| {
-                models
-                    .models
-                    .iter()
-                    .filter(|m| m.free)
-                    .map(|m| m.id.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for limit in &mut allowance.limits {
-            if limit.name == "Premium requests" {
-                let free = free.clone();
-                limit.matches = Some(Arc::new(move |model| {
-                    model != "gpt-4.1" && !free.iter().any(|id| id.eq_ignore_ascii_case(model))
-                }));
-            }
-        }
-        Some(Reading {
-            observed_at: *observed_at,
-            plan: copilot::plan_label(&usage.plan, &usage.sku),
-            windows,
-            allowance,
-        })
-    }
 }
 
 pub async fn read_usage(runtime: &Arc<Runtime>, key: &AccountKey) -> Option<Reading> {
@@ -588,7 +493,10 @@ pub async fn read_usage(runtime: &Arc<Runtime>, key: &AccountKey) -> Option<Read
     })
     .await
     .ok()??;
-    Host::usage(runtime, &generation, key.clone(), user).await
+    Host::usage(runtime, &generation, key.clone(), user, QuotaRequest::Live)
+        .await
+        .ok()
+        .flatten()
 }
 
 async fn reject(runtime: &Arc<Runtime>, check: &Check, ready: Ready) -> Result<(), Error> {

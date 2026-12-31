@@ -40,6 +40,15 @@ async fn plugin_lapse_refresh_refusal_and_new_binding_reuse_the_saved_preference
 
 #[tokio::test]
 async fn plugin_lapse_relogin_waits_for_a_usable_binding_before_advertising_models() {
+    check_relogin_during_listing(false).await;
+}
+
+#[tokio::test]
+async fn plugin_lapse_relogin_clears_the_saved_lapse_during_an_earlier_listing() {
+    check_relogin_during_listing(true).await;
+}
+
+async fn check_relogin_during_listing(start_listing_first: bool) {
     let s = TestSandbox::new();
     start_fixture(&s, false);
     marker(&s, "login-api", true);
@@ -63,13 +72,34 @@ async fn plugin_lapse_relogin_waits_for_a_usable_binding_before_advertising_mode
         .api_key(Default::default(), "synthetic-left".into())
         .await
         .unwrap();
-    // The new login is durable, but the old catalog still holds the previous
-    // binding until both model hooks complete. Hold one of them at that point.
     marker(&s, "list-hold-other", true);
+    if start_listing_first {
+        // Change the file stamp without changing the saved login. The worker
+        // may already be listing the other seat when the login is committed.
+        write_atomic(&logins, format!("{saved}\n").as_bytes(), Access::Private).unwrap();
+        wait_for_marker(&s, "list-other-held").await;
+    }
     login.commit().await.unwrap();
-    wait_for_marker(&s, "list-other-held").await;
-    let rows: Vec<Value> = serde_json::from_slice(&fs::read(&logins).unwrap()).unwrap();
-    assert!(rows[0]["lapsed"].is_null(), "the new login was not saved");
+    // Commit acknowledges the credential file. The worker clears the saved
+    // lapse separately. Require both events before releasing the model hook.
+    let rows = timeout(Duration::from_secs(5), async {
+        loop {
+            if s.path("list-other-held").is_file() {
+                let rows: Vec<Value> = serde_json::from_slice(&fs::read(&logins).unwrap()).unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0]["id"], "fixture-pin");
+                if rows[0]["lapsed"].is_null() {
+                    break rows;
+                }
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the model hook did not pause or the new login was not saved");
+    let mut expected = saved;
+    expected[0].as_object_mut().unwrap().remove("lapsed");
+    assert_eq!(Value::Array(rows), expected);
     service.runtime.reload().unwrap();
     let before = service.list("models", &service.token).await;
     let advertised = before

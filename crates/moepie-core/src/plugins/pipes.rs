@@ -277,6 +277,7 @@ impl Session {
             | FromHost::Providers { id, .. }
             | FromHost::Usage { id, .. }
             | FromHost::Checkin { id, .. }
+            | FromHost::LegacyCheckin { id, .. }
             | FromHost::Head { id, .. }
             | FromHost::Received { id, .. }
             | FromHost::Chunk { id, .. }

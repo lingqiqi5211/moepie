@@ -36,6 +36,7 @@ impl Host {
 
         // Both waits spend the same routing budget. Only the Codex pool can
         // change during its refresh, so Copilot row indices remain pinned.
+        let mode = QuotaRequest::automatic(frame);
         let mut samples = Vec::new();
         let copilot = async {
             for (index, row) in rows
@@ -47,8 +48,14 @@ impl Host {
                     provider: ID.into(),
                     id: row.id.clone(),
                 };
-                if let Some(usage) =
-                    Self::usage(&self.runtime, &frame.generation, key, row.user.clone()).await
+                if let Ok(Some(usage)) = Self::usage(
+                    &self.runtime,
+                    &frame.generation,
+                    key,
+                    row.user.clone(),
+                    mode,
+                )
+                .await
                 {
                     samples.push((index, usage));
                 }

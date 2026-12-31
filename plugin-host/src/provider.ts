@@ -1,13 +1,16 @@
+import { readFileSync } from "node:fs";
 import { Refusal, slots } from "./accounts.ts";
+import { legacyOwner, checkinBinding } from "./checkin-binding.ts";
+import { createLegacyCheckin } from "./legacy-checkin.ts";
 import { publicOnly, readAuth } from "./auth.ts";
 import { publicSeat } from "./public.ts";
 import { permitsPackage } from "./seat.ts";
 import type { Context } from "./context.ts";
 import { configured, endpoint, list, project } from "./models.ts";
-import { methods, object, switches, text } from "./projection.ts";
-import { through } from "./route.ts";
+import { methods, object, reward, switches, text } from "./projection.ts";
+import { preparingCheckin, through, throughCheckinFetch } from "./route.ts";
 import { fetchWith } from "./transport.ts";
-import type { Fetch, ListingRoutes, Provider, SignInProof, Target } from "./wire.ts";
+import type { Fetch, LegacyReward, ListingRoutes, Provider, SignInProof, Target } from "./wire.ts";
 export { Refusal } from "./accounts.ts";
 
 function limit(value: unknown) {
@@ -40,7 +43,8 @@ export async function providers(context: Context, signal: AbortSignal, routing: 
     });
     if (inventory) {
       // Inspect the saved revision before any selection can refresh it or run a hook.
-      const accounts = keys.map(key => ({ ...context.accounts!.inspect(key, stored[key]), fellBack: false, models: null }));
+      const accounts = keys.map(key => ({ ...context.accounts!.inspect(key, stored[key]), fellBack: false, models: null,
+        checkinBinding: checkinBinding(spec, key, stored[key], auth?.checkin, auth?.loader) }));
       return { ...facts(configured(context, id, metadata).info), accounts, models: [], fellBack: false };
     }
     const routes = proxies && Object.hasOwn(proxies, id) ? proxies[id] : undefined;
@@ -69,7 +73,14 @@ export async function providers(context: Context, signal: AbortSignal, routing: 
               if (said) selected.notice(said, began);
             }
           }
-          return { info, fellBack, models: project(info), selected };
+          let binding: Provider["accounts"][number]["checkinBinding"];
+          if (selected && "checkin" in selected) {
+            try { binding = selected.checkin(auth?.checkin, auth?.loader); }
+            catch (error) {
+              if (!(error instanceof Refusal) || error.code !== "account_changed") throw error;
+            }
+          }
+          return { info, fellBack, models: project(info), selected, binding };
         }, global);
       } catch (error) {
         if (!(error instanceof Refusal) || error.code !== "proxy") throw error;
@@ -77,7 +88,7 @@ export async function providers(context: Context, signal: AbortSignal, routing: 
         // seats from listing. No hook runs for this seat.
         const { info } = configured(context, id, metadata);
         const selected = key ? context.accounts!.inspect(key, stored[key]) : undefined;
-        return { info, fellBack: true, models: project(info), selected };
+        return { info, fellBack: true, models: project(info), selected, binding: undefined };
       }
     }));
     const { info, fellBack } = rows[0]!;
@@ -88,6 +99,7 @@ export async function providers(context: Context, signal: AbortSignal, routing: 
       if (row.selected) {
         const { key, binding, seat, type, accountId } = row.selected;
         accounts.push({ key, binding, seat, type, accountId, ...(publicOnly ? { public: true } : {}), fellBack: row.fellBack,
+          checkinBinding: row.binding,
           models: rows.length > 1 && !row.fellBack ? row.models.map(m => m.id) : null });
       }
     }
@@ -121,13 +133,81 @@ export async function quota(context: Context, method: "usage" | "checkin", targe
   const selected = await select(context, target, signal);
   const info = infoFor(context, target.provider, target.account, selected.binding);
   signal.throwIfAborted();
+  if (method === "checkin" && "checkinRotation" in selected && selected.binding !== target.binding) {
+    selected.checkinRotation(); // A refresh must not redirect the action to another account.
+  }
   const began = method === "usage" && "proof" in selected ? selected.proof() : undefined;
   const value = await selected.run(() => auth[method]!(selected.get, JSON.parse(JSON.stringify(info))));
   signal.throwIfAborted();
+  if (method === "checkin" && "checkinRotation" in selected) {
+    return { value, rotation: selected.checkinRotation() };
+  }
   await selected.get(); // Reject a result for an account replaced during the hook.
   const said = object(value).signIn;
   if (began && "notice" in selected && (said === "expired" || said === "renewed")) selected.notice(said, began);
-  return value;
+  return { value, rotation: {} };
+}
+
+let legacy: ReturnType<typeof createLegacyCheckin> | undefined;
+function legacyActions() {
+  try {
+    return legacy ??= createLegacyCheckin(JSON.parse(
+      readFileSync(new URL("./legacy-checkin-targets.json", import.meta.url), "utf8"),
+    ));
+  } catch { throw new Refusal("config_failed"); }
+}
+
+export async function legacyCheckin(context: Context, target: Target, tag: string, signal: AbortSignal): Promise<LegacyReward> {
+  const { provider, account, binding } = target;
+  const { accounts, switches } = context;
+  const owner = context.owners.get(provider);
+  const auth = owner?.hooks.auth, loader = auth?.loader;
+  if (publicOnly || !accounts || !owner || !auth || auth.checkin !== undefined ||
+      typeof loader !== "function" || provider.startsWith("minimax-code") || !legacyOwner(provider, owner.spec)) {
+    throw new Refusal("unsupported");
+  }
+  if (!binding || account.split("#")[0] !== provider) throw new Refusal("account_changed");
+
+  const live = () => {
+    if (signal.aborted || accounts.retiring) throw new Refusal("cancelled");
+    if (context.switches !== switches || context.owners.get(provider) !== owner ||
+        auth.checkin !== undefined || auth.loader !== loader) throw new Refusal("account_changed");
+  };
+  const match = (hint: ReturnType<typeof checkinBinding>) => {
+    if (hint?.kind !== "legacy" || !hint.runnable || hint.tag !== tag) throw new Refusal("account_changed");
+  };
+  live();
+  const stored = readAuth();
+  const row = Object.hasOwn(stored, account) ? stored[account] : undefined;
+  accounts.check(account, binding, row);
+  match(checkinBinding(owner.spec, account, row, auth.checkin, loader));
+
+  const actions = legacyActions();
+  const selected = await accounts.select(account, auth, signal, owner.spec, binding);
+  if (selected.binding !== binding) selected.checkinRotation();
+  const info = infoFor(context, provider, account, selected.binding);
+  const check = () => { live(); match(selected.checkin(auth.checkin, loader)); };
+
+  return selected.run(async () => {
+    check();
+    const now = Date.now();
+    const options = await preparingCheckin(() => loader.call(auth, selected.get, JSON.parse(JSON.stringify(info))));
+    check();
+    const send = options?.fetch;
+    if (typeof send !== "function") throw new Refusal("unsupported");
+    const value = await actions.run({ site: provider, signal, now, fetch: (url, init) => {
+      check();
+      if (!actions.allows(provider, url, init, signal)) throw new Refusal("refused");
+      return throughCheckinFetch(url, init, check, () => send(url, init));
+    } });
+    check();
+    if (value.outcome === "failed" && value.reason === "unsupported") throw new Refusal("unsupported");
+    const safe = reward(value);
+    const failure = value.outcome !== "failed" ? null : value.reason === "sign_in_expired" ? "sign-in-required"
+      : value.offline ? "unanswered" : null;
+    return { ...safe, ...selected.checkinRotation(), outcome: value.outcome,
+      streak: Math.min(safe.streak, Number.MAX_SAFE_INTEGER), failure };
+  });
 }
 
 export async function request(context: Context, params: Fetch, bytes: Uint8Array<ArrayBuffer> | undefined,

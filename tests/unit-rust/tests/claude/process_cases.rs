@@ -156,6 +156,103 @@ pub(super) async fn quota(print: bool) {
     temp.close().unwrap();
 }
 
+pub(super) async fn quota_cards() {
+    let (temp, _) = setup();
+    let root = temp.path();
+    let mode = root.join("f1a-usage-mode");
+    let calls = root.join("f1a-usage-calls");
+    std::fs::write(&mode, "good").unwrap();
+    let gateway = Gateway::start(
+        root,
+        GatewaySettings::default(),
+        program::install(root, true),
+    )
+    .await;
+    let base = format!(
+        "{}/v1/magpie/quotas",
+        gateway.endpoint.strip_suffix("/v1/messages").unwrap()
+    );
+    let get = |suffix| gateway.client.get(format!("{base}{suffix}"));
+    async fn read(request: reqwest::RequestBuilder) -> Value {
+        request
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    }
+    let cold = read(get("/cards")).await;
+    assert_eq!(cold["data"], json!([]));
+    assert!(!calls.exists());
+
+    let refreshed = read(
+        gateway
+            .client
+            .post(format!("{base}/refresh?provider=claude")),
+    )
+    .await;
+    let cached = read(get("/cards")).await;
+    for body in [refreshed, cached] {
+        let card = &body["data"][0];
+        assert_eq!(card["pin"], "claude/a");
+        assert_eq!(card["windows"][0]["used"], 28.0, "{body}");
+    }
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "a good\n");
+    let saved = timeout(WAIT, async {
+        let mut retry = tokio::time::interval(std::time::Duration::from_millis(10));
+        loop {
+            retry.tick().await;
+            match std::fs::read_to_string(root.join("quotas.json")) {
+                Ok(saved) => break saved,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => panic!("quota fixture file: {e}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    std::fs::write(&mode, "temporary").unwrap();
+    let kept = read(get("")).await;
+    assert_eq!(kept["data"][0]["windows"][0]["used"], 28.0);
+    assert!(kept["data"][0]["asOf"].is_string());
+    std::fs::write(&mode, "denied").unwrap();
+    let denied = read(get("")).await;
+    let last = read(get("/cards")).await;
+    gateway.shutdown().await;
+
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap(),
+        "a good\na temporary\na denied\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("quotas.json")).unwrap(),
+        saved
+    );
+    assert!(!saved.contains("test-a"));
+    for body in [denied, last] {
+        let card = &body["data"][0];
+        assert_eq!(card["pin"], "claude/a");
+        assert_eq!(card["error"], "quota sign-in refused");
+        assert_eq!(card["windows"], json!([]));
+        assert!(!body.to_string().contains("test-a"));
+    }
+    assert!(
+        std::fs::read_dir(root.join("claude-accounts"))
+            .unwrap()
+            .all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("usage-")
+            })
+    );
+    temp.close().unwrap();
+}
+
 pub(super) async fn disconnect() {
     let (temp, _) = setup();
     let root = temp.path();

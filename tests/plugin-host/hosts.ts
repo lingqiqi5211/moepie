@@ -8,8 +8,9 @@ import { AuthPeer, type AuthFrame } from "./auth-peer.ts";
 export type Request = Exclude<ToHost, AuthReserved | AuthResult>;
 export type Reply = Exclude<FromHost, AuthFrame>;
 
-export function connect(cwd: string, publicOnly = false, env: Record<string, string> = {}) {
-  const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", resolve(import.meta.dir, "../../plugin-host/src/main.ts")], {
+export function connect(cwd: string, publicOnly = false, env: Record<string, string> = {},
+    entry = resolve(import.meta.dir, "../../plugin-host/src/main.ts")) {
+  const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", entry], {
     cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: {
       MOEPIE_PLUGIN_PUBLIC_ONLY: publicOnly ? "1" : "0",
       HOME: cwd, USERPROFILE: cwd, XDG_CONFIG_HOME: cwd, TMPDIR: cwd, TEMP: cwd, TMP: cwd,
@@ -56,8 +57,8 @@ class Host {
   private next = 0;
   readonly seen: Reply[] = [];
 
-  constructor(cwd: string, plugins: Plugin[], timeout: number, publicOnly: boolean) {
-    this.connection = connect(cwd, publicOnly);
+  constructor(cwd: string, plugins: Plugin[], timeout: number, publicOnly: boolean, entry?: string) {
+    this.connection = connect(cwd, publicOnly, {}, entry);
     this.timer = setTimeout(() => this.connection.child.kill(), timeout);
     this.errors = new Response(this.connection.child.stderr).text();
     this.done = this.collect();
@@ -136,8 +137,8 @@ export class Sandbox {
     this.register(spec, target);
   }
   register(spec: string, target: string) { this.plugins.push({ spec, target }); }
-  start(timeout = 9000, publicOnly = false) {
-    const host = new Host(this.dir, this.plugins, timeout, publicOnly);
+  start(timeout = 9000, publicOnly = false, entry?: string) {
+    const host = new Host(this.dir, this.plugins, timeout, publicOnly, entry);
     this.children.push(host);
     return host;
   }

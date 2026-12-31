@@ -71,10 +71,20 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public: bool,
     pub account_id: String,
+    /// From the live private host only. Never serialized to the listing cache.
+    #[serde(default, skip_serializing)]
+    pub checkin_binding: Option<CheckinBinding>,
     #[serde(rename = "type")]
     pub kind: String,
     pub models: Option<Vec<String>>,
     pub fell_back: bool,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum CheckinBinding {
+    Hook { tag: String },
+    Legacy { tag: String, runnable: bool },
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

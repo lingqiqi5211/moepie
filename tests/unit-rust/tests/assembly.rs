@@ -24,6 +24,8 @@ mod accounts;
 mod boundary;
 #[path = "assembly/caller.rs"]
 mod caller;
+#[path = "assembly/checkins.rs"]
+mod checkins;
 #[path = "assembly/codex_catalog.rs"]
 mod codex_catalog;
 #[path = "assembly/drain.rs"]
@@ -84,6 +86,9 @@ struct TestServer {
 impl TestServer {
     async fn start(home: &TestSandbox, env: Environment) -> Self {
         let runtime = Arc::new(Runtime::open(home.home(), Arc::new(SystemClock)).unwrap());
+        Self::start_runtime(runtime, env).await
+    }
+    async fn start_runtime(runtime: Arc<Runtime>, env: Environment) -> Self {
         let serving = GatewayServer::open(runtime.clone(), env).await.unwrap();
         let control = serving.control();
         let trace = serving.trace().clone();

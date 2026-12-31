@@ -68,7 +68,8 @@ export function reading(value: unknown) {
       const w = object(item);
       return { name: text(w.name), used: w.used == null ? null : positive(w.used), display: text(w.display),
         amount: positive(w.amount), limit: positive(w.limit), unit: text(w.unit), span: positive(w.span),
-        model: text(w.model), models: strings(w.models), notModels: strings(w.notModels), aside: !!w.aside,
+        model: text(w.model), family: text(w.family), pool: text(w.pool), credits: w.credits === true,
+        models: strings(w.models), notModels: strings(w.notModels), aside: !!w.aside,
         resetsAt: when(w.resetsAt), resetSecs: Math.round(positive(w.resetSecs)),
         runsOutAt: when(w.runsOutAt), runsOut: positive(w.runsOut),
         balance: Number.isFinite(w.balance) ? positive(w.balance) : null };

@@ -155,7 +155,7 @@ pub(super) fn target(c: &Candidate, vendor: Vendor) -> outage::Target<'_> {
         ..Default::default()
     };
     match &c.credential {
-        Credential::Key(k) => t.allowance_id = &k.id,
+        Credential::Key(_) => t.allowance_id = &c.row.key,
         Credential::Account { agent, user, .. } => {
             t.agent = agent;
             t.user = user;
@@ -275,13 +275,18 @@ impl Request {
             now,
         };
         let t = self.outage_target(c, vendor);
-        self.g.services().with(|table, _| {
+        let quota = self.g.services().with(|table, _| {
             if let Some(mut d) = outage::classify(t, reply, &self.options(c, now), table)
                 && d.late_rests
             {
                 self.rest(table, c, &mut d, now);
+                return matches!(d.reason, Reason::Quota | Reason::Credit);
             }
+            false
         });
+        if quota {
+            crate::own::wire::after_quota(&self.g, &self.frame, c);
+        }
     }
     pub(super) fn classify_failure(
         &self,
@@ -381,11 +386,24 @@ impl Request {
                 f.rested = true;
             }
         });
+        self.refresh_after_rest(c, &f, now);
         if f.reason != Reason::Other
             && let Some(reply) = &mut f.reply
         {
             reply.extensions_mut().remove::<stream::InBand>();
         }
         f
+    }
+
+    fn refresh_after_rest(&self, c: &Candidate, f: &Failure, now: Timestamp) {
+        if f.rested
+            && matches!(f.reason, Reason::Quota | Reason::Rate | Reason::Credit)
+            && let Credential::Key(k) = &c.credential
+        {
+            self.stale_key_allowance(&c.provider.id, &k.id, now);
+        }
+        if f.rested && f.quota() {
+            crate::own::wire::after_quota(&self.g, &self.frame, c);
+        }
     }
 }

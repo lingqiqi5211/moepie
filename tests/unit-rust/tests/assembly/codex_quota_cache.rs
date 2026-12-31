@@ -71,7 +71,15 @@ fn limit(used: f64) -> Limit {
 }
 
 fn claim(cache: &Arc<Cache>, who: &Checkout) -> Option<Flight> {
-    cache.claim(&who.key, &who.snapshot, &who.observed, who.access_only)
+    cache.claim(
+        &who.key,
+        &who.snapshot,
+        &moepie_core::accounts::codex::Observation {
+            observed: who.observed.clone(),
+            access_only: who.access_only,
+        },
+        moepie_gateway::own::quotas::Request::Live,
+    )
 }
 
 #[tokio::test]

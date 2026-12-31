@@ -1,5 +1,6 @@
 //! Read-only subscription usage and the live routing samples it supplements.
 mod frame;
+mod report;
 #[cfg(test)]
 #[path = "../../../../../tests/unit-rust/tests/assembly/codex_quota_cache.rs"]
 mod tests;
@@ -222,9 +223,12 @@ impl Cache {
         self: &Arc<Self>,
         key: &AccountKey,
         snapshot: &Weak<Snapshot>,
-        observed: &Observed,
-        access_only: bool,
+        seat: &moepie_core::accounts::codex::Observation,
+        mode: moepie_gateway::own::quotas::Request,
     ) -> Option<Flight> {
+        let observed = &seat.observed;
+        let access_only = seat.access_only;
+        let force = mode.forced();
         let now = Instant::now();
         let mut state = self.lock();
         // Another seat can publish a new snapshot while this GET is in flight.
@@ -238,7 +242,7 @@ impl Cache {
             return None;
         }
         let row = state.entry(key, snapshot, now);
-        let fresh = |last| now.saturating_duration_since(last) < REFRESH;
+        let fresh = |last| !force && now.saturating_duration_since(last) < REFRESH;
         if row.snapshot.ptr_eq(snapshot) {
             if row.tried.is_some_and(fresh) {
                 return None;
@@ -447,6 +451,16 @@ impl Cache {
                 entry.week_reset = Some(completed);
             }
         }
+    }
+
+    pub(super) fn warm_limits(&self, checkout: &Checkout) -> Vec<Limit> {
+        self.lock()
+            .entries
+            .get(&checkout.key)
+            .filter(|entry| entry.accepts(checkout))
+            .into_iter()
+            .flat_map(|entry| entry.windows.values().map(|(_, limit)| limit.clone()))
+            .collect()
     }
 
     async fn drain(&self) {
@@ -679,7 +693,7 @@ impl Host {
         self.quotas.drain().await;
     }
 
-    async fn read_usage(&self, ask: &Authorized, flight: &Flight) -> Result<(), Error> {
+    async fn read_usage(&self, ask: &Authorized, flight: &Flight) -> Result<Instant, Error> {
         // Bound the network work separately from the caller's wait. Never
         // abandon a blocking rejection write after starting it.
         let deadline = Instant::now() + USAGE_TIMEOUT;
@@ -709,8 +723,11 @@ impl Host {
                 return Err(Error::Refused);
             }
         }
-        if !(200..300).contains(&observed.0) {
-            return Err(Error::Network);
+        match observed.0 {
+            200..=299 => {}
+            401 | 403 => return Err(Error::Refused),
+            408 | 429 | 500..=599 => return Err(Error::Network),
+            _ => return Err(Error::Unavailable),
         }
         let now = self.runtime.clock.now();
         let sample = limits::usage(&observed.1, now).ok_or(Error::Network)?;
@@ -720,7 +737,7 @@ impl Host {
             sample.limits,
             Sample::Usage(sample.plan),
         );
-        Ok(())
+        Ok(sent)
     }
 }
 

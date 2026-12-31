@@ -35,6 +35,8 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 
+#[path = "runtime/quotas.rs"]
+mod quotas;
 #[path = "runtime/review.rs"]
 mod review;
 
@@ -56,9 +58,12 @@ struct Vendor {
     revoke: AtomicBool,
     pending: AtomicBool,
     expired_turn: AtomicBool,
+    quota_turn: AtomicBool,
     cut_turn: AtomicBool,
     echo_error: AtomicBool,
     trade_pause: Mutex<Option<TradePause>>,
+    usage_pause: Mutex<Option<TradePause>>,
+    next_remaining: Mutex<Option<u8>>,
     turns: Mutex<Vec<(HeaderMap, Value)>>,
     usages: Mutex<Vec<String>>,
     auto: AtomicUsize,
@@ -109,6 +114,13 @@ async fn chat_turn(
             .into_response();
     }
     turns.turns.lock().unwrap().push((headers, body));
+    if turns.quota_turn.swap(false, Relaxed) {
+        return (
+            StatusCode::PAYMENT_REQUIRED,
+            Json(json!({"error":{"message":"Premium request quota exhausted"}})),
+        )
+            .into_response();
+    }
     if refused {
         return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"model_not_supported","message":"The requested model is not supported."}}))).into_response();
     }
@@ -200,9 +212,20 @@ async fn vendor_for(login: &'static str) -> Fixture {
             if auth == "token synthetic-github" {
                 assert_device_agent(&headers);
             }
-            let percent = if auth == "token capped-github" { 0 } else { 80 };
+            let percent = usage.next_remaining.lock().unwrap().take()
+                .unwrap_or(if auth == "token capped-github" { 0 } else { 80 });
+            let unlimited = auth == "token unlimited-fixture";
             usage.usages.lock().unwrap().push(auth);
-            Json(json!({"copilot_plan":"enterprise","access_type_sku":"copilot_enterprise_seat_multi_quota","quota_snapshots":{"premium_interactions":{"percent_remaining":percent}}}))
+            let pending = usage.usage_pause.lock().unwrap().take();
+            if let Some(pause) = pending {
+                pause.entered.send(()).unwrap();
+                let _ = pause.proceed.await;
+            }
+            let mut snaps = json!({"premium_interactions":{"percent_remaining":percent}});
+            if unlimited {
+                snaps["chat"] = json!({"unlimited":true});
+            }
+            Json(json!({"copilot_plan":"enterprise","access_type_sku":"copilot_enterprise_seat_multi_quota","quota_snapshots":snaps}))
         }))
         .route("/copilot_internal/v2/token", get(move |headers: HeaderMap| async move {
             trade.trades.fetch_add(1, Relaxed);
@@ -1012,8 +1035,27 @@ async fn uses_quota_to_route_and_auto_carries_the_session_token() {
     assert_eq!(reading.plan, "Enterprise");
     assert_eq!(reading.windows[0].limit.used, 20.);
     assert!(reading.observed_at <= SystemClock.now());
+    let cards: Value = server
+        .client
+        .get(format!("http://{}/v1/magpie/quotas/cards", server.addr))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let usage = fixture.vendor.usages.lock().unwrap().clone();
     assert_eq!(usage, ["token capped-github", "token room-github"]);
+    let room = cards["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["pin"] == "copilot/room")
+        .unwrap();
+    assert_eq!(room["windows"][0]["used"], 20.0);
+    assert!(!cards.to_string().contains("room-github"));
     {
         let turns = fixture.vendor.turns.lock().unwrap();
         assert_eq!(turns.len(), 2);

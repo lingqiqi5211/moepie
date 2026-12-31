@@ -115,6 +115,9 @@ impl Environment {
             "login-revision.ts",
             "settle.ts",
             "transport.ts",
+            "checkin-binding.ts",
+            "legacy-checkin-http.ts",
+            "legacy-checkin.ts",
             "route.ts",
             "provider.ts",
             "public.ts",
@@ -122,6 +125,11 @@ impl Environment {
             "models.ts",
             "wire.ts"
         );
+        fs_store::write_atomic(
+            &directory.join("legacy-checkin-targets.json"),
+            include_bytes!("../../../../configs/legacy-checkin-targets.json"),
+            Access::Private,
+        )?;
         let pin = super::bun::pin(&env.cache, &exe)?;
         let command = Arc::new(move || {
             let _keep_version = &pin;

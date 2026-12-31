@@ -43,6 +43,13 @@ export type ProxyPolicy = {
 export type Slots = Record<string, Record<string, string>>;
 export type ListingRoutes = { proxies?: Slots; bindings?: Slots; global?: ProxyPolicy; inventory?: boolean };
 export type Target = { provider: string; account: string; binding: string; proxy: string; global?: ProxyPolicy };
+export type CheckinBinding = { kind: "hook"; tag: string } | { kind: "legacy"; tag: string; runnable: boolean };
+type Rotation = { rotatedBinding?: string };
+export type LegacyReward = Rotation & {
+  outcome: "claimed" | "done" | "inactive" | "ineligible" | "own-app" | "failed";
+  credit: number; streak: number; until: string;
+  failure: "unanswered" | "sign-in-required" | null;
+};
 export type Fetch = {
   provider: string; account: string; binding?: string; model: string; path: string; method: string;
   sdk?: { npm: string; apiId: string; url: string; base: string };
@@ -52,7 +59,8 @@ export type Provider = {
   id: string; spec: string; name: string; npm: string; usage: boolean; checkin: boolean;
   api: string; single: boolean; icon: string; maxConcurrency: number; maxAccounts: number;
   decide: boolean; searches: boolean; fellBack: boolean;
-  accounts: { key: string; type: string; binding: string; seat: string; public?: boolean; accountId: string; models: string[] | null; fellBack: boolean }[];
+  accounts: { key: string; type: string; binding: string; seat: string; public?: boolean; accountId: string;
+    models: string[] | null; fellBack: boolean; checkinBinding?: CheckinBinding }[];
   methods: ReturnType<typeof import("./projection.ts").methods>;
   options: ReturnType<typeof import("./projection.ts").switches>;
   models: ReturnType<typeof import("./models.ts").project>;
@@ -85,6 +93,7 @@ export type ToHost = AuthResult | AuthReserved | (Call & (
   | ({ method: "providers" } & ListingRoutes)
   | { method: "usage"; params: Target }
   | { method: "checkin"; params: Target }
+  | { method: "legacyCheckin"; params: Target; tag: string }
   | { method: "fetch"; params: Fetch; window: number; body?: string; bodyBytes?: number }
   | { method: "upload"; offset: number; data: string }
   | { method: "credit"; n: number }
@@ -114,7 +123,8 @@ export type FromHost =
       | { type: "reserveAuth"; ticket: number; key: string; binding?: string }
       | { type: "releaseAuth"; ticket: number }
       | { type: "usage"; reading: ReturnType<typeof import("./projection.ts").reading> }
-      | { type: "checkin"; reward: ReturnType<typeof import("./projection.ts").reward> }
+      | { type: "checkin"; reward: Rotation & ReturnType<typeof import("./projection.ts").reward> }
+      | { type: "legacyCheckin"; reward: LegacyReward }
       | { type: "providers"; providers: Provider[] }
       | { type: "received"; nextOffset: number }
       | { type: "head"; status: number; headers: Record<string, string>; signIn?: SignIn; shapeRefused?: boolean; proof?: SignInProof }

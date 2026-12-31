@@ -2,6 +2,7 @@
 //! listener serves only data-plane routes. No management methods are mounted.
 
 pub mod assembly;
+mod checkins;
 mod gateway;
 #[doc(hidden)]
 pub mod handover;

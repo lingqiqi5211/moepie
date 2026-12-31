@@ -22,12 +22,13 @@ enum Case {
     Tools { print: bool },
     Resume { print: bool },
     Quota { print: bool },
+    QuotaCards,
     Disconnect,
     McpFirst,
     Images,
 }
 
-const CASES: [(&str, Case); 9] = [
+const CASES: [(&str, Case); 10] = [
     (
         "print_tools_roundtrip_and_cleanup",
         Case::Tools { print: true },
@@ -52,6 +53,10 @@ const CASES: [(&str, Case); 9] = [
         "interactive_pty_quota_routes_to_the_other_account",
         Case::Quota { print: false },
     ),
+    (
+        "f1a_d2_claude_quota_cards_use_pinned_stub",
+        Case::QuotaCards,
+    ),
     ("print_client_disconnect_reaps_the_child", Case::Disconnect),
     ("interactive_pty_mcp_before_transcript", Case::McpFirst),
     (
@@ -67,6 +72,7 @@ async fn exercise(case: Case) {
         }
         Case::Resume { print } => cases::resume(print).await,
         Case::Quota { print } => cases::quota(print).await,
+        Case::QuotaCards => cases::quota_cards().await,
         Case::Images => cases::images().await,
         Case::Disconnect => cases::disconnect().await,
         Case::McpFirst => tools::mcp_before_transcript(|root| program::install(root, false)).await,

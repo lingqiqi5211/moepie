@@ -115,7 +115,7 @@ impl Serving {
 }
 
 impl Directory {
-    async fn listening(&self) -> watch::Receiver<Option<String>> {
+    pub(crate) async fn listening(&self) -> watch::Receiver<Option<String>> {
         let mut address = self.address.subscribe();
         // This directory owns the sender for the entire wait.
         let _ = address.wait_for(Option::is_some).await;
@@ -177,6 +177,13 @@ impl Directory {
 }
 
 impl View {
+    pub(crate) fn checkin_current(&self, runtime: &Runtime) -> io::Result<bool> {
+        let Some(publication) = &self.publication else {
+            return Ok(false);
+        };
+        Ok(publication.origin.current(&runtime.plugins)? && !self.changed())
+    }
+
     pub(crate) fn changed(&self) -> bool {
         self.observed.has_changed().unwrap_or(false)
     }

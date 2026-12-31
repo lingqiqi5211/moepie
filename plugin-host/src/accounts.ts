@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { authChange, authFile, commitAuth, continuingAuth, copyAuth, followAuth, observeAuth, readAuth, renewMarker, sameVersion } from "./auth.ts";
 import { authWait, endedAuth, Refusal, reserveAuth, waitEndedAuth, type AuthReservation } from "./auth-commit.ts";
+import { checkinBinding } from "./checkin-binding.ts";
 import type { Renewals } from "./lifetime.ts";
 import { lateDiagnostic, send } from "./pipes.ts";
 import { object, text } from "./projection.ts";
@@ -88,6 +89,7 @@ export class Accounts {
   private order = 0;
   private retired = false;
   retire() { this.retired = true; }
+  get retiring() { return this.retired; }
   signInOf(key: string) { return this.signIns.get(key) ?? 0; }
   private bumpSignIn(key: string) { this.signIns.set(key, this.signInOf(key) + 1); }
   invalidateSignIn(keys: Iterable<string>) {
@@ -389,8 +391,8 @@ export class Accounts {
         (status !== "renewed" || this.bindings.get(key)?.seen !== after))) throw new Refusal("account_changed");
     const binding = this.observedBinding(key, after), seat = seatRef(provider(key), current);
     const original = observed.version && { seen: after, version: observed.version, binding, seat };
-    const selected = { key, seen: after, signIn, binding: expected, owner: this, lifetime: this.lifetime, signal, original };
-    const get = async () => {
+    const selected: Scope = { key, seen: after, signIn, binding: expected, owner: this, lifetime: this.lifetime, signal, original };
+    const checked = () => {
       const auth = read(key);
       // A cached loader may call get again after client.auth.set on this
       // request. Follow that request only, never another slot or revision.
@@ -399,8 +401,30 @@ export class Accounts {
       const expectedSeen = same ? active.seen : selected.seen;
       const expectedSignIn = same ? active.signIn : selected.signIn;
       if (this.signInOf(key) !== expectedSignIn || revision(auth) !== expectedSeen) throw new Refusal("account_changed");
+      return auth;
+    };
+    const get = async () => {
+      const auth = checked();
       return auth && forHook(auth);
     };
+    // Only the host can attest a rotation performed by this selection. In
+    // particular, neither a plugin's return value nor a matching label suffices.
+    const checkinRotation = (): { rotatedBinding?: string } => {
+      const row = checked(), latest = this.bindings.get(key);
+      if (!row || !latest || latest.seen !== selected.seen || this.signInOf(key) !== signIn) {
+        throw new Refusal("account_changed");
+      }
+      if (latest.id === expected) return {};
+      const old = object(before), next = object(row);
+      if (!(status === "renewed" && seen !== after || selected.saved) ||
+          old.type !== "oauth" || next.type !== "oauth" || !permitsPackage(row, spec) ||
+          seatRef(provider(key), before) !== seatRef(provider(key), row) ||
+          old.uid !== next.uid || old.realUserID !== next.realUserID ||
+          (old.accountId ?? object(old.metadata).email ?? old.email) !==
+          (next.accountId ?? object(next.metadata).email ?? next.email)) throw new Refusal("account_changed");
+      return { rotatedBinding: latest.id };
+    };
+    const checkin = (hook: unknown, loader: unknown) => checkinBinding(spec, key, checked(), hook, loader);
     const proof = () => this.proof(key, binding, seat, observed.version);
     const finishProof = (captured: SignInProof) => {
       if (this.bindings.get(key)?.id !== binding) return;
@@ -411,7 +435,7 @@ export class Accounts {
       const finished = finishProof(captured);
       if (finished) this.tell(key, binding, said, finished);
     };
-    return { key, get, binding, seat, proof, finishProof, notice, ...identity(current),
+    return { key, get, binding, seat, proof, finishProof, notice, checkin, checkinRotation, ...identity(current),
       run: <T>(fn: () => T) => scope.run(selected, fn) };
   }
 }

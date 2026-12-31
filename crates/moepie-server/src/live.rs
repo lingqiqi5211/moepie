@@ -149,6 +149,7 @@ pub struct Runtime {
     pub(crate) google: crate::gateway::google::Cache,
     zone: TimeZone,
     pub(crate) plugins: crate::plugins::Directory,
+    pub(crate) checkins: moepie_core::quotas::checkins::Store,
     slot: RwLock<Arc<Frame>>,
     published: tokio::sync::watch::Sender<()>,
 }
@@ -283,6 +284,7 @@ impl Runtime {
                     clock,
                     zone,
                     plugins,
+                    checkins: moepie_core::quotas::checkins::Store::new(root, root),
                     slot: RwLock::new(Arc::new(frame)),
                     published: tokio::sync::watch::channel(()).0,
                 });

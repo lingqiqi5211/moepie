@@ -57,6 +57,12 @@ pub struct Window {
     pub unit: String,
     pub span: f64,
     pub model: String,
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub pool: String,
+    #[serde(default)]
+    pub credits: bool,
     pub models: Vec<String>,
     pub not_models: Vec<String>,
     pub aside: bool,
@@ -66,7 +72,7 @@ pub struct Window {
     pub runs_out: f64,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Outcome {
     Claimed,
@@ -80,13 +86,74 @@ pub enum Outcome {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reward {
+    /// Ephemeral host binding, never part of the persisted reward.
+    #[serde(default, rename = "rotatedBinding", skip_serializing)]
+    pub rotated_binding: Option<String>,
     pub outcome: Outcome,
     pub credit: f64,
     pub streak: f64,
     pub until: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LegacyOutcome {
+    Claimed,
+    Done,
+    Inactive,
+    Ineligible,
+    OwnApp,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LegacyFailure {
+    Unanswered,
+    SignInRequired,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyReward {
+    #[serde(default, rename = "rotatedBinding", skip_serializing)]
+    pub rotated_binding: Option<String>,
+    pub outcome: LegacyOutcome,
+    pub credit: f64,
+    pub streak: i64,
+    pub until: String,
+    pub failure: Option<LegacyFailure>,
+}
+
 impl Snapshot {
+    pub async fn legacy_checkin(
+        &self,
+        params: Target,
+        tag: String,
+        end: Instant,
+    ) -> Result<LegacyReward> {
+        let (channel, _) = self.rpc.as_ref().ok_or(Failure::Stopped)?;
+        let reward = tokio::select! {
+            biased;
+            _ = channel.closed() => return Err(Failure::Stopped.into()),
+            reply = self.ask(
+                end,
+                |v, id| ToHost::LegacyCheckin { v, id, params, tag },
+                |reply| match reply {
+                    FromHost::LegacyCheckin { reward, .. } => Some(reward),
+                    _ => None,
+                },
+            ) => reply?,
+        };
+        if Instant::now() >= end {
+            return Err(Failure::Timeout.into());
+        }
+        if channel.retired() {
+            return Err(Failure::Stopped.into());
+        }
+        Ok(reward)
+    }
+
     pub async fn usage(&self, params: Target, end: Instant) -> Result<Reading> {
         self.ask(
             end,

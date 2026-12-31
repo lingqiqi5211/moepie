@@ -51,6 +51,8 @@ pub struct GatewaySettings {
     #[serde(default, with = "deadlines")]
     pub provider_off_until: BTreeMap<String, Timestamp>,
     pub preferences: Preferences,
+    #[serde(skip)]
+    pub quota_reads_asked: bool,
 }
 
 mod deadlines {
@@ -123,6 +125,25 @@ impl GatewaySettings {
             bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
         );
         matches!(json.deserialize_map(Currency), Ok(true)) && json.end().is_ok()
+    }
+
+    fn legacy_quota_reads_asked(root: &std::path::Path) -> bool {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct LegacyUsage {
+            quota_reads: Option<String>,
+        }
+        crate::fs_store::read(&root.join("settings.json"))
+            .ok()
+            .flatten()
+            .and_then(|bytes| {
+                serde_json::from_slice::<LegacyUsage>(
+                    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+                )
+                .ok()
+            })
+            .and_then(|settings| settings.quota_reads)
+            .is_some_and(|mode| mode == "asked")
     }
 
     pub fn listen_port(&self) -> u16 {

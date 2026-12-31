@@ -47,6 +47,8 @@ mod locate;
 mod policy;
 mod runtime;
 pub use runtime::{Data, Lease};
+mod checkin_settings;
+pub use checkin_settings::CheckinSettings;
 mod provider;
 pub(crate) mod retired;
 mod rollback;

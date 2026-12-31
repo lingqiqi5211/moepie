@@ -196,7 +196,9 @@ impl Scope {
                 Seat::new(&p.provider, &p.account, &p.binding),
                 guard.clone(),
             ),
-            ToHost::Usage { params: p, .. } | ToHost::Checkin { params: p, .. } => Call::Selected {
+            ToHost::Usage { params: p, .. }
+            | ToHost::Checkin { params: p, .. }
+            | ToHost::LegacyCheckin { params: p, .. } => Call::Selected {
                 seat: Seat::new(&p.provider, &p.account, &p.binding),
                 stream: false,
                 seat_gen: gens.get(&p.account),

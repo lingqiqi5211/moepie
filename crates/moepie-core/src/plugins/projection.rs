@@ -218,7 +218,48 @@ fn channels(providers: &ProviderSet, publication: &Arc<Published>) -> HashMap<St
     channels
 }
 
+/// Facts tied to one serving slot. The published list keeps the old
+/// plugin ordering, including slots excluded by current preferences.
+pub struct CheckinSeat<'a> {
+    pub account: &'a accounts::Account,
+    pub raw: &'a rpc::Provider,
+    pub slot: &'a rpc::Account,
+}
+
 impl Projection {
+    pub fn checkin_seats(&self) -> Vec<CheckinSeat<'_>> {
+        let mut result = Vec::new();
+        let Some(snapshot) = self.accounts.as_ref() else {
+            return result;
+        };
+        let mut channels: Vec<_> = self.channels.iter().collect();
+        channels.sort_unstable_by_key(|(_, seats)| seats.index);
+        for (id, seats) in channels {
+            if snapshot.unavailable.contains(id) {
+                continue;
+            }
+            let Some((_, raw)) = self.serving(id) else {
+                continue;
+            };
+            let Some(rows) = snapshot.accounts.get(id) else {
+                continue;
+            };
+            let by_slot: HashMap<_, _> = rows
+                .iter()
+                .filter_map(|row| Some((seats.position(&row.login.key.id)?, row)))
+                .collect();
+            for (index, slot) in raw.accounts.iter().enumerate() {
+                if !slot.public
+                    && !slot.binding.is_empty()
+                    && let Some(&account) = by_slot.get(&index)
+                {
+                    result.push(CheckinSeat { account, raw, slot });
+                }
+            }
+        }
+        result
+    }
+
     /// Run on the assembly worker, before building the catalog and groups.
     pub fn build(
         publication: Arc<Published>,
