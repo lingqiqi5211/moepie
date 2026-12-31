@@ -119,6 +119,247 @@ ReadRules $p
     assert!(!open_to_others(&file, Access::Private));
 }
 
+fn unrestricted(path: &Path) {
+    powershell(
+        path,
+        r#"
+$acl = [Security.AccessControl.FileSecurity]::new()
+$acl.SetSecurityDescriptorSddlForm('D:PNO_ACCESS_CONTROL','Access')
+[IO.File]::SetAccessControl($p,$acl)
+"#,
+    );
+}
+
+#[test]
+fn a_null_dacl_is_open_and_must_not_survive_a_private_write() {
+    let base = fixture();
+    let path = base.path().join("private");
+    fs::write(&path, b"same").unwrap();
+    unrestricted(&path);
+    assert!(open_to_others(&path, Access::Private));
+    write_atomic(&path, b"same", Access::Private).unwrap();
+    let after = rules(&path);
+    assert!(
+        after.starts_with("D:P") && after.contains(";;;SY)"),
+        "{after}"
+    );
+    assert!(!after.contains(";;;AU)") && !after.contains(";;;BU)"));
+    assert!(!open_to_others(&path, Access::Private));
+    assert_eq!(fs::read(path).unwrap(), b"same");
+}
+
+#[test]
+fn a_null_dacl_on_a_shared_file_does_not_turn_into_a_denial() {
+    let base = fixture();
+    let path = base.path().join("shared");
+    fs::write(&path, b"old").unwrap();
+    unrestricted(&path);
+    write_atomic(&path, b"new", Access::Shared).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert!(rules(&path).contains(";;;AU)"));
+}
+
+#[test]
+fn a_null_dacl_on_a_directory_is_replaced_even_if_protected() {
+    let base = fixture();
+    let path = base.path().join("data");
+    fs::create_dir(&path).unwrap();
+    powershell(
+        &path,
+        r#"
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetSecurityDescriptorSddlForm('D:PNO_ACCESS_CONTROL','Access')
+[IO.Directory]::SetAccessControl($p,$acl)
+"#,
+    );
+    fs_store::protect_directory(&path).unwrap();
+    let after = rules(&path);
+    assert!(
+        after.starts_with("D:P") && after.contains(";;;SY)"),
+        "{after}"
+    );
+    let child = path.join("new");
+    fs::write(&child, b"sample").unwrap();
+    assert!(!open_to_others(&child, Access::Private));
+}
+
+#[test]
+fn failed_private_replacement_closes_the_exclusive_temp_before_unlinking() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("private");
+    fs::write(&file, b"original").unwrap();
+    // Find the last millisecond SystemTime can represent. Advancing it must
+    // fail after writing the temp, independently of FILETIME's signedness.
+    let at = |ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms));
+    let (mut low, mut high) = (0, u64::MAX);
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if at(mid).is_some() {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let max = at(low).unwrap();
+    assert_eq!(
+        replace_private(&file, b"replacement", Some(max))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"original");
+    let left: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(left, [file]);
+}
+
+#[test]
+fn a_private_subdirectory_keeps_its_protected_parents_inheritance() {
+    let base = fixture();
+    let home = base.path().join("home");
+    let path = home.join("cache");
+    fs::create_dir_all(&path).unwrap();
+    fs_store::protect_directory(&home).unwrap();
+    let before = rules(&path);
+    closed(&before);
+    assert!(!before.starts_with("D:P"));
+    fs_store::protect_directory(&path).unwrap();
+    assert_eq!(rules(&path), before);
+}
+
+#[test]
+fn verbatim_profile_names_and_junction_ancestors_are_out_of_bounds() {
+    let base = fixture();
+    let home = base.path().join("home");
+    fs::create_dir_all(home.join("cache")).unwrap();
+    let before = rules(&home);
+    let verbatim = home.canonicalize().unwrap();
+    assert_eq!(
+        fs_store::protect_root(&verbatim, &home).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(rules(&home), before);
+    let made = std::process::Command::new("cmd.exe")
+        .current_dir(base.path())
+        .args(["/d", "/c", "mklink", "/j", "linked", "home"])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let err = fs_store::protect_root(&base.path().join("linked/cache"), &home).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    assert_eq!(rules(&home), before);
+    assert!(rules(&home.join("cache")).contains(";;;AU)"));
+}
+
+#[test]
+fn an_ancestor_without_write_dac_still_allows_a_private_root() {
+    let base = fixture();
+    let parent = base.path().join("installed");
+    let root = parent.join("data");
+    fs::create_dir_all(&root).unwrap();
+    // OWNER RIGHTS suppresses the owner's implicit WRITE_DAC. Leave the
+    // parent readable and deletable so the temporary tree can be cleaned up.
+    let before = powershell(
+        &parent,
+        r#"
+$acl = [IO.Directory]::GetAccessControl($p,'Access')
+$owner = [Security.Principal.SecurityIdentifier]::new('S-1-3-4')
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($owner,'ChangePermissions','Deny'))
+[IO.Directory]::SetAccessControl($p,$acl)
+ReadRules $p
+"#,
+    );
+    assert!(before.contains("(D;"), "{before}");
+    assert!(rules(&root).contains(";;;AU)"));
+    fs_store::protect_root(&root, &base.path().join("profile")).unwrap();
+    assert_eq!(rules(&parent), before);
+    closed(&rules(&root));
+}
+
+#[test]
+fn protect_root_respects_profile_spelling() {
+    let base = fixture();
+    let profile = base.path().join("Profile");
+    let home = base.path().join("profile");
+    let root = profile.join("cache");
+    fs::create_dir_all(&root).unwrap();
+    let before = rules(&profile);
+    assert_eq!(
+        fs_store::protect_root(&profile, &home).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    fs_store::protect_root(&root, &home).unwrap();
+    assert_eq!(rules(&profile), before);
+    closed(&rules(&root));
+}
+
+#[test]
+fn manual_grants_on_an_already_secured_directory_survive_restart() {
+    let base = fixture();
+    let root = base.path().join("data");
+    fs::create_dir(&root).unwrap();
+    fs_store::protect_directory(&root).unwrap();
+    let before = powershell(
+        &root,
+        r#"
+$acl = [IO.Directory]::GetAccessControl($p,'Access')
+$users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users,'Read','Allow'))
+[IO.Directory]::SetAccessControl($p,$acl)
+ReadRules $p
+"#,
+    );
+    assert!(before.starts_with("D:P") && before.contains(";;;BU)"));
+    fs_store::protect_directory(&root).unwrap();
+    assert_eq!(rules(&root), before);
+}
+
+#[test]
+fn shared_files_keep_explicit_grants_and_continue_inheriting() {
+    let base = fixture();
+    let file = base.path().join("shared");
+    fs::write(&file, b"one").unwrap();
+    let before = powershell(
+        &file,
+        r#"
+$acl = [IO.File]::GetAccessControl($p,'Access')
+$sid = [Security.Principal.SecurityIdentifier]::new('S-1-5-21-1-2-3-1222')
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'Read','Allow'))
+[IO.File]::SetAccessControl($p,$acl)
+ReadRules $p
+"#,
+    );
+    assert!(before.contains("-1222)") && before.contains(";;;AU)"));
+    write_atomic(&file, b"two", Access::Shared).unwrap();
+    let after = rules(&file);
+    assert!(!after.starts_with("D:P"), "{after}");
+    assert!(
+        after.contains("-1222)") && after.contains(";;;AU)"),
+        "{after}"
+    );
+}
+
+#[test]
+fn a_concurrent_private_append_waits_for_the_creating_handle() {
+    let base = tempfile::tempdir().unwrap();
+    let path = base.path().join("log");
+    let creator = fs_store::windows::create(&path, None, Access::Private).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| tx.send(fs_store::append_private(&path, b"line")).unwrap());
+        let early = rx.recv_timeout(Duration::from_millis(100));
+        drop(creator);
+        assert!(
+            matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+            "{early:?}"
+        );
+        rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    });
+    assert_eq!(fs::read(path).unwrap(), b"line");
+}
+
 #[test]
 fn a_shared_replacement_keeps_the_acl_the_user_chose() {
     let dir = fixture();
