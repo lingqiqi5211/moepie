@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 moepie-core = { path = "crates/moepie-core" }
+moepie-win-acl = { path = "crates/moepie-win-acl" }
 moepie-gateway = { path = "crates/moepie-gateway" }
 moepie-protocol = { path = "crates/moepie-protocol" }
 moepie-server = { path = "crates/moepie-server" }

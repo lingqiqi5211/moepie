@@ -1,0 +1,32 @@
+[package]
+name = "moepie-win-acl"
+description = "Handle-based Windows access control for moepie-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+todo = "deny"
+too_many_lines = "deny"
+too_many_arguments = "deny"
+fn_params_excessive_bools = "deny"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.101.0", features = [
+    "Win32_Foundation", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
+    "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_WindowsProgramming",
+] }

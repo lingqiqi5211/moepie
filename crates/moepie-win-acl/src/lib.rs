@@ -1,0 +1,279 @@
+//! The Win32 boundary. Policy, path selection and file opening live in fs_store.
+//! Only file handles cross this boundary. Access entries own their bytes.
+#![cfg(windows)]
+
+use std::{
+    fs::File,
+    io::{self, ErrorKind::InvalidData},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::{self, null_mut},
+};
+use windows_sys::Win32::{
+    Security::{
+        Authorization::{SE_FILE_OBJECT, SetSecurityInfo},
+        *,
+    },
+    Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationByHandleW},
+    System::{
+        SystemServices::{FILE_PERSISTENT_ACLS, SECURITY_DESCRIPTOR_REVISION},
+        Threading::{GetCurrentProcess, OpenProcessToken},
+        WindowsProgramming::DRIVE_REMOTE,
+    },
+};
+
+fn check(ok: i32) -> io::Result<()> {
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[allow(unsafe_code)]
+pub fn remote_drive(letter: u8) -> bool {
+    let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    // SAFETY: root is a NUL-terminated UTF-16 string, borrowed for this call.
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+}
+
+#[allow(unsafe_code)]
+pub fn persistent(file: &File) -> io::Result<bool> {
+    let mut flags = 0;
+    // SAFETY: file outlives the call. Only the flags output is requested.
+    unsafe {
+        check(GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            null_mut(),
+            0,
+        ))?;
+    }
+    Ok(flags & FILE_PERSISTENT_ACLS != 0)
+}
+
+/// A revision-one SID, in aligned little-endian words.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Sid(Vec<u32>);
+
+impl Sid {
+    pub fn system() -> Self {
+        Self(vec![0x101, 5 << 24, 18])
+    }
+    pub fn administrators() -> Self {
+        Self(vec![0x201, 5 << 24, 32, 544])
+    }
+    pub fn words(&self) -> &[u32] {
+        &self.0
+    }
+
+    #[allow(unsafe_code)]
+    pub fn current() -> io::Result<Self> {
+        let mut token = null_mut();
+        // SAFETY: OpenProcessToken initializes a fresh closeable handle on success.
+        // The process pseudo-handle is borrowed, only the token is owned.
+        let token = unsafe {
+            check(OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_QUERY,
+                &mut token,
+            ))?;
+            OwnedHandle::from_raw_handle(token)
+        };
+        #[repr(C)]
+        struct User {
+            head: TOKEN_USER,
+            tail: [u32; SECURITY_MAX_SID_SIZE as usize / 4],
+        }
+        let mut user = User {
+            head: TOKEN_USER::default(),
+            tail: [0; 17],
+        };
+        let mut used = 0;
+        // SAFETY: the aligned buffer holds TOKEN_USER plus the largest SID. On
+        // success the SID points inside this buffer. Copy it before either drops.
+        unsafe {
+            check(GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                ptr::from_mut(&mut user).cast(),
+                size_of::<User>() as u32,
+                &mut used,
+            ))?;
+            let sid = user.head.User.Sid;
+            let len = GetLengthSid(sid) as usize / 4;
+            Ok(Self(
+                std::slice::from_raw_parts(sid.cast::<u32>(), len).to_vec(),
+            ))
+        }
+    }
+}
+
+/// Only an OS-supplied ACE or an allow entry built from a valid SID can be
+/// passed back to Windows. Unknown types, including their payload, are opaque.
+#[derive(Clone)]
+pub struct Ace(Vec<u32>);
+
+impl Ace {
+    pub fn grant(sid: &Sid, mask: u32, flags: u8) -> Self {
+        let mut words = vec![
+            ((2 + sid.0.len()) as u32 * 4) << 16 | (flags as u32) << 8,
+            mask,
+        ];
+        words.extend_from_slice(&sid.0);
+        Self(words)
+    }
+    pub fn kind(&self) -> u8 {
+        self.0[0] as u8
+    }
+    pub fn flags(&self) -> u8 {
+        (self.0[0] >> 8) as u8
+    }
+    pub fn allowed(&self) -> Option<(&[u32], u32)> {
+        if self.kind() != 0 {
+            return None;
+        }
+        Some((self.0.get(2..)?, self.0[1]))
+    }
+    pub fn explicit(mut self) -> Self {
+        self.0[0] &= !(INHERITED_ACE << 8);
+        self
+    }
+    pub fn with_rights(&self, mask: u32, flags: u8) -> Self {
+        let mut copy = self.clone();
+        if self.allowed().is_some() {
+            copy.0[0] = (copy.0[0] & 0xffff_00ff) | (flags as u32) << 8;
+            copy.0[1] = mask;
+        }
+        copy
+    }
+}
+
+pub struct Access {
+    pub owner: Sid,
+    pub protected: bool,
+    pub entries: Vec<Ace>,
+}
+
+// SECURITY_DESCRIPTOR_RELATIVE contains byte offsets, never pointers. Read
+// owner and DACL using checked word slices, including the variable-size ACEs.
+fn at(words: &[u32], offset: u32) -> io::Result<&[u32]> {
+    if offset < 20 || offset % 4 != 0 {
+        return Err(InvalidData.into());
+    }
+    words.get((offset / 4) as usize..).ok_or(InvalidData.into())
+}
+
+#[allow(unsafe_code)]
+pub fn read(file: &File) -> io::Result<Access> {
+    let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut words = vec![0_u32; 128];
+    let mut used = 0;
+    loop {
+        let size = size_of_val(words.as_slice()) as u32;
+        // SAFETY: the file is borrowed and the complete writable buffer is
+        // DWORD-aligned. No pointers to its contents survive a resize.
+        let result = unsafe {
+            GetKernelObjectSecurity(
+                file.as_raw_handle(),
+                info,
+                words.as_mut_ptr().cast(),
+                size,
+                &mut used,
+            )
+        };
+        if result != 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(122) || used <= size || used > 131072 {
+            return Err(err);
+        }
+        words.resize(used.div_ceil(4) as usize, 0);
+    }
+    let control = (words[0] >> 16) as u16;
+    let owner = at(&words, words[1])?;
+    let count = ((owner.first().ok_or(InvalidData)? >> 8) & 255) as usize;
+    let owner = Sid(owner.get(..count + 2).ok_or(InvalidData)?.to_vec());
+    let mut entries = Vec::new();
+    if words[4] != 0 {
+        let acl = at(&words, words[4])?;
+        let count = acl.get(1).ok_or(InvalidData)? & 65535;
+        let mut data = &acl[2..];
+        for _ in 0..count {
+            let size = data.first().ok_or(InvalidData)? >> 16;
+            if size < 4 || size % 4 != 0 {
+                return Err(InvalidData.into());
+            }
+            let (entry, tail) = data
+                .split_at_checked(size as usize / 4)
+                .ok_or(InvalidData)?;
+            entries.push(Ace(entry.to_vec()));
+            data = tail;
+        }
+    }
+    Ok(Access {
+        owner,
+        entries,
+        protected: control & SE_DACL_PROTECTED != 0,
+    })
+}
+
+pub enum Scope {
+    Protected,
+    Inherit,
+    FolderOnly,
+}
+
+#[allow(unsafe_code)]
+pub fn apply(file: &File, entries: &[Ace], scope: Scope) -> io::Result<()> {
+    let mut words = vec![ACL_REVISION_DS, entries.len() as u32];
+    for ace in entries {
+        if words.len() + ace.0.len() > u16::MAX as usize / 4 {
+            return Err(InvalidData.into());
+        }
+        words.extend_from_slice(&ace.0);
+    }
+    let bytes = size_of_val(words.as_slice()) as u32;
+    words[0] |= bytes << 16;
+    let acl = words.as_mut_ptr().cast::<ACL>();
+    let how = DACL_SECURITY_INFORMATION
+        | match scope {
+            Scope::Inherit => UNPROTECTED_DACL_SECURITY_INFORMATION,
+            _ => PROTECTED_DACL_SECURITY_INFORMATION,
+        };
+    // SAFETY: words owns the full aligned ACL, with length and count derived
+    // from the opaque entries. Neither call retains the ACL or file handle.
+    unsafe {
+        check(IsValidAcl(acl))?;
+        if matches!(scope, Scope::FolderOnly) {
+            let mut sd = SECURITY_DESCRIPTOR {
+                Revision: SECURITY_DESCRIPTOR_REVISION as u8,
+                Control: SE_DACL_PRESENT | SE_DACL_PROTECTED,
+                Dacl: acl,
+                ..Default::default()
+            };
+            return check(SetKernelObjectSecurity(
+                file.as_raw_handle(),
+                how,
+                ptr::from_mut(&mut sd).cast(),
+            ));
+        }
+        let error = SetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            how,
+            null_mut(),
+            null_mut(),
+            acl,
+            null_mut(),
+        );
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+    }
+    Ok(())
+}

@@ -98,7 +98,8 @@ function vendorLiteral(path: string, text: string): string | undefined {
 // What each crate may depend on inside this workspace.
 const LAYERS: Record<string, string[]> = {
   "moepie-protocol": [],
-  "moepie-core": ["moepie-protocol"],
+  "moepie-win-acl": [],
+  "moepie-core": ["moepie-protocol", "moepie-win-acl"],
   "moepie-gateway": ["moepie-core", "moepie-protocol"],
   "moepie-agent": ["moepie-core"],
   "moepie-server": ["moepie-agent", "moepie-core", "moepie-gateway", "moepie-protocol"],
@@ -143,8 +144,9 @@ export function checkLayers(packages: Packages): string[] {
   const ours = new Set(packages.map((p) => p.name));
   const problems: string[] = [];
   for (const { name, dependencies } of packages) {
-    if (name === "moepie-unit-tests") continue;
-    const allowed = LAYERS[name];
+    const allowed = name === "moepie-unit-tests"
+      ? [...ours].filter((dep) => dep !== "moepie-win-acl")
+      : LAYERS[name];
     if (!allowed) {
       problems.push(`${name}: not in the crate layers of scripts/guard.ts (R-ARCH-03)`);
       continue;

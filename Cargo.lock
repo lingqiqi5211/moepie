@@ -1324,6 +1324,7 @@ dependencies = [
  "keyring-core",
  "libc",
  "moepie-protocol",
+ "moepie-win-acl",
  "nix 0.32.0",
  "percent-encoding",
  "portable-pty",
@@ -1435,6 +1436,13 @@ dependencies = [
  "toml",
  "url",
  "zstd",
+]
+
+[[package]]
+name = "moepie-win-acl"
+version = "0.2.0-alpha.0"
+dependencies = [
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
