@@ -19,6 +19,32 @@ They pass a local metadata source and replace WSL discovery. Production service
 commands and user startup records are never exercised on the host. `cli_erase.rs`
 calls the filesystem adapter only inside a temporary home.
 
+## Windows file permissions
+
+On local volumes with persistent access control lists, startup checks the
+selected data and cache directories. It removes inherited grants to general
+groups, keeps explicit directory grants and passes the tightened permissions
+to children, including SQLite's WAL and shared memory. A directory that
+already inherits private permissions keeps inheriting. On the way to a
+portable installation, the check can narrow inherited rights to move the
+parent directories. It leaves siblings and the home directory alone. An
+administrator-owned parent may remain movable when the caller cannot change
+its permissions. A failure to secure the selected root is reported.
+
+`fs_store` opens a new private file exclusively and sets its permissions
+before writing data. Private files lose general grants even when a caller
+writes the same bytes. Named grants and denials survive. A shared replacement
+keeps the old explicit permissions. A NULL DACL permits everyone, so a private
+write replaces it and a shared write uses the parent defaults. Network drives
+and volumes without persistent ACLs rely on storage-level protection.
+
+`cli/windows_acl.rs` exercises installed and portable startup, cache links,
+existing descendants, sibling permissions and a second launch in temporary
+directories. `../src/private/windows_acl.rs` checks file replacement, locks,
+logs, backups, damaged copies and live SQLite files with independent Windows
+permission queries. `../src/private/windows_descriptor.rs` checks how the
+adapter handles missing, empty and truncated descriptors.
+
 ## Entry point and storage
 
 | 0.1.17 cases | Rust coverage or remaining work |

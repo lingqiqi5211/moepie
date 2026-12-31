@@ -9,7 +9,12 @@ moepie-protocol <- moepie-core <- moepie-gateway <- moepie-server <- moepie-cli
                               <- moepie-agent   <-               <- moepie-desktop
 ```
 
-The Rust workspace forbids `unsafe` code, including in tests and examples.
+The workspace forbids `unsafe` code, including in tests and examples, with one
+Windows-only exception. Only `moepie-core` can depend on `moepie-win-acl`.
+That internal crate denies `unsafe` by default and allows it at documented
+Win32 calls. It owns the process token, borrows file handles and copies the
+security data into checked Rust slices. `moepie-core::fs_store` owns file
+opening and the [permission policy](subsystems/cli-coverage.md#windows-file-permissions).
 `scripts/guard.ts` holds the allowed dependencies and fails the build on others.
 A dependency is declared when it is first used. `moepie-gateway` and
 `moepie-agent` don't know each other: the gateway also runs where there are no
