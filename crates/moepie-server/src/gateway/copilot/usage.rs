@@ -47,6 +47,11 @@ impl Host {
         let ready = checked(runtime, &check)
             .await
             .map_err(crate::gateway::quotas::login_failure)?;
+        if matches!(mode, QuotaRequest::AfterQuota)
+            && !Arc::ptr_eq(&runtime.pin().generation, generation)
+        {
+            return Ok(None);
+        }
         let slot = runtime.copilot.seat(&check.key);
         let cached = matches!(mode, QuotaRequest::Cached);
         let (flight, prefer_cli) = {
@@ -63,7 +68,7 @@ impl Host {
                 .usage
                 .as_ref()
                 .is_some_and(|(until, _, _)| *until > Instant::now());
-            if cached || fresh && !matches!(mode, QuotaRequest::Refresh) {
+            if cached || fresh && !mode.forced() {
                 return Ok(state.reading(runtime.clock.now(), false));
             }
             let flight = Flight::claim(&state.usage_pending).ok_or(Failure::Deferred)?;

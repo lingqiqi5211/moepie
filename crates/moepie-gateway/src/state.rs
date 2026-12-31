@@ -174,7 +174,9 @@ pub struct Services {
     pub accounts: Option<Arc<dyn Accounts>>,
     pub quotas: Arc<moepie_core::quotas::Store>,
     pub quota_reader: Option<Arc<dyn crate::own::quotas::Reader>>,
+    pub quota_ledger: Option<Arc<dyn moepie_core::quotas::windows::Ledger>>,
     pub(crate) peer_quotas: crate::own::quotas::peer::Cache,
+    pub(crate) subscription_reads: crate::own::wire::SubscriptionReads,
     #[doc(hidden)]
     pub claude: Option<Arc<dyn crate::claude_bridge::Host>>,
     pub affinity: Affinity,
@@ -191,7 +193,9 @@ impl Services {
             accounts: None,
             quotas: Default::default(),
             quota_reader: None,
+            quota_ledger: None,
             peer_quotas: Default::default(),
+            subscription_reads: Default::default(),
             claude: None,
             affinity: Default::default(),
             transport: None,
@@ -230,7 +234,9 @@ impl Services {
             accounts: None,
             quotas: Default::default(),
             quota_reader: None,
+            quota_ledger: None,
             peer_quotas: Default::default(),
+            subscription_reads: Default::default(),
             claude: None,
             affinity: Affinity::open(root.join("affinity.json"), now.as_millisecond()).await,
             transport: None,
@@ -248,6 +254,11 @@ impl Services {
             Tables::Disk(t) => t.with(f),
         }
     }
+    /// Finish the reads admitted while the subscription hosts are still running.
+    pub async fn drain_subscription_reads(&self) {
+        self.subscription_reads.drain().await;
+    }
+
     pub async fn shutdown(&self) -> io::Result<()> {
         // Independent writers. A blocked file must not prevent either of
         // the other writers from receiving its final save request.

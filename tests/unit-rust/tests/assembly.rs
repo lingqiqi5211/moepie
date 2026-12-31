@@ -24,6 +24,8 @@ mod accounts;
 mod boundary;
 #[path = "assembly/caller.rs"]
 mod caller;
+#[path = "assembly/checkins.rs"]
+mod checkins;
 #[path = "assembly/codex_catalog.rs"]
 mod codex_catalog;
 #[path = "assembly/drain.rs"]

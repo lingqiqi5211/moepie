@@ -1,7 +1,7 @@
 use crate::{accounts::AccountKey, clock::Timestamp};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 use tokio::sync::Notify;
@@ -16,7 +16,23 @@ struct Entry {
     at: Timestamp,
     in_progress: bool,
     empty: bool,
-    retry: Option<Arc<Notify>>,
+    // A cancelled waiter must not reserve the next read forever. Even an
+    // expired weak reference still disqualifies the displaced owner.
+    retry: Option<Weak<Notify>>,
+    needs_fresh: bool,
+}
+
+impl Entry {
+    fn waiter(&self) -> Option<Arc<Notify>> {
+        self.retry.as_ref()?.upgrade()
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Role {
+    Pending,
+    Owner,
+    Cached,
 }
 
 #[derive(Default)]
@@ -25,7 +41,7 @@ pub struct KeyClaim {
     claims: Arc<Mutex<Claims>>,
     generation: u64,
     name: Key,
-    active: bool,
+    role: Role,
 }
 
 pub enum StaleKey {
@@ -50,8 +66,20 @@ impl Gate {
             claims: self.0.clone(),
             generation,
             name: (format!("{}/{tag}", seat.provider), seat.id.clone()),
-            active: false,
+            role: Role::Pending,
         }
+    }
+
+    /// A snapshot may be sampled concurrently with other snapshots. It never
+    /// reserves the slot and must pass the same check again at publication.
+    pub(super) fn cached(&self, target: (u64, &AccountKey, &str)) -> Option<KeyClaim> {
+        let mut claim = self.target(target);
+        let mut claims = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !claims.use_generation(claim.generation) || !claims.cache_allowed(&claim.name) {
+            return None;
+        }
+        claim.role = Role::Cached;
+        Some(claim)
     }
 
     pub(super) fn claim(
@@ -72,13 +100,13 @@ impl Gate {
                 ttl
             };
             entry.in_progress
-                || entry.retry.is_some()
+                || entry.waiter().is_some()
                 || entry.at.checked_add(ttl).is_ok_and(|at| at > now)
         }) {
             return None;
         }
-        claims.begin(&claim.name, now);
-        claim.active = true;
+        claims.begin(&claim.name, now, false);
+        claim.role = Role::Owner;
         drop(claims);
         Some(claim)
     }
@@ -94,12 +122,13 @@ impl Gate {
             return None;
         }
         let wait = if let Some(entry) = claims.values.get_mut(&claim.name) {
-            if entry.retry.is_some() {
+            if entry.waiter().is_some() {
                 return None;
             }
             if entry.in_progress {
                 let next = Arc::new(Notify::new());
-                entry.retry = Some(next.clone());
+                entry.needs_fresh = true;
+                entry.retry = Some(Arc::downgrade(&next));
                 Some(next)
             } else {
                 None
@@ -108,8 +137,8 @@ impl Gate {
             None
         };
         if wait.is_none() {
-            claims.begin(&claim.name, now);
-            claim.active = true;
+            claims.begin(&claim.name, now, true);
+            claim.role = Role::Owner;
         }
         drop(claims);
         Some(match wait {
@@ -126,7 +155,7 @@ impl Claims {
         }
         if generation > self.generation {
             for entry in self.values.values() {
-                if let Some(retry) = &entry.retry {
+                if let Some(retry) = entry.waiter() {
                     retry.notify_one();
                 }
             }
@@ -136,7 +165,14 @@ impl Claims {
         true
     }
 
-    fn begin(&mut self, name: &Key, now: Timestamp) {
+    fn cache_allowed(&self, name: &Key) -> bool {
+        self.values
+            .get(name)
+            .is_none_or(|entry| !entry.in_progress && !entry.needs_fresh)
+    }
+
+    fn begin(&mut self, name: &Key, now: Timestamp, refused: bool) {
+        let needs_fresh = refused || self.values.get(name).is_some_and(|entry| entry.needs_fresh);
         self.values.insert(
             name.clone(),
             Entry {
@@ -144,6 +180,7 @@ impl Claims {
                 in_progress: true,
                 empty: false,
                 retry: None,
+                needs_fresh,
             },
         );
     }
@@ -156,43 +193,70 @@ impl KeyClaim {
             || !claims.values.get(&self.name).is_some_and(|entry| {
                 !entry.in_progress
                     && entry
-                        .retry
-                        .as_ref()
-                        .is_some_and(|retry| Arc::ptr_eq(retry, gate))
+                        .waiter()
+                        .is_some_and(|retry| Arc::ptr_eq(&retry, gate))
             })
         {
             return false;
         }
-        claims.begin(&self.name, now);
-        self.active = true;
+        claims.begin(&self.name, now, true);
+        self.role = Role::Owner;
         true
     }
 
+    /// The provider can populate its own cache before this gate accepts the
+    /// response. A refusal blocks re-import until a real sample succeeds.
+    pub fn publish_subscription(&self, fresh: bool, apply: impl FnOnce()) {
+        if self.role == Role::Cached {
+            let claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+            if claims.generation == self.generation && claims.cache_allowed(&self.name) {
+                apply();
+            }
+            return;
+        }
+        self.with_owner(|entry| {
+            if fresh {
+                entry.needs_fresh = false;
+            }
+            if !entry.needs_fresh {
+                apply();
+            }
+        });
+    }
+
     pub fn complete(&self, now: Timestamp, empty: bool, apply: impl FnOnce()) {
+        self.with_owner(|entry| {
+            entry.at = now;
+            entry.empty = empty;
+            apply();
+        });
+    }
+
+    fn with_owner(&self, apply: impl FnOnce(&mut Entry)) {
         let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
-        if self.active
+        if self.role == Role::Owner
             && claims.generation == self.generation
             && let Some(entry) = claims
                 .values
                 .get_mut(&self.name)
                 .filter(|entry| entry.retry.is_none())
         {
-            entry.at = now;
-            entry.empty = empty;
-            apply();
+            apply(entry);
         }
     }
 }
 
 impl Drop for KeyClaim {
     fn drop(&mut self) {
+        if self.role != Role::Owner {
+            return;
+        }
         let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
-        if self.active
-            && claims.generation == self.generation
+        if claims.generation == self.generation
             && let Some(e) = claims.values.get_mut(&self.name)
         {
             e.in_progress = false;
-            if let Some(retry) = &e.retry {
+            if let Some(retry) = e.waiter() {
                 retry.notify_one();
             }
         }

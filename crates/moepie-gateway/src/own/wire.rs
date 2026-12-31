@@ -27,6 +27,7 @@ use tokio::time::{Instant, timeout};
 
 #[path = "quotas/wire.rs"]
 mod quota_wire;
+pub(crate) use quota_wire::stale::{Tasks as SubscriptionReads, after_quota};
 
 struct Host {
     gateway: Gateway,

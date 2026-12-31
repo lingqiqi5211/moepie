@@ -10,10 +10,15 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
+#[cfg(test)]
+#[path = "../../../../../tests/unit-rust/src/private/quota_ledger_access.rs"]
+mod tests;
+
 pub(in crate::own) struct Cached<'a> {
     pub frame: &'a Frame,
     pub accounts: &'a Readings,
     pub store: &'a Store,
+    pub ledger: Option<&'a dyn moepie_core::quotas::windows::Ledger>,
     pub now: Timestamp,
     pub peers: &'a [Value],
     pub unrestricted: bool,
@@ -41,53 +46,13 @@ impl Source for Cached<'_> {
                 .filter_map(|value| self.history(value, user))
                 .collect();
         }
-        let located = self
-            .store
-            .located(self.now, Some(self.frame.generation.serial));
-        let groups = self.wallet_groups(&located);
-        let mut cards: Vec<_> = located
+        let mut rows: Vec<_> = self
+            .visible(&query)
             .into_iter()
-            .filter_map(|row| self.card(row, &groups))
-            .collect();
-        self.add_balance_notices(&mut cards);
-        let serving: HashSet<_> = cards
-            .iter()
-            .filter(|row| !row.card.off)
-            .map(|row| row.card.provider.clone())
-            .collect();
-        for row in &mut cards {
-            row.card.off &= serving.contains(&row.card.provider);
-        }
-        cards.sort_by_key(|row| match row.card.kind.as_str() {
-            "plan" => 1,
-            "balance" => 2,
-            _ => 0,
-        });
-        let hidden = if self.unrestricted {
-            self.store.reconcile_seats(
-                &mut cards
-                    .iter_mut()
-                    .map(|row| SeatCard {
-                        card: &mut row.card,
-                        legacy_user: &row.legacy_user,
-                        glm: row.glm,
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            Default::default()
-        };
-        let mut rows: Vec<_> = cards
-            .into_iter()
-            .enumerate()
-            .filter(|(index, _)| !hidden.contains(index))
             .map(
-                |(
-                    _,
-                    LocalCard {
-                        card, pin, owners, ..
-                    },
-                )| {
+                |LocalCard {
+                     card, pin, owners, ..
+                 }| {
                     let mut value = if matches!(query, Read::Cards) {
                         json!(card)
                     } else {
@@ -154,6 +119,7 @@ impl Source for Cached<'_> {
 
 struct LocalCard {
     card: Card,
+    account_id: String,
     pin: Option<String>,
     owners: Option<Vec<String>>,
     legacy_user: String,
@@ -161,6 +127,83 @@ struct LocalCard {
 }
 
 impl Cached<'_> {
+    fn visible(&self, query: &Read<'_>) -> Vec<LocalCard> {
+        let located = self
+            .store
+            .located(self.now, Some(self.frame.generation.serial));
+        let groups = self.wallet_groups(&located);
+        let mut cards: Vec<_> = located
+            .into_iter()
+            .filter_map(|row| self.card(row, &groups))
+            .collect();
+        self.add_balance_notices(&mut cards);
+        let serving: HashSet<_> = cards
+            .iter()
+            .filter(|row| !row.card.off)
+            .map(|row| row.card.provider.clone())
+            .collect();
+        for row in &mut cards {
+            row.card.off &= serving.contains(&row.card.provider);
+        }
+        cards.sort_by_key(|row| match row.card.kind.as_str() {
+            "plan" => 1,
+            "balance" => 2,
+            _ => 0,
+        });
+        let hidden = if self.unrestricted {
+            self.store.reconcile_seats(
+                &mut cards
+                    .iter_mut()
+                    .map(|row| SeatCard {
+                        card: &mut row.card,
+                        legacy_user: &row.legacy_user,
+                        glm: row.glm,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            Default::default()
+        };
+        if self.unrestricted && matches!(query, Read::Kept | Read::Live) {
+            self.window_totals(&mut cards, &hidden);
+        }
+        cards
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !hidden.contains(index))
+            .map(|(_, row)| row)
+            .collect()
+    }
+
+    pub(in crate::own) fn alert_cards(&self) -> Vec<Card> {
+        self.visible(&Read::Cards)
+            .into_iter()
+            .map(|row| row.card)
+            .collect()
+    }
+
+    fn window_totals(&self, cards: &mut [LocalCard], hidden: &std::collections::BTreeSet<usize>) {
+        use moepie_core::quotas::windows::{Report, Target};
+        let Some(ledger) = self.ledger else { return };
+        let report = Report {
+            ledger,
+            prices: self.frame.generation.prices.as_ref(),
+            store: self.store,
+            now: self.now,
+        };
+        let mut targets = cards
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, _)| !hidden.contains(i))
+            .map(|(_, row)| Target {
+                card: &mut row.card,
+                id: &row.account_id,
+            })
+            .collect::<Vec<_>>();
+        // An unreadable ledger leaves the original quota readings available.
+        let _ = report.fill(&mut targets);
+    }
+
     fn add_balance_notices(&self, cards: &mut Vec<LocalCard>) {
         for p in &self.frame.generation.providers.providers {
             if !p.enabled
@@ -177,6 +220,7 @@ impl Cached<'_> {
                 key::scrub_card(p, &mut card);
                 cards.push(LocalCard {
                     card,
+                    account_id: String::new(),
                     pin: None,
                     owners: Some(key::account::owners(p, self.now)),
                     legacy_user: String::new(),
@@ -271,6 +315,7 @@ impl Cached<'_> {
         }
         let legacy_user = q.user.clone();
         let mut glm = false;
+        let mut stable_id = account_id.clone();
         let (id, owners) = if let Some(rows) = self.accounts.accounts.get(&p.id) {
             (self.subscription(&mut q, rows, tag, &account_id)?, None)
         } else if p.account_only {
@@ -298,6 +343,7 @@ impl Cached<'_> {
                     .find(|k| k.id == owner.id)
                     .and_then(|k| key::Source::of(p, k, key::Kind::Plan).ok().flatten())
                     .is_some_and(|source| source.is_glm());
+            stable_id = owner.id.clone();
             q.user = owner.user;
             q.shared_balance = groups
                 .get(provider)
@@ -313,6 +359,11 @@ impl Cached<'_> {
         }
         q.sanitize_error();
         Some(LocalCard {
+            account_id: if owners.is_none() {
+                id.clone().unwrap_or_default()
+            } else {
+                stable_id
+            },
             card: q,
             pin: id.map(|id| pin(&p.id, &id)),
             owners,
@@ -354,6 +405,7 @@ impl Cached<'_> {
         q.off = !on;
         q.kind = "subscription".into();
         if count == 1 {
+            self.store.project_daily(q, &first.id, self.now);
             if !first.label.is_empty() && first.label != first.user {
                 q.alias.clone_from(&first.label);
                 q.named = true;

@@ -37,6 +37,15 @@ fn key(headers: &HeaderMap) -> Option<&str> {
 
 #[tokio::test]
 async fn f1b_peer_cards_are_cached_local_only_and_limits_use_their_own_key() {
+    peer_cards(false).await;
+}
+
+#[tokio::test]
+async fn f1c_asked_peer_get_only_reads_cards_and_limits_already_held_by_the_peer() {
+    peer_cards(true).await;
+}
+
+async fn peer_cards(asked: bool) {
     let socket = socket().await;
     let addr = socket.local_addr().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -62,6 +71,9 @@ async fn f1b_peer_cards_are_cached_local_only_and_limits_use_their_own_key() {
     }));
     let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
     let h = shared();
+    if asked {
+        fs::write(h.path("settings.json"), r#"{"quotaReads":"asked"}"#).unwrap();
+    }
     peer(&h, addr, FIRST);
     let s = TestServer::start(&h, environment()).await;
     let keys = s.control.keys();

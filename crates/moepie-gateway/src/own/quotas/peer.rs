@@ -48,6 +48,24 @@ impl Cache {
         now: Timestamp,
     ) -> BoxFuture<'a, Vec<Value>> {
         Box::pin(async move {
+            self.readings(frame, now)
+                .await
+                .into_iter()
+                .map(|row| row.report(now))
+                .collect()
+        })
+    }
+
+    pub(in crate::own) async fn alert_cards(&self, frame: &Frame, now: Timestamp) -> Vec<Card> {
+        self.readings(frame, now)
+            .await
+            .into_iter()
+            .map(|row| row.card)
+            .collect()
+    }
+
+    fn readings<'a>(&'a self, frame: &'a Frame, now: Timestamp) -> BoxFuture<'a, Vec<PeerCard>> {
+        Box::pin(async move {
             let requests: Vec<_> = frame
                 .generation
                 .providers
@@ -88,7 +106,7 @@ impl Cache {
                 "balance" => 2,
                 _ => 0,
             });
-            cards.into_iter().map(|row| row.report(now)).collect()
+            cards
         })
     }
 }
@@ -290,8 +308,7 @@ impl Job<'_> {
         card.checkins = false;
         card.checkin = None;
         card.checkin_by.clear();
-        card.daily = None;
-        card.more_daily.clear();
+        card.checkin_off = false;
         if !card.error.is_empty() {
             card.error = "remote quota reading unavailable".into();
         }

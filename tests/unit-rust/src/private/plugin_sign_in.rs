@@ -313,6 +313,33 @@ fn a_full_notice_table_cannot_vouch_for_an_untracked_seat() {
 }
 
 #[test]
+fn f1c_r4_checkin_requires_the_same_slot_notice_before_or_after_relisting() {
+    let target = Target {
+        provider: "local".into(),
+        account: "local#a".into(),
+        binding: "old".into(),
+        proxy: String::new(),
+        global: None,
+    };
+    let mut notices = Notices::default();
+    let rotated = Some("renewed");
+    assert!(notices.confirms_checkin(&target, "old", None));
+    assert!(!notices.confirms_checkin(&target, "renewed", None));
+    notices.bind("local", "local#b", "renewed");
+    assert!(!notices.confirms_checkin(&target, "old", rotated));
+    notices.bind("local", "local#a", "renewed");
+    assert!(notices.confirms_checkin(&target, "old", rotated));
+    assert!(notices.confirms_checkin(&target, "renewed", rotated));
+    assert!(!notices.confirms_checkin(&target, "other", rotated));
+    assert!(!notices.confirms_checkin(&target, "old", None));
+    notices.bind("local", "local#a", "replacement");
+    assert!(!notices.confirms_checkin(&target, "renewed", rotated));
+    assert!(!notices.confirms_checkin(&target, "old", rotated));
+    notices.moving = true;
+    assert!(!notices.confirms_checkin(&target, "old", Some("replacement")));
+}
+
+#[test]
 fn plugin_sign_in_new_refresh_binding_supersedes_old_notices_before_relisting() {
     let mut pending = Notices::default();
     let old = notice("before", 1, SignIn::Expired);

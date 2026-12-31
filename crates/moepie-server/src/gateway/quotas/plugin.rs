@@ -117,6 +117,8 @@ fn window(w: rpc::Window) -> Option<Window> {
     Some(Window {
         name: w.name,
         model: w.model.to_lowercase(),
+        models: w.models,
+        not_models: w.not_models,
         used: used.unwrap_or_default(),
         balance: w.balance,
         text,

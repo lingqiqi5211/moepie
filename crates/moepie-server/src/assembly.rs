@@ -1,4 +1,8 @@
 //! One listener owner for explicit catalogs and the persistent gateway.
+mod alerts;
+pub use crate::checkins::{
+    Error as CheckinError, ResultRow as CheckinResult, Status as CheckinStatus,
+};
 #[cfg(test)]
 #[path = "../../../tests/unit-rust/tests/assembly/codex_turns.rs"]
 mod codex_turns;
@@ -65,6 +69,37 @@ enum Source {
     Catalog(GatewayConfig),
 }
 
+impl Source {
+    async fn start(
+        self,
+        env: &mut Environment,
+        sockets: Sockets,
+        options: &mut Options,
+    ) -> io::Result<(Running, KeyStore)> {
+        Ok(match self {
+            Source::Catalog(config) => (
+                Running::from_catalog(config, sockets)?,
+                KeyStore::unconfigured(),
+            ),
+            Source::Directory(runtime) => {
+                let keys = KeyStore::new(runtime.root.join("v2").join(access::FILE_NAME));
+                options.wsl = env.wsl.take().or_else(|| wsl::system(runtime.root.clone()));
+                let mut running = match env.metadata.take() {
+                    Some(api) => {
+                        Running::with_host(runtime, sockets, None, |r| {
+                            Workers::with_metadata(r, api)
+                        })
+                        .await?
+                    }
+                    None => Running::open(runtime, sockets).await?,
+                };
+                running.prune(keys.clone());
+                (running, keys)
+            }
+        })
+    }
+}
+
 type Outcome = Result<SocketAddr, Problem>;
 #[derive(Clone)]
 pub struct Control {
@@ -72,6 +107,8 @@ pub struct Control {
     listener: Handle,
     gate: Arc<RwLock<()>>,
     keys: KeyStore,
+    checkins: Option<crate::checkins::Local>,
+    alerts: Option<Arc<moepie_core::quotas::alerts::Monitor>>,
     applied: watch::Receiver<Outcome>,
 }
 /// Keep this lease until the receiving process has closed the duplicate.
@@ -85,6 +122,29 @@ impl Copy {
     }
 }
 impl Control {
+    fn checkin_host(&self) -> Result<&crate::checkins::Local, CheckinError> {
+        if self.listener.address().is_none() {
+            return Err(CheckinError::Stopped);
+        }
+        self.checkins.as_ref().ok_or(CheckinError::Unavailable)
+    }
+
+    /// Read one local account's last result, even if check-ins are off.
+    pub async fn local_checkin_status(
+        &self,
+        key: moepie_core::accounts::AccountKey,
+    ) -> Result<CheckinStatus, CheckinError> {
+        self.checkin_host()?.status(key).await
+    }
+
+    /// Only the trusted local host can start a manual check-in.
+    pub async fn local_checkin(
+        &self,
+        key: moepie_core::accounts::AccountKey,
+    ) -> Result<CheckinResult, CheckinError> {
+        self.checkin_host()?.ask(key).await
+    }
+
     pub async fn local_peer_quota_refresh(
         &self,
         provider: &str,
@@ -151,27 +211,7 @@ impl GatewayServer {
         let sockets = Sockets::default();
         let mut options = Options::new(addresses, sockets.clone());
         options.tls = tls;
-        let (mut running, keys) = match source {
-            Source::Catalog(config) => (
-                Running::from_catalog(config, sockets)?,
-                KeyStore::unconfigured(),
-            ),
-            Source::Directory(runtime) => {
-                let keys = KeyStore::new(runtime.root.join("v2").join(access::FILE_NAME));
-                options.wsl = env.wsl.take().or_else(|| wsl::system(runtime.root.clone()));
-                let mut running = match env.metadata.take() {
-                    Some(api) => {
-                        Running::with_host(runtime, sockets, None, |r| {
-                            Workers::with_metadata(r, api)
-                        })
-                        .await?
-                    }
-                    None => Running::open(runtime, sockets).await?,
-                };
-                running.prune(keys.clone());
-                (running, keys)
-            }
-        };
+        let (mut running, keys) = source.start(&mut env, sockets, &mut options).await?;
         running.gateway = running.gateway.with_hostname(&env.hostname);
         let mut policy = policy(&place, settings.as_deref(), &env);
         policy.hosts = hosts(&place, &env, options.tls.is_some());
@@ -215,6 +255,11 @@ impl GatewayServer {
             listener,
             keys,
             gate: Arc::default(),
+            checkins: running
+                .checkins
+                .as_ref()
+                .map(crate::checkins::Worker::local),
+            alerts: live.as_ref().map(|(runtime, _)| alerts::monitor(runtime)),
             applied: changes,
         };
         let owner = live
@@ -249,6 +294,10 @@ impl GatewayServer {
             control,
             owner,
         } = self;
+        let checkin_stop = running
+            .checkins
+            .as_ref()
+            .map(crate::checkins::Worker::stop_signal);
         let stop = async move {
             if let Some(owner) = owner {
                 tokio::select! {
@@ -258,6 +307,9 @@ impl GatewayServer {
                 }
             } else {
                 shutdown.await;
+            }
+            if let Some(stop) = checkin_stop {
+                stop.send_replace(true);
             }
         };
         server.run(stop, running.shutdown()).await

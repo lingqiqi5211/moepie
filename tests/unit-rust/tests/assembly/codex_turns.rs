@@ -3,6 +3,8 @@
 mod coexistence;
 #[path = "codex_maintenance.rs"]
 mod maintenance;
+#[path = "codex_quota_asked.rs"]
+mod quota_asked;
 #[path = "codex_rejections.rs"]
 mod rejections;
 #[path = "codex_relisting.rs"]

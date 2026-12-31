@@ -2,11 +2,14 @@
 //! has seen the terminal frame or has dropped the body, even after a reload.
 mod dispatch;
 mod facts;
-pub use facts::{Account, Method, Model, Provider, Switch, model_protocol};
+pub use facts::{Account, CheckinBinding, Method, Model, Provider, Switch, model_protocol};
 pub mod login;
 mod readings;
 mod relay;
-pub use readings::{Card, Outcome as CheckinOutcome, Reading, Resets, Reward, Target, Window};
+pub use readings::{
+    Card, LegacyFailure, LegacyOutcome, LegacyReward, Outcome as CheckinOutcome, Reading, Resets,
+    Reward, Target, Window,
+};
 pub use relay::Bridge;
 mod sign_in;
 pub use sign_in::AuthVersion;

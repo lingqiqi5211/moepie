@@ -65,6 +65,21 @@ pub enum Request {
     Cached,
     Live,
     Refresh,
+    AfterQuota,
+}
+
+impl Request {
+    pub fn forced(self) -> bool {
+        matches!(self, Self::Refresh | Self::AfterQuota)
+    }
+
+    pub fn automatic(frame: &crate::live::Frame) -> Self {
+        if frame.generation.settings.quota_reads_asked {
+            Self::Cached
+        } else {
+            Self::Live
+        }
+    }
 }
 
 /// A successful reading declares whether this call sampled the vendor.
@@ -164,7 +179,14 @@ pub(super) struct Scope<'a> {
     who: Option<&'a Identity>,
     inventory: &'a Inventory<'a>,
 }
-impl Scope<'_> {
+impl<'a> Scope<'a> {
+    pub(super) fn local(inventory: &'a Inventory<'a>) -> Self {
+        Self {
+            who: None,
+            inventory,
+        }
+    }
+
     pub(super) fn card(&self, id: &str, user: &str) -> bool {
         let Some(who) = self.who else { return true };
         self.models(who, id) && self.account(id, user)

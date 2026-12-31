@@ -1,5 +1,9 @@
 #[path = "wire/account_plan.rs"]
 mod account_plan;
+#[path = "wire/local.rs"]
+mod local;
+#[path = "wire/stale.rs"]
+pub(super) mod stale;
 
 use super::{Input, catalog, quotas, unavailable};
 use crate::{
@@ -41,16 +45,17 @@ impl Input {
             accounts: &readings,
             store: &services.quotas,
             now: self.now,
+            ledger: None,
             peers: &[],
             unrestricted: call.held().is_none(),
             pending: Default::default(),
         };
         let refresh = request.method() == Method::POST;
-        let path = request.uri().path();
+        let live_report = request.uri().path() == "/v1/magpie/quotas" && call.query("kept") != "1";
         let mode = if refresh {
             Request::Refresh
-        } else if path == "/v1/magpie/quotas" && call.query("kept") != "1" {
-            Request::Live
+        } else if live_report {
+            Request::automatic(&frame)
         } else {
             Request::Cached
         };
@@ -62,26 +67,19 @@ impl Input {
             .quota_reader
             .as_deref()
             .filter(|_| !targets.is_empty() || !cloud_targets.is_empty());
-        let peers = matches!(mode, Request::Live) && call.held().is_none();
-        if !peers && reader.is_none() {
+        let peers = live_report && call.held().is_none();
+        let report = request.uri().path() == "/v1/magpie/quotas" && call.held().is_none();
+        if !report && reader.is_none() {
             return respond(call, &source, refresh);
         }
-        let (samples, cloud) = match reader {
-            Some(reader) => {
-                let samples =
-                    collect(reader, &frame, &services.quotas, targets, (mode, self.now)).await;
-                let cloud = account_plan::collect(
-                    reader,
-                    &frame,
-                    &services.quotas,
-                    cloud_targets,
-                    (mode, self.now),
-                )
-                .await;
-                (samples, cloud)
-            }
-            None => Default::default(),
-        };
+        let (samples, cloud) = collect_readings(
+            reader,
+            &frame,
+            &services.quotas,
+            (targets, cloud_targets),
+            (mode, self.now),
+        )
+        .await;
         let peers = if peers {
             services.peer_quotas.read(&frame, self.now).await
         } else {
@@ -108,16 +106,24 @@ impl Input {
                 .unwrap_or_default();
             (active, readings)
         };
-        let source = Cached {
-            frame: &frame,
-            accounts: &readings,
-            store: &services.quotas,
-            now,
-            peers: if current { &peers } else { &[] },
-            unrestricted: call.held().is_none(),
-            pending: Default::default(),
-        };
-        respond(call, &source, refresh)
+        let caller = self.caller;
+        let store = services.quotas.clone();
+        let ledger = services.quota_ledger.clone();
+        super::blocking(move || {
+            let call = Call::authenticated(&request, &caller);
+            let source = Cached {
+                frame: &frame,
+                accounts: &readings,
+                store: &store,
+                ledger: ledger.as_deref(),
+                now,
+                peers: if current { &peers } else { &[] },
+                unrestricted: call.held().is_none(),
+                pending: Default::default(),
+            };
+            respond(call, &source, refresh)
+        })
+        .await
     }
 }
 
@@ -190,11 +196,13 @@ impl Sample {
         let empty = outcome.as_ref().is_ok_and(|reading| match reading {
             Reading::Fresh(card) | Reading::Cached(card) => card.windows.is_empty(),
         });
+        let subscription = target.key.is_none() && outcome.is_ok();
+        let fresh = matches!(&outcome, Ok(Reading::Fresh(card)) if card.as_of.is_none());
         let commit = || Self::apply(target, attempt, outcome, services, (frame, now));
-        if let Some(claim) = claim {
-            claim.complete(now, empty, commit);
-        } else {
-            commit();
+        match claim {
+            Some(claim) if subscription => claim.publish_subscription(fresh, commit),
+            Some(claim) => claim.complete(now, empty, commit),
+            None => commit(),
         }
     }
 
@@ -254,6 +262,21 @@ impl Sample {
     }
 }
 
+async fn collect_readings(
+    reader: Option<&dyn Reader>,
+    frame: &Frame,
+    store: &Store,
+    (seats, plans): (Vec<Target>, Vec<account_plan::Target>),
+    request: (Request, Timestamp),
+) -> (Vec<Sample>, Vec<account_plan::Sample>) {
+    let Some(reader) = reader else {
+        return Default::default();
+    };
+    let samples = collect(reader, frame, store, seats, request).await;
+    let cloud = account_plan::collect(reader, frame, store, plans, request).await;
+    (samples, cloud)
+}
+
 async fn collect(
     reader: &dyn Reader,
     frame: &Frame,
@@ -275,6 +298,13 @@ async fn collect(
                 Duration::from_secs(60)
             };
             Some(store.key_claim((frame.generation.serial, &target.seat, &key.tag), now, ttl)?)
+        } else if frame.generation.settings.quota_reads_asked {
+            let serial = frame.generation.serial;
+            Some(if matches!(mode, Request::Cached) {
+                store.cached_subscription(serial, &target.seat)?
+            } else {
+                store.claim_subscription(serial, &target.seat, now)?
+            })
         } else {
             None
         };

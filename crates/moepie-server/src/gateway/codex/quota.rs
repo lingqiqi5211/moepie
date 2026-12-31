@@ -228,7 +228,7 @@ impl Cache {
     ) -> Option<Flight> {
         let observed = &seat.observed;
         let access_only = seat.access_only;
-        let force = matches!(mode, moepie_gateway::own::quotas::Request::Refresh);
+        let force = mode.forced();
         let now = Instant::now();
         let mut state = self.lock();
         // Another seat can publish a new snapshot while this GET is in flight.
@@ -451,6 +451,16 @@ impl Cache {
                 entry.week_reset = Some(completed);
             }
         }
+    }
+
+    pub(super) fn warm_limits(&self, checkout: &Checkout) -> Vec<Limit> {
+        self.lock()
+            .entries
+            .get(&checkout.key)
+            .filter(|entry| entry.accepts(checkout))
+            .into_iter()
+            .flat_map(|entry| entry.windows.values().map(|(_, limit)| limit.clone()))
+            .collect()
     }
 
     async fn drain(&self) {

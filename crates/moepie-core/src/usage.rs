@@ -18,6 +18,7 @@ mod record;
 mod reported;
 mod summary;
 mod timing;
+mod window_calls;
 mod writer;
 
 use std::{io, path::Path};

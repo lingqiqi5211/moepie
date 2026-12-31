@@ -58,10 +58,12 @@ struct Vendor {
     revoke: AtomicBool,
     pending: AtomicBool,
     expired_turn: AtomicBool,
+    quota_turn: AtomicBool,
     cut_turn: AtomicBool,
     echo_error: AtomicBool,
     trade_pause: Mutex<Option<TradePause>>,
     usage_pause: Mutex<Option<TradePause>>,
+    next_remaining: Mutex<Option<u8>>,
     turns: Mutex<Vec<(HeaderMap, Value)>>,
     usages: Mutex<Vec<String>>,
     auto: AtomicUsize,
@@ -112,6 +114,13 @@ async fn chat_turn(
             .into_response();
     }
     turns.turns.lock().unwrap().push((headers, body));
+    if turns.quota_turn.swap(false, Relaxed) {
+        return (
+            StatusCode::PAYMENT_REQUIRED,
+            Json(json!({"error":{"message":"Premium request quota exhausted"}})),
+        )
+            .into_response();
+    }
     if refused {
         return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"model_not_supported","message":"The requested model is not supported."}}))).into_response();
     }
@@ -203,7 +212,8 @@ async fn vendor_for(login: &'static str) -> Fixture {
             if auth == "token synthetic-github" {
                 assert_device_agent(&headers);
             }
-            let percent = if auth == "token capped-github" { 0 } else { 80 };
+            let percent = usage.next_remaining.lock().unwrap().take()
+                .unwrap_or(if auth == "token capped-github" { 0 } else { 80 });
             let unlimited = auth == "token unlimited-fixture";
             usage.usages.lock().unwrap().push(auth);
             let pending = usage.usage_pause.lock().unwrap().take();

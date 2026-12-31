@@ -111,6 +111,7 @@ impl Relays {
             }
             ToHost::Usage { params, .. }
             | ToHost::Checkin { params, .. }
+            | ToHost::LegacyCheckin { params, .. }
             | ToHost::SignOut { params, .. } => {
                 self.replace(&mut params.proxy);
                 &mut params.global

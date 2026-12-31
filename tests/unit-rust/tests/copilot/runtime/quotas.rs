@@ -151,6 +151,188 @@ async fn f1a_d2_copilot_unlimited_and_live_cards_during_a_pending_refresh() {
     assert_eq!(hits, ["token unlimited-fixture", "token unlimited-fixture"]);
 }
 
+#[tokio::test]
+async fn f1c_asked_copilot_route_keeps_model_discovery_and_suppresses_usage() {
+    let (fixture, _home, _runtime, server) = asked().await;
+    let turn = server.turn("copilot/auto").send().await.unwrap();
+    let status = turn.status();
+    assert!(turn.text().await.unwrap().contains("copilot answer"));
+    server.close().await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fixture.vendor.auto.load(Relaxed), 1);
+    assert_eq!(fixture.vendor.trades.load(Relaxed), 1);
+    assert!(fixture.vendor.usages.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn f1c_asked_copilot_live_and_kept_are_cached_but_refresh_reads() {
+    let (fixture, _home, _runtime, server) = asked().await;
+    let base = format!("http://{}/v1/magpie/quotas", server.addr);
+    for suffix in ["?kept=1", "/cards", "/history", ""] {
+        read(server.client.get(format!("{base}{suffix}"))).await;
+    }
+    let cold = fixture.vendor.usages.lock().unwrap().clone();
+    let refresh = read(server.client.post(format!(
+        "{base}/refresh?provider=copilot&user=one%40acme.ghe.com"
+    )))
+    .await;
+    let live = read(server.client.get(&base)).await;
+    server.close().await;
+    assert!(cold.is_empty(), "unexpected outgoing quota reads: {cold:?}");
+    assert_eq!(
+        *fixture.vendor.usages.lock().unwrap(),
+        ["token room-github"]
+    );
+    for reading in [refresh, live] {
+        assert_eq!(reading["data"][0]["pin"], "copilot/room");
+        assert_eq!(reading["data"][0]["windows"][0]["used"], 20.0);
+    }
+}
+
+#[tokio::test]
+async fn f1c_asked_copilot_refusal_replaces_the_inflight_observation_once() {
+    let (fixture, _home, _runtime, server) = asked().await;
+    let base = format!("http://{}/v1/magpie/quotas", server.addr);
+    let (entered, pending) = oneshot::channel();
+    let (finish, proceed) = oneshot::channel();
+    let (next_entered, next_pending) = oneshot::channel();
+    let (finish_next, next_proceed) = oneshot::channel();
+    *fixture.vendor.usage_pause.lock().unwrap() = Some(TradePause { entered, proceed });
+    let refresh = read(server.client.post(format!(
+        "{base}/refresh?provider=copilot&user=one%40acme.ghe.com"
+    )));
+    let refuse = async {
+        timeout(Duration::from_secs(1), pending)
+            .await
+            .unwrap()
+            .unwrap();
+        fixture.vendor.quota_turn.store(true, Relaxed);
+        let turn = server
+            .turn("copilot/gemini-fixture")
+            .header("x-magpie-account", "copilot@room")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            turn.status(),
+            StatusCode::PAYMENT_REQUIRED,
+            "{}",
+            turn.text().await.unwrap()
+        );
+        assert_eq!(
+            *fixture.vendor.usages.lock().unwrap(),
+            ["token room-github"]
+        );
+        // The refused read would report 20% used. Only the follow-up may
+        // publish a reading and it must be distinguishable from that 20%.
+        *fixture.vendor.next_remaining.lock().unwrap() = Some(10);
+        *fixture.vendor.usage_pause.lock().unwrap() = Some(TradePause {
+            entered: next_entered,
+            proceed: next_proceed,
+        });
+        finish.send(()).unwrap();
+    };
+    let (older, ()) = tokio::join!(refresh, refuse);
+    timeout(Duration::from_secs(4), next_pending)
+        .await
+        .expect("an older usage request must not consume the quota refusal exception")
+        .unwrap();
+    let kept = read(server.client.get(format!("{base}?kept=1"))).await;
+    let cards = read(server.client.get(format!("{base}/cards"))).await;
+    finish_next.send(()).unwrap();
+    assert_eq!(older["data"], json!([]));
+    assert_eq!(kept["data"], json!([]));
+    assert_eq!(cards["data"], json!([]));
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let kept = read(server.client.get(format!("{base}?kept=1"))).await;
+            if kept["data"] != json!([]) {
+                assert_eq!(kept["data"][0]["pin"], "copilot/room");
+                assert_eq!(kept["data"][0]["windows"][0]["used"], 90.0);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the fresh reading never reached the report");
+    server.close().await;
+    assert_eq!(
+        *fixture.vendor.usages.lock().unwrap(),
+        ["token room-github", "token room-github"]
+    );
+}
+
+#[tokio::test]
+async fn f1c_asked_copilot_refusal_does_not_follow_a_replaced_login() {
+    let (fixture, home, runtime, server) = asked().await;
+    let base = format!("http://{}/v1/magpie/quotas", server.addr);
+    let (entered, pending) = oneshot::channel();
+    let (finish, proceed) = oneshot::channel();
+    *fixture.vendor.usage_pause.lock().unwrap() = Some(TradePause { entered, proceed });
+    let refresh = read(server.client.post(format!(
+        "{base}/refresh?provider=copilot&user=one%40acme.ghe.com"
+    )));
+    let replace = async {
+        timeout(Duration::from_secs(1), pending)
+            .await
+            .unwrap()
+            .unwrap();
+        fixture.vendor.quota_turn.store(true, Relaxed);
+        let refused = server
+            .turn("copilot/gemini-fixture")
+            .header("x-magpie-account", "copilot@room")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::PAYMENT_REQUIRED);
+        assert!(refused.text().await.unwrap().contains("quota exhausted"));
+        write_logins(
+            home.path(),
+            json!([
+                row(
+                    "room",
+                    "one@acme.ghe.com",
+                    "replacement-github",
+                    "acme.ghe.com"
+                ),
+                row("other", "two@acme.ghe.com", "other-github", "acme.ghe.com"),
+            ]),
+        );
+        assert!(runtime.reload().unwrap());
+        finish.send(()).unwrap();
+    };
+    let (retired, ()) = tokio::join!(refresh, replace);
+    let cached = read(server.client.get(format!("{base}?kept=1"))).await;
+    server.close().await;
+    assert_eq!(retired["data"], json!([]));
+    assert_eq!(cached["data"], json!([]));
+    assert_eq!(
+        *fixture.vendor.usages.lock().unwrap(),
+        ["token room-github"]
+    );
+}
+
+async fn asked() -> (Fixture, tempfile::TempDir, Arc<Runtime>, Serving) {
+    let fixture = vendor().await;
+    let home = tempfile::tempdir().unwrap();
+    set_up(
+        home.path(),
+        json!([
+            row("room", "one@acme.ghe.com", "room-github", "acme.ghe.com"),
+            row("other", "two@acme.ghe.com", "other-github", "acme.ghe.com"),
+        ]),
+    );
+    fs::write(
+        home.path().join("settings.json"),
+        r#"{"quotaReads":"asked"}"#,
+    )
+    .unwrap();
+    let runtime = runtime(home.path(), fixture.local);
+    let server = Serving::open(runtime.clone()).await;
+    (fixture, home, runtime, server)
+}
+
 async fn read(request: reqwest::RequestBuilder) -> Value {
     request
         .send()

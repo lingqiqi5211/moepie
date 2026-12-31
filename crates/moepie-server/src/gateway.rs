@@ -135,6 +135,7 @@ pub struct Running {
     codex: Option<Arc<codex::Host>>,
     google: Arc<google::UsageTasks>,
     plugins: Option<crate::plugins::Serving>,
+    pub(crate) checkins: Option<crate::checkins::Worker>,
     codex_maintenance: Option<codex::maintenance::Worker>,
 }
 impl Running {
@@ -146,6 +147,7 @@ impl Running {
             codex: None,
             google: Default::default(),
             plugins: None,
+            checkins: None,
             codex_maintenance: None,
         })
     }
@@ -210,6 +212,9 @@ impl Running {
         runtime.google.attach(&sign_in.renewals);
         workers.google_renewals(sign_in.renewals.clone());
         let plugins = workers.plugins(runtime.clone(), client);
+        let checkins = plugins
+            .as_ref()
+            .map(|_| crate::checkins::Worker::start(runtime.clone()));
         workers.probes(
             runtime.clock.clone(),
             Arc::new(Probes {
@@ -225,6 +230,7 @@ impl Running {
             codex,
             google,
             plugins,
+            checkins,
         })
     }
 
@@ -257,6 +263,7 @@ impl Running {
             codex_maintenance: None,
             google: Default::default(),
             plugins: None,
+            checkins: None,
         })
     }
     pub(crate) fn prune(&mut self, keys: moepie_core::access::KeyStore) {
@@ -266,6 +273,11 @@ impl Running {
     }
     /// Call after stopping admission and draining HTTP bodies and sockets.
     pub async fn shutdown(self) -> io::Result<()> {
+        let checkins = match self.checkins {
+            Some(worker) => worker.finish().await,
+            None => Ok(()),
+        };
+        self.gateway.services().drain_subscription_reads().await;
         self.google.shutdown().await;
         let maintenance = if let Some(worker) = self.codex_maintenance {
             bounded("Codex maintenance", worker.stop())
@@ -302,7 +314,7 @@ impl Running {
             services.shutdown(),
         );
         let Some(plugins) = self.plugins else {
-            return drain.await.and(maintenance);
+            return drain.await.and(maintenance).and(checkins);
         };
         // A credential already exchanged may take 15 s to save. Do not put
         // the host under the independent 10 s worker deadline.
@@ -311,6 +323,7 @@ impl Running {
             (result, host) => result.and(host),
         }
         .and(maintenance)
+        .and(checkins)
     }
 }
 
@@ -390,9 +403,16 @@ async fn directory_gateway(
     };
     let mut services = Services::open(&dir, pin(), runtime.clock.clone()).await?;
     if hosts.quotas.is_some() {
-        services.quotas =
-            Arc::new(moepie_core::quotas::Store::open(&runtime.root, runtime.clock.now()).await?);
+        services.quotas = Arc::new(
+            moepie_core::quotas::Store::open_in(
+                &runtime.root,
+                runtime.clock.now(),
+                runtime.zone().clone(),
+            )
+            .await?,
+        );
     }
+    services.quota_ledger = Some(Arc::new(quotas::ledger::Local(runtime.root.clone())));
     services.quota_reader = hosts.quotas;
     services.accounts = hosts.routing;
     services.claude = hosts.claude;

@@ -93,6 +93,27 @@ impl Notices {
             .is_some_and(|current| current != account.binding)
     }
 
+    // The private host orders auth notices before the reply. Re-listing can
+    // still be in flight, so the directory may show the starting revision or
+    // the rotation confirmed by this call, but never a third binding.
+    fn confirms_checkin(&self, target: &Target, listed: &str, rotated: Option<&str>) -> bool {
+        if self.moving || (listed != target.binding && Some(listed) != rotated) {
+            return false;
+        }
+        let key = (target.provider.clone(), target.account.clone());
+        let current = self
+            .slots
+            .get(&key)
+            .and_then(|slot| slot.binding.as_deref());
+        match current {
+            Some(id) => !id.is_empty() && id == rotated.unwrap_or(&target.binding),
+            None => {
+                rotated.is_none()
+                    && (self.slots.contains_key(&key) || self.slots.len() < SIGN_IN_SLOTS)
+            }
+        }
+    }
+
     pub fn note(&mut self, notice: SignInNotice) -> bool {
         let Some(slot) = self.slot(&notice.provider, &notice.account) else {
             return false;
@@ -267,6 +288,13 @@ impl Channel {
 }
 
 impl Snapshot {
+    pub fn confirms_checkin(&self, target: &Target, listed: &str, rotated: Option<&str>) -> bool {
+        self.rpc.as_ref().is_some_and(|(channel, _)| {
+            let notices = channel.notices.lock().unwrap_or_else(|e| e.into_inner());
+            !channel.retired() && notices.confirms_checkin(target, listed, rotated)
+        })
+    }
+
     pub(in crate::plugins) fn take_sign_in(
         &self,
         matches: impl FnMut(&SignInNotice) -> bool,

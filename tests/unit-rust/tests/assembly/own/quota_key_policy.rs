@@ -85,6 +85,10 @@ async fn f1b_key_allowance_asked_only_reads_for_explicit_refresh_or_actual_refus
     reply(chat(&s), 200).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
     let ordinary = requests.load(Ordering::SeqCst);
+    for path in ["/v1/magpie/quotas?kept=1", CARDS, "/v1/magpie/quotas"] {
+        reply(s.request(Method::GET, path), 200).await;
+    }
+    let after_get = requests.load(Ordering::SeqCst);
     let manual = reply(
         s.request(Method::POST, "/v1/magpie/quotas/refresh?provider=policy"),
         200,
@@ -106,6 +110,7 @@ async fn f1b_key_allowance_asked_only_reads_for_explicit_refresh_or_actual_refus
         ordinary, 0,
         "asked mode does not start a routing background request"
     );
+    assert_eq!(after_get, 0, "GET quota routes do not ask the key vendor");
     assert_eq!(manual["data"][0]["balance"], "$0.00");
     assert_eq!(requests.load(Ordering::SeqCst), 2);
 }

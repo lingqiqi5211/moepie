@@ -484,6 +484,11 @@ pub(super) async fn usage(
         test_off: false,
     };
     let ready = check.ready(rt)?;
+    if matches!(mode, Request::AfterQuota)
+        && !std::ptr::eq(generation, rt.pin().generation.as_ref())
+    {
+        return Ok(None);
+    }
     let (ready, info, sampled) = if matches!(mode, Request::Cached) {
         let Some(info) = rt.google.seat(key).cached(&ready, SampleFor::Cached) else {
             return Ok(None);
@@ -492,7 +497,7 @@ pub(super) async fn usage(
     } else {
         let host = rt.google.renewals.lock().unwrap().upgrade();
         let ready = check.before_send(rt, ready, host.as_ref()).await?;
-        let purpose = if matches!(mode, Request::Refresh) {
+        let purpose = if mode.forced() {
             SampleFor::Refresh
         } else {
             SampleFor::Usage
@@ -544,6 +549,12 @@ pub(super) fn readings(
     tasks: &UsageTasks,
     scope: ReadingScope<'_>,
 ) {
+    use moepie_gateway::own::quotas::Request;
+    let mode = Request::automatic(frame);
+    let purpose = match mode {
+        Request::Cached => SampleFor::Cached,
+        _ => SampleFor::Usage,
+    };
     for id in [gemini::ID, antigravity::ID] {
         if !scope.wants(id) {
             continue;
@@ -586,7 +597,7 @@ pub(super) fn readings(
             if !ready.token.live {
                 continue;
             }
-            if let Some(info) = seat.cached(&ready, SampleFor::Usage) {
+            if let Some(info) = seat.cached(&ready, purpose) {
                 if !info.project.plan.is_empty() {
                     row.plan.clone_from(&info.project.plan);
                 }
@@ -604,7 +615,8 @@ pub(super) fn readings(
                 readings
                     .allowances
                     .insert(format!("{id}@{}", row.id.to_lowercase()), allowance);
-            } else if ready.token.fresh
+            } else if matches!(mode, Request::Live)
+                && ready.token.fresh
                 && let Ok(mut flight) = seat.usage.clone().try_lock_owned()
                 && flight.is_none_or(|last| last.elapsed() >= Duration::from_secs(15))
             {

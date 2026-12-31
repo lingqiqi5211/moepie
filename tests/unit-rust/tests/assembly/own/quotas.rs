@@ -10,8 +10,12 @@ mod allowance;
 
 #[path = "quota_account_plans.rs"]
 mod account_plans;
+#[path = "quota_cached_refresh.rs"]
+mod cached_refresh;
 #[path = "quota_compat.rs"]
 mod compat;
+#[path = "quota_daily.rs"]
+mod daily;
 #[path = "quota_key_policy.rs"]
 mod key_policy;
 #[path = "quota_order.rs"]
@@ -40,6 +44,8 @@ mod wallet_modes;
 mod wallet_scope;
 #[path = "quota_wallet_shared.rs"]
 mod wallet_shared;
+#[path = "quota_window_ledger.rs"]
+mod window_ledger;
 #[path = "quota_wire_reader.rs"]
 mod wire_reader;
 
@@ -93,7 +99,7 @@ async fn f1a_legacy_kept_cards_match_account_pin_without_private_fields() {
     assert_eq!(kept["data"][0]["asOf"], at);
     assert_eq!(
         kept["data"][0]["windows"],
-        json!([{"name":"5 hours","used":24.0,"remaining":76.0}])
+        json!([{"name":"5 hours","used":24.0,"remaining":76.0,"holdsWhy":"clock","spendWhy":"short"}])
     );
     assert_eq!(
         cards["data"][0]["windows"],

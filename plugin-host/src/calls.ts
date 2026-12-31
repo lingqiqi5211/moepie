@@ -2,12 +2,16 @@ import { authCall, endAuthCall } from "./auth-commit.ts";
 import type { Context } from "./context.ts";
 import { Logins } from "./login.ts";
 import { send } from "./pipes.ts";
-import { providers, quota, Refusal, request } from "./provider.ts";
+import { legacyCheckin, providers, quota, Refusal, request } from "./provider.ts";
 import { through } from "./route.ts";
 import { reading, reward } from "./projection.ts";
 import type { ErrorCode, LoginRequest, SignInProof, ToHost } from "./wire.ts";
 
-type Open = Extract<ToHost, { method: "fetch" | "providers" | "usage" | "checkin" | LoginRequest["method"] }>;
+type Open = Extract<ToHost, { method: "fetch" | "providers" | "usage" | "checkin" | "legacyCheckin" | LoginRequest["method"] }>;
+const checkinErrors = new Set<ErrorCode>([
+  "unsupported", "account_changed", "cancelled", "proxy", "refused", "invalid_request", "config_failed",
+  "auth_busy", "auth_legacy", "auth_unsupported", "auth_unknown", "interrupted",
+]);
 type Control = Extract<ToHost, { method: "credit" | "upload" | "abort" }>;
 const maximum = 65536;
 const overhead = 2048;
@@ -165,10 +169,20 @@ export class Calls {
         if (this.active.delete(id)) await send({ v, id, type: "providers", providers: result });
         return;
       }
+      if (frame.method === "legacyCheckin") {
+        const { signal } = call.controller;
+        const result = await through(frame.params.proxy,
+          () => legacyCheckin(this.context, frame.params, frame.tag, signal), frame.params.global);
+        signal.throwIfAborted();
+        endAuthCall();
+        if (this.active.delete(id)) await send({ v, id, type: "legacyCheckin", reward: result });
+        return;
+      }
       if (frame.method === "usage" || frame.method === "checkin") {
-        const value = await through(frame.params.proxy, () => quota(this.context, frame.method, frame.params, call.controller.signal), frame.params.global);
+        const { value, rotation } = await through(frame.params.proxy,
+          () => quota(this.context, frame.method, frame.params, call.controller.signal), frame.params.global);
         const result = frame.method === "usage" ? { v, id, type: "usage" as const, reading: reading(value) }
-          : { v, id, type: "checkin" as const, reward: reward(value) };
+          : { v, id, type: "checkin" as const, reward: { ...reward(value), ...rotation } };
         endAuthCall();
         if (this.active.delete(id)) await send(result);
         return;
@@ -188,7 +202,9 @@ export class Calls {
       endAuthCall();
       if (this.active.delete(id)) await send({ v, id, type: "end" });
     } catch (error) {
-      this.fail(call, error instanceof Refusal ? error.code : "interrupted");
+      const code = error instanceof Refusal ? error.code : "interrupted";
+      const checkin = frame.method === "checkin" || frame.method === "legacyCheckin";
+      this.fail(call, checkin && !checkinErrors.has(code) ? "interrupted" : code);
     }
   }
 }

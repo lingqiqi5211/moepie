@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import { Refusal } from "./accounts.ts";
+import type { CheckinInit } from "./legacy-checkin-http.ts";
 import type { ProxyPolicy } from "./wire.ts";
 
 // The entire route belongs to the operation. Simultaneous login callbacks,
@@ -152,6 +153,28 @@ function filtered(headers: RequestInit["headers"]) {
 // replays a POST on 307/308. Keep follow inside the original routing scope.
 const entity = ["content-encoding", "content-language", "content-location", "content-type", "content-length", "transfer-encoding"];
 type Options = RequestInit & { proxy?: unknown };
+const fixedKeys = new Set(["method", "headers", "body", "signal", "redirect", "credentials"]);
+const fixedCheckin = new AsyncLocalStorage<null | {
+  url: string; method: string; body?: string; signal: AbortSignal; check: () => void; open: boolean; used: boolean;
+}>();
+
+// A legacy loader may prepare options here, but cannot make its own
+// routed requests outside the fixed operation, including from late timers.
+export function preparingCheckin<T>(work: () => T) {
+  return fixedCheckin.run(null, work);
+}
+
+export async function throughCheckinFetch(url: string, init: CheckinInit, check: () => void, work: () => Promise<Response>) {
+  const fixed = { url, method: init.method, body: init.body, signal: init.signal, check, open: true, used: false };
+  try {
+    const response = await fixedCheckin.run(fixed, work);
+    if (fixed.used) return response;
+    void response.body?.cancel().catch(() => {});
+    throw new Refusal("unsupported");
+  } finally {
+    fixed.open = false;
+  }
+}
 async function follow(send: typeof fetch, input: Parameters<typeof fetch>[0], init: Options, origin: URL) {
   const original = input instanceof Request ? input : undefined;
   if ((init.redirect ?? original?.redirect ?? "follow") !== "follow") return send(input, init);
@@ -202,6 +225,18 @@ export function routedFetch(send: typeof fetch) {
     }
     if (init?.headers) init = { ...init, headers: filtered(init.headers) };
     const scope = current.getStore();
+    const fixed = fixedCheckin.getStore();
+    if (fixed === null) throw new Refusal("refused");
+    if (fixed) {
+      if (!scope || !fixed.open || fixed.used || input !== fixed.url || !init ||
+          init.method !== fixed.method || init.body !== fixed.body || init.signal !== fixed.signal ||
+          init.redirect !== "manual" || init.credentials !== "omit" ||
+          Object.keys(init).some(key => !fixedKeys.has(key)) || new Headers(init.headers).has("host")) {
+        throw new Refusal("refused");
+      }
+      fixed.check();
+      fixed.used = true;
+    }
     if (!scope) return send(input, init);
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.username || url.password) throw new Refusal("refused");
@@ -210,6 +245,8 @@ export function routedFetch(send: typeof fetch) {
     if (socks(proxy)) throw new Refusal("proxy");
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     signal?.throwIfAborted();
+    if (fixed && !fixed.open) throw new Refusal("cancelled");
+    fixed?.check();
     try { return await follow(send, input, { ...init, proxy }, url); }
     catch (error) {
       if (error instanceof Refusal) throw error;

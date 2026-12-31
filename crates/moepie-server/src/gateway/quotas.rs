@@ -1,5 +1,6 @@
 mod account_plan;
 mod keys;
+pub(super) mod ledger;
 mod plugin;
 mod stepfun;
 
@@ -63,6 +64,13 @@ impl Host {
         mode: Request,
     ) -> Result<Option<Reading>, Failure> {
         let runtime = &self.runtime;
+        if matches!(mode, Request::AfterQuota) {
+            let runtime = runtime.clone();
+            tokio::task::spawn_blocking(move || runtime.poll())
+                .await
+                .map_err(|_| Failure::Temporary)?
+                .map_err(|_| Failure::Temporary)?;
+        }
         let active = runtime.pin();
         if !Arc::ptr_eq(&active.generation, &frame.generation) {
             return Ok(None);
@@ -155,6 +163,7 @@ fn google_card(reading: google::Reading) -> Reading {
                     name: win.name,
                     used: (1.0 - win.remaining) * 100.0,
                     pool: win.pool,
+                    models: win.models.into_iter().collect(),
                     span: win.span,
                     resets_at: win.resets,
                     ..Window::default()

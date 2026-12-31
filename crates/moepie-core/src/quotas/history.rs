@@ -12,10 +12,10 @@ const SLACK: i64 = 300;
 const MAX_GLITCH_POINTS: usize = 4;
 const MAX_GLITCH_SECONDS: i64 = 1800;
 
-type Lines = BTreeMap<String, Vec<Point>>;
+pub(super) type Lines = BTreeMap<String, Vec<Point>>;
 #[derive(Clone, Default)]
 pub(super) struct History {
-    lines: BTreeMap<String, Lines>,
+    pub(super) lines: BTreeMap<String, Lines>,
     unreadable: Arc<legacy::Unreadable>,
 }
 

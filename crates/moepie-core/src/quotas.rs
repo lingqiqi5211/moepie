@@ -1,8 +1,12 @@
 //! Public quota readings and the legacy snapshot and history files.
+pub mod alerts;
+pub mod checkins;
+mod daily;
 mod history;
 pub mod key;
 mod public;
 mod store;
+pub mod windows;
 
 pub use history::{Point, RETENTION};
 pub use public::*;
@@ -210,6 +214,10 @@ pub struct Window {
     #[serde(skip)]
     pub model: String,
     #[serde(skip)]
+    pub models: Vec<String>,
+    #[serde(skip)]
+    pub not_models: Vec<String>,
+    #[serde(skip)]
     pub aside: bool,
     #[serde(skip)]
     pub sampled: Option<Timestamp>,
@@ -354,21 +362,7 @@ impl Card {
         ] {
             map.remove(key);
         }
-        let windows: Vec<_> = self
-            .windows
-            .iter()
-            .filter(|window| {
-                let span = if window.span.is_zero() {
-                    Duration::from_secs(5 * 3600)
-                } else {
-                    window.span
-                };
-                window.pool.is_empty()
-                    || window.model.is_empty()
-                    || !self.windows.iter().any(|pool| {
-                        pool.pool == window.pool && pool.model.is_empty() && pool.span == span
-                    })
-            })
+        let windows: Vec<_> = alerts::pooled_windows(&self.windows)
             .map(|w| w.report(now))
             .collect();
         map.insert("windows".into(), json!(windows));

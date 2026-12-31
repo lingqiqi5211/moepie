@@ -16,8 +16,6 @@ const FIT_DAYS: f64 = 7.;
 const MAX_PREDICTION_DAYS: f64 = 365.;
 static CURRENCY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([^\d-]+?)(-?\d[\d,]*(?:\.\d+)?)$").expect("wallet currency"));
-static AMOUNT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"-?\d[\d,]*(?:\.\d+)?").expect("wallet amount"));
 
 #[derive(Clone, Default)]
 pub(super) struct History {
@@ -184,21 +182,7 @@ fn amounts(raw: &str) -> Option<Vec<(&str, f64)>> {
             return multi;
         }
     }
-    single_amount(raw).map(|n| vec![("", n)])
-}
-
-fn single_amount(raw: &str) -> Option<f64> {
-    if raw.contains('%') {
-        return None;
-    }
-    let hit = AMOUNT.find(raw)?;
-    let mut amount: f64 = hit.as_str().replace(',', "").parse().ok()?;
-    match raw[hit.end()..].trim_start().chars().next() {
-        Some('k' | 'K') => amount *= 1e3,
-        Some('M') => amount *= 1e6,
-        _ => {}
-    }
-    valid_amount(amount).then_some(amount)
+    crate::quotas::alerts::balance_number(raw).map(|n| vec![("", n)])
 }
 
 fn series(card: &Card) -> Option<(String, String)> {

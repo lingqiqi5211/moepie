@@ -7,6 +7,73 @@ mod outcomes;
 mod provenance;
 
 #[tokio::test]
+async fn f1c_asked_google_routes_with_models_and_leaves_quota_to_refresh() {
+    let (home, rt, seen, upstream, vendor) = runtime(json!([agy_row()])).await;
+    fs::write(home.path("settings.json"), r#"{"quotaReads":"asked"}"#).unwrap();
+    rt.reload().unwrap();
+    let running = Running::with_host(rt, Default::default(), None, |r| {
+        Workers::with_metadata(r, format!("http://{upstream}/metadata"))
+    })
+    .await
+    .unwrap();
+    let (addr, gateway) = listen(moepie_gateway::routes(running.gateway.clone())).await;
+    let client = client();
+    let base = format!("http://{addr}/v1/magpie/quotas");
+    let count = || {
+        seen.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|hit| hit.path.ends_with(":fetchQuotaStatus"))
+            .count()
+    };
+    let turn = ask(&client, addr, "antigravity/claude-sonnet-4-6", "").await;
+    assert_eq!(
+        turn.status(),
+        StatusCode::OK,
+        "{}",
+        turn.text().await.unwrap()
+    );
+    assert_eq!(seen.generated().len(), 1);
+    let pending = count();
+    let refresh: Value = client
+        .post(format!("{base}/refresh?provider=antigravity&user={USER}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let report: Value = client
+        .get(base)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    gateway.abort();
+    assert!(gateway.await.unwrap_err().is_cancelled());
+    running.shutdown().await.unwrap();
+    vendor.abort();
+    assert!(vendor.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        pending, 0,
+        "inference must avoid the optional quota endpoint"
+    );
+    assert_eq!(count(), 1);
+    assert_eq!(
+        report["data"][0]["windows"][0]["used"],
+        refresh["data"][0]["windows"][0]["used"]
+    );
+    assert_eq!(report["data"][0]["windows"][0]["used"], 100.0);
+}
+
+#[tokio::test]
 async fn f1a_google_refresh_and_kept_use_the_existing_google_reader() {
     let (h, rt, seen, vendor_address, vendor) = runtime(json!([agy_row()])).await;
     let running = Running::with_host(rt, Default::default(), None, |r| {

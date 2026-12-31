@@ -57,7 +57,8 @@ impl Pending {
                 | FromHost::Ack { .. }
                 | FromHost::Providers { .. }
                 | FromHost::Usage { .. }
-                | FromHost::Checkin { .. }),
+                | FromHost::Checkin { .. }
+                | FromHost::LegacyCheckin { .. }),
             ) => {
                 self.phase = Phase::Done;
                 Ok(Message::Reply(Box::new(reply)))
@@ -367,6 +368,17 @@ impl Channel {
         (request, end): (&ToHost, Instant),
     ) -> Result<()> {
         let mut state = self.lock();
+        if matches!(
+            request,
+            ToHost::LegacyCheckin { .. } | ToHost::Checkin { .. }
+        ) {
+            if self.retired() {
+                return Err(Failure::Stopped.into());
+            }
+            if Instant::now() >= end {
+                return Err(Failure::Timeout.into());
+            }
+        }
         let call = state.pending.get_mut(&id).ok_or(Failure::Stopped)?;
         call.charge = packet.charge.clone();
         if let Some(total) = total {

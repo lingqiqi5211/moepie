@@ -194,6 +194,12 @@ pub enum ToHost {
         id: Id,
         params: rpc::Target,
     },
+    LegacyCheckin {
+        v: Version,
+        id: Id,
+        params: rpc::Target,
+        tag: String,
+    },
     Fetch {
         v: Version,
         id: Id,
@@ -374,6 +380,11 @@ pub enum FromHost {
         v: Version,
         id: Id,
         reward: rpc::Reward,
+    },
+    LegacyCheckin {
+        v: Version,
+        id: Id,
+        reward: rpc::LegacyReward,
     },
     Received {
         v: Version,

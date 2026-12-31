@@ -1,27 +1,25 @@
 mod balances;
 mod claims;
+mod disk;
+use disk::{Disk, writer};
 mod key_cards;
 mod seats;
 pub use claims::{KeyClaim, StaleKey};
 pub use seats::SeatCard;
 
 use super::{
-    Card, Failure, Window,
+    Card, Failure, Window, daily,
     history::{History, Point, records_share, stale_vendor},
     key::Renewal,
     user_key,
 };
-use crate::{
-    accounts::AccountKey,
-    clock::Timestamp,
-    fs_store::{self, Access},
-};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use crate::{accounts::AccountKey, clock::Timestamp};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use std::{
     collections::BTreeMap,
     io,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
@@ -33,10 +31,6 @@ use tokio::{
     task::spawn_blocking,
 };
 
-const LAST_FILE: &str = "quotas.json";
-const HISTORY_FILE: &str = "quota-history.json";
-const BALANCE_FILE: &str = "balance-history.json";
-const SEATS_FILE: &str = "seats.json";
 type Cards = BTreeMap<String, Entry>;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -54,13 +48,6 @@ struct Entry {
     spans: Vec<Span>,
     #[serde(skip)]
     original: Option<Arc<RawValue>>,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Snapshot<'a> {
-    Original(&'a RawValue),
-    Current(&'a Entry),
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -123,6 +110,7 @@ struct State {
     cards: Cards,
     history: History,
     balances: balances::History,
+    daily: daily::Journal,
     seat_matches: seats::Memo,
     live: BTreeMap<String, Timestamp>,
     seats: BTreeMap<SeatTag, Entry>,
@@ -205,6 +193,37 @@ enum Observation<'a> {
     },
 }
 
+impl State {
+    fn accept(
+        &mut self,
+        seat: Option<&SeatTag>,
+        observed: Observation<'_>,
+        kept: bool,
+    ) -> Option<bool> {
+        let (Some(seat), Observation::Seat { attempt, fresh, .. }) = (seat, observed) else {
+            return Some(false);
+        };
+        let fresh = fresh && !kept;
+        if self
+            .outcomes
+            .get(seat)
+            .is_some_and(|old| old.supersedes(attempt) || !fresh && old.fault.is_some())
+        {
+            return None;
+        }
+        if fresh {
+            self.outcomes.insert(
+                seat.clone(),
+                Outcome {
+                    latest: Some(attempt),
+                    fault: None,
+                },
+            );
+        }
+        Some(fresh)
+    }
+}
+
 enum Write {
     Changed,
     Finish(oneshot::Sender<io::Result<()>>),
@@ -217,11 +236,20 @@ pub struct Store {
     wake: Option<mpsc::Sender<Write>>,
     order: AtomicU64,
     key_claims: claims::Gate,
+    subscription_claims: claims::Gate,
 }
 impl Store {
     pub async fn open(root: &Path, now: Timestamp) -> io::Result<Self> {
+        Self::open_in(root, now, crate::clock::TimeZone::system()).await
+    }
+
+    pub async fn open_in(
+        root: &Path,
+        now: Timestamp,
+        zone: crate::clock::TimeZone,
+    ) -> io::Result<Self> {
         let dir = root.to_owned();
-        let (state, disk) = spawn_blocking(move || Disk::open(dir, now)).await?;
+        let (state, disk) = spawn_blocking(move || Disk::open(dir, now, zone)).await?;
         let state = Arc::new(Mutex::new(state));
         let (wake, receive) = mpsc::channel(1);
         tokio::spawn(writer(disk, state.clone(), receive));
@@ -230,7 +258,30 @@ impl Store {
             wake: Some(wake),
             order: AtomicU64::default(),
             key_claims: Default::default(),
+            subscription_claims: Default::default(),
         })
+    }
+
+    /// Copy only requested lines. Never retain the state lock during ledger IO.
+    pub(super) fn window_history<'a>(
+        &self,
+        cards: impl Iterator<Item = &'a Card>,
+    ) -> BTreeMap<String, super::history::Lines> {
+        let tags: std::collections::BTreeSet<_> = cards
+            .map(|card| format!("{}|{}", card.provider, user_key(&card.user)))
+            .collect();
+        let state = lock(&self.state);
+        tags.into_iter()
+            .filter_map(|tag| {
+                let lines = state.history.lines.get(&tag)?;
+                Some((tag, lines.clone()))
+            })
+            .collect()
+    }
+
+    /// Attach the private ledger only after matching an unambiguous subscription.
+    pub fn project_daily(&self, card: &mut Card, owner: &str, at: Timestamp) {
+        lock(&self.state).daily.project(card, owner, at);
     }
 
     pub fn history(
@@ -255,6 +306,32 @@ impl Store {
             generation,
             order: self.order.fetch_add(1, Ordering::Relaxed),
         }
+    }
+
+    pub fn cached_subscription(&self, generation: u64, seat: &AccountKey) -> Option<KeyClaim> {
+        self.subscription_claims.cached((generation, seat, ""))
+    }
+
+    pub fn claim_subscription(
+        &self,
+        generation: u64,
+        seat: &AccountKey,
+        now: Timestamp,
+    ) -> Option<KeyClaim> {
+        self.subscription_claims.claim(
+            (generation, seat, ""),
+            now,
+            (std::time::Duration::ZERO, false),
+        )
+    }
+
+    pub fn stale_subscription(
+        &self,
+        generation: u64,
+        seat: &AccountKey,
+        now: Timestamp,
+    ) -> Option<StaleKey> {
+        self.subscription_claims.stale((generation, seat, ""), now)
     }
 
     pub fn observe_seat(&self, seat: &AccountKey, quota: Card, fresh: bool, context: SeatRead) {
@@ -340,34 +417,7 @@ impl Store {
         quota.read_at = Some(at);
         let seat = (!account_id.is_empty()).then(|| (key.clone(), account_id.to_owned()));
         let mut state = lock(&self.state);
-        let mut fresh = false;
-        if let (
-            Some(seat),
-            Observation::Seat {
-                attempt,
-                fresh: received,
-                ..
-            },
-        ) = (&seat, observed)
-        {
-            fresh = received && !kept;
-            if state
-                .outcomes
-                .get(seat)
-                .is_some_and(|old| old.supersedes(attempt) || !fresh && old.fault.is_some())
-            {
-                return None;
-            }
-            if fresh {
-                state.outcomes.insert(
-                    seat.clone(),
-                    Outcome {
-                        latest: Some(attempt),
-                        fault: None,
-                    },
-                );
-            }
-        }
+        let fresh = state.accept(seat.as_ref(), observed, kept)?;
         let previous = seat
             .as_ref()
             .and_then(|seat| state.seats.get(seat))
@@ -411,6 +461,9 @@ impl Store {
         if !kept {
             state.dirty_history |= state.history.note(&quota, now, &stale);
             state.dirty_balances |= state.balances.note(&quota, now);
+        }
+        if self.wake.is_some() && fresh && unique && share.is_none() && !stale.contains(&true) {
+            state.daily.note(&quota, account_id, at);
         }
         let persist = !quota.ephemeral && state.cards.get(&key).is_none_or(|old| at >= old.at);
         let entry = Entry::new(at, quota, account_id.to_owned());
@@ -507,162 +560,3 @@ fn keep_current(
 }
 
 pub(super) type RawMap = BTreeMap<String, Box<RawValue>>;
-
-struct Disk {
-    dir: PathBuf,
-    cards_ok: bool,
-    history_ok: bool,
-    balances_ok: bool,
-    seats_ok: bool,
-    unreadable_cards: RawMap,
-}
-
-fn load<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> (T, bool) {
-    let value = fs_store::read(&dir.join(name)).and_then(|bytes| {
-        bytes.map_or(Ok(None), |bytes| {
-            serde_json::from_slice::<Option<T>>(&bytes).map_err(io::Error::other)
-        })
-    });
-    match value {
-        Ok(parsed) => (parsed.unwrap_or_default(), true),
-        Err(_) => {
-            eprintln!("quotas: {name} is unreadable");
-            (T::default(), false)
-        }
-    }
-}
-
-impl Disk {
-    fn open(dir: PathBuf, now: Timestamp) -> (State, Self) {
-        let (raw, cards_ok) = load::<RawMap>(&dir, LAST_FILE);
-        let mut cards = Cards::new();
-        let mut unreadable_cards = RawMap::new();
-        for (key, value) in raw {
-            if let Ok(mut entry) = serde_json::from_str::<Entry>(value.get()) {
-                // Public cards use the typed entry. Preserve unknown private
-                // fields of untouched rows on disk for other readers.
-                entry.original = Some(Arc::from(value));
-                cards.insert(key, entry);
-            } else {
-                unreadable_cards.insert(key, value);
-            }
-        }
-        let (raw_history, history_ok) = load::<RawMap>(&dir, HISTORY_FILE);
-        let history = History::load(raw_history, now);
-        let (raw_balances, balances_ok) = load::<RawMap>(&dir, BALANCE_FILE);
-        let balances = balances::History::load(raw_balances);
-        let (raw_seats, seats_ok) = load::<RawMap>(&dir, SEATS_FILE);
-        let seat_matches = seats::Memo::load(raw_seats);
-        if !unreadable_cards.is_empty() || history.has_unreadable() {
-            eprintln!("quotas: unreadable rows were preserved");
-        }
-        (
-            State {
-                cards,
-                history,
-                balances,
-                seat_matches,
-                ..Default::default()
-            },
-            Self {
-                dir,
-                cards_ok,
-                history_ok,
-                balances_ok,
-                seats_ok,
-                unreadable_cards,
-            },
-        )
-    }
-
-    fn save(&self, state: &Shared) -> io::Result<()> {
-        let (cards, history, balances, seats) = {
-            let mut s = lock(state);
-            (
-                std::mem::take(&mut s.dirty_cards).then(|| s.cards.clone()),
-                std::mem::take(&mut s.dirty_history).then(|| s.history.clone()),
-                std::mem::take(&mut s.dirty_balances).then(|| s.balances.clone()),
-                std::mem::take(&mut s.dirty_seat_matches).then(|| s.seat_matches.clone()),
-            )
-        };
-        let a = cards
-            .map(|cards| {
-                let entries: BTreeMap<_, _> = cards
-                    .iter()
-                    .map(|(key, entry)| {
-                        let value = entry
-                            .original
-                            .as_deref()
-                            .map_or(Snapshot::Current(entry), Snapshot::Original);
-                        (key, value)
-                    })
-                    .chain(
-                        self.unreadable_cards
-                            .iter()
-                            .map(|(key, raw)| (key, Snapshot::Original(raw.as_ref()))),
-                    )
-                    .collect();
-                self.write(LAST_FILE, &entries, self.cards_ok)
-            })
-            .transpose();
-        let b = history
-            .map(|history| {
-                let snapshot = history.snapshot().map_err(io::Error::other)?;
-                self.write(HISTORY_FILE, &snapshot, self.history_ok)
-            })
-            .transpose();
-        let c = balances
-            .map(|balances| {
-                let snapshot = balances.snapshot().map_err(io::Error::other)?;
-                self.write(BALANCE_FILE, &snapshot, self.balances_ok)
-            })
-            .transpose();
-        let d = seats
-            .map(|seats| {
-                let snapshot = seats.snapshot().map_err(io::Error::other)?;
-                self.write(SEATS_FILE, &snapshot, self.seats_ok)
-            })
-            .transpose();
-        if a.is_err() || b.is_err() || c.is_err() || d.is_err() {
-            let mut s = lock(state);
-            s.dirty_cards |= a.is_err();
-            s.dirty_history |= b.is_err();
-            s.dirty_balances |= c.is_err();
-            s.dirty_seat_matches |= d.is_err();
-        }
-        a.and(b).and(c).and(d).map(|_| ())
-    }
-
-    fn write<T: Serialize>(&self, name: &str, value: &T, readable: bool) -> io::Result<()> {
-        if !readable {
-            return Err(io::Error::other("unreadable quota data"));
-        }
-        let bytes =
-            serde_json::to_vec(value).map_err(|_| io::Error::other("invalid quota data"))?;
-        fs_store::write_atomic(&self.dir.join(name), &bytes, Access::Private)
-            .map_err(|e| io::Error::new(e.kind(), "quota data write failed"))
-    }
-}
-
-async fn writer(disk: Disk, state: Shared, mut receive: mpsc::Receiver<Write>) {
-    let disk = Arc::new(disk);
-    loop {
-        let command = receive.recv().await;
-        let (disk, state) = (disk.clone(), state.clone());
-        let result = spawn_blocking(move || disk.save(&state))
-            .await
-            .unwrap_or_else(|_| Err(io::Error::other("quota writer failed")));
-        match command {
-            Some(Write::Changed) => {
-                if result.is_err() {
-                    eprintln!("quotas: quota data could not be saved");
-                }
-            }
-            Some(Write::Finish(reply)) => {
-                let _ = reply.send(result);
-                break;
-            }
-            None => break,
-        }
-    }
-}

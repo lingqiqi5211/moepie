@@ -12,6 +12,12 @@ pub trait PriceLookup: Send + Sync {
     /// `None` is unknown. A free call has `Some(Price::default())`.
     fn price(&self, provider: &str, model: &str, at: Timestamp) -> Option<Price>;
 
+    /// Public API equivalent for a quota estimate. A billing lookup alone
+    /// cannot distinguish a negotiated price from a public list price.
+    fn api_price(&self, _provider: &str, _model: &str, _at: Timestamp) -> Option<Price> {
+        None
+    }
+
     /// Last resort after both the recorded and served names miss.
     fn effort_family(&self, model: &str) -> Option<String> {
         effort_family(model).map(str::to_owned)

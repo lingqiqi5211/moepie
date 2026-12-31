@@ -15,4 +15,6 @@ test("a fresh embedded host includes every relative import reachable from main",
   }
   visit("main.ts");
   expect(seen.has("renew-lock.ts")).toBe(true);
+  expect(seen.has("legacy-checkin-http.ts")).toBe(true);
+  expect(env).toContain('include_bytes!("../../../../configs/legacy-checkin-targets.json")');
 });
