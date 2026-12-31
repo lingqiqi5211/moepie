@@ -13,7 +13,10 @@ use windows_sys::Win32::{
         Authorization::{SE_FILE_OBJECT, SetSecurityInfo},
         *,
     },
-    Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationByHandleW},
+    Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
+        GetVolumeInformationByHandleW,
+    },
     System::{
         SystemServices::{FILE_PERSISTENT_ACLS, SECURITY_DESCRIPTOR_REVISION},
         Threading::{GetCurrentProcess, OpenProcessToken},
@@ -59,6 +62,39 @@ pub fn persistent(file: &File) -> io::Result<bool> {
         ))?;
     }
     Ok(flags & FILE_PERSISTENT_ACLS != 0)
+}
+
+/// Compare identities only while the corresponding handles are open.
+/// ReFS, unlike NTFS, needs all 128 bits of the file identifier.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FileId {
+    volume: u64,
+    index: [u8; 16],
+}
+
+impl FileId {
+    pub fn same_volume(self, other: Self) -> bool {
+        self.volume == other.volume
+    }
+}
+
+pub fn file_id(file: &File) -> io::Result<FileId> {
+    let mut info = FILE_ID_INFO::default();
+    #[allow(unsafe_code)]
+    // SAFETY: FileIdInfo writes one FILE_ID_INFO. The borrowed handle and
+    // aligned output buffer remain live until the synchronous call returns.
+    unsafe {
+        check(GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            ptr::from_mut(&mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        ))?;
+    }
+    Ok(FileId {
+        volume: info.VolumeSerialNumber,
+        index: info.FileId.Identifier,
+    })
 }
 
 /// A revision-one SID, in aligned little-endian words.

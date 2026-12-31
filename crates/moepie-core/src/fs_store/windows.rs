@@ -324,6 +324,46 @@ fn pin(part: &Path) -> io::Result<File> {
     }
 }
 
+// The caller may supply a profile that has not been created yet. Its
+// existing parents still delimit the area we must leave alone. Pin from the
+// drive root down, including shared components, before opening any child.
+fn pin_chain(path: &Path, allow_missing: bool) -> io::Result<Vec<(&Path, File)>> {
+    let parts: Vec<_> = path.ancestors().collect();
+    let mut held = Vec::with_capacity(parts.len());
+    for part in parts.into_iter().rev() {
+        match pin(part) {
+            Ok(handle) => held.push((part, handle)),
+            Err(e) if allow_missing && !held.is_empty() && e.kind() == ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(held)
+}
+
+// A short name, a verbatim prefix or another drive letter may change the
+// spelling or depth of a shared directory. Only compare the pinned objects.
+fn first_private(path: &[(&Path, File)], home: &[(&Path, File)]) -> io::Result<usize> {
+    let protected = home
+        .iter()
+        .map(|(_, file)| acl::file_id(file))
+        .collect::<io::Result<Vec<_>>>()?;
+    for (i, (_, file)) in path.iter().enumerate().rev() {
+        let id = acl::file_id(file)?;
+        if protected.contains(&id) {
+            if i + 1 == path.len() {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            return Ok(i + 1);
+        }
+        // A substituted drive may hide the common ancestor. On the same
+        // volume, no overlap means we cannot establish a safe boundary.
+        if i == 0 && protected.first().is_some_and(|root| root.same_volume(id)) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+    }
+    Ok(1) // Different volumes. Never narrow permissions on a drive root.
+}
+
 fn hold_above(path: &Path) -> io::Result<()> {
     let file = existing(path, 0)?;
     check(&file, true)?;
@@ -362,19 +402,25 @@ pub fn protect_root(path: &Path, home: &Path) -> io::Result<()> {
     if depth == 0 {
         return Err(ErrorKind::InvalidInput.into());
     }
+    // Preserve the lexical check for storage where we never inspect ACLs.
     if !local(path)? {
         return Ok(());
     }
-    let parts: Vec<_> = path
-        .ancestors()
-        .take(depth)
-        .take_while(|p| p.file_name().is_some())
-        .collect();
-    let mut held = Vec::with_capacity(parts.len());
-    for part in parts.iter().rev() {
-        held.push(pin(part)?);
+    let held = pin_chain(path, false)?;
+    let (_, root) = held.last().ok_or(ErrorKind::InvalidInput)?;
+    match acl::persistent(root) {
+        Ok(true) => (),
+        Ok(false) => return Ok(()),
+        Err(e) if unsupported(&e) => return Ok(()),
+        Err(e) => return Err(e),
     }
-    for parent in parts[1..].iter().rev() {
+    let profile = if local(home)? {
+        pin_chain(home, true)?
+    } else {
+        Vec::new()
+    };
+    let start = first_private(&held, &profile)?;
+    for (parent, _) in &held[start..held.len() - 1] {
         // Installed parents may be administered by someone else. Inability
         // to narrow one must not prevent protecting the application root.
         if let Err(e) = hold_above(parent)

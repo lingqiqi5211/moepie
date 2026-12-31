@@ -336,6 +336,120 @@ ReadRules $p
     closed(&rules(&root));
 }
 
+// Use the volume's actual short name when available. With 8.3 disabled,
+// ordinary Win32 paths still accept a trailing dot on the last component.
+// In either case verify that both spellings open the very same directory.
+fn profile_alias(profile: &Path) -> std::path::PathBuf {
+    let short = powershell(
+        profile,
+        "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($p).ShortName",
+    );
+    let mut alias = profile.with_file_name(&short);
+    if short.is_empty() || alias == profile {
+        alias = profile.to_path_buf();
+        alias.as_mut_os_string().push(".");
+    }
+    assert_ne!(alias, profile);
+    assert_eq!(
+        alias.canonicalize().unwrap(),
+        profile.canonicalize().unwrap()
+    );
+    eprintln!("verified directory alias {:?}", alias.file_name().unwrap());
+    alias
+}
+
+#[test]
+fn profile_alias_rejects_the_same_directory() {
+    let base = fixture();
+    let profile = base.path().join("Long Profile Name");
+    fs::create_dir(&profile).unwrap();
+    let alias = profile_alias(&profile);
+    let before = rules(&profile);
+    for (path, home) in [(&profile, &alias), (&alias, &profile)] {
+        let error = fs_store::protect_root(path, home).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_eq!(rules(&profile), before);
+    }
+}
+
+#[test]
+fn profile_alias_rejects_an_ancestor_even_before_home_exists() {
+    let base = fixture();
+    let parent = base.path().join("Profile Parent Folder");
+    let home = parent.join("home");
+    fs::create_dir(&parent).unwrap();
+    let alias = profile_alias(&parent);
+    let before = rules(&parent);
+    for exists in [false, true] {
+        if exists {
+            fs::create_dir(&home).unwrap();
+        }
+        let error = fs_store::protect_root(&alias, &home).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_eq!(rules(&parent), before);
+    }
+}
+
+#[test]
+fn profile_alias_keeps_the_home_permissions_when_protecting_a_child() {
+    let base = fixture();
+    let profile = base.path().join("Long Profile Name");
+    let root = profile.join("cache");
+    fs::create_dir_all(&root).unwrap();
+    let alias = profile_alias(&profile);
+    let before = rules(&profile);
+    assert!(before.contains(";;;AU)"), "{before}");
+    fs_store::protect_root(&root, &alias).unwrap();
+    assert_eq!(rules(&profile), before);
+    closed(&rules(&root));
+}
+
+#[test]
+fn profile_alias_rejects_a_junction_even_in_a_shared_prefix() {
+    let base = fixture();
+    let profile = base.path().join("profile");
+    fs::create_dir_all(profile.join("cache")).unwrap();
+    let before = rules(&profile);
+    let made = std::process::Command::new("cmd.exe")
+        .current_dir(base.path())
+        .args(["/d", "/c", "mklink", "/j", "link", "profile"])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let link = base.path().join("link");
+    let error = fs_store::protect_root(&link.join("cache"), &link).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert_eq!(rules(&profile), before);
+    assert!(rules(&profile.join("cache")).contains(";;;AU)"));
+}
+
+#[test]
+fn profile_alias_requires_a_readable_directory_boundary() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let base = fixture();
+    let profile = base.path().join("profile");
+    let root = base.path().join("cache");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&profile).unwrap();
+    let before = rules(&root);
+    let locked = File::options()
+        .access_mode(1)
+        .share_mode(0)
+        .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+        .open(&profile)
+        .unwrap();
+    let result = fs_store::protect_root(&root, &profile);
+    drop(locked);
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(32));
+    assert_eq!(rules(&root), before);
+    let regular = base.path().join("regular");
+    fs::write(&regular, b"file").unwrap();
+    let error = fs_store::protect_root(&root, &regular).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert_eq!(rules(&root), before);
+}
+
 #[test]
 fn protect_root_respects_profile_spelling() {
     let base = fixture();
