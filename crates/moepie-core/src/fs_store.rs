@@ -17,7 +17,7 @@ pub(crate) use windows::directory as protect_directory;
 #[cfg(windows)]
 pub use windows::protect_root;
 
-pub(crate) use append::{AppendFile, open_private, prepare_private, restrict_private};
+pub(crate) use append::{AppendFile, open_private_for_read, prepare_private, restrict_private};
 pub use atomic::{Access, read, write_atomic};
 pub(crate) use atomic::{
     create_private, probe_replace, read_regular, regular_metadata, replace_private, resolve,

@@ -57,9 +57,14 @@ pub(crate) fn restrict_private(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Keep the private file open for read-only users such as shared cache locks.
+pub(crate) fn open_private_for_read(path: &Path) -> io::Result<File> {
+    open_private(path, File::options().read(true))
+}
+
 /// Open for shared use after the exclusive creator has set the permissions.
 /// A permissions error is final. Only a concurrent creator needs a retry.
-pub(crate) fn open_private(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+fn open_private(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::custom_flags(options, 0x0020_0000);
     let open = || {
