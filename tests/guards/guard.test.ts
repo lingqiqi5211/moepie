@@ -65,6 +65,17 @@ describe("crate layers", () => {
     expect(checkLayers(packages)).toEqual([expect.stringContaining("may not depend on moepie-agent")]);
   });
 
+  test("only core can reach the Windows security adapter, including from tests", () => {
+    const acl = "moepie-win-acl";
+    expect(checkLayers([pkg(acl), pkg("moepie-core", acl)])).toEqual([]);
+    for (const name of ["moepie-unit-tests", "moepie-server", "moepie-cli"]) {
+      expect(checkLayers([pkg(acl), pkg(name, acl)])).toEqual([
+        expect.stringContaining(`${name}: may not depend on ${acl}`),
+      ]);
+    }
+    expect(checkLayers([pkg(acl, "moepie-core"), pkg("moepie-core")])).toHaveLength(1);
+  });
+
   test("a new crate must be given a layer", () => {
     expect(checkLayers([pkg("moepie-extra")])).toEqual([expect.stringContaining("moepie-extra")]);
   });

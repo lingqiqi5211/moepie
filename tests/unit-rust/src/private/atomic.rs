@@ -1,6 +1,9 @@
 use super::*;
 use std::sync::atomic::AtomicBool;
 
+#[cfg(windows)]
+mod windows_acl;
+
 #[test]
 fn a_name_is_found_while_the_file_is_replaced() {
     let home = tempfile::tempdir().unwrap();
