@@ -11,6 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/windows_volume.rs"]
+mod tests;
+
 const INHERITED: u8 = 0x10;
 const INHERIT_ONLY: u8 = 8;
 const DOWN: u8 = 3; // object and container inheritance

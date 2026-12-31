@@ -227,6 +227,29 @@ fn a_private_subdirectory_keeps_its_protected_parents_inheritance() {
     assert!(!before.starts_with("D:P"));
     fs_store::protect_directory(&path).unwrap();
     assert_eq!(rules(&path), before);
+
+    // A user can grant read access directly without breaking inheritance.
+    // Startup must neither revoke that exception nor freeze future grants.
+    let manual = allow_users_to_read(&path);
+    assert!(
+        manual.contains(";;;BU)") && !manual.starts_with("D:P"),
+        "{manual}"
+    );
+    fs_store::protect_directory(&path).unwrap();
+    assert_eq!(rules(&path), manual);
+}
+
+fn allow_users_to_read(path: &Path) -> String {
+    powershell(
+        path,
+        r#"
+$acl = [IO.Directory]::GetAccessControl($p,'Access')
+$users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users,'Read','Allow'))
+[IO.Directory]::SetAccessControl($p,$acl)
+ReadRules $p
+"#,
+    )
 }
 
 #[test]
@@ -336,16 +359,7 @@ fn manual_grants_on_an_already_secured_directory_survive_restart() {
     let root = base.path().join("data");
     fs::create_dir(&root).unwrap();
     fs_store::protect_directory(&root).unwrap();
-    let before = powershell(
-        &root,
-        r#"
-$acl = [IO.Directory]::GetAccessControl($p,'Access')
-$users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
-$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users,'Read','Allow'))
-[IO.Directory]::SetAccessControl($p,$acl)
-ReadRules $p
-"#,
-    );
+    let before = allow_users_to_read(&root);
     assert!(before.starts_with("D:P") && before.contains(";;;BU)"));
     fs_store::protect_directory(&root).unwrap();
     assert_eq!(rules(&root), before);
