@@ -22,6 +22,7 @@ fn switching_uses_extra_usage_until_reset_while_gateway_keeps_numeric_windows() 
         sampled: now,
         windows: usage::parse(text, now, &TimeZone::UTC).unwrap(),
         partial: false,
+        kept: false,
     };
     fn no_cap(_: &str) -> Option<f64> {
         None

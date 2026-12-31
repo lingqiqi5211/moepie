@@ -147,9 +147,17 @@ pub async fn read_usage(
     key: &AccountKey,
     zone: &moepie_core::clock::TimeZone,
 ) -> Result<claude::Reading, claude::usage::UsageError> {
+    read_pinned_usage(runtime, &runtime.pin(), key, zone).await
+}
+
+pub(crate) async fn read_pinned_usage(
+    runtime: &crate::live::Runtime,
+    frame: &crate::live::Frame,
+    key: &AccountKey,
+    zone: &moepie_core::clock::TimeZone,
+) -> Result<claude::Reading, claude::usage::UsageError> {
     use claude::usage::UsageError::Invalid;
     let login = runtime.claude.as_ref().ok_or(Invalid)?;
-    let frame = runtime.pin();
     let generation = &frame.generation;
     if key.provider != claude::ID
         || !frame.skipped.is_empty()

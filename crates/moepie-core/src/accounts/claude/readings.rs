@@ -21,6 +21,7 @@ pub struct Reading {
     pub sampled: Timestamp,
     pub windows: Vec<Window>,
     pub partial: bool,
+    pub kept: bool,
 }
 
 impl Reading {
@@ -265,6 +266,7 @@ impl Claude {
                     sampled,
                     windows,
                     partial: false,
+                    kept: false,
                 };
                 e.reading = Some(reading.clone());
                 Ok(reading)
@@ -274,7 +276,13 @@ impl Claude {
                     || e.heard
                         .is_some_and(|at| at.as_second() + 3600 > sampled.as_second()) =>
             {
-                e.reading.clone().ok_or(error)
+                e.reading
+                    .clone()
+                    .map(|mut reading| {
+                        reading.kept = true;
+                        reading
+                    })
+                    .ok_or(error)
             }
             Err(e) => Err(e),
         }
@@ -328,6 +336,7 @@ impl Run {
                 sampled,
                 windows,
                 partial: true,
+                kept: false,
             });
         });
         Ok(())

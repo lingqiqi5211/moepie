@@ -25,6 +25,9 @@ use moepie_core::{access::KeyStore, clock::Timestamp};
 use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout};
 
+#[path = "quotas/wire.rs"]
+mod quota_wire;
+
 struct Host {
     gateway: Gateway,
     reader: Reader,
@@ -174,9 +177,7 @@ impl Input {
                 } else {
                     12
                 };
-                // This only stops waiting for a synchronous worker. T2-5 must
-                // propagate cancellation into the real quota source itself.
-                timeout(Duration::from_secs(secs), blocking(move || self.sync()))
+                timeout(Duration::from_secs(secs), self.quotas())
                     .await
                     .unwrap_or_else(|_| unavailable())
             }
@@ -221,26 +222,7 @@ impl Input {
         catalog::with_inventory(&frame, now, |inv| match path {
             "/api/tags" => ollama::tags(call, inv),
             "/api/show" => ollama::show(call, inv),
-            "/v1/magpie/quotas/refresh" => {
-                quotas::refresh(call, inv, &Empty(&frame), Instant::now(), &host.cooldown)
-            }
-            p if p.starts_with("/v1/magpie/quotas") => quotas::get(call, inv, &Empty(&frame), now),
             _ => host.ledger(call, &frame, inv, now),
         })
     }
-}
-// T2-5 will replace the in-memory empty source. No polling or background task.
-struct Empty<'a>(&'a Frame);
-impl quotas::Source for Empty<'_> {
-    fn read(&self, _: quotas::Read<'_>) -> Vec<serde_json::Value> {
-        vec![]
-    }
-    fn remote(&self, id: &str) -> bool {
-        self.0
-            .generation
-            .providers
-            .get(id)
-            .is_some_and(|p| p.is_remote())
-    }
-    fn refresh(&self, _: &str, _: &str) {}
 }

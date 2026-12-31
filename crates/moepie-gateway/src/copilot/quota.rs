@@ -69,7 +69,7 @@ impl Entitlement {
             };
             if q.unlimited && !spent_pool {
                 w.aside = true;
-                w.text = true;
+                w.unlimited = true;
                 unlimited.push(w);
                 continue;
             }

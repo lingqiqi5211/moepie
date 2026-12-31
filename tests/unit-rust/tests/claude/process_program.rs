@@ -51,7 +51,11 @@ pub(super) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         return None;
     }
     let root = exe.parent().unwrap();
-    let account = validate_sandbox(root);
+    if name == CLAUDE && args.get(1).is_some_and(|a| a == "/usage") {
+        quota_card(root, args);
+        return Some(ExitCode::SUCCESS);
+    }
+    let account = validate_sandbox(root, "claude-reply-");
     if name == CLAUDE {
         let cli = CliArgs::parse(args);
         assert_eq!(!io::stdin().is_terminal(), cli.print);
@@ -88,11 +92,51 @@ pub(super) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     })
 }
 
-fn validate_sandbox(root: &Path) -> u8 {
+fn quota_card(root: &Path, args: &[OsString]) {
+    assert_eq!(
+        args,
+        [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--no-session-persistence"
+        ]
+    );
+    let account = validate_sandbox(root, "usage-");
+    let mode = fs::read_to_string(root.join("f1a-usage-mode")).unwrap();
+    let text = match (account, mode.as_str()) {
+        (b'a', "good") => "Current session: 28% used",
+        (b'b', "good") => "Current session: 42% used",
+        (b'a', "temporary") => "",
+        (b'a', "denied") => "401 unauthorized with test-a synthetic-a",
+        _ => panic!("unexpected usage invocation"),
+    };
+    let mut calls = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("f1a-usage-calls"))
+        .unwrap();
+    writeln!(calls, "{} {mode}", char::from(account)).unwrap();
+    println!("{}", json!({"type":"result", "result":text}));
+}
+
+fn validate_sandbox(root: &Path, prefix: &str) -> u8 {
     let current = env::current_dir().unwrap().canonicalize().unwrap();
     assert_eq!(
         current.parent().unwrap(),
-        root.join("v2").canonicalize().unwrap()
+        root.join(if prefix == "usage-" {
+            "claude-accounts"
+        } else {
+            "v2"
+        })
+        .canonicalize()
+        .unwrap()
     );
     assert!(
         current
@@ -100,7 +144,7 @@ fn validate_sandbox(root: &Path) -> u8 {
             .unwrap()
             .to_str()
             .unwrap()
-            .starts_with("claude-reply-")
+            .starts_with(prefix)
     );
     let config = PathBuf::from(env::var_os("CLAUDE_CONFIG_DIR").unwrap());
     let auth: Value =

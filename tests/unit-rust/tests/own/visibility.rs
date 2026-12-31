@@ -347,7 +347,8 @@ fn cooldown_evicts_only_the_oldest_card() {
     assert_eq!(cards.0.borrow().len(), 4097);
     assert_eq!(run("/quotas/refresh?provider=a&user=0", 2), 200);
     assert_eq!(cards.0.borrow().len(), 4098);
-    assert_eq!(run("/quotas/refresh?provider=a&user=unknown", 3), 403);
+    assert_eq!(run("/quotas/refresh?provider=a&user=unknown", 3), 200);
+    assert_eq!(cards.0.borrow().len(), 4098);
 }
 #[tokio::test]
 async fn scoped_cards_and_cooldown() {
@@ -407,7 +408,7 @@ async fn scoped_cards_and_cooldown() {
     assert_eq!(refresh("/quotas/refresh?provider=a&user=First", 1), 200);
     assert_eq!(refresh("/quotas/refresh?provider=a&user=first", 30), 200);
     assert_eq!(refresh("/quotas/refresh?provider=a&user=first", 31), 200);
-    assert_eq!(&*cards.log.borrow(), &["a/First", "a/First"]);
+    assert_eq!(&*cards.log.borrow(), &["a/First", "a/first"]);
     assert_eq!(refresh("/quotas/refresh?user=ignored", 32), 200);
     assert_eq!(refresh("/quotas/refresh?user=other", 32), 200);
     assert_eq!(cards.log.borrow().len(), 2);

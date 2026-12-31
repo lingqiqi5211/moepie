@@ -571,6 +571,150 @@ impl Rig {
 }
 
 #[tokio::test]
+async fn f1a_d2_cold_held_refresh_and_provider_refresh_read_the_correct_seats() {
+    let vendor = Vendor::start(Expiry::None, 76).await;
+    let rig = Rig::start(&vendor, false).await;
+    let address = rig.control.address().unwrap();
+    assert!(address.ip().is_loopback());
+    let url = format!("http://{address}/v1/magpie/quotas/refresh");
+    let key = rig.key(Some("two"));
+    let store = rig.control.keys();
+    store
+        .edit(
+            &key.key.id,
+            &store.list().unwrap().revision,
+            access::Edit::Quotas(true),
+            SystemClock.now(),
+        )
+        .unwrap();
+    let before = rig
+        .client
+        .post(&url)
+        .bearer_auth(key.secret())
+        .query(&[("provider", "codex"), ("user", SECOND_USER)])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(before["data"].as_array().unwrap().len(), 1);
+    assert_eq!(before["data"][0]["pin"], "codex/two");
+    let hits = vendor.calls.usage.lock().unwrap().clone();
+    assert_eq!(hits, [("ws-two".into(), "Bearer second".into())]);
+
+    let all = rig
+        .client
+        .post(&url)
+        .query(&[("provider", "codex")])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let mut visits = vendor.calls.usage.lock().unwrap()[1..].to_vec();
+    visits.sort();
+    rig.shutdown().await;
+    assert_eq!(all["data"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        visits,
+        [
+            ("ws-one".into(), "Bearer stale-one".into()),
+            ("ws-two".into(), "Bearer second".into())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn f1a_d2_codex_manual_refresh_reads_a_warm_workspace_again() {
+    let vendor = Vendor::start(Expiry::None, 76).await;
+    let rig = Rig::start(&vendor, false).await;
+    let address = rig.control.address().unwrap();
+    assert!(address.ip().is_loopback());
+    let url = format!("http://{address}/v1/magpie/quotas");
+    let get = rig.client.get(&url).send().await.unwrap();
+    assert!(get.status().is_success());
+    let before = vendor.calls.usage.lock().unwrap().clone();
+    let post = rig
+        .client
+        .post(format!("{url}/refresh"))
+        .query(&[("provider", "codex"), ("user", SECOND_USER)])
+        .send()
+        .await
+        .unwrap();
+    assert!(post.status().is_success());
+    let visits = vendor.calls.usage.lock().unwrap().clone();
+    rig.shutdown().await;
+    assert_eq!(before.len(), 2);
+    assert_eq!(
+        &visits[before.len()..],
+        &[("ws-two".into(), "Bearer second".into())]
+    );
+}
+
+#[tokio::test]
+async fn f1a_codex_quota_refresh_reads_only_the_pinned_workspace() {
+    let vendor = Vendor::start(Expiry::None, 76).await;
+    let rig = Rig::start(&vendor, false).await;
+    let at = rig.control.address().unwrap();
+    assert!(at.ip().is_loopback());
+    let base = format!("http://{at}/v1/magpie/quotas");
+    let refreshed: Value = rig
+        .client
+        .post(format!("{base}/refresh"))
+        .query(&[("provider", "codex"), ("user", SECOND_USER)])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cards: Value = rig
+        .client
+        .get(format!("{base}/cards"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let visits = vendor.calls.usage.lock().unwrap().clone();
+    let home = rig.shutdown().await;
+    assert_eq!(visits, [("ws-two".into(), "Bearer second".into())]);
+    for mut result in [refreshed, cards] {
+        assert_eq!(result["data"].as_array().unwrap().len(), 1);
+        let card = result["data"][0].as_object_mut().unwrap();
+        assert_eq!(card["pin"], "codex/two");
+        assert_eq!(card["windows"][0]["used"], 12.0);
+        // This fixture's saved public user includes the workspace suffix.
+        // The upstream workspace may only appear as part of that user.
+        assert_eq!(card.remove("user"), Some(json!(SECOND_USER)));
+        let remainder = result.to_string();
+        assert!(!remainder.contains("ws-two") && !remainder.contains("Bearer second"));
+    }
+    let mut saved: Value =
+        serde_json::from_slice(&fs::read(home.path("quotas.json")).unwrap()).unwrap();
+    let entries = saved.as_object_mut().unwrap();
+    assert_eq!(entries.len(), 1);
+    let mut entry = entries.remove(&format!("codex/{SECOND_USER}")).unwrap();
+    assert_eq!(
+        entry["quota"].as_object_mut().unwrap().remove("user"),
+        Some(json!(SECOND_USER))
+    );
+    let remainder = entry.to_string();
+    assert!(!remainder.contains("ws-two") && !remainder.contains("rotate-second"));
+}
+
+#[tokio::test]
 async fn production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger() {
     let vendor = Vendor::start(Expiry::None, 76).await;
     let rig = Rig::start(&vendor, false).await;

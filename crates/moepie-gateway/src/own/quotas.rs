@@ -1,10 +1,17 @@
+pub(super) mod cached;
+
 use super::{Call, forbidden, held_error, models::Inventory, unavailable};
 use axum::{
     Json,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use moepie_core::{access::Identity, clock::Timestamp};
+use moepie_core::{
+    access::Identity,
+    accounts::AccountKey,
+    clock::Timestamp,
+    quotas::{Card as QuotaCard, Failure},
+};
 use serde_json::{Value, json};
 use std::{
     collections::{HashSet, VecDeque},
@@ -28,6 +35,45 @@ pub trait Source {
     fn read(&self, query: Read<'_>) -> Vec<Value>;
     fn remote(&self, provider: &str) -> bool;
     fn refresh(&self, provider: &str, user: &str);
+}
+
+#[derive(Clone, Copy)]
+pub enum Request {
+    Cached,
+    Live,
+    Refresh,
+}
+
+/// A successful reading declares whether this call sampled the vendor.
+pub enum Reading {
+    Cached(QuotaCard),
+    Fresh(QuotaCard),
+}
+impl Reading {
+    pub fn new(card: QuotaCard, fresh: bool) -> Self {
+        if fresh {
+            Self::Fresh(card)
+        } else {
+            Self::Cached(card)
+        }
+    }
+
+    pub fn card_mut(&mut self) -> &mut QuotaCard {
+        match self {
+            Self::Cached(card) | Self::Fresh(card) => card,
+        }
+    }
+}
+
+/// A host returns normalized readings for an authorized local seat only.
+pub trait Reader: Send + Sync {
+    fn sample<'a>(
+        &'a self,
+        frame: &'a crate::live::Frame,
+        account: &'a AccountKey,
+        user: &'a str,
+        mode: Request,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<Reading>, Failure>>;
 }
 /// One per listener. No refresh extends an active claim. FIFO ties are
 /// deterministic even when a bulk request claims thousands of cards.
@@ -69,26 +115,30 @@ impl Cooldown {
     }
 }
 const HELD: &str = "this gateway key cannot see those accounts, see GET /v1/magpie/limit";
-struct Scope<'a> {
+pub(super) struct Scope<'a> {
     who: Option<&'a Identity>,
     inventory: &'a Inventory<'a>,
 }
 impl Scope<'_> {
-    fn card(&self, id: &str, user: &str) -> bool {
+    pub(super) fn card(&self, id: &str, user: &str) -> bool {
         let Some(who) = self.who else { return true };
         let inv = self.inventory;
-        let mut models = inv
-            .catalog
-            .models()
-            .iter()
-            .filter(|e| e.provider == id)
-            .peekable();
+        let models = inv.catalog.models().iter().filter(|e| e.provider == id);
+        let signed_in = inv.groups.catalog_of("").filter_map(|row| {
+            (row.group.is_none() && row.entry.provider == id).then_some(row.entry)
+        });
+        let mut allowed = models.map(AsRef::as_ref).chain(signed_in).peekable();
         if id.is_empty()
-            || models.peek().is_none()
-            || !models.all(|e| who.allows_model(inv.groups, id, &e.model.id))
+            || allowed.peek().is_none()
+            || !allowed.all(|e| who.allows_model(inv.groups, id, &e.model.id))
         {
             return false;
         }
+        self.account(id, user)
+    }
+    fn account(&self, id: &str, user: &str) -> bool {
+        let Some(who) = self.who else { return true };
+        let inv = self.inventory;
         let accounts: Vec<_> = inv.accounts.iter().filter(|a| a.provider == id).collect();
         let single = user.trim().is_empty() && accounts.len() == 1;
         let mut matched = false;
@@ -107,7 +157,7 @@ impl Scope<'_> {
             || (field(row, "from").is_empty()
                 && self.card(field(row, "provider"), field(row, "user")))
     }
-    fn reply(&self, mut rows: Vec<Value>, cards: bool) -> Response {
+    pub(super) fn reply(&self, mut rows: Vec<Value>, cards: bool) -> Response {
         let had = !rows.is_empty();
         rows.retain(|v| self.visible(v));
         if cards && had && rows.is_empty() {
@@ -117,7 +167,7 @@ impl Scope<'_> {
             for row in &mut rows {
                 if let Some(windows) = row.get_mut("windows").and_then(Value::as_array_mut) {
                     for win in windows.iter_mut().filter_map(Value::as_object_mut) {
-                        for key in ["holds", "holdsWhy", "spend", "spendWhy"] {
+                        for key in ["holds", "holdsWhy", "routed", "spend", "spendWhy"] {
                             win.remove(key);
                         }
                     }
@@ -140,7 +190,10 @@ pub(super) fn authorize(call: Call<'_>) -> Result<Option<&Identity>, Box<Respons
     }
     Ok(who)
 }
-fn scope<'a>(call: Call<'a>, inventory: &'a Inventory<'a>) -> Result<Scope<'a>, Box<Response>> {
+pub(super) fn scope<'a>(
+    call: Call<'a>,
+    inventory: &'a Inventory<'a>,
+) -> Result<Scope<'a>, Box<Response>> {
     Ok(Scope {
         who: authorize(call)?,
         inventory,
@@ -215,40 +268,64 @@ pub fn refresh(
         if gap.claim("", "", now) {
             source.refresh("", "")
         }
-    } else {
-        let mut found = false;
-        let mut cached = false;
+    } else if id.is_empty() {
         for row in source.read(Read::Cards) {
             let p = field(&row, "provider");
             let u = field(&row, "user");
-            cached |= p == id;
-            if p.is_empty()
-                || p.contains('/')
-                || !field(&row, "from").is_empty()
-                || !id.is_empty()
-                    && (p != id
-                        || !user.trim().is_empty()
-                            && u.trim().to_lowercase() != user.trim().to_lowercase())
-                || !scope.visible(&row)
-                || source.remote(p)
+            if !p.is_empty()
+                && !p.contains('/')
+                && field(&row, "from").is_empty()
+                && scope.visible(&row)
+                && !source.remote(p)
+                && gap.claim(p, u, now)
             {
-                continue;
-            }
-            found = true;
-            if gap.claim(p, u, now) {
                 source.refresh(p, u);
             }
         }
-        if !found && !id.is_empty() && scope.who.is_some() {
-            return held_error(HELD);
-        }
-        if !cached
-            && !id.is_empty()
-            && inv.catalog.listing(&id).is_some()
-            && gap.claim(&id, "", now)
-        {
-            source.refresh(&id, "");
+    } else {
+        match refresh_user(inv, source, &id, &user) {
+            Ok(Some(target)) if gap.claim(&id, &target, now) => source.refresh(&id, &target),
+            Err(()) if scope.who.is_some() => return held_error(HELD),
+            _ => {}
         }
     }
     scope.reply(source.read(Read::Cards), true)
+}
+
+fn refresh_user(
+    inv: &Inventory<'_>,
+    source: &dyn Source,
+    id: &str,
+    user: &str,
+) -> Result<Option<String>, ()> {
+    use moepie_core::quotas::user_key;
+    let wanted = user_key(user);
+    let mut accounts = inv
+        .accounts
+        .iter()
+        .filter(|account| account.provider == id)
+        .peekable();
+    if accounts.peek().is_some() {
+        return Ok(
+            (wanted.is_empty() || accounts.any(|account| user_key(account.user) == wanted))
+                .then_some(wanted),
+        );
+    }
+    let cards = source.read(Read::Cards);
+    let mut matching = cards
+        .iter()
+        .filter(|row| field(row, "provider") == id)
+        .peekable();
+    if matching.peek().is_some() {
+        let mut local = matching
+            .filter(|row| field(row, "from").is_empty())
+            .peekable();
+        if local.peek().is_none() {
+            return Err(());
+        }
+        return Ok(local
+            .find(|row| wanted.is_empty() || user_key(field(row, "user")) == wanted)
+            .map(|row| field(row, "user").to_owned()));
+    }
+    Ok(inv.catalog.listing(id).map(|_| String::new()))
 }

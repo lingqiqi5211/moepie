@@ -172,6 +172,8 @@ enum Tables {
 pub struct Services {
     pub clock: Arc<dyn Clock>,
     pub accounts: Option<Arc<dyn Accounts>>,
+    pub quotas: Arc<moepie_core::quotas::Store>,
+    pub quota_reader: Option<Arc<dyn crate::own::quotas::Reader>>,
     #[doc(hidden)]
     pub claude: Option<Arc<dyn crate::claude_bridge::Host>>,
     pub affinity: Affinity,
@@ -186,6 +188,8 @@ impl Services {
         Self {
             clock,
             accounts: None,
+            quotas: Default::default(),
+            quota_reader: None,
             claude: None,
             affinity: Default::default(),
             transport: None,
@@ -222,6 +226,8 @@ impl Services {
         Ok(Self {
             clock,
             accounts: None,
+            quotas: Default::default(),
+            quota_reader: None,
             claude: None,
             affinity: Affinity::open(root.join("affinity.json"), now.as_millisecond()).await,
             transport: None,
@@ -243,8 +249,9 @@ impl Services {
         // Independent writers. A blocked file must not prevent either of
         // the other writers from receiving its final save request.
         let save = async {
-            let (affinity, ledger, outage) = tokio::join!(
+            let (affinity, quotas, ledger, outage) = tokio::join!(
                 self.affinity.flush(),
+                self.quotas.shutdown(),
                 async {
                     match &self.billing {
                         Some(b) => b.shutdown().await,
@@ -258,7 +265,7 @@ impl Services {
                     }
                 }
             );
-            affinity.and(ledger).and(outage)
+            affinity.and(ledger).and(outage).and(quotas)
         };
         tokio::time::timeout(std::time::Duration::from_secs(30), save)
             .await

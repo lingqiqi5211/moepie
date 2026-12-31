@@ -42,6 +42,8 @@ mod freshness;
 mod legacy;
 #[path = "google_assist/lifecycle.rs"]
 mod lifecycle;
+#[path = "google_assist/quotas.rs"]
+mod quotas;
 #[path = "google_assist/variants.rs"]
 mod variants;
 #[path = "google_assist/wire.rs"]

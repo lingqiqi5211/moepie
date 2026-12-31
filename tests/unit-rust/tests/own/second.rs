@@ -216,11 +216,12 @@ fn refresh_uses_local_provider() {
     assert_eq!(run("remote", None), 400);
     assert_eq!(run("forward", Some(&key)), 403);
     assert_eq!(run("forward", None), 200);
-    assert_eq!(run("cold", Some(&key)), 403);
+    assert_eq!(run("cold", Some(&key)), 200);
     assert_eq!(run("absent", None), 200);
-    assert!(cards.log.borrow().is_empty());
+    assert_eq!(cards.log.borrow().as_slice(), ["cold/"]);
+
     assert_eq!(run("a&user=%20", Some(&key)), 200);
     assert_eq!(run("cold", None), 200);
     assert_eq!(run("cold&user=other", None), 200);
-    assert_eq!(cards.log.borrow().as_slice(), ["a/Alice", "cold/"]);
+    assert_eq!(cards.log.borrow().as_slice(), ["cold/", "a/Alice"]);
 }

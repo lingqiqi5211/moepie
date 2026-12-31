@@ -19,6 +19,7 @@ pub mod plugins;
 pub mod pricing;
 pub mod proc;
 pub mod providers;
+pub mod quotas;
 pub mod routes;
 #[doc(hidden)]
 pub mod secrets;

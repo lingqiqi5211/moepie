@@ -43,6 +43,7 @@ pub struct Window {
     pub limit: Limit,
     pub aside: bool,
     pub text: bool,
+    pub unlimited: bool,
     /// Only set for an Antigravity reading that groups effort variants.
     pub family: bool,
     pub reset_secs: u64,

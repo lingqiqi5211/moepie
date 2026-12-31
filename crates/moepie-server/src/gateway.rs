@@ -3,6 +3,7 @@
 mod codex;
 pub(crate) mod copilot;
 pub(crate) mod google;
+mod quotas;
 pub use google::{Reading as GoogleReading, read_usage as google_usage};
 
 use crate::{
@@ -192,8 +193,14 @@ impl Running {
         let gateway = directory_gateway(
             &runtime,
             sockets,
-            Some(accounts),
-            claude_host,
+            AccountHosts {
+                routing: Some(accounts),
+                claude: claude_host,
+                quotas: Some(Arc::new(quotas::Host {
+                    runtime: runtime.clone(),
+                    codex: codex.clone(),
+                })),
+            },
             client.clone(),
         )
         .await?;
@@ -230,8 +237,16 @@ impl Running {
             )
         })?;
         let host = Arc::new(login.gateway_host());
-        let gateway =
-            directory_gateway(&runtime, Sockets::default(), None, Some(host), builder()?).await?;
+        let gateway = directory_gateway(
+            &runtime,
+            Sockets::default(),
+            AccountHosts {
+                claude: Some(host),
+                ..AccountHosts::default()
+            },
+            builder()?,
+        )
+        .await?;
         Ok(Self {
             gateway,
             sign_in: None,
@@ -318,18 +333,25 @@ fn current_readings(
     }
 }
 
+#[derive(Default)]
+struct AccountHosts {
+    routing: Option<Arc<dyn moepie_gateway::live::Accounts>>,
+    claude: Option<Arc<dyn moepie_gateway::claude_bridge::Host>>,
+    quotas: Option<Arc<dyn moepie_gateway::own::quotas::Reader>>,
+}
+
 async fn directory_gateway(
     runtime: &Arc<Runtime>,
     sockets: Sockets,
-    accounts: Option<Arc<dyn moepie_gateway::live::Accounts>>,
-    claude_host: Option<Arc<dyn moepie_gateway::claude_bridge::Host>>,
+    hosts: AccountHosts,
     client: reqwest::Client,
 ) -> io::Result<Gateway> {
     let dir = runtime.root.join("v2");
     let signatures = Arc::new(Signatures::new(&dir));
     let cache = Mutex::new(None::<Arc<Frame>>);
     let source = runtime.clone();
-    let child_loopback = claude_host
+    let child_loopback = hosts
+        .claude
         .as_ref()
         .and(runtime.claude.as_ref())
         .map(|login| login.child_loopback());
@@ -365,8 +387,13 @@ async fn directory_gateway(
         frame
     };
     let mut services = Services::open(&dir, pin(), runtime.clock.clone()).await?;
-    services.accounts = accounts;
-    services.claude = claude_host;
+    if hosts.quotas.is_some() {
+        services.quotas =
+            Arc::new(moepie_core::quotas::Store::open(&runtime.root, runtime.clock.now()).await?);
+    }
+    services.quota_reader = hosts.quotas;
+    services.accounts = hosts.routing;
+    services.claude = hosts.claude;
     services.transport = Some(Arc::new(Transport::new(
         runtime.pin().connections.clients.clone(),
     )));

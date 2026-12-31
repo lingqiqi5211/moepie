@@ -77,8 +77,8 @@ impl Host {
                 let Some(flight) = self.quotas.claim(
                     &row.login.key,
                     &Arc::downgrade(&snapshot),
-                    &seat.observed,
-                    seat.access_only,
+                    seat,
+                    moepie_gateway::own::quotas::Request::Live,
                 ) else {
                     continue;
                 };

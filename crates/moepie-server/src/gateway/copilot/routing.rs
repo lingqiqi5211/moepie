@@ -47,8 +47,14 @@ impl Host {
                     provider: ID.into(),
                     id: row.id.clone(),
                 };
-                if let Some(usage) =
-                    Self::usage(&self.runtime, &frame.generation, key, row.user.clone()).await
+                if let Ok(Some(usage)) = Self::usage(
+                    &self.runtime,
+                    &frame.generation,
+                    key,
+                    row.user.clone(),
+                    QuotaRequest::Live,
+                )
+                .await
                 {
                     samples.push((index, usage));
                 }

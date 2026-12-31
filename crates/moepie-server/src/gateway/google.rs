@@ -1,6 +1,9 @@
 //! Sign an admitted Google account and read its private Code Assist metadata.
 mod listing;
 mod metadata;
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/tests/assembly/google_quota_renewal.rs"]
+mod quota_renewal_test;
 mod usage;
 pub(crate) use listing::listing;
 pub(super) use usage::UsageTasks;
@@ -80,8 +83,16 @@ struct Sample {
     usage: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SampleFor {
+    Models,
+    Usage,
+    Cached,
+    Refresh,
+}
+
 impl SeatState {
-    fn cached(&self, ready: &Ready, usage: bool) -> Option<Arc<Info>> {
+    fn cached(&self, ready: &Ready, purpose: SampleFor) -> Option<Arc<Info>> {
         self.sample
             .lock()
             .unwrap()
@@ -90,8 +101,9 @@ impl SeatState {
                 sample.record.get() == ready.row.record.get()
                     && sample.revision == ready.revision
                     && Arc::ptr_eq(&sample.connections, &ready.connections)
-                    && sample.fetched.elapsed() < Duration::from_secs(60)
-                    && (!usage || sample.usage)
+                    && (purpose == SampleFor::Cached
+                        || sample.fetched.elapsed() < Duration::from_secs(60))
+                    && (purpose == SampleFor::Models || sample.usage)
             })
             .map(|sample| sample.info.clone())
     }
@@ -112,6 +124,7 @@ const REFRESH_LEAD: Duration = Duration::from_secs(120);
 struct Token {
     access: String,
     observed: Observed,
+    grant: Option<Observed>,
     live: bool,
     fresh: bool,
     unified: Option<antigravity::Token>,
@@ -128,6 +141,7 @@ impl Token {
                 Self {
                     fresh: auth.live_at(horizon),
                     access: auth.access_token,
+                    grant: Observed::new(observed.seat.clone(), auth.refresh_token.as_bytes()).ok(),
                     observed,
                     live,
                     unified: None,
@@ -137,9 +151,12 @@ impl Token {
         } else {
             let saved = Saved::read(row)?;
             let (token, project) = saved.for_gateway(row, now)?;
+            let observed = token.observed()?;
             let grant = Self {
                 access: token.auth().access_token.clone(),
-                observed: token.observed()?,
+                grant: Observed::new(observed.seat.clone(), token.auth().refresh_token.as_bytes())
+                    .ok(),
+                observed,
                 fresh: token.live_at(horizon),
                 live: token.live_at(now),
                 unified: (token.track() == Track::Unified).then_some(token),
@@ -273,9 +290,12 @@ impl Check<'_> {
             return Err(Error::Conflict);
         }
         let host = renewals.ok_or(Error::Unavailable)?;
-        host.renew(self.key.clone(), ready.token.observed).await?;
+        let renewed = host.renew(self.key.clone(), ready.token.observed).await?;
         let after = self.ready(rt)?;
-        if after.project != ready.project || !Arc::ptr_eq(&after.connections, &ready.connections) {
+        if after.token.observed != renewed.observed
+            || after.project != ready.project
+            || !Arc::ptr_eq(&after.connections, &ready.connections)
+        {
             return Err(Error::Conflict);
         }
         if !after.token.live {
@@ -285,11 +305,45 @@ impl Check<'_> {
     }
 
     fn unchanged(&self, rt: &Runtime, ready: &Ready) -> bool {
-        self.ready(rt).is_ok_and(|after| {
-            after.token.live
-                && after.row.record.get() == ready.row.record.get()
-                && Arc::ptr_eq(&after.connections, &ready.connections)
-        })
+        self.ready(rt).is_ok_and(|after| ready.unchanged(&after))
+    }
+
+    fn verify_usage(&self, rt: &Runtime, before: &Ready) -> Result<(), Error> {
+        let after = self.ready(rt)?;
+        before.verify_usage(
+            &after,
+            std::ptr::eq(self.generation, rt.pin().generation.as_ref()),
+        )
+    }
+}
+
+impl Ready {
+    fn unchanged(&self, after: &Self) -> bool {
+        after.token.live
+            && after.row.record.get() == self.row.record.get()
+            && Arc::ptr_eq(&after.connections, &self.connections)
+    }
+
+    fn verify_usage(&self, after: &Self, same_generation: bool) -> Result<(), Error> {
+        if self.unchanged(after) {
+            return Ok(());
+        }
+        // Matching account IDs and names are insufficient: a login may have
+        // been replaced with a different grant while the request was in flight.
+        if same_generation
+            && after.token.live
+            && self.token.grant.is_some()
+            && self.token.grant == after.token.grant
+            && self.token.unified.is_some() == after.token.unified.is_some()
+            && self.token.observed != after.token.observed
+            && self.project == after.project
+            && self.proxy == after.proxy
+            && self.revision == after.revision
+            && Arc::ptr_eq(&self.connections, &after.connections)
+        {
+            return Err(Error::Busy);
+        }
+        Err(Error::Conflict)
     }
 }
 
@@ -297,20 +351,26 @@ async fn load(
     rt: &Runtime,
     check: &Check<'_>,
     ready: &Ready,
-    with_usage: bool,
-) -> Result<Arc<Info>, Error> {
+    purpose: SampleFor,
+) -> Result<(Arc<Info>, bool), Error> {
     if !ready.token.live {
         return Err(Error::Unavailable);
     }
     let seat = rt.google.seat(check.key);
-    if let Some(info) = seat.cached(ready, with_usage) {
-        return Ok(info);
+    if purpose != SampleFor::Refresh
+        && let Some(info) = seat.cached(ready, purpose)
+    {
+        return Ok((info, false));
     }
-    let info = Arc::new(metadata::load(rt, ready, with_usage).await?);
-    if !check.unchanged(rt, ready) {
+    let with_usage = purpose != SampleFor::Models;
+    let result = metadata::load(rt, ready, with_usage).await;
+    if with_usage {
+        check.verify_usage(rt, ready)?;
+    } else if !check.unchanged(rt, ready) {
         return Err(Error::Conflict);
     }
-    if with_usage || seat.cached(ready, true).is_none() {
+    let info = Arc::new(result?);
+    if with_usage || seat.cached(ready, SampleFor::Usage).is_none() {
         *seat.sample.lock().unwrap() = Some(Sample {
             record: ready.row.record.clone(),
             revision: ready.revision.clone(),
@@ -320,7 +380,7 @@ async fn load(
             usage: with_usage,
         });
     }
-    Ok(info)
+    Ok((info, true))
 }
 
 pub(crate) async fn sign(
@@ -351,7 +411,7 @@ pub(crate) async fn sign(
     let ready = check
         .before_send(rt, check.ready(rt)?, Some(renewals))
         .await?;
-    let info = load(rt, &check, &ready, false).await?;
+    let (info, _) = load(rt, &check, &ready, SampleFor::Models).await?;
     if !check.unchanged(rt, &ready) {
         return Err(Error::Conflict);
     }
@@ -405,14 +465,17 @@ pub struct Reading {
     pub observed_at: Timestamp,
     pub plan: String,
     pub windows: Vec<quota::Window>,
+    pub(super) sampled: bool,
 }
 
-async fn usage(
+pub(super) async fn usage(
     rt: &Runtime,
     generation: &Generation,
     key: &AccountKey,
     user: &str,
-) -> Option<Reading> {
+    mode: moepie_gateway::own::quotas::Request,
+) -> Result<Option<Reading>, Error> {
+    use moepie_gateway::own::quotas::Request;
     let check = Check {
         generation,
         key,
@@ -420,15 +483,30 @@ async fn usage(
         model: None,
         test_off: false,
     };
-    let ready = check.ready(rt).ok()?;
-    let host = rt.google.renewals.lock().unwrap().upgrade();
-    let ready = check.before_send(rt, ready, host.as_ref()).await.ok()?;
-    let info = load(rt, &check, &ready, true).await.ok()?;
-    check.unchanged(rt, &ready).then(|| Reading {
+    let ready = check.ready(rt)?;
+    let (ready, info, sampled) = if matches!(mode, Request::Cached) {
+        let Some(info) = rt.google.seat(key).cached(&ready, SampleFor::Cached) else {
+            return Ok(None);
+        };
+        (ready, info, false)
+    } else {
+        let host = rt.google.renewals.lock().unwrap().upgrade();
+        let ready = check.before_send(rt, ready, host.as_ref()).await?;
+        let purpose = if matches!(mode, Request::Refresh) {
+            SampleFor::Refresh
+        } else {
+            SampleFor::Usage
+        };
+        let (info, sampled) = load(rt, &check, &ready, purpose).await?;
+        (ready, info, sampled)
+    };
+    check.verify_usage(rt, &ready)?;
+    Ok(Some(Reading {
         observed_at: info.observed_at,
         plan: info.project.plan.clone(),
         windows: info.windows.clone(),
-    })
+        sampled,
+    }))
 }
 
 pub async fn read_usage(rt: &Runtime, key: &AccountKey) -> Option<Reading> {
@@ -447,7 +525,16 @@ pub async fn read_usage(rt: &Runtime, key: &AccountKey) -> Option<Reading> {
         .get(&key.provider)?
         .iter()
         .find(|a| a.login.key == *key)?;
-    usage(rt, &active.generation, key, &row.login.user).await
+    usage(
+        rt,
+        &active.generation,
+        key,
+        &row.login.user,
+        moepie_gateway::own::quotas::Request::Live,
+    )
+    .await
+    .ok()
+    .flatten()
 }
 
 pub(super) fn readings(
@@ -499,7 +586,7 @@ pub(super) fn readings(
             if !ready.token.live {
                 continue;
             }
-            if let Some(info) = seat.cached(&ready, true) {
+            if let Some(info) = seat.cached(&ready, SampleFor::Usage) {
                 if !info.project.plan.is_empty() {
                     row.plan.clone_from(&info.project.plan);
                 }
@@ -533,7 +620,7 @@ pub(super) fn readings(
                         model: None,
                         test_off: false,
                     };
-                    let _ = load(&runtime, &check, &ready, true).await;
+                    let _ = load(&runtime, &check, &ready, SampleFor::Usage).await;
                 });
             }
         }

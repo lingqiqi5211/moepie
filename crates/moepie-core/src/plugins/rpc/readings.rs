@@ -57,6 +57,12 @@ pub struct Window {
     pub unit: String,
     pub span: f64,
     pub model: String,
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub pool: String,
+    #[serde(default)]
+    pub credits: bool,
     pub models: Vec<String>,
     pub not_models: Vec<String>,
     pub aside: bool,

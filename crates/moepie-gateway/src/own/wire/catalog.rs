@@ -1,5 +1,6 @@
 use super::super::accounts::Item;
 use super::*;
+use crate::plan::Readings;
 use models::{Account, Inventory};
 
 /// Only enabled credentials that can actually serve the named model count
@@ -9,9 +10,17 @@ pub(crate) fn with_inventory<T>(
     now: Timestamp,
     f: impl FnOnce(&Inventory<'_>) -> T,
 ) -> T {
+    with_readings(frame, now, &frame.plugin_readings(), f)
+}
+
+pub(crate) fn with_readings<T>(
+    frame: &Frame,
+    now: Timestamp,
+    readings: &Readings,
+    f: impl FnOnce(&Inventory<'_>) -> T,
+) -> T {
     let g = &frame.generation;
     let preferences = &g.settings.preferences;
-    let plugin = frame.plugin_readings();
     let mut extra = Vec::new();
     let mut rules = Vec::new();
     let mut plugin_providers = Vec::new();
@@ -29,19 +38,22 @@ pub(crate) fn with_inventory<T>(
             );
         }
         let mut add = |id, user, item| rules.push((&p.id, id, user, list, item));
-        if let Some(directory) = frame.plugins.as_ref().filter(|d| d.owns(&p.id)) {
+        let plugin = frame.plugins.as_ref().filter(|d| d.owns(&p.id));
+        if plugin.is_some() {
             plugin_providers.push(p.id.as_str());
+        }
+        if let Some(seats) = readings.accounts.get(&p.id) {
             if p.enabled
-                && directory.serving(&p.id).is_some()
-                && !plugin.unavailable_accounts.contains(&p.id)
+                && plugin.is_none_or(|d| d.serving(&p.id).is_some())
+                && !readings.unavailable_accounts.contains(&p.id)
             {
-                for seat in plugin.accounts.get(&p.id).into_iter().flatten() {
+                for seat in seats {
                     if seat.current(now.as_millisecond()) {
                         add(seat.id.as_str(), seat.user.as_str(), Item::Login(seat));
                     }
                 }
             }
-        } else {
+        } else if plugin.is_none() {
             for k in p.enabled_keys(now) {
                 add(&k.id, k.label.as_deref().unwrap_or(&k.id), Item::Key(k));
             }
