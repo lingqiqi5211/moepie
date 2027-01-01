@@ -1,8 +1,7 @@
 //! Exercise the same outer router as production. Substitute only the facts
 //! obtained from the accepted loopback socket, never an HTTP header.
-#[path = "../../../support/home.rs"]
-pub(super) mod home;
 use super::*;
+pub(super) use crate::test_home as home;
 use axum::extract::ConnectInfo;
 use moepie_core::clock::SystemClock;
 use moepie_gateway::guard::allow::{Wsl, WslKey};

@@ -36,3 +36,7 @@ pub use plugins::{
     LoginTarget as PluginLoginTarget,
 };
 pub use serve::{DEFAULT_ADDR, healthcheck, local_addr, serve};
+
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/private/home.rs"]
+mod test_home;

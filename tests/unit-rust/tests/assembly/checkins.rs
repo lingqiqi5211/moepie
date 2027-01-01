@@ -80,20 +80,24 @@ fn runtime(h: &TestSandbox, peer: SocketAddr, clock: Arc<ManualClock>) -> Arc<Ru
 
 // An active blocking watchdog prevents the paused Tokio clock from advancing
 // on its own while real Bun stdio or loopback I/O is pending.
-async fn wall<T>(work: impl Future<Output = T>) -> T {
-    let (finished, wait) = std::sync::mpsc::channel::<()>();
-    let mut watchdog =
-        tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(15)));
-    let result = tokio::select! {
-        biased;
-        result = work => Some(result),
-        _ = &mut watchdog => None,
-    };
-    drop(finished);
-    if result.is_some() {
-        let _ = watchdog.await;
+#[track_caller]
+fn wall<T>(work: impl Future<Output = T>) -> impl Future<Output = T> {
+    let caller = std::panic::Location::caller();
+    async move {
+        let (finished, wait) = std::sync::mpsc::channel::<()>();
+        let mut watchdog =
+            tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(15)));
+        let result = tokio::select! {
+            biased;
+            result = work => Some(result),
+            _ = &mut watchdog => None,
+        };
+        drop(finished);
+        if result.is_some() {
+            let _ = watchdog.await;
+        }
+        result.unwrap_or_else(|| panic!("mounted check-in timed out at {caller}"))
     }
-    result.expect("mounted check-in did not reach the expected condition")
 }
 
 async fn published(server: &TestServer) {

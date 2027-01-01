@@ -1,5 +1,8 @@
 //! The serving host owns both automatic and trusted local check-ins.
 
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/tests/assembly/checkin_publication.rs"]
+mod publication_tests;
 mod status;
 pub use status::Status;
 
@@ -112,7 +115,10 @@ impl Worker {
             stop: signal.clone(),
         };
         let task = tokio::spawn(async move {
-            let run = Runner { runtime };
+            let run = Runner {
+                runtime,
+                pin: Runtime::pin,
+            };
             tokio::join!(run.automatic(signal.clone()), run.manual(pending, signal),);
         });
         Self { stop, task, local }
@@ -172,7 +178,20 @@ struct Inventory {
 }
 
 impl Inventory {
-    fn read(runtime: &Runtime, job: &Job) -> Result<Self> {
+    fn read(runtime: &Runtime, job: &Job, pin: &impl Fn(&Runtime) -> Arc<Frame>) -> Result<Self> {
+        // A relist can publish between refresh and the freshness check. Retry
+        // only this local read, never the reservation or the vendor request.
+        match Self::read_once(runtime, job, pin) {
+            Err(Error::Changed) => Self::read_once(runtime, job, pin),
+            result => result,
+        }
+    }
+
+    fn read_once(
+        runtime: &Runtime,
+        job: &Job,
+        pin: &impl Fn(&Runtime) -> Arc<Frame>,
+    ) -> Result<Self> {
         job.check()?;
         if accounts::discovery_disabled(&runtime.root).map_err(|_| Error::Policy)? {
             return Err(Error::Disabled);
@@ -180,7 +199,7 @@ impl Inventory {
         runtime
             .refresh(false, || job.stopped())
             .map_err(|_| Error::Changed)?;
-        let frame = runtime.pin();
+        let frame = pin(runtime);
         let settings = CheckinSettings::read(&runtime.root).map_err(|_| Error::Policy)?;
         if settings.policy.discovery_off {
             return Err(Error::Disabled);
@@ -438,11 +457,15 @@ impl Bound {
     }
 }
 
-struct Runner {
+struct Runner<P> {
     runtime: Arc<Runtime>,
+    pin: P,
 }
 
-impl Runner {
+impl<P> Runner<P>
+where
+    P: Fn(&Runtime) -> Arc<Frame> + Clone + Send + Sync + 'static,
+{
     async fn automatic(&self, mut stop: Signal) {
         tokio::select! {
             biased;
@@ -516,8 +539,8 @@ impl Runner {
     async fn attempt(&self, key: AccountKey, mut job: Job) -> Result<ResultRow> {
         let selected = key.clone();
         let (bound, begin) = self
-            .block(&job, move |runtime, job| {
-                let inventory = Inventory::read(runtime, job)?;
+            .block(&job, move |runtime, job, pin| {
+                let inventory = Inventory::read(runtime, job, pin)?;
                 let bound = inventory.bind(&selected, job.mode)?;
                 job.check()?;
                 let begin = runtime.checkins.begin(
@@ -543,8 +566,8 @@ impl Runner {
 
         let selected = key.clone();
         let mut current = self
-            .block(&job, move |runtime, job| {
-                Inventory::read(runtime, job)?.bind(&selected, job.mode)
+            .block(&job, move |runtime, job, pin| {
+                Inventory::read(runtime, job, pin)?.bind(&selected, job.mode)
             })
             .await?;
         bound.check_same(&current, None)?;
@@ -566,15 +589,9 @@ impl Runner {
         reservation: Attempt,
         receipt: Receipt,
     ) -> Result<ResultRow> {
-        self.block(&job, move |runtime, job| {
+        self.block(&job, move |runtime, job, pin| {
             let key = &reservation.candidate().target().key;
-            // A new list can arrive between refresh and the publication check.
-            // Re-read the local view once. Never repeat the vendor action.
-            let inventory = match Inventory::read(runtime, job) {
-                Err(Error::Changed) => Inventory::read(runtime, job),
-                result => result,
-            };
-            let latest = inventory
+            let latest = Inventory::read(runtime, job, pin)
                 .and_then(|inventory| inventory.bind(key, job.mode))
                 .map_err(|_| Error::Unconfirmed)?;
             current
@@ -589,13 +606,14 @@ impl Runner {
     async fn block<T: Send + 'static>(
         &self,
         job: &Job,
-        work: impl FnOnce(&Runtime, &Job) -> Result<T> + Send + 'static,
+        work: impl FnOnce(&Runtime, &Job, &P) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let runtime = self.runtime.clone();
+        let pin = self.pin.clone();
         let job = job.clone();
         // The worker owns the join even during shutdown. An atomic write that
         // has already started must finish before the host reports shutdown.
-        spawn_blocking(move || work(&runtime, &job))
+        spawn_blocking(move || work(&runtime, &job, &pin))
             .await
             .map_err(|_| Error::Unavailable)?
     }

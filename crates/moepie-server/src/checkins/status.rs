@@ -1,9 +1,11 @@
 //! Trusted local read. Keep presentation separate from scheduling and HTTP reports.
 use super::{AccountKey, Error, Inventory, Job, Local, MANUAL_BUDGET, Mode, Result};
+use crate::live::{Frame, Runtime};
 use moepie_core::quotas::{
     Card, Checkin, LocatedCard,
     checkins::{FailureReason, Reading, Shown},
 };
+use std::sync::Arc;
 use tokio::{task::spawn_blocking, time::Instant};
 
 pub struct Status {
@@ -18,6 +20,14 @@ pub struct Status {
 
 impl Local {
     pub(crate) async fn status(&self, key: AccountKey) -> Result<Status> {
+        self.status_with(key, Runtime::pin).await
+    }
+
+    pub(super) async fn status_with(
+        &self,
+        key: AccountKey,
+        pin: impl Fn(&Runtime) -> Arc<Frame> + Send + 'static,
+    ) -> Result<Status> {
         let runtime = self.runtime.upgrade().ok_or(Error::Stopped)?;
         let job = Job {
             stop: self.stop.clone(),
@@ -27,7 +37,7 @@ impl Local {
         // A status lookup must not wait behind a blocked plugin hook or
         // acquire a reservation. Reading a broken journal can return stale data.
         spawn_blocking(move || {
-            let inventory = Inventory::read(&runtime, &job)?;
+            let inventory = Inventory::read(&runtime, &job, &pin)?;
             let row = inventory.candidate(&key)?;
             let supported = row.supported();
             let automatic = supported

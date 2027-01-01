@@ -2,6 +2,36 @@
 use super::*;
 
 impl Runtime {
+    // Prepare a real host answer in advance. The test decides exactly when the
+    // worker's watch notification reaches the pinned check-in reader.
+    pub(crate) async fn checkin_listing(&self, env: Environment) -> (Host, impl Fn() + use<>) {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let store = Arc::new(Store::new(bun::Runtime::new(env, client)));
+        let files = Files::inspect(&store, self).await.unwrap();
+        assert!(!files.disabled);
+        let host = store
+            .host(files.init.clone(), Arc::new(|_| {}))
+            .await
+            .unwrap();
+        let mut listing = Listed::new(&self.root, &files.init);
+        assert!(listing.start(&host, Default::default(), None));
+        let rows = listing.finish().await.unwrap();
+        assert!(rows.answered());
+        let update = Arc::new(Publication {
+            rows,
+            origin: Origin {
+                store,
+                init: files.init,
+                targets: files.targets,
+                disabled: files.disabled,
+            },
+        });
+        let current = self.plugins.current.clone();
+        (host, move || {
+            current.send_replace(Some(update.clone()));
+        })
+    }
+
     // Publish the same directory event as the worker, without starting a Bun process.
     pub(crate) fn publish_fixture_plugin(&self, id: &str) {
         let env = Environment {
