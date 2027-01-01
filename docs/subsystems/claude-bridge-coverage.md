@@ -24,12 +24,27 @@ and `claudeRunsMost`.
 | Mode | Input and completion |
 | --- | --- |
 | Interactive, the default | Start a pseudo-terminal. Wait for the prompt and, if needed, tool discovery. Paste the turn. Match the workspace, session and user input in the transcript before forwarding a reply. An unavailable terminal ends this attempt without starting Print. |
-| Print, selected by `claudePrintMode=true` | Start `claude -p` with stream JSON. Send one input line. Wait for the CLI result and process status before reporting success. |
+| Print, selected by `claudePrintMode=true` | Start `claude -p` with stream JSON. Send the initial user record. A written tool call can trigger one corrective turn. Wait for the CLI result and process status before reporting success. |
 
 Interactive requests that require URL images, a structured output format or
 explicit preservation of client cache marks fail before the CLI starts.
 The host can release verified text before the final result. A disconnect
 still cancels the worker and triggers cleanup.
+
+## Tool calls written as text
+
+When tools are available, the bridge can hold a line that looks like a call
+and ask the same process to invoke the tool. Only a real invocation reaches
+the client as `tool_use`. Earlier text survives, including examples in the
+middle of a line. The bridge keeps a repeated written call as text and also
+keeps the original text when the corrective input is unavailable. The two
+turns contribute to the same usage total. Streamed events and complete JSON
+responses share the assistant message used to match the next tool result.
+
+The [seven legacy cases](textcalls-coverage.md#other-routes) map to the
+[bridge tests](../../tests/unit-rust/tests/claude/bridge_written.rs).
+[Continuation and cleanup tests](../../tests/unit-rust/tests/claude/bridge_revision.rs)
+check multi-block replies, input closure, usage and transcript ownership.
 
 ## Interactive text and images
 
@@ -115,8 +130,10 @@ or unreadable configuration blocks it.
    fails, requests needing either one stop before the guest receives the
    launch record. Text requests without those requirements can continue.
 5. [Linux supervision](../../crates/moepie-core/src/proc/wsl_guest.rs) owns
-   the descendants. In Print mode with tools, a successful result permits
-   the host to send one zero byte to finish the child's input. The host
+   the descendants. For Print with tools, private protocol v5 allows one
+   optional corrective `user` line after the initial record. The line must
+   fit in 4,096 bytes including the newline. A final successful result lets
+   the host send one zero byte to finish the child's input. The host
    keeps the control pipe open while waiting up to ten seconds for exit.
    Host EOF cancels the run. A Windows process exit alone cannot release the
    account. An armed reservation needs the matching cleanup receipt, even
@@ -132,7 +149,7 @@ or unreadable configuration blocks it.
 | [Terminal pacing](../../tests/unit-rust/src/private/claude_bridge_images.rs) and [transcript](../../tests/unit-rust/src/private/claude_bridge_transcript.rs) | Split redraws, literal and repeated image numbers, private file cleanup, reordered blocks, source paths, exact read boundaries and folded text. [Format cases](../../tests/unit-rust/src/private/claude_bridge_pasted.rs) cover size and geometry checks. |
 | `moepie-core` library, `proc::wsl_` | Framing, settings and distribution names. Linux also checks snapshot ownership, child reaping, pipes and socket half-close. |
 | `moepie-gateway` library, `claude_bridge::wsl` | Windows checks file pinning, version and architecture, partial input and slow path mapping. |
-| [Opt-in Windows tests](../../tests/unit-rust/src/private/claude_bridge_wsl.rs) | A running `Ubuntu-26.04` with an isolated helper and [synthetic CLI](../../tests/unit-rust/fixtures/claude_wsl.py) exercises resume, image paths, tools, proxy reachability, cancellation and exit status. The tests choose a fixed distribution and skip installed CLI discovery. |
+| [Opt-in Windows tests](../../tests/unit-rust/src/private/claude_bridge_wsl.rs) | A running `Ubuntu-26.04` with an isolated helper and [synthetic CLI](../../tests/unit-rust/fixtures/claude_wsl.py) exercises resume, image paths, tools, a written call corrected through the companion, proxy reachability, cancellation and exit status. The tests choose a fixed distribution and skip installed CLI discovery. |
 
 The opt-in tests require `MOEPIE_TEST_WSL_ROOT` and a matching Linux helper
 on both sides for the companion cases. A loopback refusal checks the refusal

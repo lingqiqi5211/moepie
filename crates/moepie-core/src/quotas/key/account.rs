@@ -14,7 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Vendor {
+pub enum PlanApi {
     ArkCoding,
     ArkAgent,
     Tencent,
@@ -22,7 +22,7 @@ pub enum Vendor {
 }
 
 pub struct Source {
-    pub vendor: Vendor,
+    pub api: PlanApi,
     pub region: String,
     id: Option<String>,
     secret: Option<String>,
@@ -49,7 +49,7 @@ impl Source {
         .find_map(|base| {
             let host = base.host_str()?;
             let path = format!("{}/", base.path().trim_end_matches('/'));
-            let (vendor, region) = if let Some(site) = vendor::stepfun_site(host) {
+            let (api, region) = if let Some(site) = vendor::stepfun_site(host) {
                 if p.keys.iter().any(|k| {
                     super::Source::of(p, k, super::Kind::Plan)
                         .is_ok_and(|r| r.is_some_and(|source| source.is_stepfun()))
@@ -57,27 +57,27 @@ impl Source {
                     return None;
                 }
                 return Some(Self {
-                    vendor: Vendor::Stepfun,
+                    api: PlanApi::Stepfun,
                     region: site.into(),
                     id: Some(p.id.clone()),
                     secret: None,
                 });
             } else if let Some(region) = vendor::ark_region(host) {
-                let vendor = if path.starts_with("/api/coding/") {
-                    Vendor::ArkCoding
+                let api = if path.starts_with("/api/coding/") {
+                    PlanApi::ArkCoding
                 } else if path.starts_with("/api/plan/") {
-                    Vendor::ArkAgent
+                    PlanApi::ArkAgent
                 } else {
                     return None;
                 };
-                (vendor, region)
+                (api, region)
             } else if path.starts_with("/plan/") {
-                (Vendor::Tencent, vendor::cloud_plan_region(host)?)
+                (PlanApi::Tencent, vendor::cloud_plan_region(host)?)
             } else {
                 return None;
             };
             Some(Self {
-                vendor,
+                api,
                 region: region.into(),
                 id: setting(p, "accessKeyID"),
                 secret: setting(p, "secretAccessKey"),
@@ -86,11 +86,11 @@ impl Source {
     }
     pub fn tag(&self) -> String {
         let id = self.id.as_deref().unwrap_or_default();
-        let group = match self.vendor {
-            Vendor::ArkCoding => "ark-coding",
-            Vendor::ArkAgent => "ark-agent",
-            Vendor::Tencent => &self.region,
-            Vendor::Stepfun => return super::stepfun::TAG.into(),
+        let group = match self.api {
+            PlanApi::ArkCoding => "ark-coding",
+            PlanApi::ArkAgent => "ark-agent",
+            PlanApi::Tencent => &self.region,
+            PlanApi::Stepfun => return super::stepfun::TAG.into(),
         };
         format!("plan {group} {}", &sha(id.as_bytes())[..16])
     }
@@ -99,7 +99,7 @@ impl Source {
         let mut identity = self.tag();
         identity.push('\0');
         identity.push_str(secret);
-        if self.vendor == Vendor::Stepfun {
+        if self.api == PlanApi::Stepfun {
             identity.push_str(&self.region);
         }
         sha(identity.as_bytes())[..16].to_owned()
@@ -114,26 +114,26 @@ impl Source {
         }
         let access = self.id.as_deref().unwrap_or_default();
         let digest = sha(access.as_bytes());
-        match self.vendor {
-            Vendor::ArkCoding => tag == format!("volc getcodingplanusage {}", &digest[..16]),
-            Vendor::ArkAgent => tag == format!("volc getafpusage {}", &digest[..16]),
-            Vendor::Stepfun => false,
-            Vendor::Tencent => {
+        match self.api {
+            PlanApi::ArkCoding => tag == format!("volc getcodingplanusage {}", &digest[..16]),
+            PlanApi::ArkAgent => tag == format!("volc getafpusage {}", &digest[..16]),
+            PlanApi::Stepfun => false,
+            PlanApi::Tencent => {
                 tag.starts_with(&format!("tencent {} ", self.region))
                     && tag.ends_with(&format!(" {}", &digest[..16]))
             }
         }
     }
     pub fn name(&self) -> &'static str {
-        match self.vendor {
-            Vendor::ArkCoding => "Coding Plan",
-            Vendor::ArkAgent => "Agent Plan",
-            Vendor::Tencent => "Token Plan Enterprise",
-            Vendor::Stepfun => "Step Plan",
+        match self.api {
+            PlanApi::ArkCoding => "Coding Plan",
+            PlanApi::ArkAgent => "Agent Plan",
+            PlanApi::Tencent => "Token Plan Enterprise",
+            PlanApi::Stepfun => "Step Plan",
         }
     }
     pub fn missing(&self) -> bool {
-        self.vendor != Vendor::Stepfun && (self.id.is_none() || self.secret.is_none())
+        self.api != PlanApi::Stepfun && (self.id.is_none() || self.secret.is_none())
     }
     pub fn request(&self, now: Timestamp, team: Option<&str>) -> Result<Request, Failure> {
         let pair = self
@@ -141,10 +141,10 @@ impl Source {
             .as_deref()
             .zip(self.secret.as_deref())
             .ok_or(Failure::Unauthorized)?;
-        match self.vendor {
-            Vendor::Tencent => tencent::request_plan(self, pair, now, team),
-            Vendor::Stepfun => Err(Failure::Unavailable),
-            Vendor::ArkCoding | Vendor::ArkAgent => ark::request_plan(self, pair, now),
+        match self.api {
+            PlanApi::Tencent => tencent::request_plan(self, pair, now, team),
+            PlanApi::Stepfun => Err(Failure::Unavailable),
+            PlanApi::ArkCoding | PlanApi::ArkAgent => ark::request_plan(self, pair, now),
         }
     }
     pub fn ark_card(&self, body: &Value) -> Result<Card, Failure> {

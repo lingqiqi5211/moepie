@@ -5,7 +5,7 @@ use moepie_core::{
     quotas::{
         key::{
             self,
-            account::{Source, Vendor},
+            account::{PlanApi, Source},
         },
         user_key,
     },
@@ -35,7 +35,7 @@ pub(super) async fn read(
     };
     let now = host.runtime.clock.now();
     let end = Instant::now() + Duration::from_secs(8);
-    let result = if source.vendor == Vendor::Stepfun {
+    let result = if source.api == PlanApi::Stepfun {
         stepfun::read(host, frame, p, end)
             .await
             .map(|r| r.into_iter().map(|card| (source.tag(), card)).collect())
@@ -52,7 +52,7 @@ pub(super) async fn read(
     } else {
         let call = Read { frame, p, end, now };
         let body = call.send(source.request(now, None)?).await?;
-        if source.vendor == Vendor::Tencent {
+        if source.api == PlanApi::Tencent {
             call.tencent(&source, &body, user).await
         } else {
             source

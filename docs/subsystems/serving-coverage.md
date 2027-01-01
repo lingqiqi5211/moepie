@@ -23,7 +23,7 @@ and bounded transport tests run under `-p moepie-server --lib`.
 | `WSLKey`, `fromWSL` | `guard/allow.rs` (7-2) |
 | `RestartPath`, `SetRestarter`, `restartRefused` | `handover::Restart`. The updater that registers itself is T5-4. |
 | `internal/handoff`: `Open`, `Take`, `Give`, `Ack` | T5-4. It sends `Handle::share_listener` and builds an `Inherited`. |
-| `ServeCallbacks`, `ForwardCallbacks`, `awaitPredecessorSessions` | T2-4 |
+| `ServeCallbacks`, `ForwardCallbacks`, `awaitPredecessorSessions` | `each_child_channel_accepts_only_its_own_capability_and_declared_tools` checks private channels. `shutdown_signals_existing_worker_before_waiting_for_its_exit` checks local shutdown. T5-4 must verify predecessor handover across processes. |
 | Port check, saving and rollback of the setting (`gui/port.go`) | Management API. Call `Handle::relisten` and restore the setting on an error. |
 | `migrateLANKey` | 8b |
 
@@ -38,7 +38,7 @@ and bounded transport tests run under `-p moepie-server --lib`.
 | HandedOffGatewayAnswersAConnectionNotedLate | Not possible here. The accept loop registers a connection before it takes the next, and the end waits for the loop. |
 | InheritedForAnotherAddressIsLetGo | `handing::a_socket_for_another_address_is_not_served` |
 | SameAddr | `address::a_socket_is_compared_by_place`. The name `localhost` is resolved before the comparison. |
-| ToolCallOfTheMagpieBeforeGoesToIt, CallbacksSocketServesOnlyToolCalls, BridgeTurnsCount | T2-4 |
+| ToolCallOfTheMagpieBeforeGoesToIt, CallbacksSocketServesOnlyToolCalls, BridgeTurnsCount | `interactive_tools_are_scoped_to_their_parked_run_and_ledger` and `disconnect_keeps_the_slot_until_the_worker_finishes_cleanup` check ownership and capacity. T5-4 must check delivery across a gateway restart. |
 | HandOverListener, NoAckKeepsTheSocket, TakeOnlyAFreshOfferForThisProgram, CloseRemovesOnlyItsPointer, OpenWithALongTemporaryFolder, GiveKeepsTheListenerNonblocking | T5-4 |
 | TLSOtherComputersOnlyOverHTTPS | `tls::other_computers_get_https_alone` |
 | TLSThisComputerTakesBoth | `tls::this_computer_may_speak_both` |

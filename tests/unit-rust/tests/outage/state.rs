@@ -26,6 +26,52 @@ fn probed_rest(table: &mut RestTable, at: Timestamp) -> Rest {
 }
 
 #[test]
+fn retained_probe_uses_live_agent_and_stops_at_the_exact_deadline() {
+    let at = now();
+    let mut rest = one(503, "down").rest.unwrap();
+    rest.first = false;
+    rest.until = at + secs(60);
+    rest.ask_at = Some(at + secs(15));
+    rest.agent = "copilot".into();
+    rest.message = "quota".into();
+    for (agent, status, by, reason, delayed) in [
+        ("", 429, By::Quota, Reason::Quota, true),
+        ("", 402, By::Credit, Reason::Credit, true),
+        ("", 403, By::Quota, Reason::Quota, false),
+        ("", 429, By::Backoff, Reason::Rate, false),
+        ("copilot", 402, By::Backoff, Reason::Quota, true),
+        ("copilot", 429, By::Window, Reason::Quota, false),
+        ("gemini", 429, By::Window, Reason::Quota, true),
+        ("antigravity", 429, By::Window, Reason::Credit, true),
+        ("gemini", 429, By::Quota, Reason::Quota, false),
+        ("antigravity", 429, By::Backoff, Reason::Credit, false),
+        ("other", 402, By::Window, Reason::Quota, false),
+        ("other", 429, By::RetryAfter, Reason::Rate, true),
+        ("other", 503, By::Overloaded, Reason::Overloaded, true),
+        ("other", 503, By::Backoff, Reason::Other, false),
+    ] {
+        rest.status = status;
+        rest.by = by;
+        rest.reason = reason;
+        assert_eq!(rest.delays_probe(agent, at), delayed, "{agent} {rest:?}");
+        assert!(!rest.delays_probe(agent, at + secs(15)));
+        rest.first = true;
+        assert!(!rest.delays_probe(agent, at));
+        rest.first = false;
+        rest.remote = true;
+        assert!(!rest.delays_probe(agent, at));
+        rest.remote = false;
+    }
+    rest.status = 429;
+    rest.reason = Reason::Quota;
+    rest.by = By::Window;
+    rest.message.clear();
+    assert!(!rest.delays_probe("gemini", at));
+    rest.by = By::Resets;
+    assert!(rest.delays_probe("gemini", at));
+}
+
+#[test]
 fn failed_probe_steps() {
     let mut table = RestTable::default();
     let mut at = now();

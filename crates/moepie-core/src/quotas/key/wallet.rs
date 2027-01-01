@@ -1,32 +1,32 @@
 mod expression;
 
 use super::{
-    Card, Failure, Window, cmd_total, count, currency, money, number, rows, source::Vendor, text,
-    time,
+    Card, Failure, Window, cmd_total, count, currency, money, number, rows, source::QuotaFormat,
+    text, time,
 };
 use crate::quotas::BalancePart;
 use serde_json::Value;
 use std::time::Duration;
 
-pub(super) fn read(vendor: Vendor, sign: &str, v: &Value) -> Result<Option<Card>, Failure> {
+pub(super) fn read(format: QuotaFormat, sign: &str, v: &Value) -> Result<Option<Card>, Failure> {
     let mut card = Card {
         kind: "balance".into(),
         ..Card::default()
     };
-    if matches!(vendor, Vendor::Deepseek | Vendor::Xiaomi) {
-        currency_rows(vendor, v, &mut card)?;
+    if matches!(format, QuotaFormat::Deepseek | QuotaFormat::Xiaomi) {
+        currency_rows(format, v, &mut card)?;
         return Ok(Some(card));
     }
     let data = &v["data"];
-    let amount = match vendor {
-        Vendor::Moonshot => number(&data["available_balance"]),
-        Vendor::Openrouter => {
+    let amount = match format {
+        QuotaFormat::Moonshot => number(&data["available_balance"]),
+        QuotaFormat::Openrouter => {
             number(&data["total_credits"]).map(|n| n - number(&data["total_usage"]).unwrap_or(0.))
         }
-        Vendor::Siliconflow => number(&data["totalBalance"]),
-        Vendor::Stepfun => number(&v["balance"]),
-        Vendor::Commandcode => cmd_total(&v["credits"]).map(|(_, total)| total),
-        Vendor::Ollama => {
+        QuotaFormat::Siliconflow => number(&data["totalBalance"]),
+        QuotaFormat::Stepfun => number(&v["balance"]),
+        QuotaFormat::Commandcode => cmd_total(&v["credits"]).map(|(_, total)| total),
+        QuotaFormat::Ollama => {
             if !v["purchased"].is_object() && !v["included"].is_object() {
                 return Err(Failure::Unavailable);
             }
@@ -35,7 +35,7 @@ pub(super) fn read(vendor: Vendor, sign: &str, v: &Value) -> Result<Option<Card>
             };
             Some(n)
         }
-        Vendor::Aihubmix => {
+        QuotaFormat::Aihubmix => {
             if v["success"] == true {
                 number(&data["quota"]).map(|n| n / 500000.)
             } else {
@@ -49,8 +49,8 @@ pub(super) fn read(vendor: Vendor, sign: &str, v: &Value) -> Result<Option<Card>
     Ok(Some(card))
 }
 
-fn currency_rows(vendor: Vendor, v: &Value, card: &mut Card) -> Result<(), Failure> {
-    let field = if vendor == Vendor::Deepseek {
+fn currency_rows(format: QuotaFormat, v: &Value, card: &mut Card) -> Result<(), Failure> {
+    let field = if format == QuotaFormat::Deepseek {
         "total_balance"
     } else {
         "total_available"
@@ -70,7 +70,7 @@ fn currency_rows(vendor: Vendor, v: &Value, card: &mut Card) -> Result<(), Failu
     if amounts.is_empty() {
         return Err(Failure::Unavailable);
     }
-    if vendor == Vendor::Deepseek {
+    if format == QuotaFormat::Deepseek {
         amounts.sort_by(|a, b| (b.1 > 0.).cmp(&(a.1 > 0.)).then(a.0.cmp(&b.0)));
     }
     card.balance = amounts
@@ -78,7 +78,7 @@ fn currency_rows(vendor: Vendor, v: &Value, card: &mut Card) -> Result<(), Failu
         .map(|(code, n, _)| money(currency(code), *n))
         .collect::<Vec<_>>()
         .join(" · ");
-    if vendor == Vendor::Deepseek {
+    if format == QuotaFormat::Deepseek {
         for (code, _, row) in amounts {
             if let Some((granted, topped)) = number(&row["granted_balance"])
                 .filter(|n| *n != 0.)

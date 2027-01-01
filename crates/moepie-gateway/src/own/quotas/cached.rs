@@ -106,7 +106,7 @@ impl Source for Cached<'_> {
         }
         // Team labels come from the account plan, not from a provider key.
         key::account::Source::of(p)
-            .filter(|src| src.vendor == key::account::Vendor::Tencent)
+            .filter(|src| src.api == key::account::PlanApi::Tencent)
             .map(|_| key::account::owners(p, self.now))
     }
 

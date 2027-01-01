@@ -3,24 +3,24 @@ mod minimax;
 mod stepfun;
 
 use super::{
-    Card, Failure, Window, cmd_total, count, money, number, percent, rows, source::Vendor, text,
-    time,
+    Card, Failure, Window, cmd_total, count, money, number, percent, rows, source::QuotaFormat,
+    text, time,
 };
 use crate::clock::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 use std::time::Duration;
 
-pub(super) fn read(vendor: Vendor, body: &Value) -> Result<Option<Card>, Failure> {
-    let mut card = match vendor {
-        Vendor::Zhipu => zhipu(body)?,
-        Vendor::Kimi => kimi::read(body)?,
-        Vendor::Opencode => opencode(body)?,
-        Vendor::Commandcode => commandcode(body),
-        Vendor::Minimax => minimax::read(body)?,
-        Vendor::Ollama => ollama(body)?,
-        Vendor::Xiaomi => xiaomi(body)?,
-        Vendor::Stepfun => stepfun::read(body)?,
+pub(super) fn read(format: QuotaFormat, body: &Value) -> Result<Option<Card>, Failure> {
+    let mut card = match format {
+        QuotaFormat::Zhipu => zhipu(body)?,
+        QuotaFormat::Kimi => kimi::read(body)?,
+        QuotaFormat::Opencode => opencode(body)?,
+        QuotaFormat::Commandcode => commandcode(body),
+        QuotaFormat::Minimax => minimax::read(body)?,
+        QuotaFormat::Ollama => ollama(body)?,
+        QuotaFormat::Xiaomi => xiaomi(body)?,
+        QuotaFormat::Stepfun => stepfun::read(body)?,
         _ => return Err(Failure::Unavailable),
     };
     card.kind = "plan".into();

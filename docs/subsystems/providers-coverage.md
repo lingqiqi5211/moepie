@@ -371,18 +371,18 @@ classifier feed. `peer_and_local` covers recovery on all six services.
 | `remote_magpie_decide.TestRemoteMagpieDecidersKeepOtherEntries` | Preserve unrelated entries without conversation overrides. `only_peer`, `peer_keeps`. |
 | `remote_magpie_decide.TestRemoteMagpieDecisionRefresh` | Require explicit kinds and preserve decision facts separately from conversation picks. `peer_keeps`, `remote_schedule`. |
 | `remote_magpie_decide.TestRemoteMagpieEndpointTests` | Probe listed models only and bound list fetches. `only_peer`. |
-| `remote_headers.TestRemoteMagpieRequestsCarryHeaders` | Lists, chat and quota calls carry proxy and session headers while the gateway key remains authoritative. `peer_headers`, `peer_rejects`. Caller identity belongs to 5 and 7. Quota reads belong to T2-5. |
-| `remote_key_limits.TestKeyLimitCardOneLimit` | Present a single key limit accurately. T2-5 owns quota and limit cards. |
-| `remote_quotas.TestRemoteMagpieCards` | Namespace remote subscription, plan and balance cards, omit local actions and third-party cards. T2-5 owns quota and limit cards. |
-| `remote_quotas.TestRemoteMagpieCardRefresh` | Refresh one remote card or the whole provider and read the result. T2-5 owns quota and limit cards. |
-| `remote_quotas.TestRemoteMagpieUnreachable` | Keep old cards during outages and distinguish unsupported versions. T2-5 owns quota and limit cards. |
-| `remote_quotas.TestCachedCardsAskNobody` | Serving cached cards triggers no read and no forwarding. T2-5 owns quota and limit cards. |
-| `remote_quotas.TestKeptQuotaReportAsksNobody` | A cached report never polls. T2-5 owns quota and limit cards. |
-| `remote_quotas.TestRemoteQuotaHistories` | Associate remote history with the right card IDs. T2-5 owns quota and limit cards. |
-| `remote_quotas.TestRemoteMagpieKeyLimits` | Read each key separately, show limits, windows, unlimited and failed states. T2-5 owns quota and limit cards. |
-| `remote_quotas.TestRemoteKeyNames` | Separate two keys sharing one label. T2-5 owns quota and limit cards. |
-| `remote_quotas.TestRemoteMagpieHeldKeyShowsOnlyItsOwnCard` | A restricted key removes cached account cards and keeps its own. T2-5 owns quota and limit cards. |
-| `remote_quotas.TestRemoteMagpieCardsKeptByKey` | Changing keys cannot reveal the previous key's cards. T2-5 owns quota and limit cards. |
+| `remote_headers.TestRemoteMagpieRequestsCarryHeaders` | Lists, chat and quota calls carry proxy and session headers while the gateway key remains authoritative. Partial. `peer_headers_pin_the_key_preserve_proxy_auth_and_use_a_list_session` and `peer_rejects_foreign_lists_and_does_not_follow_redirects` cover list and Chat boundaries. `f1b_peer_cards_are_cached_local_only_and_limits_use_their_own_key` checks quota key pinning. Verify proxy and session headers on quota requests. Caller identity stays in 5 and 7. |
+| `remote_key_limits.TestKeyLimitCardOneLimit` | Present a single key limit accurately. Partial. `f1b_peer_cards_are_cached_local_only_and_limits_use_their_own_key` checks a reply with both limit shapes. Verify a legacy reply containing only `limit` renders daily token and spend windows with the correct remaining values. |
+| `remote_quotas.TestRemoteMagpieCards` | Namespace remote subscription, plan and balance cards, omit local actions and third-party cards. Partial. `f1b_peer_cards_are_cached_local_only_and_limits_use_their_own_key` checks namespaced subscription cards and rejects inherited cards. Verify remote plan and balance namespacing and omission of local actions. The management UI belongs to T3. |
+| `remote_quotas.TestRemoteMagpieCardRefresh` | Refresh one remote card or the whole provider and read the result. Partial. `f1b_peer_refresh_and_history_are_available_only_to_trusted_local_control` checks selected-card refresh and updated data. Verify whole-provider refresh and its readback. The management UI belongs to T3. |
+| `remote_quotas.TestRemoteMagpieUnreachable` | Keep old cards during outages and distinguish unsupported versions. Pending. At the peer quota reader, verify a transient failure retains the last good cards and cold 404, 403 and 401 replies distinguish unsupported, unshared and rejected access. The management UI belongs to T3. |
+| `remote_quotas.TestCachedCardsAskNobody` | Serving cached cards triggers no read and no forwarding. `f1a_legacy_kept_cards_match_account_pin_without_private_fields` checks local cached subscription cards. `f1b_peer_cards_are_cached_local_only_and_limits_use_their_own_key` checks zero peer calls from cache-only paths and exclusion of inherited cards. Verify stale local cards do not trigger a subscription read. |
+| `remote_quotas.TestKeptQuotaReportAsksNobody` | A cached report never polls. `f1a_google_refresh_and_kept_use_the_existing_google_reader` checks kept reports before and after a refresh with no extra quota poll. `f1b_peer_cards_are_cached_local_only_and_limits_use_their_own_key` checks zero peer calls on the kept path. Verify the no-poll behavior with a stale cached report. |
+| `remote_quotas.TestRemoteQuotaHistories` | Associate remote history with the right card IDs. `f1b_peer_refresh_and_history_are_available_only_to_trusted_local_control` checks namespaced history, key ownership and redaction. Verify association with the matching card when one peer has several account histories. |
+| `remote_quotas.TestRemoteMagpieKeyLimits` | Read each key separately, show limits, windows, unlimited and failed states. Partial. `f1b_peer_cards_are_cached_local_only_and_limits_use_their_own_key` checks keyed numeric windows, and `f1b_peer_key_replacement_blocks_late_cards_and_a_held_peer_shows_only_limits` checks an unlimited response. Verify two keys are read independently and targeted refresh, failed reads and unsupported peers preserve the proper per-key state. |
+| `remote_quotas.TestRemoteKeyNames` | Separate two keys sharing one label. Pending. Verify two peer keys with the same label use separate limit requests and stable card identities through refresh. The management UI belongs to T3. |
+| `remote_quotas.TestRemoteMagpieHeldKeyShowsOnlyItsOwnCard` | A restricted key removes cached account cards and keeps its own. `f1b_peer_key_replacement_blocks_late_cards_and_a_held_peer_shows_only_limits` checks the held replacement shows only its limit card and rejects late old cards. Verify a key becoming held in place also evicts its already cached account cards. |
+| `remote_quotas.TestRemoteMagpieCardsKeptByKey` | Changing keys cannot reveal the previous key's cards. `f1b_peer_key_replacement_blocks_late_cards_and_a_held_peer_shows_only_limits` checks in-flight isolation after replacement. Verify an already populated cache cannot return the previous key's cards after replacement. |
 
 ## Vertex and retired discovery
 
@@ -548,9 +548,10 @@ eligibility and handles routing.
 | `grouppick.TestPickGroup` | Change only the requested pick, reject invalid members and route accordingly. Batch 5. |
 | `accounts_at_once.TestAtOnce` | Distinguish the plugin limit, an explicit limit, no limit and inheritance. Normalize negative input. Batch 5 and Phase 2. |
 | `rpm.TestSetRPM` | Preserve valid limits and the previous setting on refusal, support off and individual accounts. Batch 5. |
-| `served.TestQuotasLastServed` | Attribute timestamps by identity and mark only the latest cards. Batch 5 and Phase 2. |
-| `served.TestNoteServedInATestWritesAtOnce` | Save the key-specific timestamp immediately in tests. Batch 5. |
-| `served.TestNoteServedWritesBehind` | Publish the time at once and coalesce 200 answers into one durable edit while preserving other keys. Batch 5. |
+| `served.TestQuotasLastServed` | `subscription_uses_the_normalized_account_not_a_cached_timestamp` and `identical_key_labels_keep_distinct_times_and_require_both_grants` check identity. `held_reports_mark_both_visible_ties_without_borrowing_a_hidden_key_time` checks the latest visible cards. The separate CLI readback belongs to account command acceptance. |
+| `served.TestCardsLastServed` | `only_successful_answers_stamp_live_kept_refresh_and_raw_cards` checks the response and the untouched cache. See the [outage coverage](outage-coverage.md) for plan owners and persistence. |
+| `served.TestNoteServedInATestWritesAtOnce` | `served_history` explicitly flushes and reloads the timestamps. Rust tests use the same timer as production. The Go test-only synchronous write has no direct counterpart. |
+| `served.TestNoteServedWritesBehind` | `served_has_its_own_timer` checks the two-second write delay. `served_batches` checks that a flush keeps another gateway's keys. Measuring a single durable write for 200 answers remains a storage acceptance check. |
 | `peak.TestPeakOf` | Select the pricing window by model and source. Batch 6b. |
 | `peak.TestPriceOfPeak` | Apply peak and off-peak rates only on eligible providers and include the configured multiplier. Batch 6b. |
 | `migrate_side.TestMoveCommandCode` | Preserve account identity, plan, key and label across plugin conversion and return. Batch 8 and Phase 2. |
@@ -595,7 +596,7 @@ state. The 4a configuration tests use private files and synthetic keys only.
 | `quota_refresh.TestRefreshOneCard` | Refresh just one selected key and publish its new balance. |
 | `quota_refresh_order.TestRefreshUsageKeepsNewerKeyReading` | A late response cannot supersede a newer balance or plan reading. |
 | `cline_usage.TestClineKeyUsage` | Distinguish plan windows, absent plans, refusal and unavailable limits. |
-| `ollama_usage.TestOllamaCloudCards` | Request balance once per key type and distinguish monthly and legacy usage windows. T2-5 owns balances. |
+| `ollama_usage.TestOllamaCloudCards` | Request balance once per key type and distinguish monthly and legacy usage windows. Partial. `f1b_vendor_wallets_use_legacy_endpoints_and_reply_shapes` checks purchased balance and `f1b_vendor_plans_use_legacy_endpoints_and_clear_oversized_reset` checks a legacy session window. Verify one balance read per key and card aggregation for monthly, session and weekly windows, zero purchased balance and failed access. |
 | `opencode_balance.TestOpenCodeZenSaysItTellsNoBalance` | Show console guidance without a request unless a custom balance URL is provided. |
 | `planquota.TestPlanQuotas` | Request the correct personal or team windows and display separate per-key results. |
 | `zhipu_team_key.TestZhipuKeyTeamFields` | Preserve nonempty team fields, restrict their applicability and send both organization and project headers. |

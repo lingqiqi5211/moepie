@@ -61,11 +61,11 @@ exercise intentional differences. See the [scenario counts](../../tests/conforma
 
 | Go test file | Covered behavior | Rust test or remaining scope |
 | --- | --- | --- |
-| `message_tools_test.go`, `additional_tools_test.go` | Later declarations, deduplication and first definition wins | `embedded_tools`. Plugin delivery belongs to T2-1. |
+| `message_tools_test.go`, `additional_tools_test.go` | Later declarations, deduplication and first definition wins | `embedded_tools`. The plugin acceptance test still needs to check late tool declarations and duplicates. |
 | `agent_message_test.go` | User turn and namespaced call history | `embedded_tools`, `custom_and_namespaced` |
 | `responses_allowed_tools_test.go`, `required_tools_test.go` | Named allowlist, required mode and empty subset | `allowed_tools`. Subscription restrictions require their own provider paths. |
 | `tool_choice_none_test.go`, `tool_strict_test.go` | Limit forwarded choices to offered tools and preserve strictness | `allowed_tools`, `generation_options`. Vendor exceptions in batch 3b. |
-| `chat_call_ids_test.go` | Supply missing request and reply IDs, preserve pairings | `calls_without_ids`, `chat_whole_usage`, `native_parts`. Plugin path in T2-1. |
+| `chat_call_ids_test.go` | Supply missing request and reply IDs, preserve pairings | `calls_without_ids_are_stable_and_missing_results_are_explicit`, `chat_whole_usage_and_missing_ids_are_repaired_without_touching_normal_bytes`, `native_parts_and_empty_calls_do_not_cross_choices`. Repeat the missing-ID round trip through a provider plugin during subscription acceptance. |
 | `chat_call_name_test.go` | Discard unreadable calls, keep valid calls and fix finishes | `native_chat_mends`, `whole_json_and_streaming`, `native_parts` |
 | `namespace_test.go` | Long names, tool definitions, history and reply restoration | `custom_and_namespaced`, `allowed_tools` |
 | `namespace_search_test.go` | Named arguments and fuller done snapshots | `interleaved_responses`, `client_tool_search`. Server search execution lies outside the codecs. |

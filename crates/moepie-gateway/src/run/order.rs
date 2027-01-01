@@ -209,18 +209,6 @@ impl Order {
                 if self.resort.is_some() {
                     return Some(None);
                 }
-                // A guessed reset allows one immediate probe. Ordinary backoff
-                // only changes rank, so the retained probe can still be asked.
-                let allowance = matches!(rest.reason, Reason::Quota | Reason::Credit)
-                    && matches!(rest.status, 402 | 429)
-                    && !rest.message.is_empty()
-                    && (target.agent.is_empty()
-                        || target.agent == "copilot" && rest.status == 402
-                        || matches!(target.agent, "gemini" | "antigravity")
-                            && rest.by == outage::By::Window);
-                let delayed = !rest.remote
-                    && rest.asks_at(now) > now
-                    && (allowance || rest.vendor_timed() || rest.reason == Reason::Overloaded);
                 if let Some((status, message)) = t.held(target, now) {
                     let message = if r.g.identity.as_ref().is_some_and(|id| id.restricted()) {
                         "no permitted route available"
@@ -231,7 +219,8 @@ impl Order {
                         .get_or_insert_with(|| (status, message.to_owned()));
                     return Some(None);
                 }
-                delayed.then(|| Some(told(r, rest)))
+                rest.delays_probe(target.agent, now)
+                    .then(|| Some(told(r, rest)))
             });
             let Some(rest) = active else {
                 // A plan may have changed. Defer this login just past a peer

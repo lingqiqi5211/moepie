@@ -1,5 +1,6 @@
 use super::{
-    Card, Failure, Request, Source, Timestamp, Vendor, head, hex, mac, request, response_error, sha,
+    Card, Failure, PlanApi, Request, Source, Timestamp, head, hex, mac, request, response_error,
+    sha,
 };
 use crate::quotas::key::{count, number, percent, rows, text, time};
 use serde_json::Value;
@@ -12,7 +13,7 @@ pub(super) fn request_plan(
     (id, secret): (&str, &str),
     now: Timestamp,
 ) -> Result<Request, Failure> {
-    let action = if src.vendor == Vendor::ArkAgent {
+    let action = if src.api == PlanApi::ArkAgent {
         "GetAFPUsage"
     } else {
         "GetCodingPlanUsage"
@@ -51,7 +52,7 @@ pub(super) fn request_plan(
 pub(super) fn card(src: &Source, body: &Value) -> Result<Card, Failure> {
     response_error(body)?;
     let result = &body["Result"];
-    let (windows, tier): (Vec<_>, _) = if src.vendor == Vendor::ArkAgent {
+    let (windows, tier): (Vec<_>, _) = if src.api == PlanApi::ArkAgent {
         let windows = [
             ("AFPFiveHour", "5 hours", 5),
             ("AFPWeekly", "Weekly", 168),

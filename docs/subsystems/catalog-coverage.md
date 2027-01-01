@@ -104,4 +104,4 @@ The names below are Rust test prefixes.
 
 The host schedules work and publishes completed snapshots. Batch 5 resolves
 routes. Batches 5 and 7 handle peer caller identity. Balance, quota and key
-limit cards belong to T2-5.
+limit cards are covered by the [quota tests](quotas-coverage.md).

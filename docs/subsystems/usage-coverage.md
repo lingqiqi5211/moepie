@@ -107,8 +107,8 @@ The files are under `tests/unit-rust/tests/` unless the table gives another path
 | Service | T1-6 (7) integrates event collection, authorization, observer lifecycle and legacy HTTP handlers. D6 covers usage GET and POST. D7 covers keys and self-service. D10 covers the guards. |
 | 8 | T1-7 (L3) imports prior history from the snapshot. 6a preserves a pre-existing file prefix and never counts it by itself. |
 | CLI | T1-8 (9, C12) parses command arguments and prints the reports. |
-| Allowances | G4 belongs to T2-5 and T3-3. Quota observations, estimates and resets depend on account windows. |
-| View | G3 uses the T1-6 legacy read model, T2-6 management endpoints and T3-3 usage view for display, search, choices, rankings, weekly grouping and heatmaps. The library provides exact filters and daily and hourly points. |
+| Allowances | [Quota tests](quotas-coverage.md) cover account windows, estimates and resets. T3-3 owns their display. |
+| View | G3 uses the T1-6 legacy read model, the management endpoints and T3-3 usage view for display, search, choices, rankings, weekly grouping and heatmaps. The library provides exact filters and daily and hourly points. |
 | Sessions | J15 and C12 put permission-gated local history in T4-6. This includes Claude and Codex files, multiple homes, Agy, native identities, gateway pairing, direct calls and history-derived effort. Display uses G3. No local client logs are scanned here. |
 | Client mapping | `client_agents` applies a setting to historical identities. Its test uses gateway calls and native-session precedence. I1 (T4-1 and T4-2) covers agent configuration, J15 (T4-6) covers the history and G3 covers the display. The checklist does not name a separate task for this mapper. |
 | MCP | D8, J6 and J10–J13 cover tool traffic in T4-3 through T4-5 and T4-7. The 6a model ledger accepts already classified metadata. |
@@ -285,8 +285,8 @@ The service supplies the access-policy store, the caller and issuer identities, 
 | `ledger_test.go` | `TestLedgerLogModels` | Native model, request, answer and duration depend on agent. Distinguish aliases and real swaps. | Sessions, Catalog |
 | `ledger_test.go` | `TestLedgerUsesTheStatedPrice` | Use the price stated on the record when available. | Tier and Billing for override arithmetic. Catalog resolves the configured price. |
 | `ledger_test.go` | `TestLedgerConfiguredPricesAndRefresh` | Refresh configured prices, including provider overrides. | Fallback, Reprice. Catalog reads provider-specific settings. |
-| `ledger_test.go` | `TestLedgerJudgesAnAntigravityCallByTheVariantItWentOutUnder` | Judge the Antigravity answer against the variant actually sent after wiring. | Catalog, T2-3 |
-| `ledger_test.go` | `TestLedgerAntigravityReplyNamingTheFamilyIsNoSwap` | Accept an Antigravity family's own name for its variant and flag unrelated models. | Catalog, T2-3 |
+| `ledger_test.go` | `TestLedgerJudgesAnAntigravityCallByTheVariantItWentOutUnder` | Judge the Antigravity answer against the variant actually sent after wiring. | `provider_pattern_uses_the_selected_experience_after_local_rename` checks the sent experience against the ledger upstream field. Swap classification against that experience remains for subscription acceptance. |
+| `ledger_test.go` | `TestLedgerAntigravityReplyNamingTheFamilyIsNoSwap` | Accept an Antigravity family's own name for its variant and flag unrelated models. | `swap_compares_wire_names_listed_ids_versions_and_deployments` accepts a generic variant-to-family alias and flags unrelated names. The Antigravity-specific family and unrelated-reply cases remain for subscription acceptance. |
 | `ledger_test.go` | `TestLedgerPricesARenamedModelAsTheOneServed` | Apply served-model pricing after a rename. | Fallback. Catalog supplies known and free tariffs. |
 | `ledger_test.go` | `TestLedgerPricesAModelListedUnderItsCanonicalID` | Use the canonical listed model's effective price. | Catalog resolves canonical IDs. Fallback applies their prices. |
 | `ledger_test.go` | `TestPricerRateWindows` | Resolve different provider prices at peak and off-peak times. | Billing, Spend for per-call time. Catalog evaluates configured local windows. |
@@ -452,7 +452,7 @@ The service supplies the access-policy store, the caller and issuer identities, 
 | `served_cline_test.go` | `TestSwappedClineServingName` | Recognize Cline deployment names and unrelated controls. | Catalog |
 | `served_cline_test.go` | `TestKeptRowClineServingNameNotSwapped` | Correct stale Cline swap bits on packed rows. | Catalog. Pack retired. |
 | `served_gemini_test.go` | `TestSwappedGeminiServingName` | Accept Gemini serving names but reject unrelated models. | Catalog |
-| `served_gemini_test.go` | `TestLedgerGeminiServingNameIsNoSwap` | Distinguish a true swap among Gemini serving names in ledger rows. | Catalog, T2-3 |
+| `served_gemini_test.go` | `TestLedgerGeminiServingNameIsNoSwap` | Distinguish a true swap among Gemini serving names in ledger rows. | `swap_compares_wire_names_listed_ids_versions_and_deployments` accepts a Gemini serving suffix and flags a different Gemini family on constructed records. Classification on rows produced by Gemini subscription calls remains for subscription acceptance. |
 | `served_gemini_test.go` | `TestKeptRowGeminiServingNameNotSwapped` | Correct kept Gemini serving-name swap flags. | Catalog. Pack retired. |
 | `served_grok_test.go` | `TestSwappedGrokServingName` | Recognize Grok deployment and build names with negative controls. | Catalog |
 | `served_grok_test.go` | `TestSwappedGrokWindowID` | Ignore a Grok context-window suffix when judging model equivalence. | Catalog |
@@ -528,7 +528,7 @@ The service supplies the access-policy store, the caller and issuer identities, 
 | `window_holds_test.go` | `TestWindowHoldsDryAgainAfterReset` | Estimate a pool that became dry again after resetting. | Allowances |
 | `window_holds_test.go` | `TestQuotaReportsReckonByTheLog` | Quota reports use logged calls and expose price coverage. | Billing for price coverage. Allowances extrapolates subscription windows. |
 | `window_holds_test.go` | `TestHoldsPriceTheModelItIsTheSameAs` | Price an equivalent model through its known counterpart. | Catalog resolves equivalent names. Allowances owns API-price estimates. |
-| `window_holds_test.go` | `TestWindowHoldsReckonsAntigravityPools` | Separate Antigravity pools and their routed consumption and price. | Allowances, T2-3 |
+| `window_holds_test.go` | `TestWindowHoldsReckonsAntigravityPools` | Separate Antigravity pools and their routed consumption and price. | `f1a_d2_history_only_protects_google_pool_and_family` checks that history restores matching Antigravity pool and family windows while preserving an unrelated family. Routed consumption and pricing by pool remain for subscription acceptance. |
 | `window_holds_test.go` | `TestHoldsPriceTheModelTheReplyNamed` | Use the reply model for the estimate, respecting equivalence and explicit price. | Fallback for precedence. Allowances owns window estimates. |
 | `window_holds_test.go` | `TestWindowRoutedAndDeltaHolds` | Return routed usage and delta estimates with reasons for insufficient evidence. | Allowances |
 | `window_holds_test.go` | `TestTotalsCacheSavedAndTTFTPercentiles` | Sum cache savings and derive ordered median and p95 first-token times. | Billing checks USD 1.08 saved. View owns percentiles. Speed supplies counts and mean. |
@@ -588,10 +588,10 @@ These are integration obligations. A storage test in this column covers only the
 | `account_usage_test.go` | `TestUsageNamesAccountThatTookOver` | The refused account and the answering account get distinct rows. The latter has status 200 and seven input tokens. | Service, Totals |
 | `account_usage_test.go` | `TestUsageNamesPinnedAccount` | The pinned account, provider and route order agree. | Service, Scope |
 | `adaptive_output_effort_test.go` | `TestAdaptiveOnOutputEffortModelAsksItsLevel` | Record the adaptive effort actually sent and match route and output configuration. | Service, Protocol |
-| `agy_agent_test.go` | `TestAgyAgent` | Attribute Agy turns from the request's query or headers. | Service, T2-3 |
+| `agy_agent_test.go` | `TestAgyAgent` | Attribute Agy turns from the request's query or headers. | Antigravity caller attribution from the request query and headers through to usage records remains for subscription acceptance. |
 | `agy_agent_test.go` | `TestGooseAgentByKey` | Resolve a Goose turn by key and store it once. | Service |
 | `anthropic_cache_ttl_test.go` | `TestAnthropicCacheWriteSplit` | Of 3,000 written tokens, 2,000 are hourly. Both TTL fields round-trip. | Protocol, Totals |
-| `antigravity_rest_test.go` | `TestAntigravityTurnedAwayLastIsNoQuota` | The final turned-away request is a 400 of the right kind, without consuming a quota check. | Service, T2-3 |
+| `antigravity_rest_test.go` | `TestAntigravityTurnedAwayLastIsNoQuota` | The final turned-away request is a 400 of the right kind, without consuming a quota check. | `prompt_refusal` checks prompt-refusal classification and `antigravity_prompt_is_not_account_exhaustion` checks that a 429 prompt refusal leaves the seat available for fallback. The final refusal's HTTP 400, error type and quota-check count remain for subscription acceptance. |
 | `antigravity_rest_test.go` | `TestAntigravityTurnedAwayStillLandsInTheLedger` | A successful fallback leaves the first provider's failed 429 row visible. | Routing, Service |
 | `archive_test.go` | `TestArchiveOffUsage` | A disabled archive leaves no ledger reference. | T4-5, Defaults |
 | `archive_test.go` | `TestArchiveWholeBodies` | Archive references agree across record and trace and temporary objects are removed. | T4-5, Fields |
@@ -618,32 +618,32 @@ These are integration obligations. A storage test in this column covers only the
 | `canceled_usage_test.go` | `TestCanceledRouteUsageKeepsAttemptedModel` | A canceled turn stores one 499, the attempted provider and model, the original request and no invented answer. | Service, Routing |
 | `classify_test.go` | `TestIntentRoutesATurn` | Classifier calls carry their internal agent and routing purpose. | Routing, Service |
 | `claude_chat_usage_test.go` | `TestClaudeChatCacheWrites` | Claude cache writes survive chat translation for JSON and SSE. | Protocol |
-| `claude_client_cache_test.go` | `TestClaudeClientCacheUsage` | Whole and streaming Claude replies keep read and TTL counters and preserve omitted splits. | Protocol, T2-4 |
+| `claude_client_cache_test.go` | `TestClaudeClientCacheUsage` | Whole and streaming Claude replies keep read and TTL counters and preserve omitted splits. | `native_cache_counts_keep_hourly_writes_and_reasoning_inside_their_totals` checks cache reads, total writes and hourly writes in the ledger for buffered and streaming Messages replies. Preservation of omitted TTL splits in Claude client replies remains for subscription acceptance. |
 | `claude_dashed_test.go` | `TestClaudeDashedIDsReachTheDottedModel` | Record the provider and canonical request for an alternative model spelling. | Catalog, Service |
 | `codex_app_list_test.go` | `TestCodexCatalogKeepsTheKeysUsedModelsFirst` | Prioritize the authenticated key's own history when building its model list. | `assembly::codex_catalog::catalog_uses_only_current_keys_codex_turns_for_first_hundred` |
 | `codex_app_list_test.go` | `TestCodexModelListKeepsUsedModelsInTheAppsHundred` | Include newly used models among the first hundred and change the list tag. | `assembly::codex_catalog` covers promotion in `/v1/codex/models`. `models::denial_cache_and_tag` covers tag changes in the backend list. |
 | `codex_backend_test.go` | `TestCodexAPIKeyRecordedAsOpenAI` | Record OpenAI key calls with four input tokens and no subscription account. | `assembly::codex_turns::rejections::ordinary_openai_key_never_uses_subscription_signing_or_account` |
-| `codex_backend_test.go` | `TestCodexBackendKeepsNativeSession` | Keep native thread and routing override as distinct session IDs. | Fields, T2-2 |
-| `codex_backend_test.go` | `TestCodexOwnModelKindAccounting` | Match call kind across route, recent activity and the ledger. | Service, T2-2 |
-| `codex_backend_test.go` | `TestCodexOwnModelLogsEffort` | Persist the wire effort and agree with the attempt and trace. | Service, T2-2 |
+| `codex_backend_test.go` | `TestCodexBackendKeepsNativeSession` | Keep native thread and routing override as distinct session IDs. | `native_scope_and_agents` checks native session precedence and `record_keeps_every_legacy_field_without_body_or_management_ids` checks storage of distinct session fields. Recording both IDs from a Codex subscription turn with a routing override remains for subscription acceptance. |
+| `codex_backend_test.go` | `TestCodexOwnModelKindAccounting` | Match call kind across route, recent activity and the ledger. | `metadata_and_parent_precedence` checks Codex thread-kind extraction. Agreement across routing, recent activity and the ledger on a Codex subscription turn remains for subscription acceptance. |
+| `codex_backend_test.go` | `TestCodexOwnModelLogsEffort` | Persist the wire effort and agree with the attempt and trace. | `final_effort_responses_uses_last_nonempty_update` checks Codex wire effort against route attempts. Agreement with the persisted Codex ledger effort remains for subscription acceptance. |
 | `codex_backend_test.go` | `TestCodexOwnModelRecordedAsCodexAccount` | Preserve Codex account attribution, usage and host formatting on a native call. | `assembly::codex_turns::production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger` |
 | `codex_backend_test.go` | `TestCodexOwnModelTraced` | The sole native call and finished trace share a nonzero route ID. | Service, Filter |
 | `codex_backend_test.go` | `TestCodexOwnRelayAnswersNoLead` | Keep a relay response out of a native lead's answering history. | Service, Routing |
 | `codex_backend_test.go` | `TestCodexOwnSignInKeepsItsMaskingTime` | Keep identical masking time in the trace and record. | T5-1, Service |
 | `codex_backend_test.go` | `TestCodexServedNamesTheAccountThatSigned` | Derive the account from sign-in evidence, leaving it absent for a key. | `assembly::codex_turns` pins the signing workspace and checks the persisted account label. The OpenAI key case checks the empty label. |
 | `codex_backend_test.go` | `TestRenamedProviderAnsweredItsLead` | Resolve a historical answering key after a provider rename. | Catalog, Routing |
-| `codex_memory_test.go` | `TestCodexMemoryCallsGoWhereItsTurnsGo` | Send memory consolidation to the conversation's provider and reject unsupported standalone calls. | T2-2, Routing |
-| `codex_plugin_agent_test.go` | `TestCodexPluginForClaudeCodeIsCodex` | Name the originating Codex agent on turns from a Claude plugin. | Service, T2-2 |
-| `codex_predictions_test.go` | `TestCodexPredictionsSetting` | Record prediction calls with the provider and purpose selected by settings. | T2-2, Service |
-| `codex_predictions_test.go` | `TestNoPrediction` | A failed prediction has an explicit error and purpose even when the client gets a null suggestion. | T2-2, Service |
-| `codex_side_test.go` | `TestCodexSideTurnsOnThePickedModel` | Title, description and summary calls follow the selected side model and retain their kinds. | T2-2, Service |
+| `codex_memory_test.go` | `TestCodexMemoryCallsGoWhereItsTurnsGo` | Send memory consolidation to the conversation's provider and reject unsupported standalone calls. | T4-1 (Codex client extras), Routing |
+| `codex_plugin_agent_test.go` | `TestCodexPluginForClaudeCodeIsCodex` | Name the originating Codex agent on turns from a Claude plugin. | T4-1 and T4-2 client acceptance. Verify that turns from the Codex plugin for Claude Code are attributed to Codex in usage records. |
+| `codex_predictions_test.go` | `TestCodexPredictionsSetting` | Record prediction calls with the provider and purpose selected by settings. | T4-1 (Codex client extras), Service |
+| `codex_predictions_test.go` | `TestNoPrediction` | A failed prediction has an explicit error and purpose even when the client gets a null suggestion. | T4-1 (Codex client extras), Service |
+| `codex_side_test.go` | `TestCodexSideTurnsOnThePickedModel` | Title, description and summary calls follow the selected side model and retain their kinds. | T4-1 (Codex client extras), Service |
 | `codex_socket_keep_test.go` | `TestCodexSocketRowCountsWhatTheSocketSent` | Each socket row counts only the bytes actually sent, including a small delta. | 3, Service, Fields |
 | `codex_stream_cut_test.go` | `TestCodexStreamCutToldTheClient` | A truncated native stream produces one 502 with an endpoint and diagnostic. | Socket tests cover upstream cuts. `assembly::codex_turns::disconnect_after_output_never_replays_and_reopens_one_ledger_attempt` covers downstream cancellation with one 499. The exact upstream 502 ledger assertion remains with Service. |
-| `codex_titles_test.go` | `TestCodexDescriptionsSetting` | Record description calls under the selected provider and purpose. | T2-2, Service |
-| `codex_titles_test.go` | `TestCodexTitleOnMagpieProvider` | Preserve the title failure while returning empty text. | T2-2, Service |
-| `codex_titles_test.go` | `TestCodexTitlesSetting` | Title purposes and providers reflect title settings and reconsiderations. | T2-2, Service |
-| `codex_titles_test.go` | `TestNoDescription` | Keep the reason for a failed description call despite returning no text. | T2-2, Service |
-| `codex_usage_only_test.go` | `TestCodexUsageOnlyCatalog` | Model lists, spawning and cache tags react to a usage-only catalog. | Catalog, T2-2 |
+| `codex_titles_test.go` | `TestCodexDescriptionsSetting` | Record description calls under the selected provider and purpose. | T4-1 (Codex client extras), Service |
+| `codex_titles_test.go` | `TestCodexTitleOnMagpieProvider` | Preserve the title failure while returning empty text. | T4-1 (Codex client extras), Service |
+| `codex_titles_test.go` | `TestCodexTitlesSetting` | Title purposes and providers reflect title settings and reconsiderations. | T4-1 (Codex client extras), Service |
+| `codex_titles_test.go` | `TestNoDescription` | Keep the reason for a failed description call despite returning no text. | T4-1 (Codex client extras), Service |
+| `codex_usage_only_test.go` | `TestCodexUsageOnlyCatalog` | Model lists, spawning and cache tags react to a usage-only catalog. | T4-1 client acceptance. Verify that switching to a usage-only Codex catalog updates the client model list, spawn choices and cache tags. |
 | `continuation_test.go` | `TestStreamCutUsageSumsTries` | Continuation adds two prompt counts into 18 input and four output tokens. | Protocol, Service |
 | `conversations_test.go` | `TestGatewayConversationClientRequestPrefixedSession` | Record two real client turns with a request-prefixed session and keep a transcript. | Sessions, Service |
 | `decide_test.go` | `TestJevPicksTheIntent` | Identify internal classifier usage by routing purpose and agent. | Routing, Service |
@@ -688,7 +688,7 @@ These are integration obligations. A storage test in this column covers only the
 | `key_usage_test.go` | `TestUsageNamesTheKeyThatAnswered` | Keep the answering provider key identifier without saving raw key material. | Service, Fields |
 | `lane_usage_test.go` | `TestQueueRefusalIsInTheUsageLedger` | A queue refusal creates exactly one recent and one rejected 429 entry. | Service, Routing, Exclusions |
 | `lane_usage_test.go` | `TestUnknownModelRefusalIsInTheUsageLedger` | An unknown model refusal appears as rejected in usage. | Service, Exclusions |
-| `local_id_plugin_test.go` | `TestLocalModelIDAtAPlugin` | Keep the local model ID while using the plugin's own wire model. | Catalog, T2-1 |
+| `local_id_plugin_test.go` | `TestLocalModelIDAtAPlugin` | Keep the local model ID while using the plugin's own wire model. | `home_is_exact_and_saved_order_and_limits_survive_real_publication` resolves catalog ID `demo-b` to plugin native ID `native-b`. Using the native ID on the wire while retaining the configured local ID in usage remains for subscription acceptance. |
 | `local_id_test.go` | `TestLocalModelIDOnEveryRoute` | Keep local and served names distinct across routes and enforce key selection. | Catalog, Service |
 | `loop_guard_test.go` | `TestReasoningLoopIsAskedAgain` | A successful retry after a reasoning loop has two attempts and no final error. | Totals, Routing, Service |
 | `mcp_calls_test.go` | `TestMCPCallCountsInNoKeyLimit` | Keep the caller ID while spending no key allowance on a tool call. | Spend, Exclusions. MCP supplies the source classification. |
@@ -702,14 +702,14 @@ These are integration obligations. A storage test in this column covers only the
 | `otel_test.go` | `TestOTelSessionDedupOnlyUnkeyedLoopback` | Deduplicate only unkeyed loopback telemetry and retain the full local ledger. | T4-5, Sessions |
 | `otel_test.go` | `TestOTelWaterfallIncludesUnbilledFallback` | Show an unbilled fallback in tracing but write one record with ten input tokens. | T4-5, Service |
 | `plan_credits_test.go` | `TestPlanCreditsReachTheLedger` | Credits survive when present and remain absent otherwise. | Fields, Defaults, Totals. Protocol for extraction. |
-| `plugin_grok_parity_test.go` | `TestGrokPluginNonStreamKeepsHostedTools` | Preserve hosted tool details and record 50 input and seven output tokens. | T2-1, Service |
+| `plugin_grok_parity_test.go` | `TestGrokPluginNonStreamKeepsHostedTools` | Preserve hosted tool details and record 50 input and seven output tokens. | Preservation of Grok hosted-tool details and ledger counts of 50 input and seven output tokens on a nonstreaming plugin call remains for subscription acceptance. |
 | `provider_budget_test.go` | `TestBudgetHoldsEmbeddings` | A spent provider refuses embeddings before sending another call. | Spend for a spent provider. T4-5 and Routing apply it to embeddings. |
 | `provider_budget_test.go` | `TestBudgetHoldsParallelRequests` | Bound parallel spend and release all reservations. | Provider burst, Settlement for the mean hold and release. |
 | `provider_budget_test.go` | `TestBudgetPassesTheProviderOver` | Skip a spent provider while allowing eligible calls. | Spend, Provider burst, Windows. Routing skips providers. Catalog and Service supply the saved USD cap and currency wording. |
 | `provider_budget_test.go` | `TestBudgetRenews` | A provider becomes eligible again after its deadline. | Boundary, Provider burst. Routing handles eligibility after renewal. |
 | `provider_budget_test.go` | `TestBudgetUnreadableLogHolds` | An unreadable ledger holds a budgeted provider before network access. | Refusal, Corrupt. Routing handles the failed provider before any network call. |
 | `reasoning_speed_fallback_test.go` | `TestSummaryAfterEndpointFallbackStaysHidden` | A hidden summary after endpoint fallback produces no decode sample. | Reason, Service |
-| `reasoning_speed_test.go` | `TestCodexBackendHiddenReasoningWithoutCount` | Hidden Codex reasoning without token counts is still untimed. | T2-2, Service |
+| `reasoning_speed_test.go` | `TestCodexBackendHiddenReasoningWithoutCount` | Hidden Codex reasoning without token counts is still untimed. | `reasoning_speed_requires_a_visible_answer_or_paced_reasoning` checks that a record with hidden reasoning and zero reasoning tokens has no decode window. Producing that record from a native Codex response with no reasoning count remains for subscription acceptance. |
 | `reasoning_speed_test.go` | `TestEncryptedReasoningWithoutTokenDetails` | Encrypted reasoning marks the turn hidden even without token details. | Protocol, Service |
 | `reasoning_speed_test.go` | `TestGeminiSummaryWithoutThoughtCount` | A Gemini summary with or without thought counts cannot establish first reasoning. | Protocol, Service |
 | `reasoning_speed_test.go` | `TestHiddenReasoningThroughTranslation` | Hidden reasoning survives translation with no timed start or decode sample. | Reason, Protocol, Service |
@@ -740,8 +740,8 @@ These are integration obligations. A storage test in this column covers only the
 | `remote_magpie_prices_test.go` | `TestRemoteMagpiePrices` | Remote and local price rules produce the expected individual costs. | Catalog owns remote tariffs. Tier consumes the returned rates. |
 | `remote_magpie_session_test.go` | `TestRemoteMagpieKeepsTheSession` | Keep remote routing and native session IDs separate and strip private headers before forwarding. | Service, Fields |
 | `reqlog_test.go` | `TestAnsweredRequestKeepsItsIDAndEndpoint` | Keep response ID, request ID and endpoint distinct on success. | Service, Fields |
-| `reqlog_test.go` | `TestClaudeAnswerKeepsClaudeCodesRequestID` | Preserve Claude's request ID and omit an error type on success. | T2-4, Service |
-| `reqlog_test.go` | `TestClaudeFailureKeepsClaudeCodesStatus` | Propagate Claude's 529 and server error type. | T2-4, Service |
+| `reqlog_test.go` | `TestClaudeAnswerKeepsClaudeCodesRequestID` | Preserve Claude's request ID and omit an error type on success. | `record_keeps_every_legacy_field_without_body_or_management_ids` checks storage of a supplied request ID. Capturing Claude Code's request ID and omitting the error type on success remain for subscription acceptance. |
+| `reqlog_test.go` | `TestClaudeFailureKeepsClaudeCodesStatus` | Propagate Claude's 529 and server error type. | `first_event_error_is_not_a_success` checks HTTP 529 normalization for a streamed overload. Preserving Claude Code's original 529 and recording its server error type remain for subscription acceptance. |
 | `reqlog_test.go` | `TestErrorType` | Derive the correct vendor error type from each body shape. | Protocol |
 | `reqlog_test.go` | `TestFailedRequestKeepsWhatTheVendorSaid` | Preserve upstream 429 message, type, request ID and endpoint. | Service, Fields |
 | `reqlog_test.go` | `TestTurnedAwayRequestIsLogged` | Store an unknown-model rejection with status, request and endpoint. | Service, Exclusions |
@@ -757,7 +757,7 @@ These are integration obligations. A storage test in this column covers only the
 | `search_native_test.go` | `TestOwnProviderSearchesAreLogged` | Log vendor search metadata without the query or an extra record for an ordinary call. | T4-5 |
 | `sent_split_test.go` | `TestSentTellsMagpieFromEarlierTries` | Separate earlier tries and queue time from own time before send and TTFT. | Routing, Service, Fields |
 | `sent_split_test.go` | `TestSplitSent` | Apportion send time across internal, retry and wait intervals. | Routing, Service |
-| `served_test.go` | `TestCodexOwnModelServedTraced` | Keep native served model and swap classification in route and attempt. | T2-2, Catalog |
+| `served_test.go` | `TestCodexOwnModelServedTraced` | Keep native served model and swap classification in route and attempt. | `actual_vendor_name_is_recorded_before_public_naming` checks that the route result and ledger carry the vendor name on Chat calls. Native Codex served-name and swap classification in the route and its attempt remain for subscription acceptance. |
 | `served_test.go` | `TestServedModelRecorded` | Keep requested, attempted and served names across trace, recent activity and the ledger. | Fields, Service |
 | `served_test.go` | `TestServedModelUnnamed` | An unnamed answer leaves served empty and triggers no swap. | Defaults, Catalog, Service |
 | `served_test.go` | `TestSniffServedModel` | Read the served model from a reply. | Protocol |
@@ -779,12 +779,12 @@ These are integration obligations. A storage test in this column covers only the
 | `systemone_key_usage_test.go` | `TestSystemOneUsageNamesProviderKey` | System One names the actual provider key on success and failure. | Service, T4-5 |
 | `systemone_key_usage_test.go` | `TestSystemOneWithoutProviderKeyStaysUnattributed` | Do not invent attribution for keyless System One. | Service, T4-5 |
 | `thirdparty_app_test.go` | `TestThirdPartyAppIsCountedAsItself` | Attribute the third-party application to its own agent. | Service, Groups |
-| `tier_accounts_test.go` | `TestCodexFastForOtherAgents` | An explicit fast choice changes the selected attempt for other agents. | Routing |
-| `tier_accounts_test.go` | `TestFastPickKeepsTheClientsUltrafast` | Preserve the requested ultrafast tier and handle a priority fallback. | Routing, Service |
-| `tier_accounts_test.go` | `TestTierRecordedPerTry` | Keep asked, sent and served tiers through attempts, records and CSV. | Fields and CSV preserve distinct tier fields. Service attributes each attempt. |
-| `tier_accounts_test.go` | `TestUltraPickSentUltrafast` | Send ultrafast only for the selected ultra model. | Routing, Service |
-| `tier_accounts_test.go` | `TestUltrafastGoesToAnAccountOfferingIt` | Select an account supporting ultrafast. | Routing, T2-2 |
-| `tier_chatgpt_test.go` | `TestChatGPTBackendTierUnknown` | A ChatGPT backend may leave served tier unknown even after sending priority. | Defaults, Service, T2-2 |
+| `tier_accounts_test.go` | `TestCodexFastForOtherAgents` | An explicit fast choice changes the selected attempt for other agents. | `codex_fast_for_claude_and_opencode_and_messages_speed` and `other_agent_control`. |
+| `tier_accounts_test.go` | `TestFastPickKeepsTheClientsUltrafast` | Preserve the requested ultrafast tier and handle a priority fallback. | `fast_pick_preserves_an_explicit_ultra_in_responses_and_chat`, `no_eligible_account`, `exhausted_eligible_account`. |
+| `tier_accounts_test.go` | `TestTierRecordedPerTry` | Keep asked, sent and served tiers through attempts, records and CSV. | `records_asked_sent_and_reported_tiers_for_each_try` checks trace and ledger fields per attempt. See Fields and CSV for export. |
+| `tier_accounts_test.go` | `TestUltraPickSentUltrafast` | Send ultrafast only for the selected ultra model. | `ultra_pick_crosses_protocols_and_can_switch_back_or_off`, `group_fast_is_independent_of_exact_agent_and_model_picks`. |
+| `tier_accounts_test.go` | `TestUltrafastGoesToAnAccountOfferingIt` | Select an account supporting ultrafast. | `native_codex_and_responses_prefer_the_second_seat_only_for_ultra` and `explicit_pin_and_account_restricted_key_stay_on_the_granted_seat` check preference and eligibility. |
+| `tier_chatgpt_test.go` | `TestChatGPTBackendTierUnknown` | A ChatGPT backend may leave served tier unknown even after sending priority. | `records_asked_sent_and_reported_tiers_for_each_try` checks that a fallback sent at `priority` with no reported tier stays unknown in both the trace and ledger. |
 | `tier_chatgpt_test.go` | `TestOpenAIAPITierKept` | Preserve reported OpenAI tier across session route and call. | Fields, Service |
 | `tier_record_test.go` | `TestUpstreamTierShapes` | Read the tier from different upstream body shapes and streamed usage. | Protocol |
 | `tool_loop_test.go` | `TestToolLoopIsStoppedOnEveryProtocol` | A rejected tool loop records the session, provider and reason on every protocol. | Routing, Service, Exclusions |
@@ -794,13 +794,13 @@ These are integration obligations. A storage test in this column covers only the
 | `traffic_test.go` | `TestTrafficCountsWhatTheSocketSent` | Count socket deltas and fallback POST bodies exactly once. | 3, Service, Totals |
 | `transcribe_test.go` | `TestTranscriptionGoesToTheModelsProvider` | Record a transcription's operation, provider, models, 14 input and seven output tokens. | T4-5, Service |
 | `ttft_test.go` | `TestBurstTellsNoSpeed` | Bursts lack speed while a steady stream has a measured interval. | End, Service |
-| `ttft_test.go` | `TestCodexBackendBurstTellsNoSpeed` | Keep Codex burst TTFT but discard its decode window. | End, T2-2 |
-| `ttft_test.go` | `TestCodexBackendTimesFirstToken` | Codex native streaming records first token and first text. | Service, T2-2 |
+| `ttft_test.go` | `TestCodexBackendBurstTellsNoSpeed` | Keep Codex burst TTFT but discard its decode window. | `finish_freezes_elapsed_and_excludes_bursts` checks decode-window exclusion on records with supplied TTFT. Retaining measured TTFT while excluding the decode window on a native Codex burst remains for subscription acceptance. |
+| `ttft_test.go` | `TestCodexBackendTimesFirstToken` | Codex native streaming records first token and first text. | `stream_timing_reaches_the_trace_and_the_final_accounting_row` checks TTFT and first-text timing on a Chat stream and matches TTFT across the ledger and trace. Native Codex streaming measurement remains for subscription acceptance. |
 | `ttft_test.go` | `TestFirstTokenKinds` | Distinguish first content and first text for different event types. | Protocol, Service |
 | `ttft_test.go` | `TestGroupFailoverTimesEachTry` | Time each failover attempt separately and preserve the failed status. | Routing, Service. Filter stores attempt detail. |
 | `ttft_test.go` | `TestUsageKeepsTimeToFirstToken` | For paced native and translated streams, TTFT precedes text and agrees across route, usage and recent calls even with a late reader. | Service, Protocol. Speed for stored samples. |
 | `ttft_test.go` | `TestUsageLeavesTTFTOfAWholeReply` | A whole reply keeps output tokens but has no TTFT or first text. | End, Service |
-| `upbytes_test.go` | `TestCodexOwnTurnKeepsUpBytes` | Count compressed Codex bytes and record the original uncompressed length. | Fields, T2-2 |
+| `upbytes_test.go` | `TestCodexOwnTurnKeepsUpBytes` | Count compressed Codex bytes and record the original uncompressed length. | `production_checkout_uses_the_pinned_workspace_and_reopens_the_ledger` checks zstd on the Codex wire and `account_headers_and_body` checks the decompressed body against the retained plain body. Ledger counts matching both actual lengths remain for subscription acceptance. |
 | `upbytes_test.go` | `TestLedgerCountsATrysSecondAsk` | A second ask within one try also contributes upstream bytes. | Service, Totals |
 | `upbytes_test.go` | `TestLedgerKeepsDownBytes` | Count delivered bytes across retries for whole and streaming answers. | Service, Totals |
 | `upbytes_test.go` | `TestLedgerKeepsUpBytes` | Account for the actual size of each upstream request across retries. | Totals, Service |
@@ -815,10 +815,10 @@ These are integration obligations. A storage test in this column covers only the
 | `usage_cache_agent_test.go` | `TestAgentReadsCacheTokensOnEveryRoute` | Report cache reads, writes and prompt totals correctly to clients across protocols. | Protocol |
 | `usage_cache_agent_test.go` | `TestMayMendUsageOnlyOtherNames` | Repair alternate names only when necessary, including nested cached tokens. | Protocol |
 | `usage_cache_agent_test.go` | `TestOpenAIUsageLeavesOpenAIsAlone` | Leave conforming OpenAI usage unchanged. | Protocol |
-| `usage_cache_agent_test.go` | `TestPluginAgentReadsCacheTokens` | Return accurate cache and prompt counts for plugin routes. | T2-1, Protocol |
+| `usage_cache_agent_test.go` | `TestPluginAgentReadsCacheTokens` | Return accurate cache and prompt counts for plugin routes. | `Pi snapshots prompt and output separately, replays thought signatures only to the selected account and model` checks streamed input, cache reads and cache writes from the Pi adapter. Those counts through the routed plugin response remain for subscription acceptance. |
 | `usage_cache_partial_test.go` | `TestCachePartialUpdateMatrix` | Check partial cache updates in bridge, continuation and search paths. | Protocol |
 | `usage_cache_partial_test.go` | `TestCacheZeroFilledPartialUpdateOmitsSplit` | Suppress an unknown TTL split after a partial update, retaining a known zero. | Protocol |
-| `usage_cache_rounds_test.go` | `TestClaudeInternalMessagesKeepCacheWrites` | Internal Claude messages keep earlier writes and yield one answer. | Protocol, T2-4 |
+| `usage_cache_rounds_test.go` | `TestClaudeInternalMessagesKeepCacheWrites` | Internal Claude messages keep earlier writes and yield one answer. | `usage_includes_early_cache_counts_and_ignores_late_padding` checks that Messages translation retains early cache writes and `interactive_mcp_before_transcript_delivers_the_tool_once` checks a single final bridge answer after a tool result. Preserving cache writes across Claude Code's internal messages remains for subscription acceptance. |
 | `usage_cache_rounds_test.go` | `TestStreamCutZeroCacheSplitKeepsWrites` | Zero split from a continuation leaves the earlier writes intact. | Protocol, Service |
 | `usage_cache_split_test.go` | `TestAnthropicCacheSplitPresence` | Keep present and absent TTL splits distinct across output-only updates. | Protocol |
 | `usage_cache_split_test.go` | `TestAnthropicCacheSplitUnreportedDeltaKeepsHour` | Keep 35 hourly tokens among 60 writes when a delta omits its split. | Protocol |
@@ -826,10 +826,10 @@ These are integration obligations. A storage test in this column covers only the
 | `usage_cache_split_test.go` | `TestAnthropicCacheSplitZeroDeltaKeepsEarlierRound` | A zero delta leaves 50 writes across rounds. | Protocol |
 | `usage_cache_split_test.go` | `TestAnthropicCacheSplitZeroDeltaKeepsWrites` | A zero delta preserves 30 earlier writes. | Protocol |
 | `usage_cache_split_test.go` | `TestOtherUsageDoesNotInventAnthropicSplit` | Leave other protocols' absent TTL splits unspecified. | Protocol |
-| `usage_cache_test.go` | `TestClaudeSubscriptionUsageKeepsCacheTokens` | Claude subscription calls keep cache counters in the usage record. | T2-4, Service |
-| `usage_cache_test.go` | `TestPluginUsageRecordsCacheTokens` | Plugin routes keep cache counters for both whole and streaming replies. | T2-1, Service |
+| `usage_cache_test.go` | `TestClaudeSubscriptionUsageKeepsCacheTokens` | Claude subscription calls keep cache counters in the usage record. | `bridge_uses_the_admitted_account_and_reopens_usage_after_stream_and_whole` checks ledger cache reads and writes for both buffered and streaming bridge replies from a stand-in CLI. Live Claude Code cache reporting remains for subscription acceptance. |
+| `usage_cache_test.go` | `TestPluginUsageRecordsCacheTokens` | Plugin routes keep cache counters for both whole and streaming replies. | `gateway_lists_pins_and_bills_then_pins_only_the_open_stream_across_reload` checks stored input and output counts for plugin replies and `Pi snapshots prompt and output separately, replays thought signatures only to the selected account and model` checks streamed adapter cache fields. Ledger cache counts from completed buffered and streaming plugin replies remain for subscription acceptance. |
 | `usage_cache_test.go` | `TestUsageRecordsCacheTokensOnEveryRoute` | Native and translated routes log the proper cache counters. | Protocol, Service, Fields |
-| `usage_cache_zero_split_test.go` | `TestProbe1717BridgeTotalZeroSplit` | A zero split on the bridge retains 15 hourly writes. | Protocol, T2-4 |
+| `usage_cache_zero_split_test.go` | `TestProbe1717BridgeTotalZeroSplit` | A zero split on the bridge retains 15 hourly writes. | `attempt_counters_merge_without_counting_the_cache_twice` checks that a later zero hourly split preserves an earlier nonzero hourly count in Messages accumulation. Preserving the observed 15 hourly writes on the Claude Code bridge remains for subscription acceptance. |
 | `usage_cache_zero_split_test.go` | `TestProbe1717ContinuationTotalZeroSplit` | A zero split on continuation retains 15 hourly writes. | Protocol |
 | `usage_cache_zero_split_test.go` | `TestProbe1717SearchTotalZeroSplit` | A zero split on search retains 15 hourly writes. | Protocol, T4-5 |
 | `usage_ingest_test.go` | `TestUsageIngest` | Validate per-row accepted and skipped results and deduplicate repeated IDs. | Validation, Replay, Billing. Service handles transport and filters. |
@@ -845,7 +845,7 @@ These are integration obligations. A storage test in this column covers only the
 | `vertex_test.go` | `TestVertexUpstreamName` | Keep the requested endpoint distinct from Vertex's wire model and path. | Catalog, Service |
 | `vision_wait_test.go` | `TestVisionLimitEndsASlowDescriber` | Log a vision wait timeout as 499 with the correct cancellation reason. | T4-5, Service |
 | `wire_effort_test.go` | `TestTranslatedEffortLoggedAsSent` | Log translated wire effort and preserve the request's original effort on the route. | Protocol, Service |
-| `wire_test.go` | `TestAntigravityEnvelopeIsNamedAsTheLedgerJudgesIt` | Use the Antigravity envelope variant for swap judgments. | Catalog, T2-3 |
+| `wire_test.go` | `TestAntigravityEnvelopeIsNamedAsTheLedgerJudgesIt` | Use the Antigravity envelope variant for swap judgments. | `ledger_keeps_the_sent_model_when_the_reply_omits_its_version` checks that the Antigravity envelope experience matches the ledger upstream field. Swap classification based on that envelope experience remains for subscription acceptance. |
 | `wire_test.go` | `TestUpstreamNameReachesTheVendorOnly` | Keep the local model on a row and the upstream alias in the answer. | Catalog, Fields |
 | `wire_test.go` | `TestUpstreamNameReadTheSameByTheRouteAndTheLedger` | Judge the actually sent upstream name consistently in trace and ledger. | Catalog, Service |
 | `wire_test.go` | `TestUpstreamWildcardNamesEachModel` | Apply wildcard mappings separately without false swaps. | Catalog, Service |
