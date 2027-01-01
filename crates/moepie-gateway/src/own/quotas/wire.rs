@@ -70,7 +70,7 @@ impl Input {
         let peers = live_report && call.held().is_none();
         let report = request.uri().path() == "/v1/magpie/quotas" && call.held().is_none();
         if !report && reader.is_none() {
-            return respond(call, &source, refresh);
+            return respond(call, &source, refresh, services);
         }
         let (samples, cloud) = collect_readings(
             reader,
@@ -107,35 +107,35 @@ impl Input {
             (active, readings)
         };
         let caller = self.caller;
-        let store = services.quotas.clone();
-        let ledger = services.quota_ledger.clone();
+        let gateway = self.host.gateway.clone();
         super::blocking(move || {
+            let services = gateway.services();
             let call = Call::authenticated(&request, &caller);
             let source = Cached {
                 frame: &frame,
                 accounts: &readings,
-                store: &store,
-                ledger: ledger.as_deref(),
+                store: &services.quotas,
+                ledger: services.quota_ledger.as_deref(),
                 now,
                 peers: if current { &peers } else { &[] },
                 unrestricted: call.held().is_none(),
                 pending: Default::default(),
             };
-            respond(call, &source, refresh)
+            respond(call, &source, refresh, services)
         })
         .await
     }
 }
 
-fn respond(call: Call<'_>, source: &Cached<'_>, refresh: bool) -> Response {
+fn respond(call: Call<'_>, source: &Cached<'_>, refresh: bool, services: &Services) -> Response {
     catalog::with_readings(source.frame, source.now, source.accounts, |inv| {
         if refresh {
             match quotas::scope(call, inv) {
-                Ok(scope) => scope.reply(source, Read::Cards),
+                Ok(scope) => scope.reply(source, Read::Cards, Some((services, source.now))),
                 Err(reply) => *reply,
             }
         } else {
-            quotas::get(call, inv, source, source.now)
+            quotas::read(call, inv, source, source.now, Some(services))
         }
     })
 }

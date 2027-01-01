@@ -1,7 +1,7 @@
 use super::*;
 use moepie_core::quotas::key::{account::Source, stepfun};
 
-fn cloud(base: &str, keyed: bool) -> ProviderSettings {
+pub(super) fn cloud(base: &str, keyed: bool) -> ProviderSettings {
     let mut p = ProviderSettings::new("fixture");
     p.endpoints.chat = Some(base.into());
     p.models.push("m".into());

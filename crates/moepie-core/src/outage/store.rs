@@ -163,6 +163,7 @@ pub struct Served {
 }
 impl Served {
     pub fn id(provider: &str, user: &str, key_id: &str) -> String {
+        let user = user.trim();
         if !user.is_empty() {
             format!("{provider}@{}", user.to_lowercase())
         } else if !key_id.is_empty() {

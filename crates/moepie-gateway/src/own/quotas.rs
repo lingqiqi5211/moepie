@@ -1,6 +1,7 @@
 pub(super) mod cached;
 pub(crate) mod peer;
 mod renewal;
+mod served;
 pub(crate) use renewal::Meter;
 pub(super) mod wallets;
 
@@ -40,10 +41,7 @@ pub trait Source {
     fn scoped(&self, query: Read<'_>) -> Vec<ScopedCard> {
         self.read(query)
             .into_iter()
-            .map(|value| ScopedCard {
-                value,
-                owners: None,
-            })
+            .map(|value| ScopedCard::new(value, None))
             .collect()
     }
     fn remote(&self, provider: &str) -> bool;
@@ -58,6 +56,18 @@ pub trait Source {
 pub struct ScopedCard {
     pub(super) value: Value,
     pub(super) owners: Option<Vec<String>>,
+    // One key can own the reading even when visibility requires several keys.
+    key_id: Option<String>,
+}
+
+impl ScopedCard {
+    fn new(value: Value, owners: Option<Vec<String>>) -> Self {
+        Self {
+            value,
+            owners,
+            key_id: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -234,13 +244,25 @@ impl<'a> Scope<'a> {
                     None => self.card(id, field(&row.value, "user")),
                 }
     }
-    pub(super) fn reply(&self, source: &dyn Source, query: Read<'_>) -> Response {
+    pub(super) fn reply(
+        &self,
+        source: &dyn Source,
+        query: Read<'_>,
+        activity: Option<(&crate::Services, Timestamp)>,
+    ) -> Response {
         let cards = matches!(query, Read::Cards);
-        let scoped = source.scoped(query);
+        let history = matches!(query, Read::History { .. });
+        let mut scoped = source.scoped(query);
         let had = !scoped.is_empty();
+        scoped.retain(|row| self.visible(row));
+        if cards && had && scoped.is_empty() {
+            return held_error(HELD);
+        }
+        if !history && let Some((services, now)) = activity {
+            served::stamp(&mut scoped, services, now, !cards);
+        }
         let mut rows: Vec<_> = scoped
             .into_iter()
-            .filter(|v| self.visible(v))
             .map(|mut row| {
                 if self.who.is_some()
                     && row.owners.is_some()
@@ -252,9 +274,6 @@ impl<'a> Scope<'a> {
                 row.value
             })
             .collect();
-        if cards && had && rows.is_empty() {
-            return held_error(HELD);
-        }
         if self.who.is_some() {
             for row in &mut rows {
                 if let Some(windows) = row.get_mut("windows").and_then(Value::as_array_mut) {
@@ -292,6 +311,16 @@ pub(super) fn scope<'a>(
     })
 }
 pub fn get(call: Call<'_>, inv: &Inventory<'_>, source: &dyn Source, now: Timestamp) -> Response {
+    read(call, inv, source, now, None)
+}
+
+pub(super) fn read(
+    call: Call<'_>,
+    inv: &Inventory<'_>,
+    source: &dyn Source,
+    now: Timestamp,
+    services: Option<&crate::Services>,
+) -> Response {
     let scope = match scope(call, inv) {
         Ok(s) => s,
         Err(r) => return *r,
@@ -322,7 +351,7 @@ pub fn get(call: Call<'_>, inv: &Inventory<'_>, source: &dyn Source, now: Timest
         _ if call.query("kept") == "1" => Read::Kept,
         _ => Read::Live,
     };
-    scope.reply(source, query)
+    scope.reply(source, query, services.map(|s| (s, now)))
 }
 pub fn refresh(
     call: Call<'_>,
@@ -338,7 +367,7 @@ pub fn refresh(
     if let Err(response) = prepare_refresh(call, &scope, source, now, gap) {
         return *response;
     }
-    scope.reply(source, Read::Cards)
+    scope.reply(source, Read::Cards, None)
 }
 
 /// Separate the decision to read from the visibility of the previous snapshot.

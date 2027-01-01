@@ -287,6 +287,19 @@ fn undone_failures_leave_nothing() {
 }
 
 #[test]
+fn served_normalizes_subscriptions_and_expires_after_thirty_days() {
+    let t = now();
+    let mut served = Served::default();
+    let id = Served::id("p", " North@Example.org \t", "");
+    assert_eq!(id, "p@north@example.org");
+    assert_eq!(Served::id("p", "  ", "caseID"), "p#caseID");
+    served.note(&id, t, t);
+    let limit = t + secs(30 * 86400);
+    assert_eq!(served.last(&id, limit), Some(t));
+    assert_eq!(served.last(&id, limit + Duration::from_nanos(1)), None);
+}
+
+#[test]
 fn served_batches() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

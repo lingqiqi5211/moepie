@@ -51,25 +51,35 @@ impl Source for Cached<'_> {
             .into_iter()
             .map(
                 |LocalCard {
-                     card, pin, owners, ..
+                     card,
+                     pin,
+                     owners,
+                     account_id,
+                     ..
                  }| {
-                    let mut value = if matches!(query, Read::Cards) {
+                    let value = if matches!(query, Read::Cards) {
                         json!(card)
                     } else {
                         card.report(self.now)
                     };
+                    let mut row = ScopedCard::new(value, owners);
                     if let Some(pin) = pin {
-                        value["pin"] = json!(pin);
+                        row.value["pin"] = json!(pin);
+                        if row.owners.is_some() {
+                            row.key_id = Some(account_id);
+                        }
                     }
-                    ScopedCard { value, owners }
+                    row
                 },
             )
             .collect();
         if matches!(query, Read::Live) && !self.peers.is_empty() {
-            rows.extend(self.peers.iter().cloned().map(|value| ScopedCard {
-                value,
-                owners: None,
-            }));
+            rows.extend(
+                self.peers
+                    .iter()
+                    .cloned()
+                    .map(|value| ScopedCard::new(value, None)),
+            );
             rows.sort_by_key(|row| match row.value["kind"].as_str() {
                 Some("plan") => 1,
                 Some("balance") => 2,
@@ -238,12 +248,8 @@ impl Cached<'_> {
         }
         let user = value["user"].as_str().unwrap_or_default();
         if p.account_only || self.accounts.accounts.contains_key(id) {
-            return (wanted.trim().is_empty() || user_key(wanted) == user_key(user)).then_some(
-                ScopedCard {
-                    value,
-                    owners: None,
-                },
-            );
+            return (wanted.trim().is_empty() || user_key(wanted) == user_key(user))
+                .then_some(ScopedCard::new(value, None));
         }
         if key::account::Source::of(p).is_some() {
             if !wanted.trim().is_empty() && user_key(wanted) != user_key(user) {
@@ -253,10 +259,10 @@ impl Cached<'_> {
                 value["user"] = json!("");
             }
             key::scrub_value(p, &mut value);
-            return Some(ScopedCard {
+            return Some(ScopedCard::new(
                 value,
-                owners: Some(key::account::owners(p, self.now)),
-            });
+                Some(key::account::owners(p, self.now)),
+            ));
         }
         let owner = key::history_owner(p, user, self.now)?;
         if !owner.selects(wanted) {
@@ -267,10 +273,7 @@ impl Cached<'_> {
         }
         value["user"] = json!(owner.user);
         key::scrub_value(p, &mut value);
-        Some(ScopedCard {
-            value,
-            owners: Some(owner.owners),
-        })
+        Some(ScopedCard::new(value, Some(owner.owners)))
     }
 
     fn wallet_groups(&self, rows: &[LocatedCard]) -> HashMap<&str, Groups> {
@@ -399,7 +402,7 @@ impl Cached<'_> {
         if !has_seat {
             return None;
         }
-        if q.user.is_empty() {
+        if user.is_empty() {
             q.user.clone_from(&first.user);
         }
         q.off = !on;
