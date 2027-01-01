@@ -5,6 +5,36 @@ use tokio::time::advance;
 #[path = "../../src/private/stalled.rs"]
 mod stalled;
 
+#[tokio::test]
+async fn fixed_catalog_endpoints_reject_even_same_origin_moves() {
+    use moepie_core::{
+        catalog::{Fetcher, Metadata},
+        clock::Timestamp,
+        providers::ProviderSettings,
+    };
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    assert!(!matches!(address.port(), 3425 | 3430));
+    let mut provider = ProviderSettings::new("configured");
+    provider.endpoints.chat = Some(format!("http://{address}/v1"));
+    let app = axum::Router::new()
+        .route(
+            "/v1/models",
+            axum::routing::get(|| async { axum::response::Redirect::temporary("/other") }),
+        )
+        .route(
+            "/other",
+            axum::routing::get(|| async { r#"{"data":[{"id":"other"}]}"# }),
+        );
+    let server = tokio::spawn(async move { axum::serve(socket, app).await });
+    let result = Fetcher::new(&Clients::fixed_endpoints())
+        .fetch(&provider, &Metadata::default(), None, Timestamp::UNIX_EPOCH)
+        .await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(result.err(), Some(FetchError::Status(307)));
+}
+
 #[test]
 fn plugin_global_policy_uses_only_the_highest_source() {
     let env = Proxies {

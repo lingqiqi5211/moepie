@@ -99,6 +99,32 @@ or credential detection. The protocol and gateway owners still need to test
 active generation, streaming and error handling when they wire the directory.
 The partner feed, placements and anonymous reporting remain removed.
 
+## Vendor list redirects
+
+The transport must opt in. The server does so for ordinary vendor lists.
+Each GET may follow up to nine responses with status 301, 302, 303, 307 or
+308. Resolve `Location` against the most recent URL, drop the fragment and
+check the scheme, host and effective port against the first request. Reject
+user information, missing or invalid locations and other origins. This also
+rejects the default-port HTTP to HTTPS exception in 0.1.20. On refusal, the
+caller receives the HTTP status without the target URL.
+
+`catalog/redirect.rs` exercises the following cases.
+
+- Loopback requests preserve credentials and custom headers without adding
+  `Referer`. After a dual-header refusal, each new choice starts at the page
+  URL. A different port receives no connection, even after a valid first hop.
+  A failed refresh preserves the last cache file byte for byte.
+- Every hop uses `execute_for` with the same proxy and TLS policy. Skip the
+  bodies of intermediate responses. The final response counts against the
+  page limit. The original deadline covers redirects, pages and auth choices.
+  A repeated cursor fails the refresh.
+- The default transport policy, peer lists, public supplements, metadata and
+  local capability probes refuse even a relative redirect. The server test
+  `fixed_catalog_endpoints_reject_even_same_origin_moves` checks a fixed
+  endpoint on loopback. `live_outbound` checks the shared URL rules with the
+  gateway's separate method, body and replay rules.
+
 ## Peer, local and Vertex discovery
 
 See [provider coverage](providers-coverage.md) for the individual Go cases.
@@ -106,7 +132,7 @@ The names below are Rust test prefixes.
 
 | Behavior | Tests |
 | --- | --- |
-| Reject redirects, refuse all-disabled keys and do not learn from an ordinary 401. Preserve the previous list after 20 unfinished pages. | `redirect_never`, `disabled_keys_never`, `ordinary_unauthorized`, `twenty_unfinished` |
+| Reject cross-origin redirects, refuse all-disabled keys and do not learn from an ordinary 401. Preserve the previous list after 20 unfinished pages. | `redirect_never`, `disabled_keys_never`, `ordinary_unauthorized`, `twenty_unfinished` |
 | Reject empty lists even with a timestamp. Reject a second refresh in flight. Preserve alias facts when an earlier row uses the alias. | `valid_timestamp_cannot`, `overlapping_refresh`, `an_alias_replaces`, `equivalent_ids_keep` |
 | Keep version repairs from a key's plan off the provider. The shipped plan is versioned. The fallback exercise uses a copy with the StepFun API Chat path shortened to the origin. | `key_region_version` |
 | Keep the peer's plain and qualified names, native endpoints, context, explicit classifier and media kinds. Apply local price overrides before peer prices. | `peer_keeps`, `peer_prices` (6b integration), `only_peer` |

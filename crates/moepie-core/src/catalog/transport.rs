@@ -1,5 +1,6 @@
 //! Background HTTP only. A caller supplies the same URL policy and proxy
-//! selection as its other requests. Redirects never carry credentials.
+//! selection as its other requests. Only vendor list pages may follow a move
+//! within the original origin. The client itself never follows redirects.
 use super::{
     Model,
     page::{Format, Page},
@@ -58,6 +59,11 @@ pub type ClientFuture<'a> = std::pin::Pin<
 pub trait Outbound: Send + Sync {
     fn client(&self, url: &Url, proxy: Option<&str>) -> Result<ClientBuilder, FetchError>;
 
+    /// A transport must explicitly allow same-origin redirects for vendor lists.
+    fn allows_list_redirects(&self) -> bool {
+        false
+    }
+
     /// Authorize every destination, even on a pool hit. Implementations may
     /// share connections but must never redirect a credential-bearing request.
     fn shared(&self, url: &Url, proxy: Option<&str>) -> Result<DirectClient, FetchError> {
@@ -91,6 +97,38 @@ pub trait Outbound: Send + Sync {
                 .map_err(|_| FetchError::Network)
         })
     }
+}
+
+/// Resolve a vendor redirect relative to the current hop, but pin the origin
+/// to the first request. Return no URL on refusal so errors carry only status.
+pub fn same_origin_redirect(
+    first: &Url,
+    current: &Url,
+    response: &reqwest::Response,
+    hops: usize,
+) -> Option<Url> {
+    if hops >= 9 || !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)?
+        .to_str()
+        .ok()?
+        .trim();
+    if location.is_empty() {
+        return None;
+    }
+    let mut target = current.join(location).ok()?;
+    if !matches!(target.scheme(), "http" | "https")
+        || target.origin() != first.origin()
+        || !target.username().is_empty()
+        || target.password().is_some()
+    {
+        return None;
+    }
+    target.set_fragment(None);
+    Some(target)
 }
 
 /// The only constructor pins the redirect policy after caller configuration.
@@ -250,6 +288,13 @@ impl Request<'_> {
         Ok(h)
     }
 }
+struct ListPage {
+    at: Url,
+    format: Format,
+    anthropic: bool,
+    limit: usize,
+}
+
 impl Fetcher<'_> {
     pub(super) async fn get(
         &self,
@@ -258,20 +303,55 @@ impl Fetcher<'_> {
         headers: HeaderMap,
         max: usize,
     ) -> Result<(u16, Vec<u8>), FetchError> {
-        self.get_for(at, (proxy, ProviderTls::default()), headers, max)
-            .await
-    }
-
-    async fn get_for(
-        &self,
-        at: &Url,
-        (proxy, tls): (Option<&str>, ProviderTls<'_>),
-        headers: HeaderMap,
-        max: usize,
-    ) -> Result<(u16, Vec<u8>), FetchError> {
         let mut request = reqwest::Request::new(reqwest::Method::GET, at.clone());
         *request.headers_mut() = headers;
-        let mut response = self.http.execute_for(request, proxy, tls).await?;
+        let response = self
+            .http
+            .execute_for(request, proxy, ProviderTls::default())
+            .await?;
+        Self::read(response, max).await
+    }
+
+    async fn get_page(
+        &self,
+        req: &Request<'_>,
+        page: &ListPage,
+        only: &str,
+    ) -> Result<(u16, Vec<u8>), FetchError> {
+        let follow = self.http.allows_list_redirects()
+            && match page.format {
+                Format::Remote | Format::Public => false,
+                Format::Standard
+                | Format::Gemini
+                | Format::Azure
+                | Format::Kilo
+                | Format::Cline
+                | Format::Jev
+                | Format::Decisions => true,
+            };
+        let headers = req.headers(page.format, page.anthropic, only)?;
+        let mut at = page.at.clone();
+        let mut hops = 0;
+        loop {
+            let mut request = reqwest::Request::new(reqwest::Method::GET, at.clone());
+            *request.headers_mut() = headers.clone();
+            let response = self.http.execute_for(request, req.proxy, req.tls).await?;
+            if !response.status().is_redirection() {
+                return Self::read(response, page.limit).await;
+            }
+            if !follow {
+                return Err(FetchError::Status(response.status().as_u16()));
+            }
+            at = same_origin_redirect(&page.at, &at, &response, hops)
+                .ok_or(FetchError::Status(response.status().as_u16()))?;
+            hops += 1;
+        }
+    }
+
+    async fn read(
+        mut response: reqwest::Response,
+        max: usize,
+    ) -> Result<(u16, Vec<u8>), FetchError> {
         let status = response.status().as_u16();
         if response
             .content_length()
@@ -344,15 +424,13 @@ impl Fetcher<'_> {
             } else {
                 ""
             };
-            let size = max.min(remaining);
-            let mut result = self
-                .get_for(
-                    &at,
-                    (req.proxy, req.tls),
-                    req.headers(format, anthropic, only)?,
-                    size,
-                )
-                .await?;
+            let page = ListPage {
+                at,
+                format,
+                anthropic,
+                limit: max.min(remaining),
+            };
+            let mut result = self.get_page(req, &page, only).await?;
             let mut learned = None;
             if anthropic
                 && req.learn
@@ -362,14 +440,7 @@ impl Fetcher<'_> {
                 && refused(&result.1)
             {
                 for choice in ["x-api-key", "bearer"] {
-                    result = self
-                        .get_for(
-                            &at,
-                            (req.proxy, req.tls),
-                            req.headers(format, true, choice)?,
-                            size,
-                        )
-                        .await?;
+                    result = self.get_page(req, &page, choice).await?;
                     if !matches!(result.0, 401 | 403) {
                         learned = Some(choice.to_owned());
                         break;

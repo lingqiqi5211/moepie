@@ -18,7 +18,9 @@ pub mod tariff;
 mod transport;
 mod vendor;
 pub use fetch::Refresh;
-pub use transport::{ClientFuture, DirectClient, FetchError, Fetcher, Outbound};
+pub use transport::{
+    ClientFuture, DirectClient, FetchError, Fetcher, Outbound, same_origin_redirect,
+};
 mod levels;
 mod listing;
 mod local;

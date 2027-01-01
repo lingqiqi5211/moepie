@@ -260,8 +260,12 @@ access. The host owns startup, periodic tasks and publication. The existing
    previous labs. Lab facts alone never establish a price or an offering.
 2. Use one `LiveCache` per provider. Supply an `Outbound` policy for each URL
    including fallback paths. The worker checks response limits, pagination
-   and usable IDs before committing. Redirects are disabled. A list has an
-   eight-second deadline by default, Kilo has ten seconds and a provider
+   and usable IDs before committing. `Outbound` denies redirects by default.
+   When the transport opts in, each vendor list GET may follow up to nine
+   [same-origin redirects](catalog-coverage.md#vendor-list-redirects).
+   Fixed endpoints, peer lists, public metadata and local discovery still
+   use a single exchange. A list has an eight-second deadline by default,
+   Kilo has ten seconds and a provider
    refresh has one minute. A partial outage retains the last rows for the
    affected key or endpoint. Failed and empty refreshes leave the file alone.
    `StateFile` serializes commits. Older timestamps cannot replace newer ones.

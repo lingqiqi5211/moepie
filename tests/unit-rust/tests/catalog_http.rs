@@ -1,3 +1,5 @@
+#[path = "catalog/redirect.rs"]
+mod redirect;
 #[path = "catalog/server.rs"]
 mod server;
 use jiff::Timestamp;

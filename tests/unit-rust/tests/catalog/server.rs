@@ -9,6 +9,10 @@ use tokio::{
 
 pub struct Local;
 impl Outbound for Local {
+    fn allows_list_redirects(&self) -> bool {
+        true
+    }
+
     fn client(&self, at: &Url, _: Option<&str>) -> Result<ClientBuilder, FetchError> {
         if at.host_str() != Some("127.0.0.1") || at.port().is_none_or(|p| matches!(p, 3425 | 3430))
         {

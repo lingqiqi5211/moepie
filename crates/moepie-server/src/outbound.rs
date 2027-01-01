@@ -1,6 +1,8 @@
 //! Connection pools for configured upstreams. Never use these for arbitrary
 //! download URLs. The same instance serves listing, peer and Vertex requests.
-use moepie_core::catalog::{ClientFuture, DirectClient, FetchError, Outbound};
+use moepie_core::catalog::{
+    ClientFuture, DirectClient, FetchError, Outbound, same_origin_redirect,
+};
 use moepie_core::providers::ProviderTls;
 use moepie_protocol::vendor;
 use reqwest::{Client, ClientBuilder, Method, Proxy, Request, Response, Url, header};
@@ -525,24 +527,15 @@ fn redirect_template(request: &Request) -> Request {
     next
 }
 
-fn follow(response: &Response, mut next: Request, hops: usize) -> Result<Request, SendError> {
+fn follow(
+    first: &Url,
+    response: &Response,
+    mut next: Request,
+    hops: usize,
+) -> Result<Request, SendError> {
     let code = response.status().as_u16();
-    let denied = SendError::Redirect(code);
-    if hops >= 9 || !matches!(code, 301 | 302 | 303 | 307 | 308) {
-        return Err(denied);
-    }
-    let location = response
-        .headers()
-        .get(header::LOCATION)
-        .and_then(|h| h.to_str().ok())
-        .filter(|s| !s.is_empty())
-        .ok_or(denied)?;
-    let mut url = next.url().join(location).map_err(|_| denied)?;
-    if url.origin() != next.url().origin() || !url.username().is_empty() || url.password().is_some()
-    {
-        return Err(denied);
-    }
-    url.set_fragment(None);
+    let url =
+        same_origin_redirect(first, next.url(), response, hops).ok_or(SendError::Redirect(code))?;
     *next.url_mut() = url;
     if matches!(code, 301..=303) {
         if next.method() != Method::HEAD {
@@ -564,8 +557,8 @@ fn follow(response: &Response, mut next: Request, hops: usize) -> Result<Request
 }
 
 impl Clients {
-    /// Ordinary vendor traffic only. Peer, catalog and token requests use the
-    /// non-following client directly. No cross-origin redirect can reach it.
+    /// Ordinary vendor traffic only. Catalog pages apply their own GET policy.
+    /// Peer and token requests use the non-following client directly.
     pub async fn send(
         &self,
         request: Request,
@@ -605,6 +598,7 @@ impl Clients {
         let peer = deadline.is_some() && request.headers().contains_key("x-moepie-trail");
         let budget = request.timeout().copied();
         let can_replay = request.body().is_none_or(|body| body.as_bytes().is_some());
+        let mut first = None;
         let mut hops = 0;
         loop {
             let route = before_headers(deadline, self.resolved(request.url(), choice))
@@ -657,7 +651,8 @@ impl Clients {
             if self.fixed_endpoints || (!can_replay && matches!(code, 307 | 308)) {
                 return Err(SendError::Redirect(code));
             }
-            request = follow(&response, next, hops)?;
+            let start = first.get_or_insert_with(|| next.url().clone());
+            request = follow(start, &response, next, hops)?;
             hops += 1;
         }
     }
@@ -679,6 +674,10 @@ async fn before_headers<T>(
 }
 
 impl Outbound for Clients {
+    fn allows_list_redirects(&self) -> bool {
+        !self.fixed_endpoints
+    }
+
     fn execute_for<'a>(
         &'a self,
         request: Request,
