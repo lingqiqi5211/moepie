@@ -460,7 +460,9 @@ function drawSetup() {
     block("", "curl " + sh(v1 + "/chat/completions") + " \\\n  -H " + sh("Authorization: Bearer " + k) + " \\\n  -H 'Content-Type: application/json' \\\n  -d " + sh(body));
   }
 }
-const sh = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
+// fish treats a backslash before a quote or another backslash specially, even
+// inside single quotes. Escape those backslashes outside the quoted text.
+const sh = (s) => "'" + s.replace(/'|\\(?=['\\]|$)/g, "'\\$&'") + "'";
 
 function drawModels() {
   const box = $("models");
