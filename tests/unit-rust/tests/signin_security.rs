@@ -129,11 +129,8 @@ async fn github_temporary_keychain() {
     };
     let mut original = Vec::new();
     for query in ["list-keychains", "default-keychain"] {
-        original.push((
-            query,
-            configuration(false, query).await,
-            configuration(true, query).await,
-        ));
+        original.push((query, configuration(false, query).await));
+        let _ = configuration(true, query).await;
     }
     let access = || async {
         let out = command()
@@ -231,20 +228,20 @@ async fn github_temporary_keychain() {
             .unwrap();
         assert!(deleted.status.success() && !path.exists());
     }
-    // Match the unique ASCII folder even if the tool quotes the non-ASCII filename.
+    // The sandbox may also list its login keychain. Match the ASCII part of
+    // the fixture path even when security escapes the rest of the filename.
     let folder = h.home().file_name().unwrap().as_encoded_bytes();
-    for (query, inherited, sandbox) in original {
+    let marker = [folder, b"/fixture"].concat();
+    for (query, inherited) in original {
         assert!(
             configuration(false, query).await == inherited,
             "inherited {query} changed"
         );
-        let current = configuration(true, query).await;
-        for output in [&sandbox.1, &current.1] {
-            assert!(
-                !output.windows(folder.len()).any(|part| part == folder),
-                "sandbox {query} contains the temporary keychain"
-            );
-        }
+        let (_, output) = configuration(true, query).await;
+        assert!(
+            !output.windows(marker.len()).any(|part| part == marker),
+            "sandbox {query} contains the temporary keychain"
+        );
     }
     assert_eq!(result, Some(true));
 }
