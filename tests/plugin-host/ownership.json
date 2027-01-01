@@ -1,0 +1,22 @@
+[
+  {"name":"community before package","specs":["@magpie-community/one@1.2.3","third"],"winner":0},
+  {"name":"package before community","specs":["third","@magpie-community/one"],"winner":1},
+  {"name":"new community owner","specs":["@magpie-community/one","@magpie-community/two"],"winner":1},
+  {"name":"ordinary list order","specs":["first","second"],"winner":1},
+  {"name":"unrelated scope","specs":["@magpie-community/one","@magpie-community-extra/other"],"winner":0},
+  {"name":"remote git","specs":["@magpie-community/one","github:fixture/other"],"winner":0},
+  {"name":"file URL","specs":["@magpie-community/one","file:///example/index.ts"],"winner":1},
+  {"name":"relative folder","specs":["@magpie-community/one","./local"],"winner":1},
+  {"name":"absolute folder","specs":["@magpie-community/one","/local"],"winner":1},
+  {"name":"rooted Windows path","specs":["@magpie-community/one","\\local"],"winner":1},
+  {"name":"drive path","specs":["@magpie-community/one","D:\\local"],"winner":1},
+  {"name":"forward drive path","specs":["@magpie-community/one","e:/local"],"winner":1},
+  {"name":"preference for first package","specs":["third","@magpie-community/one"],"prefer":"third","winner":0},
+  {"name":"preference for later package","specs":["@magpie-community/one","third"],"prefer":"third","winner":1},
+  {"name":"preference over local","specs":["@magpie-community/one","./local"],"prefer":"@magpie-community/one","winner":0},
+  {"name":"missing preference","specs":["@magpie-community/one","third"],"prefer":"absent","winner":0},
+  {"name":"order after local takeover","specs":["@magpie-community/one","./local","third"],"winner":2},
+  {"name":"reselect after preferred config failure","specs":["@magpie-community/one","third","broken"],"failed":2,"prefer":"broken","winner":0},
+  {"name":"failed community releases ownership","specs":["third","@magpie-community/one"],"failed":1,"winner":0},
+  {"name":"bound seat excludes preferred package","specs":["@magpie-community/one@latest","third"],"bound":"@magpie-community/one","excluded":[1],"prefer":"third","winner":0}
+]

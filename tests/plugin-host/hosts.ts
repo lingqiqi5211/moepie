@@ -57,13 +57,14 @@ class Host {
   private next = 0;
   readonly seen: Reply[] = [];
 
-  constructor(cwd: string, plugins: Plugin[], timeout: number, publicOnly: boolean, entry?: string) {
-    this.connection = connect(cwd, publicOnly, {}, entry);
+  constructor(cwd: string, plugins: Plugin[], timeout: number, publicOnly: boolean,
+      options: { entry?: string; prefer?: Record<string, string> }) {
+    this.connection = connect(cwd, publicOnly, {}, options.entry);
     this.timer = setTimeout(() => this.connection.child.kill(), timeout);
     this.errors = new Response(this.connection.child.stderr).text();
     this.done = this.collect();
     this.send({ v: "1", id: 1, method: "init", params: {
-      plugins, directory: cwd, config: {}, providerOptions: {}, prefer: {}, serial: false, heavyMb: 0,
+      plugins, directory: cwd, config: {}, providerOptions: {}, prefer: options.prefer ?? {}, serial: false, heavyMb: 0,
     } });
   }
   get pid() { return this.connection.child.pid; }
@@ -137,8 +138,8 @@ export class Sandbox {
     this.register(spec, target);
   }
   register(spec: string, target: string) { this.plugins.push({ spec, target }); }
-  start(timeout = 9000, publicOnly = false, entry?: string) {
-    const host = new Host(this.dir, this.plugins, timeout, publicOnly, entry);
+  start(timeout = 9000, publicOnly = false, entry?: string, prefer?: Record<string, string>) {
+    const host = new Host(this.dir, this.plugins, timeout, publicOnly, { entry, prefer });
     this.children.push(host);
     return host;
   }

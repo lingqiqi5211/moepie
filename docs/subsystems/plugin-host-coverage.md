@@ -46,8 +46,13 @@ frame with the init ID, zero-based index, phase (`import` or `config`) and
 `done: false`. Send `done: true` on completion or expiry. Run config hooks
 in list order on one shared object starting with the user's config over
 `{"provider":{}}`. No intermediate JSON conversion or separate batch timer.
-Use `prefer` to select among successful claimants of each provider, falling
-back to the last in list order. Return one ordered `plugins` entry per input,
+Among eligible plugins, an exact `prefer` match wins. Otherwise process
+claims in list order. Once an `@magpie-community/` package holds a provider,
+only another community package or a local file or folder can replace it
+by order. A failed config hook triggers a fresh selection. The Bun loader
+and the Rust check for late saves use the same [20 ownership cases](../../tests/plugin-host/ownership.json),
+including selection after a failure and exclusion by an account binding.
+Return one ordered `plugins` entry per input,
 with `spec`, `provides`, `ok` and `reason` (null on success). A throw or
 asynchronous timeout fails only that entry.
 

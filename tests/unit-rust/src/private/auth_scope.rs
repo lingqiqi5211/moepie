@@ -27,6 +27,11 @@ fn request() -> Save {
 fn selected(gens: &SeatGens) -> Scope {
     let mut scope = Scope::default();
     scope.providers.insert("demo".into(), 0);
+    begin_usage(&mut scope, gens);
+    scope
+}
+
+fn begin_usage(scope: &mut Scope, gens: &SeatGens) {
     let request = ToHost::Usage {
         v: Version::V1,
         id: id(1),
@@ -44,7 +49,6 @@ fn selected(gens: &SeatGens) -> Scope {
         Instant::now() + Duration::from_secs(10),
         gens,
     );
-    scope
 }
 
 fn reserve_req(id: Id, ticket: Id, key: &str, binding: Option<String>) -> Reserve {
@@ -142,6 +146,68 @@ fn discarded_scope(gens: &SeatGens) -> Scope {
     let mut scope = selected(gens);
     scope.discard(id(1));
     scope
+}
+
+#[test]
+fn owner_and_late_permits_match_the_host_cases() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        specs: Vec<String>,
+        winner: usize,
+        prefer: Option<String>,
+        failed: Option<usize>,
+        #[serde(default)]
+        excluded: Vec<usize>,
+    }
+
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../../../plugin-host/ownership.json")).unwrap();
+    assert_eq!(cases.len(), 20);
+    let mut mismatches = Vec::new();
+    for case in cases {
+        let plugins = case
+            .specs
+            .into_iter()
+            .enumerate()
+            .map(|(i, spec)| {
+                let ok = Some(i) != case.failed;
+                let eligible = ok && !case.excluded.contains(&i);
+                crate::plugins::Outcome {
+                    spec,
+                    provides: eligible.then(|| "demo".into()).into_iter().collect(),
+                    ok,
+                    reason: (!ok).then(|| "fixture config".into()),
+                    pi_incompatibility: None,
+                }
+            })
+            .collect::<Vec<_>>();
+        let prefer = case
+            .prefer
+            .into_iter()
+            .map(|s| ("demo".into(), s))
+            .collect();
+        let gens = SeatGens::default();
+        let mut allowed = Vec::new();
+        for i in 0..plugins.len() {
+            // Each candidate gets a fresh discarded call. A successful permit consumes it.
+            let mut scope = Scope::default();
+            scope.initialized(&plugins, &prefer);
+            begin_usage(&mut scope, &gens);
+            scope.discard(id(1));
+            let mut save = late_save();
+            save.index = Some(i);
+            match scope.permit(&save, &gens) {
+                Ok(_) => allowed.push(i),
+                Err(Status::Changed) => (),
+                Err(_) => panic!("unexpected permit error for {}", case.name),
+            }
+        }
+        if allowed != [case.winner] {
+            mismatches.push((case.name, allowed, case.winner));
+        }
+    }
+    assert!(mismatches.is_empty(), "incorrect owners: {mismatches:?}");
 }
 
 #[test]

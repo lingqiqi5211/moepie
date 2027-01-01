@@ -72,6 +72,16 @@ async function load(plugin: Plugin, input: ReturnType<Context["input"]>) {
   throw new Error("Exports no OpenCode plugin function");
 }
 
+// Keep this in sync with the Rust owner check for late saves. Only a local
+// path or another community package can displace a community owner by order.
+function replacesOwner(current: string, next: string, preferred: string | undefined) {
+  if (next === preferred) return true;
+  if (current === preferred) return false;
+  const community = "@magpie-community/";
+  return !current.startsWith(community) || next.startsWith(community)
+    || /^(file:\/\/|[./\\]|[A-Za-z]:[\\/])/.test(next);
+}
+
 export class Loader {
   readonly context: Context;
   private pending = new Map<number, { phase: Phase; expire: () => void }>();
@@ -151,7 +161,7 @@ export class Loader {
           if (slots(stored, id).some(key => !permitsPackage(stored[key], outcome.spec))) continue;
           if (!outcome.provides.includes(id)) outcome.provides.push(id);
           const current = this.context.owners.get(id);
-          if (!current || current.spec !== prefer[id] || outcome.spec === prefer[id]) {
+          if (!current || replacesOwner(current.spec, outcome.spec, prefer[id])) {
             this.context.owners.set(id, { spec: outcome.spec, index: i, hooks: h, manifest: manifests[i]! });
           }
         }

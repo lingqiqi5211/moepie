@@ -10,6 +10,20 @@ const RECENT_LIMIT: usize = 4096;
 #[path = "../../../../../tests/unit-rust/src/private/auth_scope.rs"]
 mod tests;
 
+// Only the owner selected by the Bun loader may finish a late save.
+fn replaces_owner(current: &str, next: &str, preferred: Option<&str>) -> bool {
+    const COMMUNITY: &str = "@magpie-community/";
+    if preferred == Some(next) {
+        return true;
+    }
+    if preferred == Some(current) {
+        return false;
+    }
+    !current.starts_with(COMMUNITY)
+        || next.starts_with(COMMUNITY)
+        || crate::plugins::store::local(next)
+}
+
 fn provider(key: &str) -> Option<&str> {
     let mut parts = key.split('#');
     let name = parts.next()?;
@@ -137,8 +151,11 @@ impl Scope {
         for (index, plugin) in plugins.iter().enumerate().filter(|(_, p)| p.ok) {
             for name in &plugin.provides {
                 if self.providers.get(name).is_none_or(|&current| {
-                    let choice = prefer.get(name);
-                    choice != Some(&plugins[current].spec) || choice == Some(&plugin.spec)
+                    replaces_owner(
+                        &plugins[current].spec,
+                        &plugin.spec,
+                        prefer.get(name).map(String::as_str),
+                    )
                 }) {
                     self.providers.insert(name.clone(), index);
                 }
