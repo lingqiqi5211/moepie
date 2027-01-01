@@ -35,8 +35,9 @@ impl Source {
         }
     }
     // Hold normally converts JSON to events after a keepalive. A prefill
-    // cannot append that answer. Keep only its counters and error description.
-    async fn non_stream(pass: hold::Passing, provider: &Provider) -> (Error, ir::Usage) {
+    // cannot append that answer. Keep its status, usage and error description.
+    async fn non_stream(pass: hold::Passing, provider: &Provider) -> (u16, Error, hold::Outcome) {
+        let status = pass.status;
         let mut source = Self::new(pass);
         let detail = source
             .stream
@@ -57,7 +58,7 @@ impl Source {
         let name = crate::diagnostics::provider_name(provider);
         let message = format!("{name} did not stream: {reason}");
         let error = Error::Failed(serde_json::json!({"message":message}).into());
-        (error, source.finish().usage)
+        (status, error, source.finish())
     }
     fn finish(self) -> hold::Outcome {
         drop(self.stream);
@@ -93,6 +94,11 @@ impl Route {
             "",
             &self.upstream,
         )
+    }
+
+    fn record_send(&self, run: &mut Request, bytes: &[u8]) {
+        let sent = tier::sent(&self.backend, self.wire, bytes);
+        run.begin(&self.candidate, &self.upstream, bytes.len(), sent);
     }
 }
 
@@ -221,16 +227,19 @@ impl Reply {
         };
         let mut raw = source.finish();
         self.transcript.close_usage(raw.usage);
+        if let Some(run) = &mut self.run {
+            run.note_served_tier(&raw.tier_served);
+        }
         if let Some(first) = self.raw.take() {
             raw.timing = first.timing;
         }
         self.raw = Some(raw);
     }
     fn settle(&mut self, ended: Ended) {
+        self.close_source();
         let Some(mut run) = self.run.take() else {
             return;
         };
-        self.close_source();
         if run.provider.is_none() {
             run.provider = self.held.take();
         }
@@ -246,6 +255,7 @@ impl Reply {
         }
         outcome.ended = ended;
         outcome.usage = self.transcript.usage;
+        outcome.tier_served.clone_from(&run.row.tier_served);
         let served = self.recall.served().unwrap_or_default().to_owned();
         self.recall.finish(ended);
         let r = &self.route;
@@ -400,7 +410,6 @@ impl Reply {
         }
         self.transcript.retries += 1;
         let bytes = Bytes::from(r.chat.apply(plan.body));
-        run.begin(c, &r.upstream, bytes.len());
         let mut rules = run.rules(
             c,
             r.wire,
@@ -418,6 +427,7 @@ impl Reply {
         if run.renew(c, &mut r.backend, &bytes).await.is_none() {
             return Err(original);
         }
+        r.record_send(run, &bytes);
         let dispatch = run.dispatch(c, rules.first_wait);
         let send = r.backend.send(
             (&run.g, &dispatch),
@@ -445,9 +455,10 @@ impl Reply {
                 Ok(())
             }
             Ok(pass) => {
-                run.end_segment(pass.status);
-                let (error, usage) = Source::non_stream(pass, &r.provider).await;
-                self.transcript.usage = echo.accumulate(usage);
+                let (status, error, outcome) = Source::non_stream(pass, &r.provider).await;
+                run.note_served_tier(&outcome.tier_served);
+                run.end_segment(status);
+                self.transcript.usage = echo.accumulate(outcome.usage);
                 self.again(error)
             }
             Err(mut f) => {

@@ -27,10 +27,13 @@ pub(super) const MODEL: &str = "claude-sonnet-4-6";
 pub(super) const WAIT: Duration = Duration::from_secs(20);
 const INPUT: &str = "synthetic-lookup";
 
+#[path = "bridge_written_child.rs"]
+mod written;
+
 pub(super) struct Gateway {
     pub client: reqwest::Client,
     pub endpoint: String,
-    running: Running,
+    pub(super) running: Running,
     stop: oneshot::Sender<()>,
     server: tokio::task::JoinHandle<()>,
     _metadata_listener: tokio::net::TcpListener,
@@ -365,23 +368,27 @@ fn paint() -> std::thread::JoinHandle<()> {
 
 pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
     assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
-    let mut tool = Helper::start(mcp);
-    let listing = tool.request(1, "tools/list", json!({}));
-    let alias = listing["result"]["tools"][0]["name"].as_str().unwrap();
-    let full_name = format!("mcp__tools__{alias}");
-    assert_eq!(allowed, full_name);
+    let mut tools = (!allowed.is_empty()).then(|| {
+        let mut tool = Helper::start(mcp);
+        let listing = tool.request(1, "tools/list", json!({}));
+        let alias = listing["result"]["tools"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(allowed, format!("mcp__tools__{alias}"));
+        (tool, alias)
+    });
     let mut terminal = session.map(|_| terminal_input());
     let mut painter = None;
     let mut mcp_first = false;
-    let reconstructed;
+    let prompt;
     let mut output: Box<dyn Write> = if let Some(session) = session {
         show_prompt();
-        let prompt = paste(terminal.as_mut().unwrap());
+        prompt = paste(terminal.as_mut().unwrap());
         assert!(prompt.contains(INPUT));
         exit_on_signal(&prompt);
         painter = prompt.contains("TEST-PAINT").then(paint);
         mcp_first = prompt.contains("TEST-MCP-FIRST");
-        reconstructed = reconstruction(&prompt);
         let (cwd, path) = transcript_path(session);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut transcript = fs::File::create(path).unwrap();
@@ -393,19 +400,14 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         .unwrap();
         Box::new(transcript)
     } else {
-        let mut line = String::new();
-        io::stdin().lock().read_line(&mut line).unwrap();
+        let line = env::var("FAKE_D2_FIRST").unwrap_or_else(|_| {
+            let mut line = String::new();
+            io::stdin().lock().read_line(&mut line).unwrap();
+            line
+        });
         assert!(line.contains(INPUT));
         exit_on_signal(&line);
-        let row: Value = serde_json::from_str(&line).unwrap();
-        let prompt = row["message"]["content"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|block| block["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        reconstructed = reconstruction(&prompt);
+        prompt = print_text(&line);
         Box::new(io::stdout())
     };
     let assistant = |id: &str, reason: &str, content: Value, tokens: (u32, u32)| {
@@ -418,7 +420,30 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         }
         record
     };
-    if let Some(answer) = reconstructed {
+    let mut tool_message = "msg_tools";
+    if let Some(pattern) = written::pattern(&prompt) {
+        match written::reply(
+            pattern,
+            &prompt,
+            session,
+            terminal.as_mut(),
+            &mut output,
+            &assistant,
+        ) {
+            written::Next::Done => {
+                finish_cli(output, session, tools.map(|(tool, _)| tool), terminal);
+                return;
+            }
+            written::Next::SameMessage => tool_message = "msg_written",
+            written::Next::NewMessage => {}
+            written::Next::Finished => {
+                if let Some((tool, _)) = tools.take() {
+                    tool.finish();
+                }
+                std::process::exit(0);
+            }
+        }
+    } else if let Some(answer) = reconstruction(&prompt) {
         let reply = assistant(
             "msg_rebuilt",
             "end_turn",
@@ -426,16 +451,28 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
             (11, 5),
         );
         writeln!(output, "{reply}").unwrap();
-        finish_cli(output, session, tool, terminal);
+        finish_cli(output, session, tools.map(|(tool, _)| tool), terminal);
         return;
     }
+    let (mut tool, alias) = tools.unwrap();
     let tool_input = json!({"item":"synthetic"});
-    let use_row = assistant(
-        "msg_tools",
-        "tool_use",
-        json!([{"type":"tool_use", "id":"toolu_fake", "name":full_name,"input":tool_input}]),
-        (7, 3),
-    );
+    let mut blocks = Vec::new();
+    if matches!(written::pattern(&prompt), Some("MULTI" | "EMPTY")) {
+        blocks.push(json!({"type":"text", "text":"Calling lookup now.\n"}));
+    }
+    blocks.push(json!({"type":"tool_use", "id":"toolu_fake", "name":allowed,"input":tool_input}));
+    let mut use_row = assistant(tool_message, "tool_use", json!(blocks), (7, 3));
+    match written::pattern(&prompt) {
+        Some("CACHE") => {
+            written::cache_usage(&mut use_row, (4, 3, 2));
+            use_row["message"]["usage"]
+                .as_object_mut()
+                .unwrap()
+                .remove("cache_creation_input_tokens");
+        }
+        Some("ODD-USAGE") => use_row["message"]["usage"] = json!([]),
+        _ => {}
+    }
     if !mcp_first {
         writeln!(output, "{use_row}").unwrap();
         output.flush().unwrap();
@@ -464,7 +501,18 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         )
     )
     .unwrap();
-    finish_cli(output, session, tool, terminal);
+    finish_cli(output, session, Some(tool), terminal);
+}
+
+fn print_text(line: &str) -> String {
+    let row: Value = serde_json::from_str(line).unwrap();
+    row["message"]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn reconstruction(prompt: &str) -> Option<&'static str> {
@@ -481,9 +529,20 @@ fn reconstruction(prompt: &str) -> Option<&'static str> {
 fn finish_cli(
     mut output: Box<dyn Write>,
     session: Option<&str>,
-    tool: Helper,
+    tool: Option<Helper>,
     terminal: Option<impl Read>,
 ) {
+    write_result(&mut output, session);
+    if let Some(tool) = tool {
+        tool.finish();
+    }
+    if session.is_none() {
+        std::process::exit(0);
+    }
+    let _ = terminal.unwrap().read(&mut [0]);
+}
+
+fn write_result(output: &mut impl Write, session: Option<&str>) {
     let done = if let Some(session) = session {
         json!({"type":"system","subtype":"turn_duration","sessionId":session})
     } else {
@@ -491,11 +550,6 @@ fn finish_cli(
     };
     writeln!(output, "{done}").unwrap();
     output.flush().unwrap();
-    tool.finish();
-    if session.is_none() {
-        std::process::exit(0);
-    }
-    let _ = terminal.unwrap().read(&mut [0]);
 }
 
 pub(super) fn terminal_input() -> impl Read {

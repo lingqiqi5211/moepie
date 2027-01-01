@@ -351,30 +351,42 @@ pub(super) fn print_input(call: &Invocation, resumed: bool) -> io::Result<Vec<u8
     if last["role"] != "user" {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    let mut past_tools = false;
     if !resumed && !history.is_empty() {
         // Carry history as context of one Claude Code turn. Sending each old
         // user message on stdin would make the CLI start another model turn.
         blocks.push(json!({"type":"text", "text":"Conversation history follows."}));
         for item in history {
             blocks.push(json!({"type":"text", "text":format!("role: {}", item["role"])}));
-            add_content(&mut blocks, item, true)?;
+            past_tools |= add_content(&mut blocks, item, true)?;
+        }
+        if past_tools {
+            blocks.push(json!({"type":"text", "text":super::written::HISTORY_NOTE}));
         }
         blocks.push(
             json!({"type":"text", "text":"End of history. Respond to the following user message."}),
         );
     }
-    add_content(
+    let final_tools = add_content(
         &mut blocks,
         last,
         !resumed && super::tool_round::continuation(call),
     )?;
+    if final_tools && !past_tools {
+        blocks.push(json!({"type":"text", "text":super::written::HISTORY_NOTE}));
+    }
+    user_line(Value::Array(blocks))
+}
+
+pub(super) fn user_line(blocks: Value) -> io::Result<Vec<u8>> {
     let frame = json!({"type":"user", "message":{"role":"user", "content":blocks}, "parent_tool_use_id":null, "session_id":""});
     let mut line = serde_json::to_vec(&frame)?;
     line.push(b'\n');
     Ok(line)
 }
 
-fn add_content(blocks: &mut Vec<Value>, value: &Value, history: bool) -> io::Result<()> {
+fn add_content(blocks: &mut Vec<Value>, value: &Value, history: bool) -> io::Result<bool> {
+    let mut past_tools = false;
     for part in value["content"]
         .as_array()
         .ok_or(io::ErrorKind::InvalidInput)?
@@ -383,9 +395,11 @@ fn add_content(blocks: &mut Vec<Value>, value: &Value, history: bool) -> io::Res
             Some("text" | "image") => blocks.push(part.clone()),
             Some("thinking" | "redacted_thinking") => {}
             Some("tool_use") if history => {
+                past_tools = true;
                 blocks.push(json!({"type":"text", "text":part.to_string()}));
             }
             Some("tool_result") if history => {
+                past_tools = true;
                 let mut context = part.clone();
                 let mut images = Vec::new();
                 if let Some(content) = context["content"].as_array_mut() {
@@ -406,7 +420,7 @@ fn add_content(blocks: &mut Vec<Value>, value: &Value, history: bool) -> io::Res
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
     }
-    Ok(())
+    Ok(past_tools)
 }
 
 pub(super) fn has_tools(request: &ir::Request) -> bool {

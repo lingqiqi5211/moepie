@@ -59,12 +59,12 @@ pub(super) fn targets(
             let tag = src.tag();
             if src.missing() {
                 if candidates.iter().any(|(_, other)| {
-                    !other.missing() && src.vendor == other.vendor && src.region == other.region
+                    !other.missing() && src.api == other.api && src.region == other.region
                 }) || !missing.insert((src.name(), src.region.as_str()))
                 {
                     return None;
                 }
-            } else if src.vendor != account::Vendor::Stepfun && !seen.insert(tag.clone()) {
+            } else if src.api != account::PlanApi::Stepfun && !seen.insert(tag.clone()) {
                 return None;
             }
             let seat = AccountKey {
@@ -76,7 +76,7 @@ pub(super) fn targets(
             } else {
                 String::new()
             };
-            if !user.is_empty() && src.vendor != account::Vendor::Tencent {
+            if !user.is_empty() && src.api != account::PlanApi::Tencent {
                 return None;
             }
             let previous: Vec<_> = old

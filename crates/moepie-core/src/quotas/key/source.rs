@@ -8,7 +8,7 @@ use std::{sync::LazyLock, time::Duration};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Vendor {
+pub(super) enum QuotaFormat {
     Zhipu,
     Kimi,
     Opencode,
@@ -27,8 +27,8 @@ pub(super) enum Vendor {
 #[derive(Deserialize)]
 struct Rule {
     host: String,
-    plan: Option<Vendor>,
-    wallet: Option<Vendor>,
+    plan: Option<QuotaFormat>,
+    wallet: Option<QuotaFormat>,
     path: String,
     prefix: Option<String>,
     required: Option<String>,
@@ -58,7 +58,7 @@ pub fn balance_notice(p: &ProviderSettings) -> Option<Card> {
     }
     let rule = RULES
         .iter()
-        .find(|r| r.plan == Some(Vendor::Opencode) && r.console.is_some())?;
+        .find(|r| r.plan == Some(QuotaFormat::Opencode) && r.console.is_some())?;
     let mut zen = false;
     for url in [
         &p.endpoints.chat,
@@ -101,8 +101,8 @@ pub struct Source {
 }
 
 enum Parser {
-    Plan(Vendor),
-    Wallet(Vendor, &'static str),
+    Plan(QuotaFormat),
+    Wallet(QuotaFormat, &'static str),
     Custom { field: String, sub2api: bool },
 }
 
@@ -128,8 +128,8 @@ impl Source {
         if base.scheme() != "https" || base.port().is_some() {
             return None;
         }
-        let (rule, vendor) = RULES.iter().find_map(|r| {
-            let vendor = match kind {
+        let (rule, format) = RULES.iter().find_map(|r| {
+            let format = match kind {
                 Kind::Plan => r.plan?,
                 Kind::Balance => r.wallet?,
             };
@@ -141,9 +141,9 @@ impl Source {
                             .strip_prefix(prefix)
                             .is_some_and(|part| part.starts_with('/'))
                 }))
-            .then_some((r, vendor))
+            .then_some((r, format))
         })?;
-        let token = (kind == Kind::Balance && vendor == Vendor::Aihubmix)
+        let token = (kind == Kind::Balance && format == QuotaFormat::Aihubmix)
             .then(|| balance_token(p))
             .flatten();
         let url = base
@@ -153,7 +153,7 @@ impl Source {
                 &rule.path
             })
             .ok()?;
-        let bare = kind == Kind::Plan && vendor == Vendor::Zhipu;
+        let bare = kind == Kind::Plan && format == QuotaFormat::Zhipu;
         let auth = token.as_deref().map(token_auth).unwrap_or_else(|| {
             if bare {
                 key.secret().to_owned()
@@ -165,7 +165,7 @@ impl Source {
         request
             .headers_mut()
             .insert(header::AUTHORIZATION, sensitive(&auth).ok()?);
-        if vendor == Vendor::Opencode {
+        if format == QuotaFormat::Opencode {
             let mut bytes = [0; 16];
             getrandom::fill(&mut bytes).ok()?;
             let session = format!("{:032x}", u128::from_be_bytes(bytes));
@@ -178,8 +178,8 @@ impl Source {
                 .insert("x-opencode-session-id", session);
         }
         let parser = match kind {
-            Kind::Plan => Parser::Plan(vendor),
-            Kind::Balance => Parser::Wallet(vendor, rule.sign.as_str()),
+            Kind::Plan => Parser::Plan(format),
+            Kind::Balance => Parser::Wallet(format, rule.sign.as_str()),
         };
         let sure = kind == Kind::Balance
             || rule.prefix.is_some()
@@ -191,7 +191,8 @@ impl Source {
             request,
             sure,
             parser,
-            account_wide: token.is_some() || (kind == Kind::Balance && vendor != Vendor::Aihubmix),
+            account_wide: token.is_some()
+                || (kind == Kind::Balance && format != QuotaFormat::Aihubmix),
             separate_credential: token.is_some(),
         })
     }
@@ -271,19 +272,21 @@ impl Source {
     /// Only supplement a plan with usage windows and no plan id. In particular,
     /// the balance parser for this same endpoint never needs another request.
     pub fn command_subscription(&self, body: &Value) -> Option<Request> {
-        if !matches!(self.parser, Parser::Plan(Vendor::Commandcode))
+        if !matches!(self.parser, Parser::Plan(QuotaFormat::Commandcode))
             || !super::text(&body["credits"]["planId"]).is_empty()
         {
             return None;
         }
-        let rule = RULES.iter().find(|r| r.plan == Some(Vendor::Commandcode))?;
+        let rule = RULES
+            .iter()
+            .find(|r| r.plan == Some(QuotaFormat::Commandcode))?;
         let mut request = self.request.try_clone()?;
         request.url_mut().set_path(rule.subscriptions.as_deref()?);
         Some(request)
     }
 
     pub fn is_glm(&self) -> bool {
-        matches!(self.parser, Parser::Plan(Vendor::Zhipu))
+        matches!(self.parser, Parser::Plan(QuotaFormat::Zhipu))
     }
 
     pub fn glm_team_requests(&self, p: &ProviderSettings) -> Vec<Request> {
@@ -342,7 +345,7 @@ impl Source {
     }
 
     pub fn is_stepfun(&self) -> bool {
-        matches!(self.parser, Parser::Plan(Vendor::Stepfun))
+        matches!(self.parser, Parser::Plan(QuotaFormat::Stepfun))
     }
 
     pub fn stepfun_partial(&self, body: &Value) -> bool {
@@ -358,13 +361,13 @@ impl Source {
 
     pub fn parse(&self, body: &Value) -> Result<Option<Card>, Failure> {
         if !body.is_object()
-            || body["success"] == false && !matches!(self.parser, Parser::Plan(Vendor::Zhipu))
+            || body["success"] == false && !matches!(self.parser, Parser::Plan(QuotaFormat::Zhipu))
         {
             return Err(Failure::Unavailable);
         }
         match &self.parser {
-            Parser::Plan(vendor) => plan::read(*vendor, body),
-            Parser::Wallet(vendor, sign) => wallet::read(*vendor, sign, body),
+            Parser::Plan(format) => plan::read(*format, body),
+            Parser::Wallet(format, sign) => wallet::read(*format, sign, body),
             Parser::Custom { field, sub2api } => wallet::custom(field, *sub2api, body),
         }
         .map(|card| {

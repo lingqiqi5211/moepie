@@ -5,6 +5,7 @@ use super::{
     native::{Exchange, Fault},
     reply::{Output, Reply},
     transcript::Transcript,
+    written,
 };
 use moepie_protocol::ir::{Content, Part, Request, Role};
 use serde_json::{Value, json};
@@ -93,7 +94,7 @@ impl Turn {
                 unavailable("Claude Code did not accept the prompt before the deadline")
             })??;
             self.transcript.pasted(paste);
-            self.poll_reply(terminal, exchange).await
+            self.poll_reply(terminal, &mut stdin, exchange).await
         };
         tokio::pin!(reply);
         tokio::select! {
@@ -108,18 +109,22 @@ impl Turn {
     async fn poll_reply(
         &mut self,
         mut terminal: oneshot::Receiver<()>,
+        stdin: &mut ChildStdin,
         exchange: &mut Exchange<'_>,
     ) -> Result<Vec<u8>, Fault> {
-        let mut reply = Reply::new(exchange.call.model.clone(), false);
+        let mut reply = Reply::new(exchange.call.model.clone(), false)
+            .with_correction(exchange.tools.is_some());
         let mut limits = super::limits::Limits::default();
         limits.begin(0);
         let mut sequence = 0;
         let mut ticks = interval(POLL_TRANSCRIPT);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut closed = false;
+        let mut verify_correction = false;
         loop {
             if !closed {
                 tokio::select! {
+                    biased;
                     _ = &mut terminal => closed = true,
                     _ = ticks.tick() => {},
                 }
@@ -129,6 +134,22 @@ impl Turn {
                 .await?
             {
                 Some(Output::Waiting) => {}
+                Some(Output::Correct) if !closed => {
+                    let prompt = Value::String(written::ASK.into());
+                    match images::paste(stdin, &prompt, None, None).await {
+                        Ok(paste) => {
+                            reply.corrected()?;
+                            self.prompt = prompt;
+                            self.transcript.pasted(paste);
+                            verify_correction = true;
+                        }
+                        Err(Fault::Interrupted) => {
+                            return terminal_result(reply.correction_unavailable()?);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Some(Output::Correct) => return terminal_result(reply.correction_unavailable()?),
                 Some(result) => return terminal_result(result),
                 None if closed => {
                     return Err(unavailable(
@@ -137,7 +158,10 @@ impl Turn {
                 }
                 None => {}
             }
-            if !closed && let Some(tools) = &mut exchange.tools {
+            if !closed
+                && (!verify_correction || self.transcript.verified())
+                && let Some(tools) = &mut exchange.tools
+            {
                 tools
                     .before_transcript(exchange.call, exchange.cancel, exchange.send, &mut reply)
                     .await?;
@@ -201,6 +225,7 @@ struct Prompt {
     text: String,
     blocks: Vec<Value>,
     prior_bytes: usize,
+    past_tools: bool,
 }
 
 impl Prompt {
@@ -257,6 +282,11 @@ pub(super) fn prompt(request: &Request, resumed: bool) -> Result<Value, StartErr
         }
         out.text.push_str("</conversation_history>\n\n");
     }
+    let past_tools = out.past_tools;
+    if past_tools {
+        out.text.push_str(written::HISTORY_NOTE);
+        out.text.push_str("\n\n");
+    }
     out.text
         .push_str("Respond to the following user message:\n\n");
     if !resumed
@@ -269,6 +299,9 @@ pub(super) fn prompt(request: &Request, resumed: bool) -> Result<Value, StartErr
     } else {
         append(&mut out, &last.parts)?;
     }
+    if out.past_tools && !past_tools {
+        out.text.push_str(written::HISTORY_NOTE);
+    }
     out.finish()
 }
 
@@ -280,6 +313,7 @@ fn append_history(out: &mut Prompt, parts: &[Part]) -> Result<(), StartError> {
                 name,
                 arguments,
             } => {
+                out.past_tools = true;
                 json!({"type":"tool_use","id":id,"name":name,"input":arguments})
             }
             Content::Result {
@@ -287,6 +321,7 @@ fn append_history(out: &mut Prompt, parts: &[Part]) -> Result<(), StartError> {
                 parts,
                 failed,
             } => {
+                out.past_tools = true;
                 let mut result = Prompt::default();
                 for part in parts
                     .iter()

@@ -9,7 +9,7 @@ The protocol coverage below maps stage 6 (prepare) and stages 8–9 (interpret a
 | codeassist.go 45–222 | accountAgent, antigravityTurnsAway, agLineRe, agSays, agSaysRe, antigravityTurnsCodexAway, antigravityTurnsHermesAway, antigravityTurnsRFCAway | `antigravity` identifies a prompt on the original text. 3c-4 supplies the selected account identity, never a provider label. |
 | 127–334 | agYoure, antigravityReword, antigravityCloak, agCloakLines, antigravityCloakMessages | `antigravity` rewrites system text and only the two Codex phrases in user text unless PromptAsWritten is set. |
 | 335–441, 2041–2071 | antigravityRefuses, antigravityTurnedAway, antigravityHint, antigravityForeseen, antigravityRound | `antigravity` supplies the prompt fact and hint. `core/outage` already owns account, status and wording. 3c-4 supplies status for in-stream failures, owns the six-hour observation, search rounds and client error delivery. |
-| 452–513 | codeAssistID, codeAssistBody, buildCodeAssist, buildCodeAssistSent | `code_assist` wraps the Gemini body. 3c-4/T2-3 resolve OwnModelID, account variant, its level and final wire name from the catalog, supply the project and authorize. The variant shapes the request even with a wire override. |
+| 452–513 | codeAssistID, codeAssistBody, buildCodeAssist, buildCodeAssistSent | `account_envelopes` checks wrapping. `independent_gemini_requests_use_project_edits_and_wire_mapping` checks project, authorization and wire name. `provider_pattern_uses_the_selected_experience_after_local_rename` and `explicit_wire_changes_the_name_without_changing_thinking_level` check model resolution and variant level in 3c-4. The variant still shapes the request when the wire name is overridden. |
 | 513–959, 1743–1769, 2025 | googleToolsFor, dropSecondAnswers, pairFunctionTurns, geminiFuncName, geminiCallName, hasResponse | `request::for_upstream`, `request::gemini`, `textcalls::drop_pseudo_calls` and account-specific edits in `code_assist` / `antigravity`. |
 | 960–1033 | thinkingConfig, geminiGeneration | Reuse Gemini generation settings, adapt tier, minimal level and Claude token limits in `code_assist`. |
 | 1034–1578 | plainSchema, ownShape, foldUnion, requiredNames, distinctNames | `antigravity/schema` converts declarations to the restricted parameters dialect. API-key Gemini keeps JSON Schema. |
@@ -25,12 +25,12 @@ Names omit the `Test` prefix. The map separates library assertions from HTTP che
 | Source and cases | Rust assertion or remaining owner |
 | --- | --- |
 | codeassist_test.go — BuildCodeAssistForGemini, BuildCodeAssistForAntigravity | `account_envelopes` |
-| CodeAssistAntigravityLevels, CodeAssistReasoningOffAtLow | `account_levels` for the resolved variant, T2-3 for live family selection and classifier configuration |
+| CodeAssistAntigravityLevels, CodeAssistReasoningOffAtLow | `account_levels` checks resolved levels, `legacy_family_is_sent_as_the_selected_variant` checks live family selection, and `image_budget_uses_low_for_off_names` checks image model handling. Verify the classifier path selects minimal and sends low for Gemini CLI and Antigravity. |
 | CodeAssistToolImagesAfterEveryResponse | `parallel_results` |
 | CodeAssistDecoder, CodeAssistTextCalls | `reply_events`, `written_calls` |
 | codeassist_names_test.go — CodeAssistToolNamesGoogleTakes, EmptyReplyAskedAgainOnce | `account_envelopes`, `reply_events`. Retry counts belong to 5d/3c-4. |
 | codeassist_search_test.go — CodeAssistSearchesWithoutTools, CodeAssistImageModelAsksForImages, CodeAssistDecodesGrounding | `google_tools`, `grounding_and_media`. Search dispatch belongs to 3c-4. |
-| SmallModelOfGemini, codeassist_missing_test.go — CodeAssistMissingModelRestsTheModel | Catalog selection in T2-3 and model rest in outage/5d. Neither is an envelope edit. |
+| SmallModelOfGemini, codeassist_missing_test.go — CodeAssistMissingModelRestsTheModel | Pending. Verify catalog selection prefers standard Flash over agent, Pro and Flash Lite. `vendor_boundaries` checks 404 classification. In outage and 5d, verify account dispatch rests only the missing model, leaves other models available and distinguishes API-key 404s. |
 | vertex_test.go — VertexToolCallsRoundTrip, VertexCallsItDidNotSign, VertexThoughtsApart | `signature_refusal`, `reply_events`. Storage and HTTP round trips in 3c-4. |
 | VertexThinkingRange, VertexEffort, VertexOnlyForVertex | `vertex_budgets`, `vertex_levels`, `native_and_other_targets` |
 | VertexMinimalTurnedAway, VertexMinimalRetryOnlyForVertex, VertexRetriesOnlyForVertex | `signature_refusal` for the body and predicate. Learned levels and retry limits in 3c-4/5d. |

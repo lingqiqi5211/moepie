@@ -303,6 +303,8 @@ impl Job<'_> {
         card.name = format!("{} · {}", card.name, self.p.name);
         card.from.clone_from(&self.p.name);
         card.read_at = card.read_at.filter(|at| *at <= now).or(Some(now));
+        // A peer reading can be cached locally, but its answers belong to that peer.
+        card.last_served_at = None;
         card.resets = None;
         card.resets_used.clear();
         card.checkins = false;

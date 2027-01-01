@@ -103,6 +103,7 @@ pub struct Failure {
     pub kind: Failed,
     pub refusal: Option<String>,
     pub usage: Option<Usage>,
+    pub tier_served: String,
     pub timing: Timing,
     /// If present, append this to the open stream if no other attempt will answer.
     /// Never start another HTTP response in that case.
@@ -129,6 +130,7 @@ pub enum Ended {
 
 pub struct Outcome {
     pub usage: Usage,
+    pub tier_served: String,
     pub timing: Timing,
     pub ended: Ended,
     pub failure: Option<Failure>,

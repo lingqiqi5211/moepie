@@ -242,13 +242,20 @@ impl Request {
         let Lane { c, ask } = lane;
         let dest = prepared.delivery.dest;
         self.row.effort = self.sent_effort(c, ask, prepared);
+        let mut sent = tier::sent(&prepared.backend, dest, &prepared.body);
+        if let Some(value) = tier::recheck(self.tier(c), &prepared.backend, &sent)
+            && let Some(body) = tier::set(&prepared.body, value)
+        {
+            prepared.replace(body);
+            sent = value.into();
+        }
         let upstream = match &prepared.backend {
             crate::send::Backend::Account(crate::codex::dispatch::Attempt::Google {
                 wire, ..
             }) => wire,
             _ => &model.upstream,
         };
-        self.begin(c, upstream, prepared.body.len());
+        self.begin(c, upstream, prepared.body.len(), sent);
         let rules = self.rules(
             c,
             dest,

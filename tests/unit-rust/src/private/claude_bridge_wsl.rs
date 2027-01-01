@@ -297,11 +297,29 @@ async fn windows_wsl_companion_tool_children_use_the_same_private_snapshot() {
             b"complete"
         );
         println!("both MCP children used the per-run companion and returned a tool result");
+        corrected_print(&fixture).await;
     } else {
         println!("loopback unreachable, both MCP launches refused before sending the tool key");
     }
     fixture.finish().await;
-    check_snapshots(snapshots, 2).await;
+    check_snapshots(snapshots, if print { 3 } else { 2 }).await;
+}
+
+async fn corrected_print(fixture: &Fixture) {
+    let original = user("fixture written call");
+    let first = fixture.call(Mode::Print, json!([original]), true, vec![]);
+    let reply = message(fixture.send(first).await.unwrap()).await;
+    assert_eq!(reply["stop_reason"], "tool_use");
+    assert_eq!(reply["content"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["usage"]["input_tokens"], 14);
+    assert_eq!(reply["usage"]["output_tokens"], 6);
+    assert!(!reply.to_string().contains("fabricated"));
+    finish_tool(fixture, Mode::Print, original, reply).await;
+    assert_eq!(
+        fs::read(fixture.directory().join("fixture-correction")).unwrap(),
+        b"one line then EOF"
+    );
+    println!("WSL Print corrected one written call and resumed the real tool");
 }
 
 async fn verify_resume(fixture: Fixture) {
@@ -534,7 +552,13 @@ async fn tool_roundtrip(fixture: &Fixture, mode: Mode) -> bool {
         )) => return false,
         other => panic!("unexpected guest tool outcome: {other:?}"),
     };
+    finish_tool(fixture, mode, original, reply).await;
+    true
+}
+
+async fn finish_tool(fixture: &Fixture, mode: Mode, original: Value, reply: Value) {
     let tool = &reply["content"][0];
+    assert_eq!(tool["type"], "tool_use");
     assert_eq!(tool["name"], "lookup");
     assert_eq!(tool["input"], json!({"item":"synthetic"}));
     let id = tool["id"].as_str().unwrap().to_owned();
@@ -543,5 +567,4 @@ async fn tool_roundtrip(fixture: &Fixture, mode: Mode) -> bool {
     let result = fixture.call(mode, history, true, vec![id]);
     let answer = message(fixture.send(result).await.unwrap()).await;
     assert_eq!(answer["content"][0]["text"], "synthetic wsl tool answer");
-    true
 }

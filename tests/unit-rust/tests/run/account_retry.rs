@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
-    if case == "continue" {
+    if matches!(case, "continue" | "continue_revoked") {
         return Some(reply(if first {
             continuing::START
         } else {
@@ -511,6 +511,51 @@ async fn translated_vertex_claude_continues_with_new_login() {
     r.idle();
     let db = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
     assert_eq!(ledger::holds(&db), 0);
+}
+
+#[tokio::test]
+async fn continuation_refresh_failure_records_no_sent_tier() {
+    let a = AccountRig::new(VERTEX, "continue_revoked").await;
+    let r = &a.rig;
+    let reply = r
+        .post(
+            "/v1/responses",
+            json!({"model":"a/claude-test","input":"go","stream":true}),
+        )
+        .await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let body = reply.text().await.unwrap();
+    assert!(!body.contains("response.completed"), "{body}");
+    assert_eq!(r.keys(), ["sk-fake-a"]);
+    let signings = a.host.refreshed.lock().unwrap().clone();
+    assert!(
+        signings.len() > 1 && signings.iter().all(|id| id == "a"),
+        "{signings:?}"
+    );
+    let route = super::super::cases::route(r);
+    assert!(route.tries.len() > 1, "{route:?}");
+    assert!(
+        route
+            .tries
+            .iter()
+            .all(|attempt| attempt.lane.tier.is_empty()),
+        "{route:?}"
+    );
+    assert!(
+        route
+            .tries
+            .iter()
+            .skip(1)
+            .any(|attempt| attempt.result.status == 401),
+        "{route:?}"
+    );
+    r.idle();
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let totals = db.totals(&Default::default()).unwrap();
+    assert_eq!((totals.requests, totals.input, totals.output), (1, 5, 2));
+    let sql = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
+    assert_eq!(ledger::holds(&sql), 0);
 }
 
 #[tokio::test]

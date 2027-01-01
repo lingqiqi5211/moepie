@@ -85,6 +85,7 @@ fn project(fields: Fields<'_>, shape: Shape) -> Value {
             (Outer | Reply, "candidates") => rows(raw, Candidate),
             (Outer | Reply, "content" | "output") | (Content, "parts") => rows(raw, Part),
             (Choice, "message") => object(raw, Message),
+            (Outer, "message") => object(raw, Reply),
             (Candidate, "content") => object(raw, Content),
             (Part, "content" | "summary") if raw.starts_with('[') => rows(raw, Detail),
             (Part, "content") if raw.starts_with('"') => marker(raw),
@@ -96,6 +97,7 @@ fn project(fields: Fields<'_>, shape: Shape) -> Value {
             }
             (Outer | Reply | Part, "type")
             | (Outer | Reply, "status" | "stop_reason")
+            | (Outer | Reply | Counters, "service_tier")
             | (Choice, "finish_reason")
             | (Candidate, "finishReason") => {
                 // Non-string tags have no meaning. A generated blob in a tag

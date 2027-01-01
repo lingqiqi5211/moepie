@@ -134,6 +134,18 @@ impl Accounts for Host {
         })
     }
 
+    fn codex_ultra(
+        &self,
+        frame: &Frame,
+        candidate: &Candidate,
+        now: Timestamp,
+    ) -> moepie_gateway::codex::host::Ultra {
+        self.codex
+            .as_ref()
+            .map(|host| host.codex_ultra(frame, candidate, now))
+            .unwrap_or_default()
+    }
+
     fn codex_reset_week<'a>(
         &'a self,
         frame: &'a Frame,

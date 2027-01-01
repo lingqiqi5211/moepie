@@ -39,11 +39,11 @@ interception, direct link dispatch and redaction of parser errors.
 | `groups`, `group [show]`, `group add/new`, `set/edit`, `rm/remove/delete` | list, id, name k=v …, id k=v …, id … | 0/1 | groups.rs (batch 2) |
 | `group pick/use`, `copy/duplicate/dup/clone`, `template/templates/tpl`, `auto/found`, `restore/unhide` | id model, id [name], [kind [name]], [on/off/skip providers… or none], id | 0/1 | groups.rs (batch 2) |
 | `group rule/rules` | group, add/new group words…, rm/remove/delete group n, mv/move group n to, classifier/classify group model | 0/1 | group_rules.rs (batch 2) |
-| `provider pool` | id [--accounts csv [--for duration]] [--cap percent/off] [--stop on/off] [--careful on/off] | 0/1 | pool.rs (batch 2), subscription state T2-5 |
-| `provider account-models/account-model`, `account-cap/account-caps`, `account-concurrency/account-limit`, `account-weight/account-weights` | id [account or key [ids/all, percent/off [--window name], n/off/default, weight/default]] | 0/1 | pool.rs (batch 2), subscription state T2-5 |
+| `provider pool` | id [--accounts csv [--for duration]] [--cap percent/off] [--stop on/off] [--careful on/off] | 0/1 | `pool.rs` covers API keys. F2 still needs subscription selection, timers and limits. |
+| `provider account-models/account-model`, `account-cap/account-caps`, `account-concurrency/account-limit`, `account-weight/account-weights` | id [account or key [ids/all, percent/off [--window name], n/off/default, weight/default]] | 0/1 | `pool.rs` covers API keys. F2 still needs model, weight and concurrency edits for subscription accounts. |
 | `usage` | [--csv [--account name]] [today/day, 7d/week, 30d/month, all, --days n or --last duration] | 0/1 | usage.rs (batch 2) |
 | `accounts import` | codex or claude, selected files, optional `-y` or `--yes`. Codex also accepts `--access-only`. | 0/1 | [Offline account export coverage](account-import-coverage.md) |
-| `sessions`, `quota/quotas` | all forms | 1 pending support | T4-6 sessions, T2-5 subscription quotas |
+| `sessions`, `quota/quotas` | all forms | 1 pending support | T4-6 covers sessions. F2 must test the quota command, including waiting for an available account. |
 
 `providers_cli.go` accepts `id name url/chat/openai responses address anthropic
 gemini decide workspace project location credentials impersonate region/plan key
@@ -79,7 +79,7 @@ different IDs can still name the same endpoint, as in 0.1.17.
 - `visible` lists existing restrictions. Agent-specific lookups and edits
   (`visible`, `models`, `model suffix`) return 1 pending the T4 registry.
   Global suffix changes are available. Subscription pool, weight and cap
-  changes need T2-5. API key model and concurrency edits use the provider store.
+  changes await the F2 command tests. API key model and concurrency edits use the provider store.
 - `model id` queries and `model ids` work. Editing or resetting an ID, including
   `group set ID id=...`, returns 1 pending coordinated renames across provider
   selections, key scopes, groups and settings. A display name is independent.
@@ -123,7 +123,7 @@ partial coverage where a real service would be required.
 | `TestProviderRefreshCmd` | `add_fetch_import_and_probe_use_only_the_selected_upstream` |
 | `TestRefreshEveryAndAutoIncludeCmds`, `TestProviderModelsAddsRemovesAndSaysWhatItReplaced`, `TestProviderModelsBest` | `auto_include_uses_cached_rows_and_does_not_undo_them_on_clear`, `provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits` |
 | `TestModelsSayWhatIsNotExposed`, `TestGroupMemberNotExposedSaysHow` | `list_names_wires_disabled_and_saved_agent_restrictions`, `group_edits_keep_references_and_reject_invalid_changes` (shorter diagnostics) |
-| `TestProvidersSaySignedOut`, `TestShowMovedProvider` | T2-5 subscription state and plugin integration respectively |
+| `TestProvidersSaySignedOut`, `TestShowMovedProvider` | F2 must check the signed-out label and the replacement plugin name in the provider listing. |
 
 Additional tests cover import origin and size limits in `cli_import.rs`, direct
 link diagnostics in `cli_args.rs`, and the no-confirmation boundary in
@@ -144,5 +144,5 @@ Each row groups related cases by their nearest behavioral check or owner.
 | `GroupAutoSkip`, `GroupPatternsCLI`, `GroupTemplateCLI` | `patterns_and_automatic_groups` and `group_author.rs` |
 | `GroupMembersWithEfforts`, `ParseTokens`, `GroupRuleCmd`, `GroupRuleIntentCmd`, `GroupMemberNames`, `GroupRuleSeveralModelsCmd`, `GroupRuleTimeZoneCmd` | `rules_resolve_members_validate_time_and_prune_removed_targets` and `group_rules.rs` |
 | `UsageCSV`, `UsageProviderKeys`, `UsageShowsCallsNotThroughMagpie`, `UsageAskedAtMidnight`, `UsageSaysCallsUnpriced`, `UsageSaysCredits`, `UsageRollingWindow`, `UsageRollingWindowRejectsJunk`, `UsageRollingWindowWithAccount` | `usage_period_aliases_rolling_windows_and_account_export`, `usage_ranks_sessions_and_excludes_rejected_calls`, `invalid_usage_does_not_open_a_store`, `usage_aliases_leave_routes_prices_exports_and_persisted_ids_intact` |
-| `AccountCapCmd`, `AccountWeightCmd`, `PoolCmd`, `PoolCmdOffFor`, `ParseOffFor` | T2-5 owns subscription policy. `key_specific_model_lists_and_limits_accept_labels_and_stable_ids` checks refusal without writing. |
-| `AccountModelsCmd`, `AccountConcurrencyCmd` | `key_specific_model_lists_and_limits_accept_labels_and_stable_ids` for API keys. Subscription selectors require T2-5. |
+| `AccountCapCmd`, `AccountWeightCmd`, `PoolCmd`, `PoolCmdOffFor`, `ParseOffFor` | `key_specific_model_lists_and_limits_accept_labels_and_stable_ids` checks refusal without writing. F2 must exercise subscription caps, weights, temporary exclusions and duration parsing. |
+| `AccountModelsCmd`, `AccountConcurrencyCmd` | `key_specific_model_lists_and_limits_accept_labels_and_stable_ids` covers API keys. F2 must check those selectors on subscription accounts. |

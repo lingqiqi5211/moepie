@@ -219,7 +219,7 @@ The listener owns one socket pool, including across settings reloads.
 | `side_call_kind` | `CallKindThreadSource` | session::metadata_and_parent_precedence |
 | `side_call_kind` | `WebSearchCallSaysWhose` | W (search attribution) |
 | `provider/codex_models` | `CodexVersionSeen`, `CodexVersionPublished` | account_headers_and_body + T2 (version discovery) |
-| `provider/codex_zstd` | `CodexCompressed`, `CodexCompressedLargeImageTurn` | native_and_api + T2-2 (image payloads) |
+| `provider/codex_zstd` | `CodexCompressed`, `CodexCompressedLargeImageTurn` | `native_and_api` and `account_headers_and_body` cover compression. `resizes_full_size_png_and_baseline_jpeg_with_the_scratch_budget` covers image sizing. The combined large-image zstd request still needs a Codex subscription test. |
 | `provider/codex_http1` | `CodexBackendOwnRequestsOverHTTP1` | W (host transport) |
 | `provider/agy_unified_signin` | `AgyUnifiedOnlyAccountSignsRequests` | google::google_requests + T2 (login) |
 | `provider/google` | `GeminiModelsAsTheCLIOffersThem` | google::google_requests + P (wire aliases) |

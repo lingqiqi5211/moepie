@@ -30,6 +30,8 @@ mod queue_generation;
 mod renewal;
 #[path = "quota_seats.rs"]
 mod seats;
+#[path = "quota_served.rs"]
+mod served;
 #[path = "quota_vendors.rs"]
 mod vendors;
 #[path = "quota_wallet.rs"]

@@ -49,6 +49,7 @@ fn checkout(snapshot: &Arc<Snapshot>, checked_at: Instant, seat: &str, token: &[
         proxy: None,
         snapshot: Arc::downgrade(snapshot),
         checked_at,
+        ultra: Default::default(),
         loopback: None,
     }
 }

@@ -14,6 +14,15 @@ pub struct Signed {
     pub codex: Option<Box<Checkout>>,
 }
 
+/// Per-seat evidence for the exact upstream model on a checked login.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ultra {
+    #[default]
+    Unknown,
+    Unsupported,
+    Supported,
+}
+
 #[derive(Clone)]
 pub struct Checkout {
     pub key: AccountKey,
@@ -22,6 +31,7 @@ pub struct Checkout {
     pub proxy: Option<String>,
     pub snapshot: Weak<Snapshot>,
     pub checked_at: tokio::time::Instant,
+    pub ultra: Ultra,
     #[doc(hidden)]
     pub loopback: Option<Loopback>,
 }

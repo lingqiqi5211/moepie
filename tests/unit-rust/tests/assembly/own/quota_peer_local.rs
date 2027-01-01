@@ -14,7 +14,9 @@ async fn f1b_peer_refresh_and_history_are_available_only_to_trusted_local_contro
     let count = refreshed.clone();
     let app = Router::new().route("/edge/v1/magpie/quotas/cards", get(move || {
         let count = count.clone();
-        async move { Json(json!({"data":[{"provider":"codex","name":"Codex","user":"synthetic user","windows":[{"name":"5 hours","used":count.load(Ordering::SeqCst)}]}]})) }
+        async move { Json(json!({"data":[{"provider":"codex","name":"Codex","user":"synthetic user",
+            "lastServedAt":"2030-02-03T12:34:56.123Z","last":true,
+            "windows":[{"name":"5 hours","used":count.load(Ordering::SeqCst)}]}]})) }
     })).route("/edge/v1/magpie/limit", get(|| async { Json(json!({"limited":false})) }))
     .route("/edge/v1/magpie/quotas/refresh", post({
         let count = refreshed.clone();
@@ -42,7 +44,7 @@ async fn f1b_peer_refresh_and_history_are_available_only_to_trusted_local_contro
     )
     .await;
     assert_eq!(public_history["data"], json!([]));
-    let _ = reply(s.request(Method::GET, LIVE), 200).await;
+    let live = reply(s.request(Method::GET, LIVE), 200).await;
     assert!(
         s.control
             .local_peer_quota_refresh("peer/codex", "unseen-user")
@@ -63,6 +65,11 @@ async fn f1b_peer_refresh_and_history_are_available_only_to_trusted_local_contro
         "trusted refresh forwards only the selected card"
     );
     assert_eq!(updated[0]["windows"][0]["used"], 1.0);
+    for row in [&live["data"][0], &updated[0]] {
+        assert_eq!(row["provider"], "peer/codex");
+        assert!(row.get("lastServedAt").is_none(), "{row}");
+        assert!(row.get("last").is_none(), "{row}");
+    }
     assert_eq!(
         history,
         vec![

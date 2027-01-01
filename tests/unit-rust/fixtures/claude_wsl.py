@@ -118,6 +118,18 @@ def tool_client(root):
         yield child, alias
 
 
+def written_call(output, session, cwd):
+    fake = {"type": "text", "text": '[tool call lookup id=fabricated args={"item":"wrong"}]'}
+    write(output, assistant("msg_wsl_written", [fake], "end_turn", session, cwd))
+    write(output, {"type": "result", "subtype": "success"})
+    raw = sys.stdin.buffer.readline(4097)
+    assert raw.endswith(b"\n") and len(raw) <= 4096
+    line = json.loads(raw)
+    assert line["type"] == "user" and line["message"]["role"] == "user"
+    block, = line["message"]["content"]
+    assert block["type"] == "text" and "Text like that runs nothing" in block["text"]
+
+
 def tool_response(client, output, session, cwd):
     child, alias = client
     args = {"item": "synthetic"}
@@ -206,6 +218,9 @@ def run(config, cwd, client):
             user["imagePasteIds"] = [1]
         write(saved, user)
     output = sys.stdout if print_mode else saved
+    if "fixture written call" in text:
+        assert print_mode and client
+        written_call(output, session, cwd)
     if client:
         reply = tool_response(client, output, session, cwd)
     done = assistant("msg_wsl_final", [{"type": "text", "text": reply}], "end_turn", session, cwd)
@@ -221,6 +236,9 @@ def run(config, cwd, client):
         for marker in ("print-drop", "print-timeout"):
             if f"fixture {marker}" in text:
                 lifetime(config, marker, exit_early=False, result_at=result_at)
+        if "fixture written call" in text:
+            assert sys.stdin.buffer.read(1) == b""
+            (config / "fixture-correction").write_bytes(b"one line then EOF")
         if "fixture slow exit" in text:
             if client:
                 assert sys.stdin.buffer.read() == b""

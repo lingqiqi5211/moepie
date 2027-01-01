@@ -4,6 +4,8 @@ use crate::retry::{self, Fact, Replay, Sent, effort::Update};
 use axum::body::Bytes;
 use std::borrow::Cow;
 
+const SERVICE_TIER: Fact = Fact::Optional("service_tier");
+
 #[derive(Default)]
 pub(in crate::run) struct Edits {
     budget: retry::Budget,
@@ -38,6 +40,9 @@ impl Edits {
         }
     }
     fn learned(&mut self, call: &Request, c: &Candidate, p: &mut Prepared<'_>) {
+        if call.g.backend.compact() {
+            p.encoding.known.retain(|fact| *fact != SERVICE_TIER);
+        }
         let r = route(c, p.delivery.dest);
         self.betas = p.backend.betas(r.wire);
         let (body, betas) = retry::prepare(r, self.sent(call, c, p), &p.encoding.known);
@@ -222,6 +227,12 @@ impl Edits {
         } else {
             (self.budget.decide_parsed(r, sent, &parsed), Some(parsed))
         };
+        // A compact endpoint's refusal says nothing about generation.
+        if call.g.backend.compact()
+            && (d.now.contains(&SERVICE_TIER) || d.on_success.contains(&SERVICE_TIER))
+        {
+            return false;
+        }
         call.note(c, r.wire, &d.now);
         if let Some(kind) = d.seal {
             call.g.services().affinity.refused(

@@ -18,10 +18,6 @@ the rest is held by tests and review.
   data; everything goes through the HTTP API every other client uses.
 - **R-ARCH-05** Bit flags, error codes and event names are defined in one place each.
 - **R-ARCH-06** Vendor presets and simple agents are data in `configs/`, not branches in code.
-- **R-ARCH-07** Aim for 60 lines per Rust function. Clippy enforces at most 100
-  code lines, five parameters and one boolean parameter. The unit and conformance
-  test crates are exempt. **[clippy]**
-
 - **R-ARCH-07** Give each decision one implementation. The target owners are
   `moepie-protocol` for `Protocol` and `Vendor`, its `vendor` module for host
   recognition and `sse` for reading an event. Keep vendor header and body
@@ -35,7 +31,8 @@ the rest is held by tests and review.
   Split by responsibility and name the operation each function performs.
   Reserve `#[expect(clippy::too_many_lines, reason = "…")]` for existing
   exceptions such as data tables. Remove it when splitting the function and
-  add no new exemptions.
+  add no new exemptions. Clippy enforces the limits on Rust functions outside
+  the unit and conformance test crates. **[clippy]**
 - **R-ARCH-09** Avoid speculative parameters, single-use layers and traits
   with one implementation. Tests may substitute external dependencies such
   as accounts, prices and clocks. See [request flow](architecture.md#request-flow)

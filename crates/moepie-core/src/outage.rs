@@ -267,6 +267,24 @@ impl Rest {
             self.ask_at.unwrap_or(self.until).min(self.until)
         }
     }
+    /// Ordinary backoff changes rank only. A guessed reset allows one immediate probe.
+    pub fn delays_probe(&self, agent: &str, now: Timestamp) -> bool {
+        if self.remote || self.asks_at(now) <= now {
+            return false;
+        }
+        if self.vendor_timed() || self.reason == Reason::Overloaded {
+            return true;
+        }
+        matches!(self.reason, Reason::Quota | Reason::Credit)
+            && matches!(self.status, 402 | 429)
+            && !self.message.is_empty()
+            && match agent {
+                "" => true,
+                "copilot" => self.status == 402,
+                "gemini" | "antigravity" => self.by == By::Window,
+                _ => false,
+            }
+    }
     pub fn vendor_timed(&self) -> bool {
         !self.remote
             && self.status == 429

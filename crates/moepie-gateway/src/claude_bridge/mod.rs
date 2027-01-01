@@ -9,8 +9,10 @@ mod interactive;
 mod interactive_ready;
 mod launch;
 mod limits;
+mod messages;
 mod native;
 mod parked_tools;
+mod print;
 mod probe;
 mod records;
 mod reply;
@@ -25,6 +27,7 @@ mod tool_round;
 mod tool_wire;
 mod transcript;
 mod turns;
+mod written;
 #[cfg(windows)]
 mod wsl;
 

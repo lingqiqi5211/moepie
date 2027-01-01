@@ -103,10 +103,12 @@ impl Request {
             ))
         };
         let rules = Rules::new("", "", &model.upstream);
+        // Only the local MCP channel can authorize a Claude Code tool call.
+        // Keep written forms as text even after translation to another client protocol.
+        let names = Names::default();
         let (body, tools) = if ask.protocol == dest {
             let body = prepare::native(ask, &model.upstream, &opts);
             request::parse(dest, &body).map_err(|_| bad())?;
-            let names = Names::native(dest, &body);
             (body, Tools::Native(names))
         } else {
             let mut ir = opts
@@ -116,7 +118,7 @@ impl Request {
                 self.frame.signatures.as_ref()?.load(key)
             });
             let body = request::encode_for(&ir, dest, rules);
-            (body, Tools::Cross(Names::from_tools(&ir.tools), ir.aliases))
+            (body, Tools::Cross(names, ir.aliases))
         };
         let url = claude_bridge::endpoint();
         let mut encoding = prepare::Encoding::account(&self.g, c, dest, &model.upstream, &url);

@@ -9,13 +9,15 @@ mod quota_asked;
 mod rejections;
 #[path = "codex_relisting.rs"]
 mod relisting;
+#[path = "codex_tiers.rs"]
+mod tier_probe;
 
 use super::{peers::home::TestSandbox, *};
 use axum::{
     Json,
     body::Bytes,
     http::StatusCode,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use moepie_core::{
@@ -62,6 +64,12 @@ const ANSWER: &str = concat!(
     "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\",\"model\":\"gpt-5.4\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":8,\"output_tokens\":2,\"input_tokens_details\":{\"cached_tokens\":3}}}}\n\n"
 );
 
+type TurnOverride = Arc<
+    dyn Fn(String, Value) -> std::pin::Pin<Box<dyn Future<Output = Option<Response>> + Send>>
+        + Send
+        + Sync,
+>;
+
 #[derive(Default)]
 struct Calls {
     posts: Mutex<Vec<(axum::http::HeaderMap, Bytes)>>,
@@ -81,11 +89,63 @@ struct Calls {
     models: Mutex<Vec<(String, String)>>,
     pause_models: Mutex<Option<RequestPause>>,
     empty_models: Mutex<bool>,
+    tier_offers: Mutex<Option<String>>,
+    models_for_token: Mutex<std::collections::BTreeMap<String, Value>>,
+    tier_reply: Mutex<TierReply>,
+    pause_tier_turn: Mutex<Option<RequestPause>>,
+    reject_field: Mutex<Option<&'static str>>,
     hold_turn: AtomicBool,
     reject_second: Mutex<Option<&'static str>>,
     api: Mutex<Vec<(axum::http::HeaderMap, Bytes)>>,
     reject_api_context: AtomicBool,
     quota_refusals: Mutex<[usize; 2]>,
+    turn_override: Mutex<Option<TurnOverride>>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum TierReply {
+    #[default]
+    Omit,
+    Echo,
+    Report(&'static str, &'static str),
+}
+
+impl TierReply {
+    async fn answer(self, mut headers: axum::http::HeaderMap, body: Bytes) -> String {
+        let (created, completed) = match self {
+            Self::Omit => return ANSWER.to_owned(),
+            Self::Echo => {
+                let reader =
+                    moepie_gateway::body::Reader::new(Room::new(1 << 20, 4 << 20), 1 << 20);
+                let bytes = reader
+                    .read(&mut headers, axum::body::Body::from(body))
+                    .await
+                    .unwrap();
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                (
+                    String::new(),
+                    value["service_tier"]
+                        .as_str()
+                        .unwrap_or("default")
+                        .to_owned(),
+                )
+            }
+            Self::Report(created, completed) => (created.to_owned(), completed.to_owned()),
+        };
+        let field = |tier: &str| {
+            if tier.is_empty() {
+                String::new()
+            } else {
+                format!(",\"service_tier\":{}", json!(tier))
+            }
+        };
+        ANSWER
+            .replace(
+                "\"model\":\"gpt-5.4\"}}",
+                &format!("\"model\":\"gpt-5.4\"{}}}}}", field(&created)),
+            )
+            .replace(",\"usage\":", &format!("{},\"usage\":", field(&completed)))
+    }
 }
 
 struct RequestPause {
@@ -181,6 +241,57 @@ impl Calls {
             "secondary_window":{"used_percent":7,"limit_window_seconds":604800,"reset_after_seconds":86400}
         }})).into_response()
     }
+
+    async fn override_turn(&self, headers: axum::http::HeaderMap, body: Bytes) -> Option<Response> {
+        let override_turn = self.turn_override.lock().unwrap().clone()?;
+        let seat = headers["chatgpt-account-id"].to_str().unwrap().to_owned();
+        let body = unpack_turn(headers, body).await;
+        override_turn(seat, body).await
+    }
+
+    async fn model_list(
+        &self,
+        headers: axum::http::HeaderMap,
+        uri: axum::http::Uri,
+    ) -> Json<Value> {
+        let seat = headers["chatgpt-account-id"].to_str().unwrap().to_owned();
+        let token = headers["authorization"].to_str().unwrap().to_owned();
+        assert_eq!(uri.query(), Some("client_version=0.169.1"));
+        assert!(!headers.contains_key("x-magpie-account"));
+        self.models
+            .lock()
+            .unwrap()
+            .push((seat.clone(), token.clone()));
+        if seat == "ws-one" {
+            RequestPause::wait(&self.pause_models).await;
+        }
+        if let Some(value) = self.models_for_token.lock().unwrap().get(&token).cloned() {
+            return Json(value);
+        }
+        if *self.empty_models.lock().unwrap() {
+            return Json(json!({"models":[]}));
+        }
+        let mut model = json!({"slug":MODEL, "base_instructions":"fixture base",
+            "model_messages":{"instructions_template":format!("fixture for {seat}")}});
+        if let Some(eligible) = self.tier_offers.lock().unwrap().as_ref() {
+            let mut tiers = vec![json!({"id":"priority","name":"Fast"})];
+            if eligible == &seat {
+                tiers.push(json!({"id":"ultrafast","name":"Ultrafast"}));
+            }
+            model["visibility"] = "list".into();
+            model["service_tiers"] = tiers.into();
+        }
+        Json(json!({"models":[model]}))
+    }
+}
+
+async fn unpack_turn(mut headers: axum::http::HeaderMap, body: Bytes) -> Value {
+    let reader = moepie_gateway::body::Reader::new(Room::new(1 << 20, 4 << 20), 1 << 20);
+    let bytes = reader
+        .read(&mut headers, axum::body::Body::from(body))
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 struct Vendor {
@@ -217,8 +328,14 @@ impl Vendor {
                     None
                 };
                 let first = headers["chatgpt-account-id"] == "ws-one";
+                let field = if first { turns.reject_field.lock().unwrap().take() } else { None };
                 let capped = matches!(expiry, Expiry::Usage) && first;
-                turns.posts.lock().unwrap().push((headers, body));
+                let reply = *turns.tier_reply.lock().unwrap();
+                let echo = (!matches!(reply, TierReply::Omit)).then(|| (headers.clone(), body.clone()));
+                turns.posts.lock().unwrap().push((headers.clone(), body.clone()));
+                if let Some(response) = turns.override_turn(headers, body).await {
+                    return response;
+                }
                 let quota = {
                     let mut all = turns.quota_refusals.lock().unwrap();
                     let left = &mut all[usize::from(!first)];
@@ -226,7 +343,12 @@ impl Vendor {
                     *left = left.saturating_sub(1);
                     quota
                 };
-                if quota {
+                if first && field.is_some() {
+                    RequestPause::wait(&turns.pause_tier_turn).await;
+                }
+                if let Some(field) = field {
+                    (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"unsupported_parameter","param":field,"message":format!("Unsupported parameter: '{field}'")}}))).into_response()
+                } else if quota {
                     if first && let Some(usage) = turns.first_usage.lock().unwrap().as_mut() {
                         usage["rate_limit"]["secondary_window"]["used_percent"] = 100.into();
                     }
@@ -238,6 +360,8 @@ impl Vendor {
                     ([ ("content-type", "text/event-stream") ], axum::body::Body::new(OpenStream(Some(Bytes::from_static(initial.as_bytes()))))).into_response()
                 } else if capped {
                     ([("content-type", "text/event-stream")], format!("{CAPPED}{ANSWER}")).into_response()
+                } else if let Some((headers, body)) = echo {
+                    ([("content-type", "text/event-stream")], reply.answer(headers, body).await).into_response()
                 } else {
                     ([("content-type", "text/event-stream")], ANSWER).into_response()
                 }
@@ -245,23 +369,8 @@ impl Vendor {
             .route(USAGE, get(move |headers| async move {
                 quotas.usage_reply(expiry, usage_percent, headers).await
             }))
-            .route(MODELS, get(move |headers: axum::http::HeaderMap, uri: axum::http::Uri| async move {
-                let seat = headers["chatgpt-account-id"].to_str().unwrap().to_owned();
-                let token = headers["authorization"].to_str().unwrap().to_owned();
-                assert_eq!(uri.query(), Some("client_version=0.169.1"));
-                assert!(!headers.contains_key("x-magpie-account"));
-                models.models.lock().unwrap().push((seat.clone(), token));
-                if seat == "ws-one" {
-                    RequestPause::wait(&models.pause_models).await;
-                }
-                if *models.empty_models.lock().unwrap() {
-                    Json(json!({"models":[]}))
-                } else {
-                    Json(json!({"models":[{"slug":MODEL,
-                        "base_instructions":"fixture base",
-                        "model_messages":{"instructions_template":format!("fixture for {seat}")}
-                    }]}))
-                }
+            .route(MODELS, get(move |headers, uri| async move {
+                models.model_list(headers, uri).await
             }))
             .route("/v1/chat/completions", post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
                 api.api.lock().unwrap().push((headers, body));
@@ -305,6 +414,7 @@ struct Rig {
     accounts: Arc<dyn moepie_gateway::live::Accounts>,
     runtime: Arc<Runtime>,
     control: Control,
+    trace: moepie_gateway::trace::Trace,
     stop: oneshot::Sender<()>,
     usage_draining: Box<dyn Fn() -> bool + Send + Sync>,
     first_usage: Box<dyn Fn() -> Option<f64> + Send + Sync>,
@@ -396,6 +506,7 @@ impl Rig {
         .unwrap();
         let accounts = server.running.gateway.services().accounts.clone().unwrap();
         let control = server.control();
+        let trace = server.trace().clone();
         let usage_draining = server.running.usage_drain_observer();
         let first_usage = server.running.usage_sample("one");
         let (stop, rx) = oneshot::channel();
@@ -412,6 +523,7 @@ impl Rig {
             accounts,
             runtime,
             control,
+            trace,
             stop,
             usage_draining,
             first_usage,

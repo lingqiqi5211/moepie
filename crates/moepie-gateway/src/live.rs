@@ -500,6 +500,15 @@ pub trait Accounts: Send + Sync {
     fn levels(&self, _candidate: &crate::plan::Candidate, _model: &str) -> Option<Vec<String>> {
         None
     }
+    /// Read cached evidence for a planned seat without checking out its login.
+    fn codex_ultra(
+        &self,
+        _frame: &Frame,
+        _candidate: &crate::plan::Candidate,
+        _now: Timestamp,
+    ) -> crate::codex::host::Ultra {
+        crate::codex::host::Ultra::Unknown
+    }
     /// Resolve or refresh only the admitted login, never the entire pool.
     fn login<'a>(
         &'a self,

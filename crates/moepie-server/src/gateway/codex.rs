@@ -20,7 +20,7 @@ use moepie_core::{
     logins::{Error, proxy::Route, rotation_lock},
 };
 use moepie_gateway::{
-    codex::host::{Catalog, Checkout, GENERIC_PROMPT, Login, Refresh, Signed},
+    codex::host::{Catalog, Checkout, GENERIC_PROMPT, Login, Refresh, Signed, Ultra},
     live::{Accounts, Frame, Generation, ReadingScope},
     plan::{Candidate, Credential, Readings},
 };
@@ -94,14 +94,9 @@ impl Host {
     ) -> Result<Signed, Error> {
         let ask = self.authorization(frame, candidate, test_off)?;
         let mut actual = self.ready(&ask, None).await?;
-        let model = ask
-            .generation
-            .groups
-            .lookup(&format!("{ID}/{}", candidate.row.member.model));
-        let slug = model.map_or(candidate.row.member.model.as_str(), |entry| {
-            entry.upstream.as_str()
-        });
-        let (prompt, waited) = self.models.prompt(&actual, slug).await;
+        let slug = slug(&ask.generation, candidate);
+        let (models::Selection { prompt, ultra }, waited) =
+            self.models.selection(&actual, slug).await;
         if waited {
             let checked = self.checkout(&ask).await?;
             if !actual.checkout.snapshot.ptr_eq(&checked.checkout.snapshot)
@@ -112,6 +107,7 @@ impl Host {
             }
             actual = checked;
         }
+        actual.checkout.ultra = ultra;
         let access = String::from_utf8(actual.auth.access().0).map_err(|_| Error::Unavailable)?;
         Ok(Signed {
             login: Login::ChatGpt {
@@ -236,7 +232,38 @@ impl Host {
     }
 }
 
+fn slug<'a>(generation: &'a Generation, candidate: &'a Candidate) -> &'a str {
+    generation
+        .groups
+        .lookup(&format!("{ID}/{}", candidate.row.member.model))
+        .map(|entry| entry.upstream.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&candidate.row.member.model)
+}
+
 impl Accounts for Host {
+    fn codex_ultra(&self, frame: &Frame, candidate: &Candidate, now: Timestamp) -> Ultra {
+        let Credential::Account { id, agent, .. } = &candidate.credential else {
+            return Ultra::Unknown;
+        };
+        if candidate.provider.id != ID || agent != ID {
+            return Ultra::Unknown;
+        }
+        let Some(snapshot) = frame
+            .subscriptions
+            .as_ref()
+            .and_then(|s| s.snapshot(&frame.generation, now).ok())
+        else {
+            return Ultra::Unknown;
+        };
+        let key = AccountKey {
+            provider: ID.into(),
+            id: id.clone(),
+        };
+        self.models
+            .ultra(&key, &snapshot, slug(&frame.generation, candidate))
+    }
+
     fn readings<'a>(
         &'a self,
         generation: &'a Generation,
@@ -447,6 +474,7 @@ impl Authorized {
             proxy: route.choice().map(str::to_owned),
             snapshot: Arc::downgrade(&snapshot),
             checked_at,
+            ultra: Ultra::Unknown,
             loopback: rt
                 .codex_fixture
                 .and_then(moepie_gateway::codex::host::Loopback::new),
