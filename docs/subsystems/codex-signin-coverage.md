@@ -142,6 +142,24 @@ refused switch to restore the previous on/off state and deadline. The
 outside change adds a directory or item, moves or duplicates the bookmark, or
 leaves the bookmark missing or unreadable.
 
+### Diagnosing a failed switch
+
+The `security::diagnostics` tests take a byte snapshot after a refused write
+and its compensation. They inject one fault before the next switch. Refusing
+`stat` or `find`, or removing the helper, yields `Unavailable`. A successful
+`find` with empty or truncated JSON yields `Storage`. All five leave the item,
+both bookmarks and the login file intact. A new switch after clearing the
+fault succeeds. The fixture reports operation names, timings, exit codes,
+I/O errors and byte counts only.
+
+The first iDroid failure remains unexplained. Empty and truncated reads do
+not account for that `Unavailable`. A nonzero exit, failure to start, timeout,
+signal or pipe error could account for it. The observer cannot see the cache's
+own five-second wait, failure to start its reader thread or failure to create
+the runtime. The fixture allows three seconds for `stat` and five for `find`,
+so the caller may stop waiting first. No event can also mean that the request
+never reached the helper. No retry or timeout change was made.
+
 ## Legacy workspace collisions
 
 In 0.1.17 `writeLogins` assigns IDs before the reader adds workspace suffixes.

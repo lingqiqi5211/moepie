@@ -43,6 +43,8 @@ find-generic-password|delete-generic-password)
     if [ "${6-}" = -w ]; then
         printf 'get %s\n' "$5" >> calls
         [ ! -e deny-read ] || exit 51
+        if [ -e empty-read ]; then exit 0; fi
+        if [ -e short-read ]; then printf '{'; exit 0; fi
         if [ -e deny-read-after-bookmark ] && [ -e logins.json ]; then exit 51; fi
         [ ! -e wait ] || /bin/sleep 1
         [ -e "$item" ] || exit 44
@@ -61,6 +63,7 @@ find-generic-password|delete-generic-password)
         /bin/cat "$item"
     else
         printf 'stat %s\n' "$5" >> calls
+        [ ! -e deny-stat ] || exit 51
         if [ -d concurrent-home ]; then /bin/mv concurrent-home .codex-added; fi
         [ -e "$item" ] || exit 44
         printf '%s\n' '    "mdat"<timedate>=0x1234 "20261015183257Z"'

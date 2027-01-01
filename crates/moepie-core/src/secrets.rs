@@ -25,7 +25,26 @@ pub enum Error {
     #[error("keychain unavailable")]
     Unavailable,
 }
+/// Synthetic helpers can report progress without disclosing arguments or output.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FixtureEvent {
+    Start,
+    Exit {
+        code: Option<i32>,
+        stdout: usize,
+        stderr: usize,
+    },
+    Io {
+        kind: ErrorKind,
+        os: Option<i32>,
+    },
+}
+
+type Observer = dyn Fn(&'static str, FixtureEvent) + Send + Sync;
+
 pub struct Security {
+    observer: Option<Box<Observer>>,
     program: PathBuf,
     keychain: Option<PathBuf>,
     ask: Duration,
@@ -35,6 +54,7 @@ impl Security {
     #[cfg(target_os = "macos")]
     pub fn system() -> Self {
         Self {
+            observer: None,
             program: "/usr/bin/security".into(),
             keychain: None,
             ask: Duration::from_secs(120),
@@ -59,11 +79,23 @@ impl Security {
             return Err(Error::Unavailable);
         }
         Ok(Self {
+            observer: None,
             program: program.into(),
             keychain: None,
             ask,
             wait,
         })
+    }
+    #[doc(hidden)]
+    pub fn observed_fixture(
+        program: &Path,
+        ask: Duration,
+        wait: Duration,
+        observe: impl Fn(&'static str, FixtureEvent) + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
+        let mut fixture = Self::fixture(program, ask, wait)?;
+        fixture.observer = Some(Box::new(observe));
+        Ok(fixture)
     }
     pub async fn find(&self, service: &str, account: &str) -> Result<Secret, Error> {
         let out = self.execute(service, account, Action::Find).await?;
@@ -207,7 +239,33 @@ impl Security {
         } else {
             self.wait
         };
-        let out = command.output(limit).await.map_err(|e| match e.kind() {
+        let operation = match action {
+            Action::Find => "find",
+            Action::Stat => "stat",
+            Action::Put(_) => "put",
+            Action::Remove => "delete",
+        };
+        if let Some(report) = &self.observer {
+            report(operation, FixtureEvent::Start);
+        }
+        let result = command.output(limit).await;
+        if let Some(report) = &self.observer {
+            report(
+                operation,
+                match &result {
+                    Ok(out) => FixtureEvent::Exit {
+                        code: out.status.code(),
+                        stdout: out.stdout.len(),
+                        stderr: out.stderr.len(),
+                    },
+                    Err(e) => FixtureEvent::Io {
+                        kind: e.kind(),
+                        os: e.raw_os_error(),
+                    },
+                },
+            );
+        }
+        let out = result.map_err(|e| match e.kind() {
             ErrorKind::TimedOut => Error::Timeout,
             _ => Error::Unavailable,
         })?;

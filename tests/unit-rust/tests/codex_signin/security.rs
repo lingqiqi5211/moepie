@@ -1,4 +1,6 @@
 use super::*;
+#[path = "security/diagnostics.rs"]
+mod diagnostics;
 #[path = "security/review.rs"]
 mod review;
 #[path = "security/secondary_auto.rs"]
@@ -12,12 +14,16 @@ use moepie_core::{
 use std::{os::unix::fs::symlink, path::Path, time::Duration};
 const NOW: Timestamp = Timestamp::UNIX_EPOCH;
 pub(super) fn fixture(h: &TestSandbox, mode: &str) -> Codex {
+    with_helper(h, mode, |program| {
+        Security::fixture(program, Duration::from_secs(5), Duration::from_secs(3)).unwrap()
+    })
+}
+fn with_helper(h: &TestSandbox, mode: &str, helper: impl FnOnce(&Path) -> Security) -> Codex {
     let program = h.path("security");
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/codex_signin/security-fixture.sh");
     symlink(script, &program).unwrap();
-    let backend =
-        Security::fixture(&program, Duration::from_secs(5), Duration::from_secs(3)).unwrap();
+    let backend = helper(&program);
     fs::create_dir_all(h.path(".codex")).unwrap();
     fs::write(
         h.path(".codex/config.toml"),
@@ -124,11 +130,12 @@ fn keychain_canonical_name_single_prompt_stat_refusal_and_retry() {
     assert!(local.discover(h.home(), at).unwrap().present());
     assert_eq!(calls(&h, "get"), 3);
 }
-#[test]
-fn keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable() {
-    let h = home();
-    let local = fixture(&h, "keyring");
-    let db = library(&h);
+fn rotate_and_refuse(
+    h: &TestSandbox,
+    local: &Codex,
+    trace: &diagnostics::Trace,
+) -> Arc<moepie_core::accounts::Library> {
+    let db = library(h);
     let mut original = auth("ws-one", "one");
     original["agent_identity"] = json!({"kept":"as is"});
     fs::write(h.path("item"), original.to_string()).unwrap();
@@ -144,17 +151,17 @@ fn keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable
                 NOW,
             )
             .unwrap();
-        old.persist(&local, &db, &new, NOW).unwrap();
+        old.persist(local, &db, &new, NOW).unwrap();
     }
-    assert_eq!(
-        read(&h, "item")["agent_identity"],
-        original["agent_identity"]
-    );
+    assert!(read(h, "item")["agent_identity"] == original["agent_identity"]);
     assert!(!fs::read(h.path("item")).unwrap().contains(&b'\n'));
-    assert_eq!(calls(&h, "put"), 1);
+    assert_eq!(calls(h, "put"), 1);
     fs::write(h.path("deny-write"), []).unwrap();
-    assert!(local.switch(&db, &key("two"), NOW).is_err());
-    assert_eq!(read(&h, "item")["tokens"]["access_token"], "fresh");
+    let refusal = local.switch(&db, &key("two"), NOW);
+    assert_eq!(refusal, Err(Error::Storage), "{}", trace.summary(h));
+    assert_eq!(calls(h, "put"), 2, "{}", trace.summary(h));
+    trace.assert_refused(h);
+    assert!(read(h, "item")["tokens"]["access_token"] == "fresh");
     assert!(
         !db.saved("codex")
             .unwrap()
@@ -164,8 +171,14 @@ fn keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable
             .on
     );
     fs::remove_file(h.path("deny-write")).unwrap();
-    local.switch(&db, &key("two"), NOW).unwrap();
-    assert_eq!(read(&h, "item"), auth("ws-two", "two"));
+    db
+}
+#[test]
+fn keychain_switch_and_rotation_keep_the_item_and_refused_writes_are_recoverable() {
+    let h = home();
+    let (local, trace) = diagnostics::observed(&h);
+    let db = rotate_and_refuse(&h, &local, &trace);
+    trace.verify_switch(&h, &local, &db);
     assert!(!h.path(".codex/auth.json").exists());
     local.forget(&db, &key("two"), NOW).unwrap();
     assert_eq!(read(&h, "item")["tokens"]["access_token"], "fresh");
