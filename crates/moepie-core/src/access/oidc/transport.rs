@@ -10,7 +10,6 @@ use tokio::{net::lookup_host, time::timeout};
 
 const MAX: usize = 1 << 20;
 type Reply<'a> = std::pin::Pin<Box<dyn Future<Output = Option<reqwest::Response>> + Send + 'a>>;
-pub(super) type ProxyLookup<'a> = dyn Fn(&Url) -> Result<Option<Url>, super::Error> + Sync + 'a;
 type ProxyReply<'a> =
     std::pin::Pin<Box<dyn Future<Output = Result<Option<Url>, super::Error>> + Send + 'a>>;
 pub(super) type AsyncProxyLookup<'a> = dyn Fn(Url) -> ProxyReply<'a> + Sync + 'a;

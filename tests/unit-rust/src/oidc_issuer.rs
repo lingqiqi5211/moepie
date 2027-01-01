@@ -294,12 +294,12 @@ impl Rig {
             })
         }));
         let issuers = Issuers {
-            transport,
+            transport: Arc::new(transport),
             ..Default::default()
         };
         Self { server, issuers }
     }
-    async fn reply(&self, path: &str, status: u16, body: String) {
+    async fn receive(&self, path: &str) -> tokio::net::TcpStream {
         let (mut peer, _) = self.server.accept().await.unwrap();
         let mut buf = Vec::new();
         while !buf.ends_with(b"\r\n\r\n") {
@@ -309,6 +309,10 @@ impl Rig {
         let head = String::from_utf8(buf).unwrap();
         assert!(head.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
         assert!(!head.to_ascii_lowercase().contains("authorization:"));
+        peer
+    }
+    async fn reply(&self, path: &str, status: u16, body: String) {
+        let mut peer = self.receive(path).await;
         let location = if path == "/private" {
             "https://127.0.0.1/keys"
         } else if path == "/downgrade" {
@@ -343,46 +347,50 @@ impl Rig {
 async fn proxy_lookup_is_per_permitted_hop_and_skips_cache_hits() {
     timeout(Duration::from_secs(5), async {
         let rig = Rig::new().await;
-        let seen = Mutex::new(Vec::new());
-        let paths = &seen;
-        let lookup: &AsyncProxyLookup<'_> = &|url| {
-            Box::pin(async move {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let paths = seen.clone();
+        let lookup = move |url: reqwest::Url| {
+            let paths = paths.clone();
+            async move {
                 tokio::task::yield_now().await;
                 paths.lock().unwrap().push(url.path().to_owned());
                 Ok(None)
-            })
+            }
         };
         let p = policy();
         let jwt = signed("one");
         let cache = &rig.issuers;
         let discovery = "/.well-known/openid-configuration";
-        let (result, ()) = tokio::join!(cache.verify_via_async(&jwt, &p, &[], lookup), async {
-            rig.reply(discovery, 302, String::new()).await;
-            rig.reply(
-                "/next",
-                200,
-                json!({"issuer":ISSUER,"jwks_uri":format!("{ISSUER}/keys")}).to_string(),
-            )
-            .await;
-            rig.reply("/keys", 200, json!({"keys":[jwk("one")]}).to_string())
+        let (result, ()) = tokio::join!(
+            cache.verify_via_async(&jwt, &p, &[], lookup.clone()),
+            async {
+                rig.reply(discovery, 302, String::new()).await;
+                rig.reply(
+                    "/next",
+                    200,
+                    json!({"issuer":ISSUER,"jwks_uri":format!("{ISSUER}/keys")}).to_string(),
+                )
                 .await;
-        });
+                rig.reply("/keys", 200, json!({"keys":[jwk("one")]}).to_string())
+                    .await;
+            }
+        );
         assert!(result.is_some());
         assert!(
             cache
-                .verify_via_async(&jwt, &p, &[], lookup)
+                .verify_via_async(&jwt, &p, &[], lookup.clone())
                 .await
                 .is_some()
         );
         assert!(
             cache
-                .verify_via(&jwt, &p, &[], &|_| panic!("cache hit"))
+                .verify_via(&jwt, &p, &[], |_| panic!("cache hit"))
                 .await
                 .is_some()
         );
         assert!(
             cache
-                .verify_via_async(&jwt, &[], &[], lookup)
+                .verify_via_async(&jwt, &[], &[], lookup.clone())
                 .await
                 .is_none()
         );
@@ -390,7 +398,7 @@ async fn proxy_lookup_is_per_permitted_hop_and_skips_cache_hits() {
         let access = Access {
             issuer: ISSUER.parse().unwrap(),
             own: &[],
-            proxy: lookup,
+            proxy: &|url| Box::pin(lookup(url)),
         };
         seen.lock().unwrap().clear();
         let (result, ()) = tokio::join!(
@@ -454,6 +462,9 @@ async fn refresh_and_rotation() {
     .await
     .unwrap();
 }
+#[path = "private/oidc_refresh.rs"]
+mod refresh;
+
 #[tokio::test]
 async fn cancelled_fetch_and_capacity() {
     let rig = Rig::new().await;
@@ -461,16 +472,21 @@ async fn cancelled_fetch_and_capacity() {
     let policies = policy();
     let token = signed("one");
     timeout(Duration::from_secs(5), async {
-        tokio::select! {
-            _ = cache.verify(&token,&policies,&[]) => panic!("response arrived before reply"),
-            _ = rig.server.accept() => (),
-        }
         let slot = cache.entry(ISSUER).unwrap();
+        let peer = tokio::select! {
+            _ = cache.verify(&token,&policies,&[]) => panic!("response arrived before reply"),
+            peer = rig.receive(refresh::DISCOVERY) => peer,
+        };
         assert!(slot.try_lock().is_ok());
-        assert!(cache.verify(&token, &policies, &[]).await.is_none());
-        rig.age(Duration::from_secs(11)).await;
-        let (result, ()) = tokio::join!(cache.verify(&token, &policies, &[]), rig.keys("one"));
-        assert_eq!(result.unwrap()["repo"], "org/app");
+        // A dropped client must neither give up the slot nor suppress other waiters.
+        let pending = cache.verify(&token, &policies, &[]);
+        tokio::pin!(pending);
+        let result = tokio::select! {
+            biased;
+            answer = &mut pending => answer,
+            () = refresh::respond(&rig, peer) => pending.await,
+        };
+        assert_eq!(result.as_ref().map(|v| &v["repo"]), Some(&json!("org/app")));
         for i in 1..256 {
             cache.entry(&i.to_string()).unwrap().lock().await.tried = Some(Instant::now());
         }
@@ -494,7 +510,7 @@ async fn documents_are_bounded_and_bound_to_issuer() {
             json!({"issuer":ISSUER,"jwks_uri":"http://fixture.invalid/keys"}),
         ] {
             let (result, ()) = tokio::join!(
-                rig.issuers.fetch(ISSUER, &access),
+                rig.issuers.transport.fetch(ISSUER, &access),
                 rig.reply(discovery, 200, body.to_string())
             );
             assert!(result.is_none());

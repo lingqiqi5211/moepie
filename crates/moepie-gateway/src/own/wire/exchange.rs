@@ -1,5 +1,5 @@
-//! File reads run off the reactor. Discovery is cancellable. Only a verified
-//! grant may start an upload and the key store rechecks the parent at issue.
+//! File reads run off the reactor. The listener owns shared issuer discovery.
+//! Only a verified grant may upload. The key store rechecks the parent at issue.
 use super::*;
 use moepie_core::access::oidc as config;
 
@@ -26,16 +26,16 @@ impl Host {
             _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
         };
         let policy = self.guard.borrow().policy.clone();
-        let frame = self.gateway.pin();
-        let network = frame.network.as_deref();
+        let network = self.gateway.pin().network.clone();
         let claims = self
             .issuers
             .verify_via_async(
                 token,
                 &policies,
                 &policy.outbound_addresses().await,
-                &|url| {
-                    Box::pin(async move {
+                move |url| {
+                    let network = network.clone();
+                    async move {
                         match network {
                             Some(network) => network
                                 .oidc_proxy_ready(&url)
@@ -43,7 +43,7 @@ impl Host {
                                 .map_err(|_| config::Error::Issuer),
                             None => Ok(None),
                         }
-                    })
+                    }
                 },
             )
             .await
