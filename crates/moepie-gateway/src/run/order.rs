@@ -247,6 +247,18 @@ impl Order {
                     self.queue.insert(at + 1, c);
                     continue;
                 }
+                let available = |peer: &Candidate| {
+                    !self.patience.spent(peer)
+                        && r.g.services().with(|table, _| {
+                            table
+                                .active(outcome::target(peer, Vendor::Other), now)
+                                .is_none()
+                        })
+                };
+                if let Some(offset) = r.ultra_peer(&c, self.queue.iter().skip(index), available) {
+                    self.queue.insert(index + offset + 1, c);
+                    continue;
+                }
                 self.cooling_round = false;
                 return Some(c);
             };

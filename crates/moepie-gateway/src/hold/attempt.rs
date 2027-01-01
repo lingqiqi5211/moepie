@@ -21,6 +21,7 @@ struct Attempt {
     reader: Reader,
     rules: HoldRules,
     usage: UsageAccumulator,
+    reported_tier: String,
     clock: Clock,
     visible: bool,
     thinking: bool,
@@ -148,6 +149,7 @@ impl Attempt {
             buffered: false,
             rules,
             usage: UsageAccumulator::default(),
+            reported_tier: String::new(),
             clock: Clock::default(),
             visible: false,
             thinking: false,
@@ -196,7 +198,22 @@ impl Attempt {
 
     fn read_event(&mut self, b: &[u8]) -> Event {
         // Releasing reasoning does not make an empty or failed answer usable.
-        Event::read(b, &self.rules, &mut self.usage, self.visible)
+        let event = Event::read(b, &self.rules, &mut self.usage, self.visible);
+        self.note_tier(&event.value);
+        event
+    }
+    fn note_tier(&mut self, value: &serde_json::Value) {
+        let tier = crate::trace::reported_tier(value);
+        if !tier.is_empty() {
+            tier.clone_into(&mut self.reported_tier);
+        }
+    }
+    fn served_tier(&self) -> String {
+        crate::trace::normalize_served_tier(
+            &self.reported_tier,
+            self.rules.vendor == moepie_core::outage::Vendor::Codex,
+        )
+        .to_owned()
     }
     fn copilot_chunk(&self, event: &Event, raw: Bytes) -> Bytes {
         if self.rules.vendor == moepie_core::outage::Vendor::Copilot
@@ -267,6 +284,7 @@ impl Attempt {
         let problem = match &parsed {
             Ok(v) => {
                 events::counters(self.rules.protocol, v, &mut self.usage);
+                self.note_tier(v);
                 let payload = metadata::payload(self.rules.protocol, v);
                 Fault::whole(self.rules.vendor, self.status, &self.headers, &b, payload)
             }
@@ -372,6 +390,7 @@ impl Attempt {
                 .iter()
                 .any(Option::is_some))
             .then_some(usage),
+            tier_served: self.served_tier(),
             timing: self
                 .clock
                 .timing(self.rules.protocol, self.rules.started, usage),
@@ -468,6 +487,7 @@ impl Delivery {
             let usage = a.usage.snapshot();
             done(Outcome {
                 usage,
+                tier_served: a.served_tier(),
                 timing: a.clock.timing(a.rules.protocol, a.rules.started, usage),
                 ended,
                 failure,

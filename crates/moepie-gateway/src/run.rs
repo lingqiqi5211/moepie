@@ -17,6 +17,7 @@ mod reset;
 mod stream;
 pub(super) use stream::opening;
 mod record;
+mod tier;
 mod wire;
 use crate::{
     Gateway,
@@ -57,6 +58,7 @@ struct Request {
     session: Session,
     text_only: moepie_protocol::request::TextOnly,
     ir: ir::Request,
+    protocol: Protocol,
     agent: String,
     account: account::Scope,
     readings: Readings,

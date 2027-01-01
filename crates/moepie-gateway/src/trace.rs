@@ -228,21 +228,33 @@ pub struct Totals {
 
 /// Consume already parsed wire fields. Do not rescan a successful stream.
 fn tier(v: &Value) -> &str {
-    v.as_str()
-        .map(str::trim)
-        .filter(|s| s.len() <= 32)
-        .unwrap_or_default()
+    tier_word(v.as_str().unwrap_or_default())
 }
-pub fn body_tier(protocol: Protocol, body: &Value) -> &str {
+fn tier_word(s: &str) -> &str {
+    let s = s.trim();
+    if s.len() <= 32 { s } else { "" }
+}
+pub(crate) fn tier_fields<'a>(protocol: Protocol, speed: &str, service_tier: &'a str) -> &'a str {
     match protocol {
         Protocol::Gemini => "",
-        Protocol::Messages if body["speed"] == "fast" => "fast",
-        _ => tier(&body["service_tier"]),
+        Protocol::Messages if speed == "fast" => "fast",
+        _ => tier_word(service_tier),
     }
+}
+pub fn body_tier(protocol: Protocol, body: &Value) -> &str {
+    tier_fields(
+        protocol,
+        body["speed"].as_str().unwrap_or_default(),
+        body["service_tier"].as_str().unwrap_or_default(),
+    )
 }
 /// The sender identifies the account backend. Never substitute the requested tier.
 pub fn served_tier(event: &Value, codex: bool) -> &str {
-    let value = [
+    normalize_served_tier(reported_tier(event), codex)
+}
+
+pub(crate) fn reported_tier(event: &Value) -> &str {
+    [
         event,
         &event["response"],
         &event["usage"],
@@ -251,12 +263,34 @@ pub fn served_tier(event: &Value, codex: bool) -> &str {
     .into_iter()
     .map(|v| tier(&v["service_tier"]))
     .find(|s| !s.is_empty())
-    .unwrap_or_default();
+    .unwrap_or_default()
+}
+
+pub(crate) fn normalize_served_tier(value: &str, codex: bool) -> &str {
     if codex && matches!(value, "auto" | "default") {
         ""
     } else {
         value
     }
+}
+
+pub(crate) fn buffered_tier(body: &[u8], codex: bool) -> String {
+    use moepie_protocol::sse;
+    if let Ok(event) = serde_json::from_slice(body) {
+        return served_tier(&event, codex).to_owned();
+    }
+    let mut last = String::new();
+    sse::records(body, |raw| {
+        let event = sse::event(raw, sse::Format::Lines);
+        if let Ok(value) = serde_json::from_slice(&event.data) {
+            let tier = reported_tier(&value);
+            if !tier.is_empty() {
+                tier.clone_into(&mut last);
+            }
+        }
+        false
+    });
+    normalize_served_tier(&last, codex).to_owned()
 }
 
 pub fn short_folder(path: &str) -> String {

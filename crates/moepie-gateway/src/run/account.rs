@@ -434,6 +434,7 @@ impl Request {
             entry: &self.g.backend,
             images: &self.g.listener.codex_images,
             opts: self.wire_options(c),
+            tier: self.tier(c),
         };
         let attempt = match self.login(c).await {
             Ok(login) => turn.sign(login, ir.0).await.ok()?,
@@ -470,6 +471,7 @@ impl Request {
             opts,
             entry: &self.g.backend,
             images: &self.g.listener.codex_images,
+            tier: self.tier(c),
         };
         if c.provider.is_vertex() && ask.protocol == dest {
             let Login::Vertex { token } = login.login else {
@@ -574,6 +576,7 @@ struct Turn<'a> {
     entry: &'a crate::codex::backend::Entry,
     images: &'a std::sync::Arc<Images>,
     opts: prepare::Options<'a>,
+    tier: super::tier::Intent,
 }
 impl Turn<'_> {
     fn openai(&self, token: &str, data: Vec<u8>) -> Result<Attempt, Box<Response>> {
@@ -615,6 +618,26 @@ impl Turn<'_> {
             .map(|(_, request)| Attempt::Http(request))
             .map_err(|_| bad(self.ask))
     }
+    async fn chatgpt(
+        &self,
+        creds: &upstream::Login<'_>,
+        mut body: Vec<u8>,
+        prompt: &str,
+        checkout: Option<Box<crate::codex::host::Checkout>>,
+    ) -> Result<Attempt, Box<Response>> {
+        let ultra = checkout.as_ref().map(|c| c.ultra).unwrap_or_default();
+        if let Some(value) = self.tier.wire(ultra) {
+            body = super::tier::set(&body, value).ok_or_else(|| bad(self.ask))?;
+        }
+        let body = self.images.fit(body.into()).await.into();
+        let p = if self.entry.compact() {
+            self.entry.resign(self.ask.headers, body, (self.c, creds))
+        } else {
+            upstream::account(self.c, creds, self.ask.headers, body, prompt)
+        }
+        .map_err(|_| bad(self.ask))?;
+        Ok(Attempt::Codex(p, self.c.row.key.clone(), checkout))
+    }
     async fn sign(&self, login: Signed, request: ir::Request) -> Result<Attempt, Box<Response>> {
         let (ask, name, c, dest, opts) = (self.ask, self.name, self.c, self.dest, &self.opts);
         let encode = || {
@@ -649,14 +672,7 @@ impl Turn<'_> {
                     platform: &platform,
                 };
                 let body = opts.extra(encode(), ask.protocol)?;
-                let body = self.images.fit(body.into()).await.into();
-                let p = if self.entry.compact() {
-                    self.entry.resign(ask.headers, body, (c, &creds))
-                } else {
-                    upstream::account(c, &creds, ask.headers, body, &prompt)
-                }
-                .map_err(|_| bad(ask))?;
-                Attempt::Codex(p, c.row.key.clone(), login.codex)
+                self.chatgpt(&creds, body, &prompt, login.codex).await?
             }
             Login::OpenAi { id, token } if upstream::agent(c, &id) == Ok("codex") => {
                 self.openai(&token, encode())?

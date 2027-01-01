@@ -197,6 +197,7 @@ impl Request {
                 named: fault.as_ref().and_then(|f| f.named),
                 refusal: fault.and_then(|f| f.refusal),
                 headers: reply.headers,
+                tier_served: crate::trace::buffered_tier(&reply.body, vendor == Vendor::Codex),
                 body: reply.body.into(),
                 kind: hold::Failed::StreamError,
                 usage: None,
@@ -219,14 +220,17 @@ impl Request {
         let digest = reply.digest;
         let served = std::mem::take(&mut reply.served);
         let done = edits.completion(self, c, dest, vendor);
-        reply.deliver(Box::new(move |outcome| {
-            if outcome.ended == Ended::Complete
-                && let Some(index) = host.as_ref().and_then(|h| h.evidence())
-            {
-                index.wrote(&scope, digest, writer);
-            }
-            done(outcome, served);
-        }))
+        reply.deliver(
+            vendor == Vendor::Codex,
+            Box::new(move |outcome| {
+                if outcome.ended == Ended::Complete
+                    && let Some(index) = host.as_ref().and_then(|h| h.evidence())
+                {
+                    index.wrote(&scope, digest, writer);
+                }
+                done(outcome, served);
+            }),
+        )
     }
 }
 pub(super) enum Accepted {

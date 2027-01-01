@@ -195,7 +195,9 @@ impl Accounts for Host {
             }
             if matches!(id.as_str(), "a" | "first") {
                 match self.failure {
-                    "renew_revoked" if call == 2 => return Err(Refresh::Revoked),
+                    "renew_revoked" | "continue_revoked" if call == 2 => {
+                        return Err(Refresh::Revoked);
+                    }
                     "revoked" => return Err(Refresh::Revoked),
                     "timeout" => return Err(Refresh::Timeout),
                     "unavailable" => return Err(Refresh::Unavailable),
@@ -415,7 +417,8 @@ fn account_frame(base: &str, kind: &str, failure: &str) -> Arc<Frame> {
                 if failure.starts_with("gemini-") {
                     p.models.push("gemini-3-flash".into());
                 }
-                if failure == "continue" || failure.starts_with("vn-") {
+                if matches!(failure, "continue" | "continue_revoked") || failure.starts_with("vn-")
+                {
                     p.models.push("claude-test".into());
                 }
                 if failure.starts_with("vn-") {

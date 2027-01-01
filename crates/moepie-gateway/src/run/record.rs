@@ -86,7 +86,7 @@ impl Request {
         row.plain_bytes = ask.body.len() as i64;
         row.agent = agent.clone();
         row.socket = ask.socket_caller.is_some();
-        row.tier_asked = ir.tier.clone().unwrap_or_default();
+        row.tier_asked = tier::wire(ask.protocol, ask.body);
         row.effort = ir.effort.clone().unwrap_or_default();
         let trace = g.trace().begin(trace::Start {
             agent: &agent,
@@ -105,6 +105,7 @@ impl Request {
             session,
             text_only: moepie_protocol::request::text_only(ask.protocol, ask.body),
             ir,
+            protocol: ask.protocol,
             agent,
             row,
             started,
@@ -142,10 +143,12 @@ impl Request {
     pub(super) fn skip(&mut self, c: &Candidate, why: trace::Skip) {
         self.trace.as_mut().unwrap().skip(lane(c), why);
     }
-    pub(super) fn begin(&mut self, c: &Candidate, upstream: &str, bytes: usize) {
+    pub(super) fn begin(&mut self, c: &Candidate, upstream: &str, bytes: usize, tier: String) {
         self.hand_over();
         // A new send keeps the full history for the final call.
         self.row.handed_on = false;
+        self.row.tier_sent = tier;
+        self.row.tier_served.clear();
         self.current = Some(c.clone());
         self.row.tries += 1;
         self.row.attempts.push(moepie_core::usage::Attempt {
@@ -155,6 +158,8 @@ impl Request {
             started_at: self.now().to_string(),
             status: None,
             elapsed_ms: 0,
+            tier_sent: self.row.tier_sent.clone(),
+            tier_served: String::new(),
         });
         self.row.up_bytes = bytes as i64;
         self.row.provider = c.provider.id.clone();
@@ -179,12 +184,19 @@ impl Request {
             .map_or(0, |p| (p.queued + p.rpm_wait).as_millis() as i64);
         let mut l = lane(c);
         l.effort = self.row.effort.clone();
+        l.tier.clone_from(&self.row.tier_sent);
         self.trace.as_mut().unwrap().attempt(l);
     }
     pub(super) fn release(&mut self) {
         self.provider = None;
         self.permit = None;
         self.current = None;
+    }
+    pub(super) fn note_served_tier(&mut self, tier: &str) {
+        tier.clone_into(&mut self.row.tier_served);
+        if let Some(last) = self.row.attempts.last_mut() {
+            last.tier_served.clone_from(&self.row.tier_served);
+        }
     }
     pub(super) fn end_detail(&mut self, status: u16) {
         if let Some(last) = self.row.attempts.last_mut()
@@ -200,14 +212,17 @@ impl Request {
         self.trace.as_mut().unwrap().end_attempt(ResultInfo {
             status,
             fail: (status >= 400).then_some(trace::Failure::Cut),
+            tier_served: self.row.tier_served.clone(),
             ..Default::default()
         });
     }
     pub(super) fn failed(&mut self, f: &Failure, retry: bool) {
+        self.note_served_tier(&f.tier_served);
         self.end_detail(f.status);
         self.trace.as_mut().unwrap().end_attempt(ResultInfo {
             status: f.status,
             rested: f.rested,
+            tier_served: self.row.tier_served.clone(),
             fail: Some(match f.reason {
                 Reason::Slow => trace::Failure::Slow,
                 Reason::Offline => trace::Failure::Offline,
@@ -315,10 +330,12 @@ impl Request {
                       ended,
                       timing,
                       failure,
+                      tier_served,
                       ..
                   },
                   served| {
                 self.row.served = served;
+                self.note_served_tier(&tier_served);
                 self.reply_metrics(timing, usage);
                 let (status, fail) = match ended {
                     Ended::Complete => {
@@ -381,6 +398,7 @@ impl Request {
             status,
             fail,
             served: self.row.served.clone(),
+            tier_served: self.row.tier_served.clone(),
             ..Default::default()
         });
         if let Some(ticket) = self.key.take() {
@@ -394,6 +412,8 @@ impl Request {
                 row.provider_key_name.clear();
                 row.provider_account.clear();
                 row.served.clear();
+                row.tier_sent.clear();
+                row.tier_served.clear();
                 row.upstream.clear();
                 row.model.clone_from(&row.requested);
                 row.tries = 0;

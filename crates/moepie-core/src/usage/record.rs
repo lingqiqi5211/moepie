@@ -167,6 +167,10 @@ pub struct Attempt {
     pub started_at: String,
     pub status: Option<u16>,
     pub elapsed_ms: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tier_sent: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tier_served: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

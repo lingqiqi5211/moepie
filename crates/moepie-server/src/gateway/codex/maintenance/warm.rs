@@ -62,9 +62,9 @@ impl Host {
         };
         let mut model_scope = ask.clone();
         model_scope.model = Some(model.model.id.clone());
-        let (prompt, _) =
-            until_stop(self.models.prompt(&ready, &model.upstream), stop.clone()).await?;
-        let request = warm_request(&ready, model, &prompt)?;
+        let (selection, _) =
+            until_stop(self.models.selection(&ready, &model.upstream), stop.clone()).await?;
+        let request = warm_request(&ready, model, &selection.prompt)?;
         self.still_current(&model_scope, &ready).await?;
         let attempt =
             blocking(move || WarmState::new(&rt.root).reserve(plan).map_err(storage)).await?;

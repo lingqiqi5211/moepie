@@ -79,6 +79,8 @@ fn all_exact_filters_intersect_and_detail_alone_loads_attempts() {
         started_at: call().time,
         status: Some(502),
         elapsed_ms: 30,
+        tier_sent: "ultrafast".into(),
+        tier_served: "priority".into(),
     };
     let original = Record {
         provider: "p' OR 1=1 --".into(),

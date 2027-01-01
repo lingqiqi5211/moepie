@@ -24,6 +24,7 @@ pub(super) struct Failure {
     headers: HeaderMap,
     pub reply: Option<Response>,
     pub usage: Option<Usage>,
+    pub tier_served: String,
     pub delay: Option<Duration>,
     pub retryable: bool,
     pub empty: bool,
@@ -44,6 +45,7 @@ impl Failure {
             reason: Reason::Other,
             reply: Some(reply),
             usage: None,
+            tier_served: String::new(),
             delay: None,
             body: Bytes::new(),
             headers: Default::default(),
@@ -211,6 +213,7 @@ impl Request {
         problem.body = f.body;
         problem.headers = f.headers;
         problem.usage = f.usage;
+        problem.tier_served = f.tier_served;
         problem
     }
     fn options(&self, c: &Candidate, now: Timestamp) -> outage::Options<'_> {
