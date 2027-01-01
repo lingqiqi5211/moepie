@@ -440,6 +440,9 @@ fn relay_input(source: &mut impl BufRead, mut target: impl Write, mode: Input, o
 fn print_input(source: &mut impl BufRead, target: &mut impl Write, tools: bool) -> io::Result<()> {
     one_line(source, target)?;
     if tools {
+        if source.fill_buf()?.first() == Some(&b'{') {
+            print_correction(source, target)?;
+        }
         let mut control = [0];
         source.read_exact(&mut control)?;
         if control != [wire::PRINT_FINISHED] {
@@ -447,6 +450,24 @@ fn print_input(source: &mut impl BufRead, target: &mut impl Write, tools: bool) 
         }
     }
     Ok(())
+}
+
+fn print_correction(source: &mut impl BufRead, target: &mut impl Write) -> io::Result<()> {
+    let mut line = Vec::new();
+    source
+        .take((wire::MAX_PRINT_CORRECTION + 1) as u64)
+        .read_until(b'\n', &mut line)?;
+    if line.len() > wire::MAX_PRINT_CORRECTION {
+        return Err(invalid());
+    }
+    if !line.ends_with(b"\n") {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let record: serde_json::Value = serde_json::from_slice(&line).map_err(|_| invalid())?;
+    if record["type"] != "user" || record["message"]["role"] != "user" {
+        return Err(invalid());
+    }
+    target.write_all(&line)
 }
 
 fn one_line(source: &mut impl BufRead, target: &mut impl Write) -> io::Result<()> {

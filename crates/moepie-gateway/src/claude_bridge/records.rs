@@ -6,6 +6,31 @@ use serde_json::Value;
 use std::{collections::BTreeMap, io};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 
+pub(super) const USAGE: [&str; 4] = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+];
+
+pub(super) fn usage_count(usage: &Value, key: &str) -> Option<u64> {
+    let count = usage[key].as_u64();
+    if key != "cache_creation_input_tokens" {
+        return count;
+    }
+    let parts = &usage["cache_creation"];
+    let short = parts["ephemeral_5m_input_tokens"].as_u64();
+    let hour = parts["ephemeral_1h_input_tokens"].as_u64();
+    if short.is_some() || hour.is_some() {
+        return count.max(Some(
+            short
+                .unwrap_or_default()
+                .saturating_add(hour.unwrap_or_default()),
+        ));
+    }
+    count
+}
+
 const MAX_RECORD: usize = moepie_protocol::reply::LIMIT;
 
 #[derive(Deserialize)]

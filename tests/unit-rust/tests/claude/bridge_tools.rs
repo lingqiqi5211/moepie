@@ -4,6 +4,8 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 
 #[path = "bridge_tool_fixture.rs"]
 mod fixture;
+#[path = "bridge_written.rs"]
+mod written;
 
 #[tokio::test]
 async fn print_tools_are_scoped_to_their_parked_run_and_ledger() {
@@ -183,6 +185,7 @@ fn programs(root: &Path) -> Cli {
                 r#"#!/bin/sh
 set -eu
 export FAKE_D2_CLI=1
+export FAKE_D2_ROOT="${{0%/*}}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -p) export FAKE_D2_PRINT=1;;
@@ -194,6 +197,11 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 if [ "${{FAKE_D2_PRINT:-}}" = 1 ]; then
+  if [ -f "$FAKE_D2_ROOT/closed-print-input" ]; then
+    IFS= read -r FAKE_D2_FIRST
+    export FAKE_D2_FIRST
+    exec 0</dev/null
+  fi
   {exe} --exact bridge_tools::fake_claude --nocapture | awk '/^\{{/ {{ print; fflush() }}'
 else
   exec {exe} --exact bridge_tools::fake_claude --nocapture
@@ -250,7 +258,7 @@ fn fake_moepie() {
             "--mcp-config".into(),
             env::var_os("FAKE_D2_MCP").unwrap(),
             "--allowedTools".into(),
-            env::var_os("FAKE_D2_ALLOWED").unwrap(),
+            env::var_os("FAKE_D2_ALLOWED").unwrap_or_default(),
             "--tools".into(),
             "".into(),
         ];
@@ -277,6 +285,6 @@ fn fake_claude() {
     fixture::tool_cli(
         session.as_deref(),
         &env::var("FAKE_D2_MCP").unwrap(),
-        &env::var("FAKE_D2_ALLOWED").unwrap(),
+        &env::var("FAKE_D2_ALLOWED").unwrap_or_default(),
     );
 }

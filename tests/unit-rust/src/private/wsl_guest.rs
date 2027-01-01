@@ -86,6 +86,43 @@ fn print_tools_wait_for_a_control_byte_outside_the_json_line() {
 }
 
 #[test]
+fn print_tools_forwards_one_complete_correction_before_finish() {
+    let first = b"{}\n";
+    let second = br#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"correct"}]}}"#;
+    let line = [second.as_slice(), b"\n"].concat();
+    let good = [first.as_slice(), &line, &[wire::PRINT_FINISHED]].concat();
+    for split in 1..=good.len() {
+        let mut input = BufReader::with_capacity(split, good.as_slice());
+        let mut child = Vec::new();
+        print_input(&mut input, &mut child, true).unwrap();
+        assert_eq!(child, [&first[..], &line].concat());
+    }
+    let large = [
+        first.as_slice(),
+        b"{",
+        &vec![b' '; wire::MAX_PRINT_CORRECTION],
+        b"}\n\0",
+    ]
+    .concat();
+    for input in [
+        [first.as_slice(), second].concat(),
+        [first.as_slice(), b"{garbage}\n\0"].concat(),
+        [first.as_slice(), b"{\"type\":\"result\"}\n\0"].concat(),
+        large,
+    ] {
+        let mut child = Vec::new();
+        assert!(print_input(&mut input.as_slice(), &mut child, true).is_err());
+        assert_eq!(child, first);
+    }
+    for suffix in [b"".as_slice(), b"x", &line] {
+        let input = [first.as_slice(), &line, suffix].concat();
+        let mut child = Vec::new();
+        assert!(print_input(&mut input.as_slice(), &mut child, true).is_err());
+        assert_eq!(child, [&first[..], &line].concat());
+    }
+}
+
+#[test]
 fn guest_identity_uses_the_current_pid_namespace_and_boot() {
     let first = generation().unwrap();
     assert!(first.valid());

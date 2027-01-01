@@ -1,17 +1,19 @@
-use super::records::{Failure, Record};
-use moepie_protocol::{
-    Protocol,
-    reply::{ReplyMeta, Translation, kind},
+use super::{
+    messages::{self, Encoded, frame, invalid},
+    records::{Failure, Record},
+    written::{self, Previous},
 };
+use moepie_protocol::reply::kind;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::{self, Write};
+use std::io;
 
 pub(super) enum Output {
     Waiting,
     Bytes(Vec<u8>),
     Finished(Vec<u8>),
     Failed(Failure),
+    Correct,
 }
 
 pub(super) struct Reply {
@@ -20,6 +22,8 @@ pub(super) struct Reply {
     message: Option<Value>,
     stream: Stream,
     released: Option<(usize, [u8; 32])>,
+    can_correct: bool,
+    previous: Option<Previous>,
 }
 
 #[derive(Default)]
@@ -40,7 +44,41 @@ impl Reply {
             message: None,
             stream: Stream::Pending,
             released: None,
+            can_correct: false,
+            previous: None,
         }
+    }
+
+    pub(super) fn with_correction(mut self, available: bool) -> Self {
+        self.can_correct = available;
+        self
+    }
+
+    fn needs_correction(&self, message: &Value) -> bool {
+        self.can_correct
+            && self.previous.is_none()
+            && self.released.is_none()
+            && written::line(message).is_some()
+    }
+
+    pub(super) fn corrected(&mut self) -> io::Result<()> {
+        let mut message = self.message.take().ok_or_else(invalid)?;
+        let start = written::line(&message).ok_or_else(invalid)?;
+        written::trim(&mut message, start);
+        self.previous = Some(Previous {
+            content: message["content"].take(),
+            usage: message["usage"].take(),
+        });
+        Ok(())
+    }
+
+    pub(super) fn disable_correction(&mut self) {
+        self.can_correct = false;
+    }
+
+    pub(super) fn correction_unavailable(&mut self) -> io::Result<Output> {
+        self.disable_correction();
+        self.finish(None)
     }
 
     pub(super) fn receive(&mut self, record: Record) -> io::Result<Output> {
@@ -151,6 +189,7 @@ impl Reply {
             self.released.is_none()
                 && matches!(self.stream, Stream::Pending)
                 && !self.schema
+                && self.previous.is_none()
                 && message["role"] == "assistant"
                 && message["stop_reason"] == "end_turn"
                 && message["content"].as_array().is_some_and(|blocks| {
@@ -166,6 +205,9 @@ impl Reply {
         }) else {
             return Ok(Output::Waiting);
         };
+        if self.needs_correction(message) {
+            return Ok(Output::Waiting);
+        }
         let mut body = self.whole(message)?;
         // The local Messages encoder writes each SSE event on its own lines.
         // Keep the stop reason and final usage gated by the real CLI result.
@@ -204,13 +246,23 @@ impl Reply {
         self.message = None;
         self.stream = Stream::Pending;
         self.released = None;
+        self.previous = None;
     }
 
-    pub(super) fn tool_message(&self, message: Value) -> io::Result<Vec<u8>> {
+    pub(super) fn prepare_tool(&self, message: &mut Value) {
+        if let Some(start) = written::line(message) {
+            written::trim(message, start);
+        }
+        if let Some(previous) = &self.previous {
+            previous.prepend(message);
+        }
+    }
+
+    pub(super) fn tool_message(&self, message: Value) -> io::Result<Encoded> {
         if self.released.is_some() {
             return Err(invalid());
         }
-        self.whole(&message)
+        messages::encode(&message, &self.model)
     }
 
     fn finish(&mut self, structured: Option<Value>) -> io::Result<Output> {
@@ -220,6 +272,10 @@ impl Reply {
             }
             Stream::Open { .. } => return Err(invalid()),
             Stream::Pending => {}
+        }
+        let message = self.message.as_ref().ok_or_else(invalid)?;
+        if !self.schema && message["stop_reason"] == "end_turn" && self.needs_correction(message) {
+            return Ok(Output::Correct);
         }
         let mut message = self.message.take().ok_or_else(invalid)?;
         if self.schema {
@@ -231,6 +287,9 @@ impl Reply {
             .is_some_and(|parts| parts.is_empty() || parts.iter().any(|p| p["type"] == "tool_use"))
         {
             return Err(invalid());
+        }
+        if let Some(previous) = self.previous.take() {
+            previous.prepend(&mut message);
         }
         let mut body = self.whole(&message)?;
         if let Some((length, digest)) = self.released.take() {
@@ -244,37 +303,8 @@ impl Reply {
     }
 
     fn whole(&self, message: &Value) -> io::Result<Vec<u8>> {
-        let id = message["id"].as_str().ok_or_else(invalid)?;
-        let mut encoder = Translation::new(
-            Protocol::Messages,
-            Protocol::Messages,
-            ReplyMeta::new(&self.model, id, 0),
-            true,
-        );
-        let body = encoder
-            .whole(&serde_json::to_vec(&message)?)
-            .map_err(|_| invalid())?;
-        if body.is_empty() || !encoder.complete() {
-            return Err(invalid());
-        }
-        Ok(body)
+        Ok(messages::encode(message, &self.model)?.bytes)
     }
-}
-
-fn frame(value: &Value) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    let kind = value["type"].as_str().ok_or_else(invalid)?;
-    write!(bytes, "event: {kind}\ndata: ")?;
-    serde_json::to_writer(&mut bytes, value)?;
-    bytes.extend_from_slice(b"\n\n");
-    Ok(bytes)
-}
-
-fn invalid() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "incomplete or unexpected Claude Code reply",
-    )
 }
 
 #[cfg(test)]

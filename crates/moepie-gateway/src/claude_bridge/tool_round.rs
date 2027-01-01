@@ -152,7 +152,9 @@ impl Tools {
         mut message: Value,
     ) -> Result<(), Fault> {
         let (output, reply) = downstream;
+        reply.prepare_tool(&mut message);
         let wanted = self.offer(&mut message)?;
+        let super::messages::Encoded { message, bytes } = reply.tool_message(message)?;
         let ids = message["content"]
             .as_array()
             .ok_or_else(invalid)?
@@ -165,6 +167,7 @@ impl Tools {
             .unwrap_or_else(|| History::of(&call.request.turns))
             .assistant(&message)
             .ok_or_else(invalid)?;
+        drop(message);
         let (mut callbacks, pending) = timeout(
             Duration::from_secs(8),
             self.callbacks(&call.request, wanted),
@@ -185,7 +188,6 @@ impl Tools {
             ticket: cancel.ticket(),
             resume,
         };
-        let bytes = reply.tool_message(message)?;
         let mut parking = self.parked.insert(Scope::of(call), slot)?;
         output
             .send(Ok(Chunk::Parked(Bytes::from(bytes))))

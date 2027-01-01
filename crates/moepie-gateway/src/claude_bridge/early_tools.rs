@@ -1,15 +1,8 @@
 //! Reconcile a tool sent by this run's MCP server before the terminal
 //! transcript was written. A late row can add usage but cannot send it again.
-use super::{reply::Reply, tool_channel::ToolChannel};
+use super::{records::USAGE, reply::Reply, tool_channel::ToolChannel};
 use serde_json::{Value, json};
 use std::{collections::HashMap, io};
-
-const USAGE: [&str; 4] = [
-    "input_tokens",
-    "output_tokens",
-    "cache_read_input_tokens",
-    "cache_creation_input_tokens",
-];
 
 #[derive(Default)]
 pub(super) struct EarlyTools {

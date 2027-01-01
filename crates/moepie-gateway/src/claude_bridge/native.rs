@@ -3,8 +3,8 @@ use super::{
     destination::Destination,
     interactive,
     launch::{self, Launcher, Workspace},
-    limits::{Limits, Sample},
     parked_tools::{Continuation, Parked},
+    print,
     records::{self, Record},
     reply::{Output, Reply},
     runs::{Admission, Cancel, Runs, Ticket},
@@ -20,12 +20,7 @@ use moepie_core::{
 };
 use serde_json::Value;
 use std::{io, sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncWriteExt, BufReader},
-    process::{ChildStdin, ChildStdout},
-    sync::mpsc,
-    task::JoinHandle,
-};
+use tokio::{sync::mpsc, task::JoinHandle};
 
 #[cfg(test)]
 #[path = "../../../../tests/unit-rust/src/private/claude_bridge_wsl.rs"]
@@ -131,6 +126,7 @@ impl NativeHost {
         call: Invocation,
         select: SelectDestination,
     ) -> Result<reqwest::Response, StartError> {
+        let whole = (!call.stream).then(|| call.model.clone());
         let (send, receive) = mpsc::channel(BUFFERED_FRAMES);
         let ticket = if tool_round::continuation(&call) {
             match self.parked.continue_run(&call, send.clone()) {
@@ -149,7 +145,16 @@ impl NativeHost {
         } else {
             self.start_process(call, send, select).await?
         };
-        receive_reply(receive, ticket).await
+        let source = receive_reply(receive, ticket).await?;
+        if let Some(model) = whole.filter(|_| source.status().is_success()) {
+            let bytes = super::messages::collect(source, &model).await?;
+            return Ok(response(
+                http::StatusCode::OK,
+                "application/json",
+                bytes.into(),
+            ));
+        }
+        Ok(source)
     }
 
     async fn start_process(
@@ -568,7 +573,7 @@ async fn child_reply(
             }
         }
         Source::Print { input, .. } => {
-            print(
+            print::reply(
                 child,
                 (stdin, stdout),
                 std::mem::take(input),
@@ -576,116 +581,6 @@ async fn child_reply(
                 guest,
             )
             .await
-        }
-    }
-}
-
-async fn print(
-    child: &mut Child,
-    pipes: (ChildStdin, ChildStdout),
-    input: Vec<u8>,
-    exchange: &mut Exchange<'_>,
-    guest: bool,
-) -> Result<Vec<u8>, Fault> {
-    let tools = exchange.tools.is_some();
-    let (mut stdin, stdout) = pipes;
-    let mut reader = BufReader::new(stdout);
-    let waiting = child.wait();
-    tokio::pin!(waiting);
-    let (result, status, mut ownership) = {
-        let write = async move {
-            stdin.write_all(&input).await?;
-            Ok::<_, Fault>((guest || tools).then_some(stdin))
-        };
-        let read = print_reply(&mut reader, exchange);
-        let reply = async { tokio::try_join!(read, write) };
-        tokio::pin!(reply);
-        tokio::select! {
-            reply = &mut reply => {
-                let (result, ownership) = reply?;
-                (result, None, ownership)
-            }
-            status = &mut waiting => {
-                let (result, ownership) = reply.await?;
-                (result, Some(status?), ownership)
-            }
-        }
-    };
-    let finish = async {
-        if guest && tools && status.is_none() {
-            let input = ownership.as_mut().ok_or(Fault::Interrupted)?;
-            if let Err(error) = input
-                .write_all(&[moepie_core::proc::wsl_wire::PRINT_FINISHED])
-                .await
-                && error.kind() != io::ErrorKind::BrokenPipe
-            {
-                return Err(error.into());
-            }
-        } else if !guest {
-            drop(ownership.take());
-        }
-        let drain =
-            async { Ok::<_, Fault>(tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?) };
-        let status = async {
-            Ok::<_, Fault>(match status {
-                Some(status) => status,
-                None => waiting.await?,
-            })
-        };
-        let (_, status) = tokio::try_join!(drain, status)?;
-        status.success().then_some(result).ok_or(Fault::Interrupted)
-    };
-    let result = if guest {
-        tokio::time::timeout(Duration::from_secs(10), finish)
-            .await
-            .map_err(|_| Fault::Interrupted)?
-    } else {
-        finish.await
-    };
-    drop(ownership);
-    result
-}
-
-async fn print_reply(
-    reader: &mut BufReader<tokio::process::ChildStdout>,
-    exchange: &mut Exchange<'_>,
-) -> Result<Vec<u8>, Fault> {
-    let mut reply = Reply::new(
-        exchange.call.model.clone(),
-        exchange.call.request.format.is_some(),
-    );
-    let mut buffer = Vec::new();
-    let mut limits = Limits::default();
-    let mut sequence = 0;
-    limits.begin(0);
-    loop {
-        let record = records::next(reader, &mut buffer)
-            .await?
-            .ok_or(Fault::Interrupted)?;
-        if let Record::RateLimitEvent { rate_limit_info } = &record {
-            // The reader belongs to one process and turn. A later or repeated
-            // sample cannot be handed over to another account lease.
-            sequence += 1;
-            limits
-                .observe(
-                    Sample { turn: 0, sequence },
-                    &rate_limit_info.limits(),
-                    exchange.cancel,
-                    exchange.run,
-                )
-                .map_err(|_| Fault::Interrupted)?;
-        }
-        match exchange.record(&mut reply, record).await? {
-            Output::Waiting => {}
-            Output::Bytes(bytes) => exchange.publish_bytes(bytes).await?,
-            Output::Finished(bytes) => {
-                limits.finish();
-                return Ok(bytes);
-            }
-            Output::Failed(failure) => {
-                limits.finish();
-                return Err(Fault::Model(failure));
-            }
         }
     }
 }

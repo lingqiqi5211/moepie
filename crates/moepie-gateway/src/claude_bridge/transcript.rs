@@ -25,6 +25,7 @@ pub(super) struct Transcript {
     opened: Option<(PathBuf, File, fs::File)>,
     pending: Vec<u8>,
     verified: bool,
+    owned: bool,
     paste: Option<Paste>,
     check: pasted::Check,
     before: Option<String>,
@@ -94,6 +95,7 @@ impl Transcript {
             opened: None,
             pending: Vec::new(),
             verified: false,
+            owned: false,
             paste: None,
             check: pasted::Check::default(),
             before: None,
@@ -198,6 +200,8 @@ impl Transcript {
     }
 
     pub(super) fn pasted(&mut self, paste: Paste) {
+        self.verified = false;
+        self.check = pasted::Check::default();
         self.paste = Some(paste);
     }
 
@@ -284,6 +288,7 @@ impl Transcript {
                 && self.check.companion(&row, self.paste.as_ref())
             {
                 self.verified = true;
+                self.owned = true;
             }
             return Ok(None);
         }
@@ -300,6 +305,7 @@ impl Transcript {
                         self.check = pasted::Check::default();
                     } else {
                         self.verified = self.check.user(&row, prompt, self.paste.as_ref());
+                        self.owned |= self.verified;
                     }
                 }
                 Ok(None)
@@ -351,7 +357,7 @@ impl Transcript {
 impl Drop for Transcript {
     fn drop(&mut self) {
         if let Some((path, reader, handle)) = self.opened.take()
-            && self.verified
+            && self.owned
             && plain_file(&path).unwrap_or(false)
             && matches!(same_transcript(&handle, &path), Ok(true))
         {

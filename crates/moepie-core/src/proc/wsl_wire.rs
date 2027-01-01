@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 pub const ACTION: &str = "--claude-wsl-supervisor";
-pub const VERSION: &str = concat!("moepie-claude-wsl/4@", env!("CARGO_PKG_VERSION"));
-/// After the one Print JSON line, close child input while retaining host ownership.
+pub const VERSION: &str = concat!("moepie-claude-wsl/5@", env!("CARGO_PKG_VERSION"));
+/// After the initial Print line and optional corrective line, close child input.
 pub const PRINT_FINISHED: u8 = 0;
+pub const MAX_PRINT_CORRECTION: usize = 4096;
 pub const MAX_COMPANION: u64 = 256 * 1024 * 1024;
 pub const COMPANION_AMD64: u8 = 62;
 pub const COMPANION_ARM64: u8 = 183;

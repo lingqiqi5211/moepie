@@ -1,4 +1,8 @@
 use super::*;
+use moepie_protocol::{
+    Protocol,
+    reply::{ReplyMeta, Translation},
+};
 
 fn event(value: Value) -> Record {
     Record::StreamEvent { event: value }
@@ -150,6 +154,43 @@ fn final_assistant_update_cannot_replace_the_already_delivered_frames() {
         })
         .unwrap();
     assert!(reply.receive(finish()).is_err());
+}
+
+#[test]
+fn written_call_appended_after_text_is_released_cannot_trigger_correction() {
+    let mut reply = Reply::new("claude-test".into(), false).with_correction(true);
+    reply
+        .receive(assistant(json!([{"type":"text","text":"published\n"}])))
+        .unwrap();
+    assert!(matches!(reply.release_text().unwrap(), Output::Bytes(_)));
+    reply
+        .receive(assistant(
+            json!([{"type":"text","text":"<invoke name=\"lookup\">"}]),
+        ))
+        .unwrap();
+    assert!(reply.receive(finish()).is_err());
+}
+
+#[test]
+fn gone_input_after_success_returns_written_text_verbatim() {
+    let mut reply = Reply::new("claude-test".into(), false).with_correction(true);
+    let text = "<invoke name=\"lookup\">";
+    reply
+        .receive(assistant(json!([{"type":"text","text":text}])))
+        .unwrap();
+    assert!(matches!(reply.receive(finish()).unwrap(), Output::Correct));
+    let Output::Finished(bytes) = reply.correction_unavailable().unwrap() else {
+        panic!("an unavailable input must finish the original reply");
+    };
+    let mut decoder = Translation::new(
+        Protocol::Messages,
+        Protocol::Messages,
+        ReplyMeta::new("claude-test", "msg_fallback", 0),
+        false,
+    );
+    let out: Value = serde_json::from_slice(&decoder.push(&bytes).unwrap()).unwrap();
+    assert_eq!(out["content"], json!([{"type":"text","text":text}]));
+    assert_eq!(out["stop_reason"], "end_turn");
 }
 
 #[test]
