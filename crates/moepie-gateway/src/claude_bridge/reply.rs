@@ -1,4 +1,5 @@
 use super::{
+    early_tools::EarlyTools,
     messages::{self, Encoded, frame, invalid},
     records::{Failure, Record},
     written::{self, Previous},
@@ -24,6 +25,7 @@ pub(super) struct Reply {
     released: Option<(usize, [u8; 32])>,
     can_correct: bool,
     previous: Option<Previous>,
+    pub(super) early: EarlyTools,
 }
 
 #[derive(Default)]
@@ -46,6 +48,7 @@ impl Reply {
             released: None,
             can_correct: false,
             previous: None,
+            early: EarlyTools::default(),
         }
     }
 
@@ -205,7 +208,9 @@ impl Reply {
         }) else {
             return Ok(Output::Waiting);
         };
-        if self.needs_correction(message) {
+        // After an early callback, even the input counts in message_start
+        // can still change up to turn_duration. Never rewrite released bytes.
+        if self.early.has_offers() || self.needs_correction(message) {
             return Ok(Output::Waiting);
         }
         let mut body = self.whole(message)?;
@@ -233,17 +238,15 @@ impl Reply {
     }
 
     pub(super) fn forget_message(&mut self, id: &str) {
-        if self
-            .message
-            .as_ref()
-            .is_some_and(|message| message["id"] == id)
-        {
-            self.message = None;
+        if let Some(message) = self.message.take_if(|message| message["id"] == id) {
+            self.early.retain_usage(&message);
         }
     }
 
     pub(super) fn next_round(&mut self) {
-        self.message = None;
+        if let Some(message) = self.message.take() {
+            self.early.retain_usage(&message);
+        }
         self.stream = Stream::Pending;
         self.released = None;
         self.previous = None;
@@ -256,6 +259,7 @@ impl Reply {
         if let Some(previous) = &self.previous {
             previous.prepend(message);
         }
+        self.early.add_usage(message);
     }
 
     pub(super) fn tool_message(&self, message: Value) -> io::Result<Encoded> {
@@ -291,6 +295,7 @@ impl Reply {
         if let Some(previous) = self.previous.take() {
             previous.prepend(&mut message);
         }
+        self.early.add_usage(&mut message);
         let mut body = self.whole(&message)?;
         if let Some((length, digest)) = self.released.take() {
             let head = body.get(..length).ok_or_else(invalid)?;

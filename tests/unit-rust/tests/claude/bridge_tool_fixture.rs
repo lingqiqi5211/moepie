@@ -366,6 +366,10 @@ fn paint() -> std::thread::JoinHandle<()> {
     })
 }
 
+#[cfg(unix)]
+#[path = "bridge_late_child.rs"]
+mod late;
+
 pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
     assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
     let mut tools = (!allowed.is_empty()).then(|| {
@@ -379,6 +383,14 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
         (tool, alias)
     });
     let mut terminal = session.map(|_| terminal_input());
+    #[cfg(unix)]
+    if let Some(session) = session
+        && !io::stdin().is_terminal()
+        && env::var_os("FAKE_D2_PROGRAM").is_some()
+    {
+        late::closing_terminal(session, tools.unwrap(), terminal.unwrap());
+        return;
+    }
     let mut painter = None;
     let mut mcp_first = false;
     let prompt;
@@ -398,6 +410,11 @@ pub(super) fn tool_cli(session: Option<&str>, mcp: &str, allowed: &str) {
             json!({"type":"user","cwd":cwd,"sessionId":session,"message":{"content":prompt}})
         )
         .unwrap();
+        #[cfg(unix)]
+        if let Some((_, case)) = prompt.split_once("TEST-LATE-") {
+            late::run(session, case.trim(), tools.unwrap(), terminal.unwrap());
+            return;
+        }
         Box::new(transcript)
     } else {
         let line = env::var("FAKE_D2_FIRST").unwrap_or_else(|_| {

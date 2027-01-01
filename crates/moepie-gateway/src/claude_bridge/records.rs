@@ -31,6 +31,74 @@ pub(super) fn usage_count(usage: &Value, key: &str) -> Option<u64> {
     count
 }
 
+const DURATIONS: [&str; 2] = ["ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"];
+
+/// Cumulative snapshots for one upstream message. Rows may repeat or omit
+/// counters. Keep only the numeric fields, never a copy of the transcript.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Counters {
+    totals: [u64; USAGE.len()],
+    creation: [Option<u64>; DURATIONS.len()],
+}
+
+impl Counters {
+    pub(super) fn observe(&mut self, usage: &Value) {
+        for (part, key) in self.creation.iter_mut().zip(DURATIONS) {
+            *part = (*part).max(usage["cache_creation"][key].as_u64());
+        }
+        for (count, key) in self.totals.iter_mut().zip(USAGE) {
+            let mut observed = usage_count(usage, key).unwrap_or_default();
+            if key == "cache_creation_input_tokens" {
+                let known = self
+                    .creation
+                    .into_iter()
+                    .flatten()
+                    .fold(0, u64::saturating_add);
+                observed = observed.max(known);
+            }
+            *count = (*count).max(observed);
+        }
+    }
+
+    pub(super) fn add_since(&self, sent: &Self, message: &mut Value) {
+        let usage = &mut message["usage"];
+        if !usage.is_object() {
+            *usage = serde_json::json!({});
+        }
+        let mut writes = 0;
+        for (i, key) in USAGE.into_iter().enumerate() {
+            let delta = self.totals[i].saturating_sub(sent.totals[i]);
+            let current = usage_count(usage, key).unwrap_or_default();
+            usage[key] = current.saturating_add(delta).into();
+            if key == "cache_creation_input_tokens" {
+                writes = delta;
+            }
+        }
+        // A later snapshot can classify tokens already sent without a TTL.
+        // It cannot add those tokens to the next reply a second time.
+        let mut deltas = self.creation;
+        for (value, prior) in deltas.iter_mut().zip(sent.creation) {
+            if let Some(count) = value {
+                *count = count.saturating_sub(prior.unwrap_or_default()).min(writes);
+                writes -= *count;
+            }
+        }
+        if !deltas.iter().flatten().any(|count| *count > 0) {
+            return;
+        }
+        let creation = &mut usage["cache_creation"];
+        if !creation.is_object() {
+            *creation = serde_json::json!({});
+        }
+        for (key, delta) in DURATIONS.into_iter().zip(deltas) {
+            if let Some(delta) = delta {
+                let current = creation[key].as_u64().unwrap_or_default();
+                creation[key] = current.saturating_add(delta).into();
+            }
+        }
+    }
+}
+
 const MAX_RECORD: usize = moepie_protocol::reply::LIMIT;
 
 #[derive(Deserialize)]

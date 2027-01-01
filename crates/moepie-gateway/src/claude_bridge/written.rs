@@ -1,4 +1,5 @@
 //! Claude Code is the only authority for calls made in a subscription run.
+use super::records::Counters;
 use serde_json::Value;
 
 pub(super) const ASK: &str = "Your last message wrote tool calls out as text instead of calling the tools. Text like that runs nothing: no tool ran, and the user doesn't see those lines. Make the calls with your tools now.";
@@ -61,36 +62,8 @@ impl Previous {
         {
             content.splice(..0, prefix.iter().cloned());
         }
-        let mut usage = message["usage"].take();
-        if !usage.is_object() {
-            usage = serde_json::json!({});
-        }
-        for key in super::records::USAGE {
-            if let Some(earlier) = super::records::usage_count(&self.usage, key) {
-                let current = super::records::usage_count(&usage, key).unwrap_or_default();
-                usage[key] = current.saturating_add(earlier).into();
-            }
-        }
-        let mut creation = usage
-            .as_object_mut()
-            .and_then(|object| object.remove("cache_creation"))
-            .and_then(|value| match value {
-                Value::Object(object) => Some(object),
-                _ => None,
-            })
-            .unwrap_or_default();
-        for key in ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] {
-            if let Some(earlier) = self.usage["cache_creation"][key].as_u64() {
-                let current = creation
-                    .get(key)
-                    .and_then(Value::as_u64)
-                    .unwrap_or_default();
-                creation.insert(key.into(), current.saturating_add(earlier).into());
-            }
-        }
-        if !creation.is_empty() {
-            usage["cache_creation"] = Value::Object(creation);
-        }
-        message["usage"] = usage;
+        let mut previous = Counters::default();
+        previous.observe(&self.usage);
+        previous.add_since(&Counters::default(), message);
     }
 }

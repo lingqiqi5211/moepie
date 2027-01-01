@@ -589,14 +589,14 @@ impl Exchange<'_> {
     pub(super) async fn record(
         &mut self,
         reply: &mut Reply,
-        mut record: Record,
+        record: Record,
     ) -> Result<Output, Fault> {
         if self.call.mode == Mode::Interactive
-            && let Some(tools) = &mut self.tools
+            && let Some(tools) = &self.tools
             && let Record::Assistant {
                 message,
                 sidechain: false,
-            } = &mut record
+            } = &record
             && tools.late_transcript(reply, message)?
         {
             return Ok(Output::Waiting);

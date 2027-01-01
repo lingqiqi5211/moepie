@@ -4,6 +4,8 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 
 #[path = "bridge_tool_fixture.rs"]
 mod fixture;
+#[path = "bridge_late.rs"]
+mod late;
 #[path = "bridge_written.rs"]
 mod written;
 
@@ -250,6 +252,14 @@ exec {exe} --exact bridge_tools::fake_moepie --nocapture
 fn fake_moepie() {
     if let Some(program) = env::var_os("FAKE_D2_PROGRAM") {
         let session = env::var_os("FAKE_D2_SESSION").unwrap();
+        if Path::new(&program).with_file_name("close-input").exists() {
+            fixture::tool_cli(
+                session.to_str(),
+                &env::var("FAKE_D2_MCP").unwrap(),
+                &env::var("FAKE_D2_ALLOWED").unwrap(),
+            );
+            return;
+        }
         let args = [
             "--terminal-child".into(),
             program,

@@ -2,7 +2,6 @@
 //! same authorized process. The tool child's IDs never identify a caller.
 use super::{
     Invocation,
-    early_tools::EarlyTools,
     history::{History, Scope, Settings},
     native::{Chunk, Fault, Pipe},
     parked_tools::{Parked, Resume, Slot},
@@ -60,7 +59,6 @@ pub(super) struct Tools {
     seen: HashSet<String>,
     history: Option<History>,
     queued: Option<(Instant, Call)>,
-    early: EarlyTools,
 }
 
 impl Tools {
@@ -78,7 +76,6 @@ impl Tools {
             seen: HashSet::new(),
             history: None,
             queued: None,
-            early: EarlyTools::default(),
         })
     }
 
@@ -99,12 +96,12 @@ impl Tools {
         self.channel.close().await;
     }
 
-    pub(super) fn late_transcript(
-        &mut self,
-        reply: &mut Reply,
-        message: &mut Value,
-    ) -> io::Result<bool> {
-        self.early.reconcile(&self.channel, reply, message)
+    pub(super) fn late_transcript(&self, reply: &mut Reply, message: &Value) -> io::Result<bool> {
+        if let Some(id) = reply.early.reconcile(&self.channel, message)? {
+            reply.forget_message(id);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub(super) async fn before_transcript(
@@ -131,16 +128,15 @@ impl Tools {
         }
         let name = self.channel.qualified(&callback.name).ok_or_else(invalid)?;
         let nonce = logins::nonce().map_err(|_| invalid())?;
-        let mut message = json!({"id":format!("msg_{nonce}"), "type":"message", "role":"assistant",
+        let message = json!({"id":format!("msg_{nonce}"), "type":"message", "role":"assistant",
         "model":call.model, "stop_reason":"tool_use", "content":[{
             "type":"tool_use", "id":callback.id, "name":name, "input":callback.arguments
         }]});
-        self.early.offer(
+        reply.early.offer(
             callback.id.clone(),
             callback.name.clone(),
             callback.arguments.clone(),
         )?;
-        self.early.add_usage(&mut message);
         self.call(call, cancel, (output, reply), message).await
     }
 
@@ -193,7 +189,7 @@ impl Tools {
             .send(Ok(Chunk::Parked(Bytes::from(bytes))))
             .await
             .map_err(|_| Fault::Interrupted)?;
-        self.early.sent();
+        reply.early.sent();
         let Resume {
             output: next,
             mut results,

@@ -4,6 +4,11 @@
 
 A rewrite. 0.1.x data is upgraded in place, after a full copy is kept.
 
+### Fixed
+
+- Claude Code subscription replies now include tool usage reported on an
+  earlier line of the same message when the tool call omits it.
+
 ### Removed
 
 | Removed | Use instead |

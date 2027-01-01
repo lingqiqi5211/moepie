@@ -46,6 +46,26 @@ The [seven legacy cases](textcalls-coverage.md#other-routes) map to the
 [Continuation and cleanup tests](../../tests/unit-rust/tests/claude/bridge_revision.rs)
 check multi-block replies, input closure, usage and transcript ownership.
 
+### Tool calls that arrive before the transcript
+
+An interactive tool can reach the client before Claude Code writes the
+corresponding message. The bridge matches the later transcript by tool ID,
+name and arguments. It tracks cumulative counts by upstream message ID.
+Each reply includes only the increase since the last tool reply was sent.
+A corrective prompt does not settle usage. If Claude Code reports cache
+write durations, the bridge keeps five-minute and one-hour counts separate.
+A later report that adds no classified writes leaves the next reply's cache
+breakdown untouched. A text block can carry counts that a later tool block
+omits. If a callback arrives between them, only counters are kept until the
+matching tool block confirms the same message ID.
+
+After an early tool call, the bridge waits for the turn boundary before
+releasing final text. A late record can still change the input counts in
+the first stream event. The [late usage tests](../../tests/unit-rust/tests/claude/bridge_late.rs)
+check complete JSON replies, both raw usage events and the SQLite ledger for
+each round, including split messages, repeated records, missing counters and
+a closed terminal.
+
 ## Interactive text and images
 
 The [terminal adapter](../../crates/moepie-gateway/src/claude_bridge/images.rs)

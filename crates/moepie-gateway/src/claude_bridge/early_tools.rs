@@ -1,13 +1,19 @@
 //! Reconcile a tool sent by this run's MCP server before the terminal
 //! transcript was written. A late row can add usage but cannot send it again.
-use super::{records::USAGE, reply::Reply, tool_channel::ToolChannel};
-use serde_json::{Value, json};
+use super::{records::Counters, tool_channel::ToolChannel};
+use serde_json::Value;
 use std::{collections::HashMap, io};
 
 #[derive(Default)]
 pub(super) struct EarlyTools {
     offered: HashMap<String, Offered>,
-    late: HashMap<String, Option<[Option<u64>; USAGE.len()]>>,
+    late: HashMap<String, Report>,
+    partial: HashMap<String, Counters>,
+}
+
+struct Report {
+    observed: Counters,
+    sent: Counters,
 }
 
 struct Offered {
@@ -35,14 +41,33 @@ impl EarlyTools {
         Ok(())
     }
 
-    pub(super) fn reconcile(
+    pub(super) fn has_offers(&self) -> bool {
+        !self.offered.is_empty()
+    }
+
+    // At most one unfinished message can be discarded per parked callback.
+    // Keep only its counters until a matching tool block identifies it.
+    pub(super) fn retain_usage(&mut self, message: &Value) {
+        let Some(id) = message["id"].as_str() else {
+            return;
+        };
+        if let Some(report) = self.late.get_mut(id) {
+            report.observed.observe(&message["usage"]);
+        } else if message["usage"].is_object() {
+            self.partial
+                .entry(id.to_owned())
+                .or_default()
+                .observe(&message["usage"]);
+        }
+    }
+
+    pub(super) fn reconcile<'a>(
         &mut self,
         channel: &ToolChannel,
-        reply: &mut Reply,
-        message: &mut Value,
-    ) -> io::Result<bool> {
-        if self.offered.is_empty() {
-            return Ok(false);
+        message: &'a Value,
+    ) -> io::Result<Option<&'a str>> {
+        if self.offered.is_empty() || message["model"] == "<synthetic>" {
+            return Ok(None);
         }
         let id = message["id"].as_str().ok_or(io::ErrorKind::InvalidData)?;
         let mut reported = false;
@@ -66,43 +91,29 @@ impl EarlyTools {
             }
         }
         if reported || self.late.contains_key(id) {
-            let usage = self
-                .late
-                .entry(id.to_owned())
-                .or_insert(Some([None; USAGE.len()]));
-            if let Some(usage) = usage {
-                for (key, count) in USAGE.iter().zip(usage) {
-                    if let Some(value) = message["usage"][*key].as_u64() {
-                        *count = Some(value);
-                    }
-                }
-            }
-            reply.forget_message(id);
-            return Ok(true);
+            let report = self.late.entry(id.to_owned()).or_insert_with(|| Report {
+                observed: self.partial.remove(id).unwrap_or_default(),
+                sent: Counters::default(),
+            });
+            report.observed.observe(&message["usage"]);
+            return Ok(Some(id));
         }
-        self.add_usage(message);
-        Ok(false)
+        Ok(None)
     }
 
+    // A written call and its correction share one downstream response. Keep
+    // late reports separate from both messages until encoding that response.
     pub(super) fn add_usage(&self, message: &mut Value) {
-        for (index, key) in USAGE.iter().enumerate() {
-            let counts = self
-                .late
-                .values()
-                .flatten()
-                .filter_map(|usage| usage[index]);
-            let mut counts = counts.peekable();
-            if counts.peek().is_some() {
-                if !message["usage"].is_object() {
-                    message["usage"] = json!({});
-                }
-                let starting = message["usage"][key].as_u64().unwrap_or_default();
-                message["usage"][key] = counts.fold(starting, u64::saturating_add).into();
+        for report in self.late.values() {
+            if report.observed != report.sent {
+                report.observed.add_since(&report.sent, message);
             }
         }
     }
 
     pub(super) fn sent(&mut self) {
-        self.late.values_mut().for_each(|usage| *usage = None);
+        for report in self.late.values_mut() {
+            report.sent = report.observed;
+        }
     }
 }
