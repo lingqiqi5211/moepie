@@ -335,7 +335,7 @@ impl Migration<'_> {
         p.stage(Stage::Snapshot);
         let snapshot = adjacent(root, "0.1.x", &tx.id)?;
         let work = adjacent(root, "work", &tx.id)?;
-        tree::directory(&work, p)?;
+        tree::work_directory(&work, root, p)?;
         // Some removable drives have no hard links. Find out before copying.
         let probe = work.join("probe");
         tree::put(&probe, b"probe\n", p)?;
@@ -426,7 +426,7 @@ impl Migration<'_> {
         tx: &Transaction,
     ) -> Result<Receipt> {
         let p = self.progress;
-        tree::directory(partial, p)?;
+        tree::work_directory(partial, root, p)?;
         tree::snapshot(root, &partial.join("data"), &plan.files, p)?;
         let manifest = partial.join("manifest.json");
         tree::put(&manifest, &json(&plan.files)?, p)?;
@@ -586,7 +586,7 @@ impl Migration<'_> {
         self.retired_space(root, &plan)?;
         let work = adjacent(root, "work", &tx.id)?;
         p.stage(Stage::Install);
-        tree::directory(&work, p)?;
+        tree::work_directory(&work, root, p)?;
         tx.retired = plan.stage(root, &work, p)?;
         tree::atomic(&journal(root)?, &json(&tx)?, p)?;
         tx.retired.apply(root, &work, p)?;
@@ -646,7 +646,7 @@ impl Migration<'_> {
                 // Unpublish as a unit. A second crash during recursive deletion
                 // cannot leave a partially deleted v2 without its receipt.
                 if !exists(&work)? {
-                    tree::directory(&work, p)?;
+                    tree::work_directory(&work, root, p)?;
                 }
                 tree::rename(&root.join("v2"), &work.join("discard"), p)?;
             }

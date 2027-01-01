@@ -246,12 +246,31 @@ fn list(root: &Path, contents: Contents) -> Result<Manifest> {
     Ok(files)
 }
 
+// These directories either contain the transaction or will be renamed to
+// the same level as the original root. Keep even non-propagating exceptions.
+pub(super) fn work_directory(path: &Path, root: &Path, p: &dyn Progress) -> Result<()> {
+    create_directory(path, p, |dir| fs_store::create_private_dir(dir, Some(root)))
+}
+
+// Children on Windows inherit from the work directory. Existing data roots
+// keep their own inheritance policy for new runtime and policy directories.
+#[cfg(windows)]
 pub(super) fn directory(path: &Path, p: &dyn Progress) -> Result<()> {
+    create_directory(path, p, |dir| fs::create_dir(dir))
+}
+
+#[cfg(not(windows))]
+pub(super) fn directory(path: &Path, p: &dyn Progress) -> Result<()> {
+    create_directory(path, p, |dir| fs_store::create_private_dir(dir, None))
+}
+
+fn create_directory(
+    path: &Path,
+    p: &dyn Progress,
+    create: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<()> {
     p.checkpoint("directory.create")?;
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.recursive(false).create(path)?;
+    create(path)?;
     sync_parent(path)?;
     p.checkpoint("directory.created")
 }
@@ -333,14 +352,20 @@ pub(super) fn stream(source: &Path, dest: &Path, p: &dyn Progress) -> Result<()>
     p.checkpoint("copy.synced")
 }
 
-pub(super) fn copy_tree(src: &Path, dst: &Path, files: &Manifest, p: &dyn Progress) -> Result<()> {
+pub(super) fn copy_tree(
+    src: &Path,
+    dst: &Path,
+    files: &Manifest,
+    template: &Path,
+    p: &dyn Progress,
+) -> Result<()> {
     verify(src, files)?;
-    copy_verified(src, dst, files, p)?;
+    copy_verified(src, dst, files, Some(template), p)?;
     verify(src, files)
 }
 
 pub(super) fn snapshot(src: &Path, dst: &Path, files: &Manifest, p: &dyn Progress) -> Result<()> {
-    copy_verified(src, dst, files, p)?;
+    copy_verified(src, dst, files, None, p)?;
     if untouched(src, files)? {
         Ok(())
     } else {
@@ -348,7 +373,13 @@ pub(super) fn snapshot(src: &Path, dst: &Path, files: &Manifest, p: &dyn Progres
     }
 }
 
-fn copy_verified(src: &Path, dst: &Path, files: &Manifest, p: &dyn Progress) -> Result<()> {
+fn copy_verified(
+    src: &Path,
+    dst: &Path,
+    files: &Manifest,
+    template: Option<&Path>,
+    p: &dyn Progress,
+) -> Result<()> {
     for (rel, info) in files {
         let from = src.join(rel);
         let to = dst.join(rel);
@@ -361,7 +392,13 @@ fn copy_verified(src: &Path, dst: &Path, files: &Manifest, p: &dyn Progress) -> 
             #[cfg(not(unix))]
             let _ = target;
         } else if info.hash.is_none() {
-            directory(&to, p)?;
+            if rel.as_os_str().is_empty()
+                && let Some(root) = template
+            {
+                work_directory(dst, root, p)?;
+            } else {
+                directory(&to, p)?;
+            }
         } else {
             stream(&from, &to, p)?;
         }

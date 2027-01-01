@@ -1,11 +1,16 @@
-//! The Win32 boundary. Policy, path selection and file opening live in fs_store.
-//! Only file handles cross this boundary. Access entries own their bytes.
+//! The Win32 boundary. Policy and path selection live in fs_store.
+//! Existing objects are accessed by handle. Directory creation takes a name
+//! so Windows can install a protected DACL before the directory is visible.
 #![cfg(windows)]
 
 use std::{
     fs::File,
     io::{self, ErrorKind::InvalidData},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::Path,
     ptr::{self, null_mut},
 };
 use windows_sys::Win32::{
@@ -14,7 +19,7 @@ use windows_sys::Win32::{
         *,
     },
     Storage::FileSystem::{
-        FILE_ID_INFO, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
+        CreateDirectoryW, FILE_ID_INFO, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
         GetVolumeInformationByHandleW,
     },
     System::{
@@ -310,7 +315,7 @@ pub enum Scope {
     FolderOnly,
 }
 
-pub fn apply(file: &File, entries: &[Ace], scope: Scope) -> io::Result<()> {
+fn acl_words(entries: &[Ace]) -> io::Result<Vec<u32>> {
     let mut words = vec![ACL_REVISION_DS, entries.len() as u32];
     for ace in entries {
         if words.len() + ace.0.len() > u16::MAX as usize / 4 {
@@ -320,6 +325,39 @@ pub fn apply(file: &File, entries: &[Ace], scope: Scope) -> io::Result<()> {
     }
     let bytes = size_of_val(words.as_slice()) as u32;
     words[0] |= bytes << 16;
+    Ok(words)
+}
+
+/// Create one new directory. Never replace or change an existing directory.
+pub fn create_directory(path: &Path, entries: &[Ace]) -> io::Result<()> {
+    let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if name.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    name.push(0);
+    let mut words = acl_words(entries)?;
+    let mut sd = SECURITY_DESCRIPTOR {
+        Revision: SECURITY_DESCRIPTOR_REVISION as u8,
+        Control: SE_DACL_PRESENT | SE_DACL_PROTECTED,
+        Dacl: words.as_mut_ptr().cast(),
+        ..Default::default()
+    };
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: ptr::from_mut(&mut sd).cast(),
+        bInheritHandle: 0,
+    };
+    #[allow(unsafe_code)]
+    // SAFETY: name is NUL-terminated. The aligned ACL, absolute descriptor
+    // and attributes remain live throughout both calls. No pointer is retained.
+    unsafe {
+        check(IsValidAcl(sd.Dacl))?;
+        check(CreateDirectoryW(name.as_ptr(), &attributes))
+    }
+}
+
+pub fn apply(file: &File, entries: &[Ace], scope: Scope) -> io::Result<()> {
+    let mut words = acl_words(entries)?;
     let acl = words.as_mut_ptr().cast::<ACL>();
     let how = DACL_SECURITY_INFORMATION
         | match scope {

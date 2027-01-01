@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "migrate/staging.rs"]
+mod staging;
 #[path = "migrate/support.rs"]
 mod support;
 use support::*;

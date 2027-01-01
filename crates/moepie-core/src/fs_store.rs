@@ -13,7 +13,17 @@ mod state;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::directory as protect_directory;
+pub(crate) use windows::{create_private_dir, directory as protect_directory};
+#[cfg(not(windows))]
+pub(crate) fn create_private_dir(
+    path: &std::path::Path,
+    _template: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
 #[cfg(windows)]
 pub use windows::protect_root;
 

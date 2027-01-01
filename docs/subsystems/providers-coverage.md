@@ -87,7 +87,7 @@ All names below are in [the Rust test suite](../../tests/unit-rust/tests/).
 | `keep_secrets.TestAddCopyKeepsAccessKeySecret` | A copy inherits the secret unless it has its own. Batch 7 copy action. |
 | `keep_secrets.TestPlanCardWithoutAccessKey` | No outgoing usage read without an access key and no duplicate keyless card. Phase 2. |
 | `zeroed_1505.TestZeroedProvidersReadFromBackup` | Go silently serves the preceding generation on zeroed input. Repair rejects unreadable input, retains the last live snapshot, copies the damage and waits for repair. Batch 8 handles old backup recovery. |
-| `zeroed_1505.TestWritePrivateSyncsBeforeRename` | A failed flush leaves the original intact. Shared `fs_store` handles the flush. Refuse checks other failed writes, without injecting a flush error. |
+| `zeroed_1505.TestWritePrivateSyncsBeforeRename` | `failed_sync_leaves_only_the_original_file` injects a sync failure after writing the temporary file in `fs_store`. It checks the error, the original bytes and the absence of temporary files. Refuse covers other write failures. |
 | `zeroed_1505.TestZeroedLoginsReadFromBackup` | Keep a recovery notice, restore prior logins and preserve the damaged copy. Phase 2. |
 | `zeroed_1505.TestZeroedLoginsWithoutBackupKeptAside` | Preserve zeroed bytes separately from the good copy. Phase 2. |
 | `zeroed_1505.TestZeroedMigrationsReadFromBackup` | Preserve the completed migration and recovery notice. Batch 8. |

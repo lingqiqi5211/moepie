@@ -64,6 +64,94 @@ fn unsupported(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(1 | 50)) || e.kind() == ErrorKind::Unsupported
 }
 
+fn private_principals() -> io::Result<[Sid; 3]> {
+    Ok([Sid::current()?, Sid::system(), Sid::administrators()])
+}
+
+/// Install the filtered template before any staging data becomes visible.
+/// A directory created without a template is private to the three principals.
+pub(crate) fn create_private_dir(path: &Path, template: Option<&Path>) -> io::Result<()> {
+    if !local(path)? {
+        return fs::create_dir(path);
+    }
+    let path = std::path::absolute(path)?;
+    let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+    // Canonicalizing the parent also supplies the extended prefix for long names.
+    let parent = path
+        .parent()
+        .ok_or(ErrorKind::InvalidInput)?
+        .canonicalize()?;
+    if !local(&parent)? {
+        return fs::create_dir(&path);
+    }
+    let volume = OpenOptions::new()
+        .access_mode(0x80)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(&parent)?;
+    match acl::persistent(&volume) {
+        Ok(true) => (),
+        Ok(false) => return fs::create_dir(&path),
+        Err(e) if unsupported(&e) => return fs::create_dir(&path),
+        Err(e) => return Err(e),
+    }
+    let entries = match template {
+        Some(root) => template_entries(root)?,
+        None => Vec::new(),
+    };
+    let entries = protected_entries(entries, private_principals()?, Target::Staging);
+    acl::create_directory(&parent.join(name), &entries)
+}
+
+fn template_entries(root: &Path) -> io::Result<Vec<Ace>> {
+    // Read only. The owner check in Rules::read applies when changing an
+    // existing object, not when copying named exceptions into a new one.
+    let read = existing(root, 0).and_then(|file| {
+        check(&file, true)?;
+        acl::read(&file)
+    });
+    match read {
+        Ok(access) => Ok(access.entries), // No entries for a NULL DACL.
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+enum Target {
+    File,
+    ExistingDirectory,
+    Staging,
+}
+
+fn protected_entries(entries: Vec<Ace>, full: [Sid; 3], target: Target) -> Vec<Ace> {
+    let mut keep = Vec::new();
+    for entry in entries {
+        // Only existing directories keep explicit grants to general groups.
+        if let Some((sid, _)) = entry.allowed()
+            && (!matches!(target, Target::ExistingDirectory) || entry.flags() & INHERITED != 0)
+            && (broad(sid) || full.iter().any(|p| p.words() == sid))
+        {
+            continue;
+        }
+        keep.push(entry.explicit());
+    }
+    // Denials must precede grants when inheritance becomes explicit.
+    keep.sort_by_key(|entry| !entry.denied());
+    let flags = if matches!(target, Target::File) {
+        0
+    } else {
+        DOWN
+    };
+    for who in full {
+        if !keep
+            .iter()
+            .any(|e| e.allowed() == Some((who.words(), FULL)) && e.flags() == flags)
+        {
+            keep.push(Ace::grant(&who, FULL, flags));
+        }
+    }
+    keep
+}
+
 struct Rules {
     full: [Sid; 3],
     access: acl::Access,
@@ -77,7 +165,7 @@ impl Rules {
             Err(e) if unsupported(&e) => return Ok(None),
             Err(e) => return Err(e),
         }
-        let full = [Sid::current()?, Sid::system(), Sid::administrators()];
+        let full = private_principals()?;
         let access = acl::read(file)?;
         Ok(full
             .contains(&access.owner)
@@ -128,29 +216,9 @@ impl Rules {
         acl::apply(file, &keep, Scope::FolderOnly)
     }
 
-    fn protect(self, file: &File, directory: bool) -> io::Result<()> {
-        let mut keep = Vec::new();
-        for entry in self.access.entries {
-            if let Some((sid, _)) = entry.allowed()
-                && (!directory || entry.flags() & INHERITED != 0)
-                && (broad(sid) || self.full.iter().any(|p| p.words() == sid))
-            {
-                continue;
-            }
-            keep.push(entry.explicit());
-        }
-        // Denials must precede grants when inheritance becomes explicit.
-        keep.sort_by_key(|entry| !entry.denied());
-        let flags = if directory { DOWN } else { 0 };
-        for who in self.full {
-            if !keep
-                .iter()
-                .any(|e| e.allowed() == Some((who.words(), FULL)) && e.flags() == flags)
-            {
-                keep.push(Ace::grant(&who, FULL, flags));
-            }
-        }
-        acl::apply(file, &keep, Scope::Protected)
+    fn protect(self, file: &File, target: Target) -> io::Result<()> {
+        let entries = protected_entries(self.access.entries, self.full, target);
+        acl::apply(file, &entries, Scope::Protected)
     }
 }
 
@@ -230,7 +298,7 @@ fn initialize(file: &File, replaces: Option<&Path>, access: Access) -> io::Resul
     };
     let old = replaces.map(previous).transpose()?.flatten();
     if access == Access::Private {
-        return old.unwrap_or(inherited).protect(file, false);
+        return old.unwrap_or(inherited).protect(file, Target::File);
     }
     // A NULL DACL has no explicit permissions to copy. A shared replacement
     // takes the directory's defaults in this case, as in 0.1.x.
@@ -283,7 +351,7 @@ pub(super) fn restrict(path: &Path) -> io::Result<()> {
         let handle = existing(path, WRITE_DAC)?;
         check(&handle, false)?;
         if let Some(rules) = Rules::read(&handle)? {
-            rules.protect(&handle, false)?;
+            rules.protect(&handle, Target::File)?;
         }
     }
     Ok(())
@@ -448,7 +516,7 @@ pub(crate) fn directory(path: &Path) -> io::Result<()> {
         if let Some(rules) = Rules::read(&handle)?
             && rules.exposed(true)
         {
-            rules.protect(&handle, true)?;
+            rules.protect(&handle, Target::ExistingDirectory)?;
         }
     }
     Ok(())

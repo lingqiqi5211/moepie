@@ -136,12 +136,13 @@ impl Migration<'_> {
             return Err(Error::Space);
         }
         let exported = finish_export(&root.join("v2"));
-        tree::directory(&work, p)?;
+        tree::work_directory(&work, root, p)?;
         // Windows cannot rename a folder with an open file in it.
         drop(gate);
         tree::rename(root, &moved, p)?;
         let restored = work.join("restored");
-        tree::copy_tree(&original, &restored, &files, p)?;
+        // The live root, now at `moved`, owns the current named permissions.
+        tree::copy_tree(&original, &restored, &files, &moved, p)?;
         let runtime = restored.join(".moepie-runtime");
         if !exists(&runtime)? {
             tree::directory(&runtime, p)?;

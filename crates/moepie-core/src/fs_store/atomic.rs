@@ -118,7 +118,7 @@ pub fn write_atomic(path: &Path, data: &[u8], access: Access) -> io::Result<()> 
     if read(&path)?.is_some_and(|now| now == data) && !open_to_others(&path, access) {
         return Ok(());
     }
-    replace(&path, data, access, None)
+    replace(&path, data, access, None, File::sync_all)
 }
 
 /// Replace the literal destination even when its bytes already match. When
@@ -129,7 +129,7 @@ pub(crate) fn replace_private(
     modified_after: Option<SystemTime>,
 ) -> io::Result<()> {
     regular_metadata(path)?;
-    replace(path, data, Access::Private, modified_after)
+    replace(path, data, Access::Private, modified_after, File::sync_all)
 }
 
 fn replace(
@@ -137,6 +137,7 @@ fn replace(
     data: &[u8],
     access: Access,
     modified_after: Option<SystemTime>,
+    sync: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<()> {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -144,7 +145,7 @@ fn replace(
     };
     fs::create_dir_all(dir)?;
 
-    let temp = write_temp(Temp::beside(path, Some(access))?, data, |file| {
+    let temp = write_temp(Temp::beside(path, Some(access))?, data, sync, |file| {
         #[cfg(unix)]
         set_mode(file, path, access)?;
         if let Some(previous) = modified_after {
@@ -167,12 +168,13 @@ fn replace(
 fn write_temp(
     mut pair: (File, Temp),
     data: &[u8],
+    sync: impl FnOnce(&File) -> io::Result<()>,
     prepare: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<Temp> {
     pair.0.write_all(data)?;
     prepare(&pair.0)?;
     // A rename before sync can leave a full length file of zeroes after power loss.
-    pair.0.sync_all()?;
+    sync(&pair.0)?;
     drop(pair.0);
     Ok(pair.1)
 }
@@ -185,7 +187,7 @@ pub(crate) fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    let temp = write_temp(Temp::create(path)?, data, |_| Ok(()))?;
+    let temp = write_temp(Temp::create(path)?, data, File::sync_all, |_| Ok(()))?;
     patiently(|| fs::hard_link(&temp.0, path))?;
     #[cfg(unix)]
     let _ = File::open(dir).and_then(|dir| dir.sync_all());

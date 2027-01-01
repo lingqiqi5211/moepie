@@ -270,7 +270,7 @@ fn restore_file(
     locate::validate(dest.parent().ok_or(Error::Recovery)?)?;
     if file.previous.is_some() {
         if !locate::exists(work)? {
-            tree::directory(work, progress)?;
+            tree::work_directory(work, root, progress)?;
         }
         // Recreate the backup in private staging, including mode and mtime.
         let temp = work.join("retired-restore");
@@ -312,7 +312,7 @@ fn restore_grok(
         return Err(Error::Recovery);
     }
     if !locate::exists(work)? {
-        tree::directory(work, progress)?;
+        tree::work_directory(work, root, progress)?;
     }
     let leaf = name.strip_prefix("v2/").ok_or(Error::Recovery)?;
     let discard = work.join(leaf);

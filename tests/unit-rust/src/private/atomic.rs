@@ -33,6 +33,29 @@ fn a_name_is_found_while_the_file_is_replaced() {
 }
 
 #[test]
+fn failed_sync_leaves_only_the_original_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, b"old").unwrap();
+    let replacement = b"replacement";
+    let result = replace(&path, replacement, Access::Private, None, |file| {
+        assert_eq!(file.metadata().unwrap().len(), replacement.len() as u64);
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        Err(io::Error::other("sync failed"))
+    });
+    assert_eq!(
+        result.err().map(|e| e.to_string()).as_deref(),
+        Some("sync failed")
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    let files: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .collect();
+    assert_eq!(files, [path]);
+}
+
+#[test]
 fn probe_always_closes_before_removing() {
     struct Record<'a>(&'a std::cell::RefCell<Vec<&'static str>>, &'static str);
     impl Drop for Record<'_> {
