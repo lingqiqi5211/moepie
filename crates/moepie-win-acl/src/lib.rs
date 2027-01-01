@@ -1,4 +1,4 @@
-//! The Win32 boundary. Policy and path selection live in fs_store.
+//! The Win32 boundary. File policy and path selection live in fs_store.
 //! Existing objects are accessed by handle. Directory creation takes a name
 //! so Windows can install a protected DACL before the directory is visible.
 #![cfg(windows)]
@@ -23,6 +23,9 @@ use windows_sys::Win32::{
         GetVolumeInformationByHandleW,
     },
     System::{
+        LibraryLoader::{
+            LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_LIBRARY_SEARCH_USER_DIRS, SetDefaultDllDirectories,
+        },
         SystemServices::{FILE_PERSISTENT_ACLS, SECURITY_DESCRIPTOR_REVISION},
         Threading::{GetCurrentProcess, OpenProcessToken},
         WindowsProgramming::DRIVE_REMOTE,
@@ -38,6 +41,17 @@ fn check(ok: i32) -> io::Result<()> {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+/// Call once at process entry, before dispatching helpers. Only System32 and
+/// directories explicitly registered with Windows participate in name lookup.
+pub fn restrict_dll_search() -> io::Result<()> {
+    let flags = LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS;
+    #[allow(unsafe_code)]
+    // SAFETY: the API takes only documented flags and retains no Rust data.
+    unsafe {
+        check(SetDefaultDllDirectories(flags))
     }
 }
 

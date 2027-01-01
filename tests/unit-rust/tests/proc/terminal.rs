@@ -20,6 +20,8 @@ use tokio::{
 };
 
 pub(super) fn helper() -> ! {
+    #[cfg(windows)]
+    moepie_core::proc::restrict_dll_search().unwrap();
     let args = [
         "--terminal-child".into(),
         env::current_exe().unwrap().into_os_string(),

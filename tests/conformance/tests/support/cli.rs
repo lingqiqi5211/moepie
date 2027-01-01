@@ -1,6 +1,9 @@
 //! The real CLI in a private installation. No user service manager is invoked.
 use super::*;
 
+#[cfg(all(windows, target_env = "msvc"))]
+mod load_config;
+
 #[tokio::test]
 async fn directory_cli_entry() {
     if env::var_os("MOEPIE_BASELINE").is_some() {
@@ -9,6 +12,8 @@ async fn directory_cli_entry() {
     let home = TestSandbox::create();
     let binary = home.path(&format!("moepie{}", env::consts::EXE_SUFFIX));
     fs::copy(build_next(), &binary).unwrap();
+    #[cfg(all(windows, target_env = "msvc"))]
+    assert_eq!(load_config::dependent_load_flags(&binary), 0x800);
     let cli = Target {
         binary,
         legacy: false,

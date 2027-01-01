@@ -19,6 +19,26 @@ They pass a local metadata source and replace WSL discovery. Production service
 commands and user startup records are never exercised on the host. `cli_erase.rs`
 calls the filesystem adapter only inside a temporary home.
 
+## Windows library loading
+
+On the Windows MSVC target, the linker restricts the `moepie` binary's static
+imports to System32 before `main` runs. `support::cli::directory_cli_entry`
+reads `DependentLoadFlags` from the copied executable and requires `0x800`.
+In a local Windows x64 check, an unchanged copy of the Microsoft runtime sat
+beside each CLI. The previous build loaded that copy. The updated build loaded
+`VCRUNTIME140.dll` from System32.
+
+At the start of `main`, the CLI sets the default search path for subsequent
+name lookups to System32 and explicitly registered user directories. Setup
+failure ends the command. The order relative to argument parsing and helper
+dispatch was checked in source. An isolated Windows check called the same
+function and compared plain text file lookups with a missing name for each
+API. After setup, `LoadLibraryW` and `LoadLibraryExW` in data-file mode both
+excluded the program folder, working directory and PATH. The system library
+remained available. Both [ConPTY tests](../../tests/unit-rust/tests/proc/terminal.rs)
+ran with the same policy in the helper. Desktop toolkit startup still needs
+its own check when that entry point is implemented.
+
 ## Windows file permissions
 
 On local volumes with persistent access control lists, startup checks the

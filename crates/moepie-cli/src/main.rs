@@ -13,6 +13,12 @@ use moepie_core::termsafe;
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if let Err(error) = moepie_core::proc::restrict_dll_search() {
+        return finish(Err(io::Error::other(format!(
+            "Could not restrict DLL search directories: {error}"
+        ))));
+    }
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(target_os = "linux")]
     if let Some(result) = moepie_core::proc::claude_wsl_child(&args) {

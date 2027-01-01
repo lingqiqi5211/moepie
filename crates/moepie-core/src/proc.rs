@@ -7,6 +7,9 @@
 mod terminal;
 pub use terminal::terminal_child;
 
+#[cfg(windows)]
+pub use moepie_win_acl::restrict_dll_search;
+
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub mod wsl_supervisor;
