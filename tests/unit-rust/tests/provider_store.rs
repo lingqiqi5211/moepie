@@ -14,6 +14,9 @@ use moepie_core::{
 };
 use moepie_unit_tests::TestSandbox;
 
+#[path = "providers/display_names.rs"]
+mod display_names;
+
 fn entry(id: &str) -> ProviderSettings {
     let mut p = ProviderSettings::new(id);
     p.endpoints.chat = Some("https://relay.invalid/v1".into());

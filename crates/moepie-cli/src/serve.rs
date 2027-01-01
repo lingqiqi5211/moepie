@@ -1,5 +1,6 @@
 use crate::{args, platform::Facts, signals};
 use moepie_core::gateway_settings::GatewaySettings;
+use moepie_core::termsafe::{diagnostic, line};
 use moepie_server::{
     assembly::{Environment, GatewayServer},
     listen::{
@@ -118,9 +119,9 @@ pub async fn listen(
     let settings = runtime.pin().generation.settings.clone();
     let place = Place::new(&env.addr, Some(&settings))?;
     let server = GatewayServer::open(runtime, env).await?;
-    eprintln!("{}", key_note(&place));
+    diagnostic(format_args!("{}", key_note(&place)));
     if let Some(url) = public {
-        eprintln!("public gateway: {}", url.as_str());
+        diagnostic(format_args!("public gateway: {}", line(url.as_str())));
     } else if settings.lan
         && place.port() != 0
         && server
@@ -131,14 +132,17 @@ pub async fn listen(
     {
         let addresses = interfaces::read().unwrap_or_default();
         for url in advertise::urls(&place, None, &addresses, tls) {
-            eprintln!("network: {url}");
+            diagnostic(format_args!("network: {url}"));
         }
     }
     if tls {
-        eprintln!("TLS: {cert} (HTTPS for other computers, HTTP also accepted locally)");
+        diagnostic(format_args!(
+            "TLS: {} (HTTPS for other computers, HTTP also accepted locally)",
+            line(&cert)
+        ));
     }
     if let Some(at) = server.control().address() {
-        eprintln!("gateway listening on http://{at}");
+        diagnostic(format_args!("gateway listening on http://{at}"));
     }
     server
         .run(async {

@@ -6,6 +6,19 @@ page narrows each 4b assignment to the assertions checked in the library.
 Names in the last column are unique test prefixes under `tests/unit-rust/tests`.
 Prefixes belong to `catalog_{family,metadata,listing,http,feeds,cache,recovery,tariff}`.
 
+## Display names and identifiers
+
+For 0.1.20, `catalog/display_names.rs` checks nine feed formats. Skip a row
+whose effective model ID contains a control character. Preserve valid neighbors.
+Clean the label and the peer's plain name separately. An empty display name
+falls back to the ID. Decision lists using `name` as the ID validate it too.
+
+`providers/display_names.rs`, `cli_import.rs`, `migrate_legacy.rs` and
+`group_share.rs` cover stored labels, old files, import previews and shared
+groups. Normalize the display name before import truncation and collision
+checks. Interior spaces in ordinary names survive. Other import values still
+reject controls. Reading an old provider file leaves its bytes intact.
+
 ## Offline comparison
 
 The reference run used the Go implementation and the archived gzip, with no

@@ -4,7 +4,11 @@ use super::{
 };
 use jiff::fmt::temporal::{DateTimeParser, DateTimePrinter};
 use rusqlite::params_from_iter;
-use std::io::{self, Write};
+use std::{
+    borrow::Cow,
+    io::{self, Write},
+    sync::LazyLock,
+};
 
 pub const CSV_HEADER: [&str; 47] = [
     "time",
@@ -56,13 +60,54 @@ pub const CSV_HEADER: [&str; 47] = [
     "credits",
 ];
 
-// Go encoding/csv quotes leading Unicode whitespace and the PostgreSQL
-// terminator. In LF mode it preserves CR and LF even inside quoted data.
+// Keep ordinary names, account numbers and negative amounts unchanged.
+// Unicode Number includes fractions and Roman numerals, unlike decimal Nd.
+fn opens_formula(first: char, rest: &str) -> bool {
+    static OTHER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"[^\p{L}\p{Nd} ._/:+@-]").expect("sheet name characters")
+    });
+    match first {
+        '=' | '＝' => true,
+        '+' | '-' | '@' | '＋' | '－' | '＠' => OTHER.is_match(rest),
+        _ => false,
+    }
+}
+
+fn sheet_cell(input: &str) -> Cow<'_, str> {
+    // The old WriteSheet read back the CSV once. Go's reader folds each
+    // CRLF inside quoted fields, leaving a lone CR intact.
+    let s = if input.contains("\r\n") {
+        Cow::Owned(input.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(input)
+    };
+    let mut out = String::new();
+    let mut from = 0;
+    let mut start = true;
+    for (i, c) in s.char_indices() {
+        if start && opens_formula(c, &s[i + c.len_utf8()..]) {
+            out.push_str(&s[from..i]);
+            out.push('\'');
+            from = i;
+        }
+        // Readers using a different delimiter can see more than one cell.
+        start = matches!(c, ';' | '\t' | '\r' | '\n')
+            || start && (c.is_whitespace() || c.is_control() || matches!(c, '"' | '\u{feff}'));
+    }
+    if out.is_empty() {
+        return s;
+    }
+    out.push_str(&s[from..]);
+    Cow::Owned(out)
+}
+
+// Quote leading Unicode whitespace and the PostgreSQL terminator as Go does.
 fn line(w: &mut impl Write, fields: [&str; CSV_HEADER.len()]) -> io::Result<()> {
     for (i, s) in fields.into_iter().enumerate() {
         if i > 0 {
             w.write_all(b",")?;
         }
+        let s = sheet_cell(s);
         if s == r"\." || s.contains([',', '"', '\r', '\n']) || s.starts_with(char::is_whitespace) {
             w.write_all(b"\"")?;
             for (i, part) in s.split('"').enumerate() {

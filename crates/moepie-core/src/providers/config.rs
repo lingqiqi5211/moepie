@@ -293,7 +293,8 @@ impl ProviderSettings {
         {
             return Err(ProviderError::Id.at("id"));
         }
-        if self.name.trim().is_empty() {
+        self.name = crate::termsafe::line(&self.name);
+        if self.name.is_empty() {
             self.name.clone_from(&self.id);
         }
         check_models(&self.models)?;

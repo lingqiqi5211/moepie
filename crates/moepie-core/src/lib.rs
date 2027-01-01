@@ -23,6 +23,7 @@ pub mod quotas;
 pub mod routes;
 #[doc(hidden)]
 pub mod secrets;
+pub mod termsafe;
 pub mod usage;
 
 #[cfg(test)]

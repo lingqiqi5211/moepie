@@ -409,12 +409,9 @@ impl Drop for CliProcess {
     }
 }
 
-async fn bounded_output(mut cmd: Command) -> Output {
-    // A full stderr pipe must never block the child while we wait for exit.
-    let mut diagnostics = tempfile::tempfile_in(cmd.get_current_dir().expect("sandbox")).unwrap();
-    cmd.stderr(diagnostics.try_clone().unwrap());
+async fn cli_status(cmd: Command) -> std::process::ExitStatus {
     let mut child = CliProcess::spawn(cmd);
-    let status = timeout(Duration::from_secs(8), async {
+    timeout(Duration::from_secs(8), async {
         let mut tick = interval(Duration::from_millis(20));
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
@@ -424,8 +421,14 @@ async fn bounded_output(mut cmd: Command) -> Output {
         }
     })
     .await
-    .expect("CLI did not finish");
-    drop(child);
+    .expect("CLI did not finish")
+}
+
+async fn bounded_output(mut cmd: Command) -> Output {
+    // A full stderr pipe must never block the child while we wait for exit.
+    let mut diagnostics = tempfile::tempfile_in(cmd.get_current_dir().expect("sandbox")).unwrap();
+    cmd.stderr(diagnostics.try_clone().unwrap());
+    let status = cli_status(cmd).await;
     diagnostics.rewind().unwrap();
     let mut stderr = Vec::new();
     diagnostics

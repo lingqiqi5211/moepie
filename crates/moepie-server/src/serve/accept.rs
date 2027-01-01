@@ -103,7 +103,9 @@ async fn accept(
             Err(e) => {
                 // Out of file descriptors and the like.
                 if pause.is_zero() {
-                    eprintln!("gateway: cannot accept a connection, trying again: {e}");
+                    moepie_core::termsafe::diagnostic(format_args!(
+                        "gateway: cannot accept a connection, trying again: {e}"
+                    ));
                 }
                 pause = (pause * 2).clamp(PAUSES[0], PAUSES[1]);
                 tokio::select! {
@@ -213,7 +215,9 @@ async fn follow(
                     open.insert(at, (kind, listener));
                 }
                 Err(e) if refused.insert(at) => {
-                    eprintln!("gateway: cannot listen for WSL at {at}: {e}");
+                    moepie_core::termsafe::diagnostic(format_args!(
+                        "gateway: cannot listen for WSL at {at}: {e}"
+                    ));
                 }
                 Err(_) => (),
             }

@@ -175,7 +175,10 @@ impl Tls {
                     }
                     Err(problem) => {
                         loaded.failed = Some((stamp, Instant::now() + RETRY));
-                        eprintln!("gateway: {problem}. Still serving the certificate read before");
+                        moepie_core::termsafe::diagnostic(format_args!(
+                            "gateway: {}. Still serving the certificate read before",
+                            moepie_core::termsafe::line(&problem.to_string())
+                        ));
                     }
                 }
             }

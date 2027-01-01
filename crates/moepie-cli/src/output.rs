@@ -1,13 +1,15 @@
+use moepie_core::termsafe;
 use std::{
     fmt,
     io::{self, Write},
     process::ExitCode,
 };
 
-/// Write exactly the command's output, including any final newline.
+/// Human-readable output. Machine formats escape controls before this point.
 pub fn output(text: impl fmt::Display) -> io::Result<()> {
+    let value = text.to_string();
     let mut stream = io::stdout().lock();
-    write!(stream, "{text}")?;
+    stream.write_all(termsafe::text(&value).as_bytes())?;
     stream.flush()
 }
 
@@ -46,7 +48,23 @@ pub fn finish(result: io::Result<()>) -> ExitCode {
     let Err(error) = result else {
         return ExitCode::SUCCESS;
     };
-    let _ = writeln!(io::stderr().lock(), "{error}");
+    let _ = writeln!(
+        io::stderr().lock(),
+        "{}",
+        termsafe::text(&error.to_string())
+    );
+    exit_code(&error)
+}
+
+pub fn finish_serve(result: io::Result<()>) -> ExitCode {
+    let Err(error) = result else {
+        return ExitCode::SUCCESS;
+    };
+    termsafe::diagnostic(format_args!("{}", termsafe::line(&error.to_string())));
+    exit_code(&error)
+}
+
+fn exit_code(error: &io::Error) -> ExitCode {
     match error.get_ref().and_then(|e| e.downcast_ref::<Failure>()) {
         Some(Failure::Signal(code, _)) => {
             #[cfg(unix)]

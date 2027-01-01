@@ -41,6 +41,24 @@ fn record(s: &TestSandbox, rows: impl IntoIterator<Item = Record>) {
 }
 
 #[test]
+fn text_labels_use_one_line_while_csv_only_protects_formula_cells() {
+    let s = fixture();
+    let name = "Blue\x1b\u{9b}\x7fDesk\n\t  2";
+    let mut r = sample(0, name);
+    r.requested = "=1".into();
+    r.served = "＋SUM(1)".into();
+    r.error = "first;=2\r\n\t=3".into();
+    record(&s, [r]);
+    let report = invoke(&s, "usage all");
+    let sheet = invoke(&s, "usage --csv all");
+    assert!(report.contains("relay / BlueDesk 2\t"));
+    assert!(sheet.contains(",'=1,relay,") && sheet.contains(",'＋SUM(1),"));
+    assert!(sheet.contains(&format!(",\"{name}\",")));
+    assert!(sheet.contains(",\"first;'=2\n\t'=3\","));
+    assert_eq!(invoke(&s, "usage all"), report);
+}
+
+#[test]
 fn alias_chains_resolve_once_and_cycles_leave_the_original_spelling() {
     use moepie_core::{
         catalog::Preferences,

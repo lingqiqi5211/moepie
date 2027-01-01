@@ -1,3 +1,5 @@
+#[path = "catalog/display_names.rs"]
+mod display_names;
 #[path = "catalog/server.rs"]
 mod server;
 use jiff::Timestamp;

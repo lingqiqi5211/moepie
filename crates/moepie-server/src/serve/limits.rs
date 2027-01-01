@@ -11,7 +11,9 @@ impl Drop for Restore {
             && current == raised
             && let Err(error) = setrlimit(RLIMIT_NOFILE, original, hard)
         {
-            eprintln!("Could not restore the open file limit: {error}");
+            moepie_core::termsafe::diagnostic(format_args!(
+                "Could not restore the open file limit: {error}"
+            ));
         }
     }
 }

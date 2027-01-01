@@ -247,3 +247,99 @@ fn import_limits_and_rejection_do_not_expose_link_contents() {
     assert_eq!(p.name.len(), 78);
     assert_eq!(p.models.len(), 200);
 }
+
+#[test]
+fn import_normalizes_custom_and_preset_display_names() {
+    let name = "++Re%1B%5B2J%07la%0Dy%0A++L%C2%85ab%09We%7Fst%C2%A0";
+    let set = empty();
+    let names = ["chat=https://relay.invalid/v1", "preset=deepseek"].map(|fields| {
+        set.parse_import(&format!("magpie://import?{fields}&name={name}"))
+            .map(|p| (p.name, p.id))
+    });
+    assert_eq!(
+        names,
+        [
+            Ok(("Re[2Jlay Lab West".into(), "re-2jlay-lab-west".into())),
+            Ok(("Re[2Jlay Lab West".into(), "deepseek".into())),
+        ]
+    );
+}
+
+#[test]
+fn import_preserves_internal_spaces_in_plain_display_names() {
+    let link = "magpie://import?name=%E2%80%83Relay++Lab%C2%A0&chat=https://relay.invalid/v1";
+    assert_eq!(
+        empty().parse_import(link).map(|p| p.name),
+        Ok("Relay  Lab".into())
+    );
+}
+
+#[test]
+fn import_truncates_the_normalized_name_at_a_utf8_boundary() {
+    let set = empty();
+    let prefixes = ["x".repeat(76), "x".repeat(77)];
+    let names = prefixes.each_ref().map(|prefix| {
+        let link = format!("magpie://import?preset=deepseek&name=%1B%07{prefix}界界");
+        set.parse_import(&link).map(|p| p.name)
+    });
+    assert_eq!(names, prefixes.map(|prefix| Ok(format!("{prefix}界"))));
+}
+
+const CONTROLS_ONLY_NAME: &str = "%1B%07%0D%09%0A%C2%85%7F";
+
+#[test]
+fn import_uses_the_preset_name_when_normalization_leaves_it_empty() {
+    let set = empty();
+    let base = "magpie://import?preset=deepseek";
+    let expected = set.parse_import(base).expect("valid preset link").name;
+    let link = format!("{base}&name={CONTROLS_ONLY_NAME}");
+    assert_eq!(set.parse_import(&link).map(|p| p.name), Ok(expected));
+}
+
+#[test]
+fn import_requires_a_name_without_a_preset_after_normalization() {
+    use moepie_core::providers::ProviderError;
+    let link = format!("magpie://import?chat=https://relay.invalid/v1&name={CONTROLS_ONLY_NAME}");
+    assert_eq!(empty().parse_import(&link).err(), Some(ProviderError::Id));
+}
+
+#[test]
+fn import_rejects_controls_in_fields_other_than_name() {
+    let set = empty();
+    let accepted: Vec<_> = [
+        "key=%09synthetic-key",
+        "models=alpha,beta%1B%5B2J",
+        "id=al%7Fternate",
+        "chat=https://re%0Alay.invalid/v1",
+        "catalog=deep%0Dseek",
+        "website=https://docs.inva%09lid",
+        "extra=synthetic%C2%85value",
+    ]
+    .into_iter()
+    .filter(|fields| {
+        set.parse_import(&format!("magpie://import?preset=deepseek&{fields}"))
+            .is_ok()
+    })
+    .collect();
+    assert!(
+        accepted.is_empty(),
+        "accepted fields with controls: {accepted:?}"
+    );
+}
+
+#[test]
+fn provider_add_checks_name_collisions_after_normalization() {
+    use moepie_core::providers::ProviderSettings;
+    let mut prior = ProviderSettings::new("existing");
+    prior.name = "Relay Lab".into();
+    prior.endpoints.chat = Some("https://existing.invalid/v1".into());
+    let mut set = empty();
+    set.providers.push(prior);
+    let mut draft = ProviderSettings::new("new-relay");
+    draft.name = "Re\rla\u{85}y\n\t  Lab".into();
+    draft.endpoints.chat = Some("https://new.invalid/v1".into());
+    assert_eq!(
+        set.prepare_add(&mut draft).map(|()| draft.name),
+        Ok("Relay Lab 2".into())
+    );
+}

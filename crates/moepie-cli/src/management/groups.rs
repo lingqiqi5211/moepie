@@ -30,7 +30,7 @@ fn label(g: &Group) -> String {
     format!(
         "group/{}\t{}\t{}\t{}\t{} models{}{}\n",
         g.id,
-        g.name,
+        super::safe(&g.name),
         route,
         affinity,
         g.members.len(),
@@ -437,20 +437,9 @@ pub(super) fn run(ctx: &Context<'_>, args: &[String]) -> io::Result<String> {
         if text.is_empty() {
             text.push_str("No routing groups yet. Use moepie group add.\n");
         }
-        return Ok(clean(&text));
+        return Ok(moepie_core::termsafe::text(&text).into_owned());
     };
     Edit { ctx, s }
         .dispatch(verb, words)
-        .map(|text| clean(&text))
-}
-fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() && !matches!(c, '\n' | '\t') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect()
+        .map(|text| moepie_core::termsafe::text(&text).into_owned())
 }

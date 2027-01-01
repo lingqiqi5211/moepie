@@ -80,13 +80,20 @@ fn draws(id: &str) -> bool {
     .iter()
     .any(|s| id.contains(s))
 }
+fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && !id.contains(char::is_control)
+}
+fn display_name(id: &str, raw: &str) -> String {
+    let name = crate::termsafe::line(raw);
+    if name.is_empty() { id.into() } else { name }
+}
 fn make(id: &str, name: &str) -> Option<Model> {
-    if id.trim().is_empty() {
+    if !valid_id(id) {
         return None;
     }
     Some(Model {
         id: id.into(),
-        name: if name.is_empty() { id } else { name }.into(),
+        name: display_name(id, name),
         ..Default::default()
     })
 }
@@ -129,9 +136,9 @@ fn standard(r: &Value, format: Format) -> Option<Model> {
     if format == Format::Remote {
         let label = string(&r["magpie_label"]);
         if !label.is_empty() {
-            m.name = label.into();
+            m.name = display_name(id, label);
             if display != label {
-                m.plain = display.into();
+                m.plain = crate::termsafe::line(display);
             }
         }
         if let Some(search @ ("native" | "magpie")) = r["web_search"].as_str() {
@@ -324,11 +331,12 @@ impl Page {
             };
             if let Some(mut m) = model {
                 if names {
-                    if string(&row["name"]).is_empty() {
+                    let id = string(&row["name"]);
+                    if !valid_id(id) {
                         continue;
                     }
-                    m.id = string(&row["name"]).into();
-                    m.name.clone_from(&m.id);
+                    m.id = id.into();
+                    m.name = display_name(id, id);
                 } else if format == Format::Jev && !super::decision::jev(&m.id) {
                     continue;
                 }

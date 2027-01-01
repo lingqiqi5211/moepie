@@ -4,6 +4,7 @@ use moepie_core::{
     clock::{SystemClock, Timestamp},
     fs_store,
     providers::ProviderSet,
+    termsafe::line as safe,
 };
 use std::{
     fmt,
@@ -228,9 +229,6 @@ impl<'a> Context<'a> {
 
 fn invalid() -> io::Error {
     failure(1, "Invalid management arguments. See --help.")
-}
-fn safe(s: &str) -> String {
-    s.replace(char::is_control, " ")
 }
 fn secret(value: &str) -> io::Result<String> {
     if value != "-" {

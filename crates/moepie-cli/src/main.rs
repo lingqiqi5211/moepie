@@ -9,6 +9,7 @@ use moepie_cli::{
 use moepie_core::migrate::{SystemHost, standard_steps};
 #[cfg(windows)]
 use moepie_core::proc::Command as Tool;
+use moepie_core::termsafe;
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -59,12 +60,18 @@ fn main() -> ExitCode {
         return finish(result);
     }
     match parse::parse(args) {
+        Ok(cli) if matches!(cli.command, Command::Serve(_)) => {
+            moepie_cli::finish_serve(run(cli.command))
+        }
         Ok(cli) => finish(run(cli.command)),
         Err(early) => {
             if early.code == 0 {
                 return finish(output(early.text));
             }
-            eprint!("{}", early.text);
+            use std::io::Write;
+            let _ = io::stderr()
+                .lock()
+                .write_all(termsafe::text(&early.text).as_bytes());
             early.code.into()
         }
     }
@@ -75,7 +82,7 @@ fn run_gateway(start: impl Future<Output = io::Result<()>>) -> io::Result<()> {
     // limit before the serving runtime is created.
     #[cfg(unix)]
     let _limit = platform::gateway_file_limit().inspect_err(|error| {
-        eprintln!("Could not raise the open file limit: {error}");
+        termsafe::diagnostic(format_args!("Could not raise the open file limit: {error}"));
     });
     tokio::runtime::Runtime::new()?.block_on(start)
 }
@@ -216,7 +223,7 @@ fn service(cmd: Command) -> io::Result<()> {
                     ));
                 }
                 for dir in dirs {
-                    eprintln!("Delete {}", dir.display());
+                    eprintln!("Delete {}", termsafe::line(&dir.to_string_lossy()));
                 }
                 eprint!(
                     "Uninstall moepie and delete its data (except Library and backups)? [y/N] "

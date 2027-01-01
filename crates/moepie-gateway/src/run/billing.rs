@@ -472,7 +472,9 @@ impl Billing {
                 Limits::new([]).map_err(|_| None)?
             } else {
                 limits(p).map_err(|_| {
-                    eprintln!("gateway: invalid budget for provider {id:?}");
+                    moepie_core::termsafe::diagnostic(format_args!(
+                        "gateway: invalid budget for provider {id:?}"
+                    ));
                     None
                 })?
             };

@@ -15,6 +15,7 @@ async fn directory_cli_entry() {
     };
     let root = home.path(".config/moepie");
     check_cli_output(&cli, &home, &root).await;
+    check_serve_diagnostic(&cli, &home, &root).await;
     let mut child = serve_directory(&cli, &home);
     let address = timeout(Duration::from_secs(30), async {
         let mut tick = interval(Duration::from_millis(30));
@@ -143,6 +144,60 @@ async fn check_cli_output(cli: &Target, home: &TestSandbox, root: &Path) {
         assert!(text.contains(needle) && !text.contains("private-value"));
         assert!(!root.exists());
     }
+}
+
+async fn check_serve_diagnostic(cli: &Target, home: &TestSandbox, root: &Path) {
+    // A certificate without a key fails before opening a file or listening.
+    let mut cmd = cli.command(home);
+    cmd.arg("serve").env("MAGPIE_ADDR", "127.0.0.1:0").env(
+        "MAGPIE_TLS_CERT",
+        concat!(
+            "Lab\x1b\u{9b}\x7fOne\r\n\t two Be\x1barer synthetic-label Basic synthetic-basic ",
+            "?key=synthetic&alt=1&refresh_token=synthetic-refresh ",
+            "sk-ant-\x1bsynthetic000000 sk-proj-synthetic000000 sk-short ",
+            "AIzasynthetic000000000000 gho_synthetic000000000000 ",
+            "eyJsynthetic.synthetic.synthetic ",
+            "Ba\u{17f}ic abcde\u{17f}\u{212a}z Bearer abcdefg\u{212a} ",
+            "&api_\u{212a}ey=synthetic&\u{17f}ignature=synthetic&co\x0bde=one\x0btwo&end=1",
+        ),
+    );
+    let output = bounded_output(cmd).await;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!root.exists());
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        text.contains("TLS needs a key beside the certificate"),
+        "{text:?}"
+    );
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(
+        text.contains(concat!(
+            "LabOne two Bearer … Basic … ?key=…&alt=1&refresh_token=… ",
+            "sk-ant-… sk-proj-… sk-short AIza… gho_… eyJ…",
+        )),
+        "{text:?}"
+    );
+    // Go folds long s and the Kelvin sign in the two case-insensitive
+    // rules. The vertical tabs in the parameter name and value disappear
+    // before matching, so no part of the value should survive.
+    assert!(text.contains("Ba\u{17f}ic … Bearer … "), "{text:?}");
+    assert!(
+        text.contains("&api_\u{212a}ey=…&\u{17f}ignature=…&code=…&end=1"),
+        "{text:?}"
+    );
+    assert!(!text.contains("synthetic"));
+
+    // A missing diagnostic reader must not turn a configuration error into a panic.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut closed = cli.command(home);
+    closed
+        .arg("serve")
+        .env("MAGPIE_ADDR", "127.0.0.1:0")
+        .env("MAGPIE_TLS_CERT", "fixture.crt")
+        .stderr(writer);
+    assert_eq!(cli_status(closed).await.code(), Some(1));
+    assert!(!root.exists());
 }
 
 fn serve_directory(cli: &Target, home: &TestSandbox) -> CliProcess {

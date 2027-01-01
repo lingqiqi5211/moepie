@@ -98,7 +98,8 @@ different IDs can still name the same endpoint, as in 0.1.17.
   within the selected period, then the recorded IDs. Provider matching accepts
   both v2 IDs and 0.1.x fingerprints within the same provider. See
   `usage_names_follow_renames_for_both_provider_ids_and_old_fingerprints`.
-  CSV and the usage API retain the original record fields.
+  The usage API retains the original record fields. CSV applies
+  [spreadsheet quoting](05-usage-and-ledger.md#reported-calls-csv-and-clearing) on export.
 
 ## Test map
 

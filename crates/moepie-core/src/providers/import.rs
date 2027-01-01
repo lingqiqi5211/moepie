@@ -188,7 +188,7 @@ impl ProviderSet {
     /// host and key, so adding a second label cannot split usage by accident.
     pub fn prepare_add(&self, p: &mut ProviderSettings) -> Result<(), Error> {
         if p.id.is_empty() {
-            p.id = provider_slug(&p.name);
+            p.id = provider_slug(&crate::termsafe::line(&p.name));
         }
         if p.id.is_empty() {
             p.id = p
@@ -222,8 +222,7 @@ impl ProviderSet {
                 return Err(Error::Exists);
             }
         }
-        let base = p.name.trim().to_owned();
-        p.name.clone_from(&base);
+        let base = p.name.clone();
         for n in 2.. {
             if !self
                 .providers
@@ -260,13 +259,15 @@ impl ProviderSet {
     pub fn parse_import(&self, link: &str) -> Result<ProviderSettings, Error> {
         let mut fields = Fields(BTreeMap::new());
         for (i, (k, v)) in url::form_urlencoded::parse(query(link)?.as_bytes()).enumerate() {
-            if i >= 64 || v.contains('\u{fffd}') || v.chars().any(char::is_control) {
+            if i >= 64 || v.contains('\u{fffd}') || k != "name" && v.chars().any(char::is_control) {
                 return Err(Error::Invalid);
             }
-            fields
-                .0
-                .entry(k.into_owned())
-                .or_insert_with(|| v.trim().to_owned());
+            let value = if k == "name" {
+                crate::termsafe::line(&v)
+            } else {
+                v.trim().to_owned()
+            };
+            fields.0.entry(k.into_owned()).or_insert(value);
         }
         let mut p = if let Some(preset) = fields.get("preset") {
             let p = ProviderSettings::from_preset(&preset.to_lowercase(), fields.get("region"))?;

@@ -512,7 +512,7 @@ where
             failure = failure.or(problem);
         }
         if let Some(problem) = failure {
-            eprintln!("gateway: check-in state: {problem}");
+            moepie_core::termsafe::diagnostic(format_args!("gateway: check-in state: {problem}"));
         }
     }
 

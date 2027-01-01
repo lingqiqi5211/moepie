@@ -1,7 +1,8 @@
 pub mod groups;
 use groups::*;
 use moepie_core::routes::groups::*;
-use serde_json::json;
+use moepie_unit_tests::TestSandbox;
+use serde_json::{Value, json};
 #[test]
 fn share_roundtrip() {
     let s = snap(
@@ -74,4 +75,47 @@ fn share_errors() {
         );
     }
     assert!(s.config().groups.is_empty());
+}
+
+const SHARED_NAME_WITH_CONTROLS: &str = "  Fa\u{1b}[8m\u{7}s\rt\n\t  o\u{85}n\u{7f}e  ";
+
+fn shared_group_with_name(name: &str) -> String {
+    json!({
+        "magpie": "routing-group",
+        "version": 1,
+        "group": {"id": "remote", "name": name, "members": ["a/x"]},
+    })
+    .to_string()
+}
+
+#[test]
+fn shared_group_preview_normalizes_the_name_before_checking_collisions() {
+    let s = snap(json!({
+        "groups": [{"id": "local", "name": "Fa[8mst one", "members": ["a/x"]}],
+    }));
+    let names = [SHARED_NAME_WITH_CONTROLS, "\u{2003}Fast  lane\u{a0}"].map(|name| {
+        s.import(&shared_group_with_name(name))
+            .map(|(_, preview)| preview.name)
+    });
+    assert_eq!(names, [Ok("Fa[8mst one 2".into()), Ok("Fast  lane".into())]);
+}
+
+#[test]
+fn shared_group_import_persists_the_normalized_name() {
+    let sandbox = TestSandbox::new();
+    let path = sandbox.path("groups.json");
+    let store = GroupFile::create(&path).expect("empty group file");
+    let prior = store.snapshot();
+    let snapshot = Snapshot::build(sample(), prior.as_ref().clone());
+    let saved_name = snapshot
+        .import(&shared_group_with_name(SHARED_NAME_WITH_CONTROLS))
+        .and_then(|(next, _)| store.replace(&prior.revision(), next))
+        .and_then(|_| GroupFile::open(&path))
+        .map(|file| file.snapshot().groups.first().map(|g| g.name.clone()));
+    let bytes = std::fs::read(&path).expect("group file exists");
+    let disk: Value = serde_json::from_slice(&bytes).expect("valid group JSON");
+    assert_eq!(
+        (saved_name, disk["groups"][0]["name"].as_str()),
+        (Ok(Some("Fa[8mst one".into())), Some("Fa[8mst one"))
+    );
 }

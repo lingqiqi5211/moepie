@@ -302,7 +302,7 @@ pub async fn serve(
     };
     let server = crate::assembly::GatewayServer::explicit(addr, catalog).await?;
     if let Some(at) = server.control().address() {
-        eprintln!("gateway listening on http://{at}");
+        moepie_core::termsafe::diagnostic(format_args!("gateway listening on http://{at}"));
     }
     server.run(shutdown).await
 }

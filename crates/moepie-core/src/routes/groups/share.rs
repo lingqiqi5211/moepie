@@ -31,7 +31,10 @@ fn read(text: &str) -> Result<Group, Error> {
         _ => return Err(Error::Share("no_format")),
     }
     let err = Error::Share("unreadable");
-    serde_json::from_str(envelope.group.ok_or_else(|| err.clone())?.get()).map_err(|_| err)
+    let mut group: Group =
+        serde_json::from_str(envelope.group.ok_or_else(|| err.clone())?.get()).map_err(|_| err)?;
+    group.name = crate::termsafe::line(&group.name);
+    Ok(group)
 }
 impl Snapshot {
     pub fn share(&self, id: &str) -> Result<String, Error> {
@@ -154,10 +157,10 @@ impl Snapshot {
             res.rules += usize::from(skip);
             !skip
         });
-        let name = if g.name.trim().is_empty() {
+        let name = if g.name.is_empty() {
             "Shared group"
         } else {
-            g.name.trim()
+            &g.name
         };
         (g.name, g.id) = self.free_name(name, "");
         g.auto = false;

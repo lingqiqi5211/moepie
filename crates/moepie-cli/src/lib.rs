@@ -19,7 +19,7 @@ pub mod signals;
 pub mod startup;
 pub use paths::{Paths, paths};
 mod output;
-pub use output::{failure, finish, output};
+pub use output::{failure, finish, finish_serve, output};
 
 /// Every agent's model, one local gateway.
 #[derive(Debug, Parser)]

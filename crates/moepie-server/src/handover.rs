@@ -35,7 +35,9 @@ impl Inherited {
         if listen::same(at, wanted) && self.listener.set_nonblocking(true).is_ok() {
             return Some(self);
         }
-        eprintln!("gateway: the socket handed over listens on {at}, listening anew");
+        moepie_core::termsafe::diagnostic(format_args!(
+            "gateway: the socket handed over listens on {at}, listening anew"
+        ));
         None
     }
 }

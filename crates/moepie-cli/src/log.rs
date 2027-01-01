@@ -4,6 +4,7 @@ use crate::{
     args::Log,
     services::{Os, User, daemon},
 };
+use moepie_core::termsafe;
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, Write},
@@ -44,10 +45,46 @@ pub fn last(bytes: &[u8], n: usize) -> &[u8] {
     &bytes[end + 1..]
 }
 
+// Keep at most the incomplete trailing UTF-8 sequence between polls. Report
+// raw byte counts to io::copy even when control characters were removed.
+struct Printable<'a, W> {
+    out: &'a mut W,
+    partial: &'a mut Vec<u8>,
+}
+impl<W: Write> Write for Printable<'_, W> {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        let mut bytes = std::mem::take(self.partial);
+        let data = if bytes.is_empty() {
+            input
+        } else {
+            bytes.extend_from_slice(input);
+            &bytes
+        };
+        let mut chunks = data.utf8_chunks().peekable();
+        while let Some(chunk) = chunks.next() {
+            self.out
+                .write_all(termsafe::text(chunk.valid()).as_bytes())?;
+            if let Err(error) = std::str::from_utf8(chunk.invalid()) {
+                if error.error_len().is_none() && chunks.peek().is_none() {
+                    self.partial.extend_from_slice(chunk.invalid());
+                } else {
+                    self.out.write_all("�".as_bytes())?;
+                }
+            }
+        }
+        Ok(input.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
 #[derive(Default)]
 pub struct Tail {
     file: Option<File>,
     at: u64,
+    partial: Vec<u8>,
 }
 impl Tail {
     pub fn start(path: &Path, n: usize, follow: bool, w: &mut impl Write) -> io::Result<Self> {
@@ -58,11 +95,17 @@ impl Tail {
         };
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
-        w.write_all(last(&bytes, n))?;
+        let mut partial = Vec::new();
+        Printable {
+            out: w,
+            partial: &mut partial,
+        }
+        .write_all(last(&bytes, n))?;
         w.flush()?;
         Ok(Self {
             file: Some(file),
             at: bytes.len() as u64,
+            partial,
         })
     }
     pub fn poll(&mut self, path: &Path, w: &mut impl Write) -> io::Result<()> {
@@ -70,20 +113,26 @@ impl Tail {
             Some(old) => rotated(old, path)?,
             None => true,
         };
+        let mut writer = Printable {
+            out: w,
+            partial: &mut self.partial,
+        };
         // A missing path or a sharing violation during rename is transient.
         if reopen && let Ok(next) = File::open(path) {
             if let Some(mut old) = self.file.replace(next) {
-                io::copy(&mut old, w)?;
+                io::copy(&mut old, &mut writer)?;
             }
+            writer.partial.clear();
             self.at = 0;
         }
         if let Some(file) = &mut self.file {
             if file.metadata()?.len() < self.at {
                 file.rewind()?;
+                writer.partial.clear();
                 self.at = 0;
             }
-            self.at += io::copy(file, w)?;
-            w.flush()?;
+            self.at += io::copy(file, &mut writer)?;
+            writer.flush()?;
         }
         Ok(())
     }
@@ -106,7 +155,7 @@ pub fn run(user: &User<'_>, args: Log) -> io::Result<()> {
         return rt.block_on(async {
             let mut stop = crate::signals::subscribe()?;
             if tail.file.is_none() {
-                eprintln!("Waiting for {}", path.display());
+                eprintln!("Waiting for {}", termsafe::line(&path.to_string_lossy()));
             }
             loop {
                 tokio::select! {

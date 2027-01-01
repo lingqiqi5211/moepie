@@ -108,6 +108,8 @@ fn parser_hides_private_input_and_never_falls_back() {
     assert!(!s.path("v2").exists());
     assert!(run(Path::new("relative"), &["providers"]).is_err());
 }
+#[path = "cli_manage/diagnostics.rs"]
+mod diagnostics;
 #[path = "cli_manage/groups.rs"]
 mod group_commands;
 #[path = "cli_manage/keys.rs"]
@@ -116,6 +118,8 @@ mod key_commands;
 mod model_commands;
 #[path = "cli_manage/oidc.rs"]
 mod oidc_commands;
+#[path = "cli_manage/terminal.rs"]
+mod terminal;
 #[path = "cli_manage/usage.rs"]
 mod usage_commands;
 

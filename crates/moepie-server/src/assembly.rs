@@ -326,7 +326,9 @@ pub async fn serve(
 }
 fn open_error(error: Problem, cleanup: io::Result<()>) -> io::Error {
     if let Err(problem) = cleanup {
-        eprintln!("gateway: cleanup after failed listen: {problem}");
+        moepie_core::termsafe::diagnostic(format_args!(
+            "gateway: cleanup after failed listen: {problem}"
+        ));
     }
     error.into()
 }
@@ -357,7 +359,7 @@ fn hosts(place: &Place, env: &Environment, tls: bool) -> Vec<String> {
     }
     match PublicUrl::parse(&env.public_url, tls) {
         Ok(Some(public)) => hosts.push(public.host().into()),
-        Err(error) => eprintln!("{error}"),
+        Err(error) => moepie_core::termsafe::diagnostic(format_args!("{error}")),
         Ok(None) => (),
     }
     hosts

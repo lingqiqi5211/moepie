@@ -5,6 +5,10 @@ use moepie_core::providers::{
 };
 use std::io;
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/provider_preview.rs"]
+mod preview;
+
 pub(super) fn presets() -> String {
     let mut out = String::from("ID\tNAME\tREGIONS\n");
     for p in &providers::presets().presets {

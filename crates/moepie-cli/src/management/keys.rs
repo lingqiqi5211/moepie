@@ -162,7 +162,18 @@ impl Grant {
         if let Some(limit) = k.limits.as_slice().first() {
             value["limit"] = limit.issued_json();
         }
-        Ok(format!("{value:#}\n"))
+        // serde_json already escapes C0. Preserve DEL and C1 in the parsed
+        // value while keeping the bytes out of the terminal.
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        for c in format!("{value:#}\n").chars() {
+            if ('\u{7f}'..='\u{9f}').contains(&c) {
+                write!(out, "\\u{:04x}", u32::from(c)).expect("write to string");
+            } else {
+                out.push(c);
+            }
+        }
+        Ok(out)
     }
 }
 

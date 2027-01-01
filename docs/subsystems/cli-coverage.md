@@ -76,6 +76,23 @@ accepts a unit, plist or Run value, or how a login session displays a window.
 
 ## Logs, diagnostics and removal
 
+For the 0.1.20 comparison, `cli_manage/terminal.rs` checks printed reports,
+exit status, tabular labels and round trips of key names through JSON. Ordinary
+output and errors retain tabs and line feeds. They drop other control characters.
+A single field is trimmed and folds whitespace only when it contained controls.
+`cli_log.rs` also checks raw offsets and split UTF-8 sequences across reads,
+truncation and file rotation.
+
+Service diagnostics clean controls before applying the six `applog` masks.
+They then clip at a UTF-8 boundary, counting the notice and newline within
+256 KiB. This differs from clipping the raw text and adding the notice on
+top in 0.1.20. It keeps a partial secret out of the clipped entry and covers
+values that grow during masking. `cli_manage/diagnostics.rs` exercises the
+writer directly and through the listener. `directory_cli_entry` runs the CLI
+with a TLS configuration error and a closed stderr reader. Service errors keep
+the original exit status. The WSL guest uses stderr for control frames and
+bypasses this formatter. Desktop log rotation and crash reporting belong to T3-5.
+
 | 0.1.17 cases | Rust coverage or remaining work |
 | --- | --- |
 | `Folders`, `WebView`, `LogsOnEachSystem`, `LogSaysWhere`, `LogLastLines`, `LogRefusesWhatItDoesntKnow`, `LogFollows` | `portable_and_platform_specific_locations`, `log_tail_wait_append_truncate_and_rotation`, `cli_args.rs` log cases. `cli_log.rs` checks concurrent appends, shorter, equal and longer rotated logs, path gaps and Windows sharing violations. `TheAppWritesItsLog` belongs to the desktop application. |

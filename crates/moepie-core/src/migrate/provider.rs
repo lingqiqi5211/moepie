@@ -365,7 +365,12 @@ fn clean(p: &mut Value) {
                     *v = json!(s.trim().to_lowercase());
                 }
             }
-            "name" | "key" | "proxy" => trim(v),
+            "name" => {
+                if let Some(s) = v.as_str() {
+                    *v = json!(crate::termsafe::line(s));
+                }
+            }
+            "key" | "proxy" => trim(v),
             "models" => list(v),
             "firstToken" | "patience" => {
                 if let Some(n) = v.as_i64() {

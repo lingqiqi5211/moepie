@@ -46,6 +46,31 @@ fn records_that_worked_before_are_not_isolated() {
 }
 
 #[test]
+fn legacy_provider_names_are_normalized_without_isolating_the_provider() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    let source = root.join("providers.json");
+    let bytes = serde_json::to_vec(&serde_json::json!({"providers": [
+        {"id":"first", "name":"  Ol\u{1b}d\r\n  lab\u{7f}\u{85}el\twest ",
+         "chat":"https://first.invalid/v1", "key":"synthetic-a"},
+        {"id":"second", "name":"  My  Relay  ",
+         "chat":"https://second.invalid/v1", "key":"synthetic-b"}
+    ]}))
+    .unwrap();
+    fs::write(&source, &bytes).unwrap();
+    let report = Control::default().job(&env).import_legacy(false).unwrap();
+    assert!(
+        report.contains("Providers: 2. Keys: 2. Isolated: 0."),
+        "{report}"
+    );
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    let data = json(root.join("v2/providers.json"));
+    let rows = &data["providers"];
+    assert_eq!(rows[0]["name"], "Old label west");
+    assert_eq!(rows[1]["name"], "My  Relay");
+}
+
+#[test]
 fn calls_of_a_sign_in_are_never_a_providers() {
     let (_tmp, env) = sandbox("portable");
     let root = env.locate().unwrap().unwrap();
