@@ -160,9 +160,14 @@ UTF-8 bytes. Plugin names may be shown after the same checks. Route console
 output to stderr. Before queueing a console message, keep the first 32 KiB
 plus four bytes of each line, ending at a
 UTF-8 boundary. This matches the Rust diagnostic scanner and leaves room
-for the next line in the pipe. Rust still drains raw stderr line by line,
-dropping excess bytes after 4 MiB until the next LF. Never log wire bytes,
-options or parser exceptions.
+for the next line in the pipe. Rust drains raw stderr line by line,
+dropping excess bytes after 4 MiB until the next LF. EOF also ends a nonempty
+line. A registered logger receives the cleaned prefix of each nonempty
+message, including the final one during shutdown. The server worker currently
+discards those messages to keep arbitrary plugin text out of service logs.
+The 0.1.20 host wrote up to 16 KiB per stderr line. Review this difference
+when connecting the desktop application log. Never log wire bytes, options
+or parser exceptions.
 At shutdown, close renewal admission and wait for saves before draining
 queued stderr for up to one second. A transition from a positive renewal
 count to zero allows up to two seconds to finish draining and exit, always
@@ -324,7 +329,7 @@ the actual JavaScript host.
 | `SetProviderOptions`, `PluginOptions` | `cold_options_are_applied_on_first_start`, `queued_options_timeout_does_not_apply_later` use the real Bun host. |
 | Child cleanup and shutdown | `failed_wait_never_blocks_on_a_live_writer` injects a failed wait while the frame sender stays open. `renewal_tail_is_drained_before_bun_exits` checks the last line from Bun. `no_renewal_has_no_extended_shutdown` checks the short deadline. |
 | `StopLetsARenewalEnd`, `StopWithoutRenewalIsQuick`, `HeavyHostIsReplaced`, `LightHostIsKept`, `HeavyBoundFitsTheContainer` | `unsaved_renewals_survive_shutdown_and_replacement`, `least_cgroup_limit_including_parents_and_v1`, JS renewal and RSS tests |
-| `DrainStderrKeepsTheChildGoing`, `HostStartsPastAnOverlongStderrLine` | `oversized_console_lines_are_drained_and_redacted`, `raw_stderr_drains_past_the_line_limit`, `shutdown_is_bounded_with_an_unread_stderr_pipe`, `lifetime_and_log_limits_are_the_contract`. `runtime.test.ts` checks the console prefix and subsequent lines at UTF-8 boundaries. |
+| `DrainStderrKeepsTheChildGoing`, `HostStartsPastAnOverlongStderrLine` | `oversized_console_lines_are_drained_and_redacted`, `raw_stderr_drains_past_the_line_limit`, `shutdown_is_bounded_with_an_unread_stderr_pipe`, `lifetime_and_log_limits_are_the_contract`. `diagnostic_stream_drains_long_lines_and_keeps_the_unterminated_tail` checks one process, a multibyte line over 4 MiB, the cleaned next line and an unterminated last line on shutdown. `runtime.test.ts` checks the console prefix and subsequent lines at UTF-8 boundaries. |
 | `MuslBunKeptApartFromGlibc`, `pathBuns`, `inUseLocked` | `runtime_libc_selects_the_cache_and_release_together` simulates both Linux loaders. `home_bun_recovers_without_path_or_a_trial_directory` tries a real local executable. `missing_current_downloads_the_release_again` verifies a fresh checksum request. |
 | `BunTarget`, `BunTargetForMusl`, `WindowsOnArmGetsNativeBun`, `BunDefaultSums`, `MinBunIsBunVersion` | `release_targets_are_pinned_including_musl_and_android` covers the ten target names and checksum table shape. Native CPU selection still needs platform runs. |
 | `BunDownloadedAsMagpieBun`, `BunDownloadedBeforeTakesTheName`, `HostRunsAsMagpieBun`, `BunOnPathAfterDownloadFailed`, `DownloadBunDefaultSkipsOfficialSums`, `DownloadBunGoesThroughAFileLeftBehindNever` | `old_bun_cache_is_renamed_without_network`, `cached_runtime_uses_the_proxy_process_name`, `interrupted_or_corrupt_release_never_publishes_and_retry_uses_mirror` |

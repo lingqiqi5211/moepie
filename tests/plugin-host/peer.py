@@ -22,6 +22,11 @@ for line in sys.stdin:
     if method == "init":
         with open("starts", "a") as f:
             f.write(str(os.getpid()) + "\n")
+        if mode == "diagnostics":
+            # The first line exceeds the 4 MiB reader limit by more than one buffer.
+            sys.stderr.buffer.write("界".encode() * 1_420_000)
+            sys.stderr.buffer.write(b"discard\nnext\x07line account=fixture-row\n")
+            sys.stderr.buffer.flush()
         if mode == "silent":
             time.sleep(30)
         for i, spec in enumerate(req["params"]["plugins"]):
@@ -98,6 +103,9 @@ for line in sys.stdin:
             emit("renewing", count=0)
             wait_for_release("flushing")
             print("saved by", os.getpid(), file=sys.stderr, flush=True)
+        if mode == "diagnostics":
+            sys.stderr.buffer.write(b"last line")  # Only EOF ends this line.
+            sys.stderr.buffer.flush()
         emit("stopped", id=call)
         if mode in ("renew", "heavy"):
             time.sleep(.02)

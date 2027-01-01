@@ -360,6 +360,31 @@ async fn empty_list_never_starts_bun() {
     assert!(!s.path("starts").exists());
     h.shutdown().await.unwrap();
 }
+#[tokio::test]
+async fn diagnostic_stream_drains_long_lines_and_keeps_the_unterminated_tail() {
+    let s = TestSandbox::new();
+    let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = saved.clone();
+    let h = logged_host(
+        &s,
+        "diagnostics",
+        &["ok"],
+        Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+    );
+    assert!(h.get().await.unwrap().plugins[0].ok);
+    timeout(Duration::from_secs(10), h.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(starts(&s), 1);
+    let logs = saved.lock().unwrap();
+    assert_eq!(logs.len(), 3);
+    assert_eq!(logs[0].len(), 2046);
+    assert_eq!(logs[0], "界".repeat(682));
+    assert_eq!(logs[1], "next line [redacted]");
+    assert_eq!(logs[2], "last line");
+}
+
 #[test]
 fn lifetime_and_log_limits_are_the_contract() {
     let l = Limits::default();
