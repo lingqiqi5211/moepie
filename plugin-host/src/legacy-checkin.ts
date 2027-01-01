@@ -107,6 +107,34 @@ async function trae(ask: Ask): Promise<LegacyResult> {
   return { outcome: "claimed", credit: number((number(claim.data.credits) || credit) + number(claim.data.extra_credits)) };
 }
 
+function miniMaxData(reply: Reply) {
+  if (!reply.json) fail(ok(reply) ? "invalid_reply" : "http_error");
+  const base = reply.json.base_resp;
+  if (base != null && integer(row(base).status_code) !== 0) fail("vendor_refused");
+  if (!ok(reply)) fail("http_error");
+  return row(reply.json.data);
+}
+
+async function miniMax(ask: Ask): Promise<LegacyResult> {
+  const { days } = miniMaxData(await ask("status"));
+  if (days == null) return { outcome: "inactive" };
+  if (!Array.isArray(days)) fail("invalid_reply");
+  const today = days.map(value => {
+    const day = row(value);
+    return { today: flag(day.is_today ?? false), status: integer(day.status),
+      credit: number(day.points), streak: integer(day.day_no) };
+  }).find(day => day.today);
+  if (!today) return { outcome: "inactive" };
+  if (today.status === 3) return { outcome: "done", credit: today.credit, streak: today.streak };
+  if (today.status === 4) return { outcome: "ineligible" };
+  // Upstream tries the claim for every other numeric status, including 1.
+  const claimed = miniMaxData(await ask("claim"));
+  const result = integer(claimed.claim_result);
+  if (result !== 1 && result !== 2) fail("vendor_refused");
+  return { outcome: result === 1 ? "claimed" : "done",
+    credit: number(claimed.points) || today.credit, streak: integer(claimed.day_no) || today.streak };
+}
+
 const maxTime = 253_402_300_799_999; // last millisecond in year 9999
 const maxClaims = 32;
 function qoderTime(value: unknown): number {
@@ -173,7 +201,7 @@ export function createLegacyCheckin(bundled: unknown) {
       const ask = requester(profile, fetch, signal);
       try {
         const result = await (profile.kind === "workbuddy" ? workbuddy(ask) : profile.kind === "trae" ? trae(ask) :
-          qoder(ask, now));
+          profile.kind === "minimax" ? miniMax(ask) : qoder(ask, now));
         live(signal);
         return result;
       } catch (error) {

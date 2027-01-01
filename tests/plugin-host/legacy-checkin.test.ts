@@ -96,11 +96,13 @@ test("Trae distinguishes status and claim 9074 and carries forward the base cred
   }
 });
 
-test("neither MiniMax site has a fallback even with a loader", async () => {
+test("both MiniMax sites require the selected loader's fetch", async () => {
   for (const site of ["minimax-code", "minimax-code-global"]) {
-    const f = fixture(site, []);
-    expect(await f.run()).toEqual({ outcome: "failed", reason: "unsupported" });
-    expect(f.asked()).toEqual([]);
+    expect(await actions.run({ site, now, signal: new AbortController().signal }))
+      .toEqual({ outcome: "failed", reason: "unsupported" });
+    const f = fixture(site, [() => json({ data: { days: [] } })]);
+    expect(await f.run()).toEqual({ outcome: "inactive" });
+    expect(f.asked()).toHaveLength(1);
   }
 });
 

@@ -240,7 +240,9 @@ impl Inventory {
 
     fn bind(&self, key: &AccountKey, mode: Mode) -> Result<Bound> {
         let candidate = self.candidate(key)?;
-        let legacy = legacy_action(candidate)?;
+        if !candidate.supported() {
+            return Err(Error::Unsupported);
+        }
         if checkins::eligible(std::slice::from_ref(candidate), &self.settings.policy, mode)
             .is_empty()
         {
@@ -288,7 +290,7 @@ impl Inventory {
             candidate: candidate.clone(),
             seat: self.accounts.get(key).ok_or(Error::Changed)?.clone(),
             target,
-            legacy,
+            legacy: candidate.target().legacy.clone(),
         })
     }
 }
@@ -330,6 +332,7 @@ fn target(
         let old = LegacyAccount {
             site,
             tag: LegacyTag::from_hex(tag)?,
+            runnable: *runnable,
         };
         (None, Some(old), Route::Legacy(site))
     };
@@ -359,21 +362,6 @@ fn visible(p: &ProviderSettings) -> bool {
             serde_json::from_str::<Option<bool>>(raw.get())
                 .is_ok_and(|hidden| !hidden.unwrap_or_default())
         })
-}
-
-fn legacy_action(candidate: &Candidate) -> Result<Option<LegacyAccount>> {
-    match candidate.route() {
-        Route::Hook => Ok(None),
-        Route::Legacy(LegacySite::MiniMaxCode | LegacySite::MiniMaxCodeGlobal) => {
-            Err(Error::Unsupported)
-        }
-        Route::Legacy(_) => candidate
-            .target()
-            .legacy
-            .clone()
-            .map(Some)
-            .ok_or(Error::Changed),
-    }
 }
 
 struct Bound {
@@ -485,7 +473,6 @@ impl Runner {
         let keys: Vec<_> = inventory
             .eligible(job.mode)
             .into_iter()
-            .filter(|row| legacy_action(row).is_ok())
             .map(|row| row.target().key.clone())
             .collect();
         drop(inventory);

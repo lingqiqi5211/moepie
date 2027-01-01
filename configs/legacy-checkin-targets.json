@@ -11,6 +11,14 @@
       "status": "https://api.trae.cn/trae/api/v2/ug/checkin_credits/status",
       "claim": "https://api.trae.cn/trae/api/v2/ug/checkin_credits/claim"
     },
+    "minimax-code": {
+      "status": "https://agent.minimax.cn/minimax-cloud/api/v1/signin/status?timezone_id=Asia%2FShanghai",
+      "claim": "https://agent.minimax.cn/minimax-cloud/api/v1/signin/claim?timezone_id=Asia%2FShanghai"
+    },
+    "minimax-code-global": {
+      "status": "https://agent.minimax.io/minimax-cloud/api/v1/signin/status?timezone_id=Asia%2FShanghai",
+      "claim": "https://agent.minimax.io/minimax-cloud/api/v1/signin/claim?timezone_id=Asia%2FShanghai"
+    },
     "qoder": {
       "status": "https://openapi.qoder.sh/sash/api/v1/me/campaigns",
       "claim": "https://openapi.qoder.sh/sash/api/v1/me/campaigns/{campaignId}/claim"

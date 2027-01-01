@@ -41,5 +41,5 @@ export function checkinBinding(spec: string, key: string, saved: unknown, hook: 
   const field = mini && typeof row.realUserID === "string" && row.realUserID ? "realUserID" : "uid";
   const uid = row[field];
   if (!Object.hasOwn(row, field) || typeof uid !== "string" || !uid) return;
-  return { kind: "legacy", tag: tag(provider, uid), runnable: !mini && typeof loader === "function" };
+  return { kind: "legacy", tag: tag(provider, uid), runnable: typeof loader === "function" };
 }

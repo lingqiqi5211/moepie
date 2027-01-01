@@ -24,6 +24,7 @@ fn target(slot: &str, key: &str) -> Target {
         legacy: Some(LegacyAccount {
             site: LegacySite::WorkBuddy,
             tag: LegacyTag::of_old_key(key),
+            runnable: true,
         }),
     }
 }
@@ -62,6 +63,24 @@ fn write_old(root: &Path, file: File, key: &str) -> Vec<u8> {
     .unwrap();
     fs::write(root.join(file.name()), &bytes).unwrap();
     bytes
+}
+
+#[test]
+fn minimax_read_only_slot_does_not_hide_a_runnable_duplicate() {
+    let mut active = target("active", "minimax-code|shared");
+    active.key.provider = "minimax-code".into();
+    active.legacy.as_mut().unwrap().site = LegacySite::MiniMaxCode;
+    let mut passive = active.clone();
+    passive.key.id = "passive".into();
+    passive.legacy.as_mut().unwrap().runnable = false;
+    let candidates = resolve(&[passive, active]);
+    assert!(!candidates[0].supported());
+    assert!(candidates[1].supported());
+    for mode in [Mode::Manual, Mode::Automatic] {
+        let rows = eligible(&candidates, &Policy::default(), mode);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target().key.id, "active");
+    }
 }
 
 #[test]

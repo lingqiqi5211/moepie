@@ -57,16 +57,26 @@ test("a refresh changing the owner stops before invoking the check-in hook", asy
 });
 
 for (const provider of ["minimax-code", "minimax-code-global"]) {
-  test(`${provider} matches old rewards by realUserID without granting a fixed action`, () => {
+  test(`${provider} binds the owner and a nonempty realUserID or uid to its loader`, () => {
     const owner = "@magpie-community/opencode-minimax-auth";
     const saved = { realUserID: "user", uid: "other", __moepiePackage: owner };
     const tag = createHash("sha256").update(`moepie legacy checkin key\n${provider}|user`).digest("hex");
-    expect(checkinBinding(owner, provider, saved, undefined, () => {}))
-      .toEqual({ kind: "legacy", tag, runnable: false });
+    const run = { kind: "legacy", tag, runnable: true } as const;
+    expect(checkinBinding(owner, provider, saved, undefined, () => {})).toEqual(run);
+    expect(checkinBinding(owner + "@1.0.0", provider, { ...saved, realUserID: "", uid: "user" }, undefined, () => {}))
+      .toEqual(run);
+    expect(checkinBinding(owner, provider, saved, undefined, undefined)).toEqual({ ...run, runnable: false });
+    for (const identity of [{}, { uid: "" }, { uid: "", realUserID: "" }, { uid: 123 }]) {
+      expect(checkinBinding(owner, provider, identity, undefined, () => {})).toBeUndefined();
+    }
+    expect(checkinBinding(owner, provider, { ...saved, __moepiePackage: "other" }, undefined, () => {})).toBeUndefined();
+    expect(checkinBinding(owner, provider, saved, null, () => {})).toBeUndefined();
+    expect(checkinBinding(owner, provider, { ...saved, accountId: "user" }, () => {}, () => {}))
+      .toEqual({ kind: "hook", tag });
   });
 
   for (const native of [false, true]) {
-    test(`${provider} uses only the selected slot's existing hook`, async () => {
+    test(`${provider} rejects an unrelated loader ${native ? "and runs its own hook" : "without a hook"}`, async () => {
       await using sandbox = new Sandbox();
       sandbox.plugin("synthetic", `export default () => ({auth:{
         provider:${JSON.stringify(provider)},

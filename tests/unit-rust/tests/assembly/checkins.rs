@@ -11,6 +11,8 @@ use tokio::{
     time::{advance, resume},
 };
 
+#[path = "checkin_minimax.rs"]
+mod minimax;
 #[path = "checkin_rotation.rs"]
 mod rotation;
 

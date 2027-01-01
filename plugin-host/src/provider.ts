@@ -163,7 +163,7 @@ export async function legacyCheckin(context: Context, target: Target, tag: strin
   const owner = context.owners.get(provider);
   const auth = owner?.hooks.auth, loader = auth?.loader;
   if (publicOnly || !accounts || !owner || !auth || auth.checkin !== undefined ||
-      typeof loader !== "function" || provider.startsWith("minimax-code") || !legacyOwner(provider, owner.spec)) {
+      typeof loader !== "function" || !legacyOwner(provider, owner.spec)) {
     throw new Refusal("unsupported");
   }
   if (!binding || account.split("#")[0] !== provider) throw new Refusal("account_changed");

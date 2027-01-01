@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { Refusal } from "./auth-commit.ts";
 
-const sites = ["workbuddy", "trae-cn", "qoder", "qoder-cn"] as const;
+const sites = ["workbuddy", "trae-cn", "qoder", "qoder-cn", "minimax-code", "minimax-code-global"] as const;
 type Site = typeof sites[number];
-type Kind = "workbuddy" | "trae" | "qoder";
+type Kind = "workbuddy" | "trae" | "qoder" | "minimax";
 type Operation = "status" | "claim" | "probe";
 type Method = "GET" | "POST";
 export type Row = Record<string, unknown>;
@@ -48,9 +49,10 @@ export function profiles(data: unknown): ReadonlyMap<string, Profile> {
   for (const site of sites) {
     const entry = Object.hasOwn(entries, site) ? object(entries[site]) : undefined;
     if (!entry) configError();
-    const kind: Kind = site === "workbuddy" ? "workbuddy" : site === "trae-cn" ? "trae" : "qoder";
+    const kind: Kind = site === "workbuddy" ? "workbuddy" : site === "trae-cn" ? "trae" :
+      site === "qoder" || site === "qoder-cn" ? "qoder" : "minimax";
     const status = configUrl(entry.status);
-    if (status.search) configError();
+    if (status.search !== (kind === "minimax" ? "?timezone_id=Asia%2FShanghai" : "")) configError();
     if (typeof entry.claim !== "string") configError();
     if (kind === "qoder") {
       if (entry.claim !== `${status.href}/{campaignId}/claim`) configError();
@@ -83,10 +85,19 @@ function claimUrl(profile: Profile, id: string): string {
   return profile.claim.replace("{campaignId}", encodeURIComponent(id));
 }
 function statusMethod(profile: Profile): Method {
-  return profile.kind === "qoder" ? "GET" : "POST";
+  return profile.kind === "qoder" || profile.kind === "minimax" ? "GET" : "POST";
 }
-function headers(profile: Profile): Headers {
+// MiniMax's legacy web protocol, as in magpie's minimax_checkin.go. The
+// account's plugin supplies authentication separately, inside the host.
+const miniMaxWebSalt = "I*7Cf%WZ#S&%1RlZJ&C2";
+function headers(profile: Profile, method: Method, seconds: string): Headers {
   const h = new Headers({ accept: "application/json", "content-type": "application/json" });
+  if (profile.kind === "minimax") {
+    const body = method === "POST" ? "{}" : "";
+    const signature = createHash("md5").update(seconds + miniMaxWebSalt + body).digest("hex");
+    h.set("x-timestamp", seconds);
+    h.set("x-signature", signature);
+  }
   if (profile.userAgent) h.set("user-agent", profile.userAgent);
   return h;
 }
@@ -98,7 +109,9 @@ export function allowsRequest(profile: Profile, url: string, init: CheckinInit, 
   const method = init.method;
   if (method !== "GET" && method !== "POST") return false;
   if (init.body !== (method === "POST" ? "{}" : undefined)) return false;
-  const expected = [...headers(profile)];
+  const seconds = init.headers.get("x-timestamp") ?? "";
+  if (profile.kind === "minimax" && !/^\d{1,12}$/.test(seconds)) return false;
+  const expected = [...headers(profile, method, seconds)];
   if ([...init.headers].length !== expected.length || expected.some(([key, value]) => init.headers.get(key) !== value)) return false;
   if (url === profile.status) return method === statusMethod(profile);
   if (method !== "POST") return false;
@@ -173,7 +186,8 @@ export function requester(profile: Profile, fetch: CheckinFetch, signal: AbortSi
     const url = op === "status" ? profile.status : op === "probe" ? profile.probe :
       profile.kind === "qoder" ? claimUrl(profile, id ?? "") : profile.claim;
     const method = op === "status" ? statusMethod(profile) : "POST";
-    const init: CheckinInit = { method, headers: headers(profile), signal, redirect: "manual", credentials: "omit",
+    const seconds = String(Math.floor(Date.now() / 1000));
+    const init: CheckinInit = { method, headers: headers(profile, method, seconds), signal, redirect: "manual", credentials: "omit",
       ...(method === "POST" ? { body: "{}" as const } : {}) };
     if (!url || !allowsRequest(profile, url, init, signal)) throw new Refusal("invalid_request");
     const response = await send(fetch, url, init);

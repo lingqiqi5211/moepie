@@ -155,6 +155,7 @@ const entity = ["content-encoding", "content-language", "content-location", "con
 type Options = RequestInit & { proxy?: unknown };
 const fixedKeys = new Set(["method", "headers", "body", "signal", "redirect", "credentials"]);
 const fixedCheckin = new AsyncLocalStorage<null | {
+  signature: string | null; timestamp: string | null;
   url: string; method: string; body?: string; signal: AbortSignal; check: () => void; open: boolean; used: boolean;
 }>();
 
@@ -165,7 +166,8 @@ export function preparingCheckin<T>(work: () => T) {
 }
 
 export async function throughCheckinFetch(url: string, init: CheckinInit, check: () => void, work: () => Promise<Response>) {
-  const fixed = { url, method: init.method, body: init.body, signal: init.signal, check, open: true, used: false };
+  const fixed = { url, method: init.method, body: init.body, signal: init.signal, check, open: true, used: false,
+    signature: init.headers.get("x-signature"), timestamp: init.headers.get("x-timestamp") };
   try {
     const response = await fixedCheckin.run(fixed, work);
     if (fixed.used) return response;
@@ -228,10 +230,12 @@ export function routedFetch(send: typeof fetch) {
     const fixed = fixedCheckin.getStore();
     if (fixed === null) throw new Refusal("refused");
     if (fixed) {
+      const headers = new Headers(init?.headers);
       if (!scope || !fixed.open || fixed.used || input !== fixed.url || !init ||
           init.method !== fixed.method || init.body !== fixed.body || init.signal !== fixed.signal ||
-          init.redirect !== "manual" || init.credentials !== "omit" ||
-          Object.keys(init).some(key => !fixedKeys.has(key)) || new Headers(init.headers).has("host")) {
+          init.redirect !== "manual" || init.credentials !== "omit" || headers.has("host") ||
+          (fixed.signature !== null && (headers.get("x-signature") !== fixed.signature ||
+            headers.get("x-timestamp") !== fixed.timestamp)) || Object.keys(init).some(key => !fixedKeys.has(key))) {
         throw new Refusal("refused");
       }
       fixed.check();

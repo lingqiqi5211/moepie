@@ -1,5 +1,5 @@
 //! Trusted local read. Keep presentation separate from scheduling and HTTP reports.
-use super::{AccountKey, Error, Inventory, Job, Local, MANUAL_BUDGET, Mode, Result, legacy_action};
+use super::{AccountKey, Error, Inventory, Job, Local, MANUAL_BUDGET, Mode, Result};
 use moepie_core::quotas::{
     Card, Checkin, LocatedCard,
     checkins::{FailureReason, Reading, Shown},
@@ -29,7 +29,7 @@ impl Local {
         spawn_blocking(move || {
             let inventory = Inventory::read(&runtime, &job)?;
             let row = inventory.candidate(&key)?;
-            let supported = legacy_action(row).is_ok();
+            let supported = row.supported();
             let automatic = supported
                 && inventory
                     .eligible(Mode::Automatic)

@@ -93,6 +93,8 @@ fn valid_digest(value: &str) -> bool {
 pub struct LegacyAccount {
     pub site: LegacySite,
     pub tag: LegacyTag,
+    /// A matching identity can display an old reward even without a loader.
+    pub runnable: bool,
 }
 
 #[derive(Clone)]
@@ -221,9 +223,17 @@ impl Candidate {
                 .is_some_and(|alias| policy.legacy_off.contains(&alias.tag))
     }
 
+    pub fn supported(&self) -> bool {
+        match self.route {
+            Route::Hook => true,
+            Route::Legacy(_) => self.target.legacy.as_ref().is_some_and(|old| old.runnable),
+        }
+    }
+
     pub fn eligible(&self, policy: &Policy, mode: Mode) -> bool {
         let target = &self.target;
-        !policy.discovery_off
+        self.supported()
+            && !policy.discovery_off
             && target.on
             && !self.off(policy)
             && (mode == Mode::Manual || target.automatic && target.provider_on)
