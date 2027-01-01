@@ -27,6 +27,24 @@ older `auth` when the row has usable legacy credentials and updates the
 `agyUnified` sidecar. The login write preserves sibling rows as raw JSON,
 including their existing IDs, pause fields and unknown fields.
 
+Before querying a local Windows program, `Home::check_version` reads up to
+4 KiB. If the PE32 or PE32+ header identifies a GUI executable, sign-in
+returns `Unavailable` without starting it. A missing, unreadable or
+unrecognized header leaves the normal version check in place. Discovery
+looks for `agy.exe` in absolute directories. The check does not inspect a
+WSL launcher or resolve batch wrappers. Batch and Electron wrapper handling
+belongs with support for those launchers.
+
+[Header tests](../../tests/unit-rust/src/private/agy_version.rs) cover both
+subsystems, broken signatures, short files and the 4 KiB boundary. On
+Windows, synthetic GUI and console programs in a directory with spaces
+confirmed the start markers for both a supplied path and discovery through a
+quoted PATH entry. A separate parent and child held loopback connections
+until the five-second timeout or cancellation ended both processes.
+[Unix process tests](../../tests/unit-rust/tests/proc/version.rs) exercise
+those two paths. `a_command_that_ends_leaves_nothing_running` also checks
+that a normally exiting command leaves no descendant behind.
+
 Antigravity callers can read eligible unified material with
 `accounts::antigravity::Saved::renewable` and obtain its fingerprint with
 `Token::observed`. Use `Token::live_at` to check for a nonempty access token

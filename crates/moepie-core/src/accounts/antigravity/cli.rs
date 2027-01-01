@@ -135,6 +135,10 @@ impl Home {
     }
 
     pub async fn check_version(&self) -> Result<(), Error> {
+        #[cfg(windows)]
+        if matches!(self.cli.mode, Launch::Local) && opens_window(&self.cli.program).await {
+            return Err(Error::Unavailable);
+        }
         let mut child = self
             .command(&["--version"])
             .stdin(Stdio::null())
@@ -292,6 +296,43 @@ async fn usage(command: Tool) -> Result<Vec<u8>, Error> {
         }
     }
 }
+
+// CREATE_NO_WINDOW hides a console, but a GUI executable can still open its own window.
+// As in guiPE, only skip a recognized GUI subsystem in the first 4 KiB.
+#[cfg(windows)]
+async fn opens_window(program: &Path) -> bool {
+    let Ok(file) = tokio::fs::File::open(program).await else {
+        return false;
+    };
+    let mut bytes = Vec::with_capacity(4096);
+    if file.take(4096).read_to_end(&mut bytes).await.is_err()
+        || bytes.len() < 64
+        || !bytes.starts_with(b"MZ")
+    {
+        return false;
+    }
+    let offset = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+    let Some(pe) = bytes.get(offset..) else {
+        return false;
+    };
+    // The optional header starts after the signature and the 20-byte COFF header.
+    let Some(optional) = pe.get(24..) else {
+        return false;
+    };
+    offset >= 64
+        && pe.starts_with(b"PE\0\0")
+        && optional.len() >= 70
+        && matches!(
+            u16::from_le_bytes([optional[0], optional[1]]),
+            0x10b | 0x20b
+        )
+        && u16::from_le_bytes([optional[68], optional[69]]) == 2
+}
+
+#[cfg(windows)]
+#[cfg(test)]
+#[path = "../../../../../tests/unit-rust/src/private/agy_version.rs"]
+mod version_tests;
 
 fn version_triplet(word: &str) -> Option<[u32; 3]> {
     let value = word.strip_prefix('v').unwrap_or(word);

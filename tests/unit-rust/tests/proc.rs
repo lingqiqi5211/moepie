@@ -12,6 +12,9 @@ const SOON: Duration = Duration::from_secs(20);
 #[cfg(any(unix, windows))]
 #[path = "proc/terminal.rs"]
 mod terminal;
+#[cfg(unix)]
+#[path = "proc/version.rs"]
+mod version;
 
 /// What the test program does when `helper` starts it again: `parent` starts a
 /// `child`, and both connect to the test, which so sees each of them end.
