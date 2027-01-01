@@ -292,13 +292,6 @@ pub struct Target<'a> {
     pub root: Option<(&'a Group, &'a [Member])>,
 }
 
-fn decision_model(generation: &Generation, provider: &str, model: &str) -> bool {
-    generation
-        .catalog
-        .listing(provider)
-        .is_some_and(|l| l.decision(model).is_some())
-}
-
 impl Target<'_> {
     /// Mirror Expansion::provider before any balances are known. A cap can
     /// introduce a containing group even without an explicit fallback.
@@ -313,8 +306,7 @@ impl Target<'_> {
         let mut add = |p: &str, m: &str| {
             ids.entry(p.to_owned()).or_default().insert(m.to_owned());
         };
-        let eligible =
-            |p: &str, m: &str| !groups.model_disabled(p, m) && !decision_model(generation, p, m);
+        let eligible = |p: &str, m: &str| !groups.model_disabled(p, m) && !groups.decision(p, m);
         let enabled = |m: &&Member| eligible(&m.provider, &m.model);
         if let Some((group, members)) = self.root {
             if identity.is_none_or(|key| key.allows_group(groups, group, members)) {

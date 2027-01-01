@@ -304,6 +304,11 @@ async fn managed_codex_login_can_add_a_new_seat_without_reassigning_the_target()
     }
 }
 
+const DEVICE_CODE: &str = "/api/accounts/deviceauth/usercode";
+const DEVICE_POLL: &str = "/api/accounts/deviceauth/token";
+const TOKEN: &str = "/oauth/token";
+const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+
 fn approved() -> Value {
     json!({"authorization_code":"private-grant","code_verifier":"private-verifier"})
 }
@@ -328,33 +333,74 @@ async fn device_requires_no_listener_accepts_both_spellings_and_pending_response
         .await;
         let (adapter, rt) = host(h.home(), v.addr, v.addr.port());
         let sign = adapter
-            .sign_ins(rt)
+            .sign_ins(rt.clone())
             .with_listener(|_| panic!("device must not listen"));
         let a = sign.add(scope(), Some(Method::Device)).await.unwrap();
         assert_eq!(a.device_code.as_deref(), Some("ABCD"));
+        assert_eq!(
+            a.sign_in_url,
+            Some(format!("http://{}/codex/device", v.addr))
+        );
         assert!(a.callback_port.is_none());
+        assert!(!a.paste_callback);
+        assert!(matches!(
+            sign.submit(
+                &scope(),
+                &a.login_id,
+                "http://localhost/auth/callback?code=synthetic"
+            ),
+            Err(Error::Callback)
+        ));
         redacted(&a);
         let result = finish(&sign, &a.login_id).await;
         sign.shutdown().await;
         redacted(&result);
         assert!(matches!(result.state, LoginState::Connected));
-        let calls = v.calls.lock().unwrap();
-        assert_eq!(calls.len(), 5);
-        assert_eq!(calls[0].0, "/api/accounts/deviceauth/usercode");
-        for (path, body) in &calls[1..4] {
-            assert_eq!(path, "/api/accounts/deviceauth/token");
+        {
+            let calls = v.calls.lock().unwrap();
+            assert_eq!(calls.len(), 5);
+            assert_eq!(calls[0].0, DEVICE_CODE);
             assert_eq!(
-                serde_json::from_str::<Value>(body).unwrap(),
-                json!({"device_auth_id":"private-poll","user_code":"ABCD"})
+                serde_json::from_str::<Value>(&calls[0].1).unwrap(),
+                json!({"client_id":CLIENT_ID})
             );
+            for (path, body, _) in &calls[1..4] {
+                assert_eq!(path, DEVICE_POLL);
+                assert_eq!(
+                    serde_json::from_str::<Value>(body).unwrap(),
+                    json!({"device_auth_id":"private-poll","user_code":"ABCD"})
+                );
+            }
+            assert!(
+                calls
+                    .iter()
+                    .all(|call| call.2.as_deref() == Some("codex_cli_rs"))
+            );
+            assert_eq!(calls[4].0, TOKEN);
+            let form = params(&format!("http://localhost/?{}", calls[4].1));
+            assert_eq!(
+                form["redirect_uri"],
+                format!("http://{}/deviceauth/callback", v.addr)
+            );
+            assert_eq!(form["client_id"], CLIENT_ID);
+            assert_eq!(form["grant_type"], "authorization_code");
+            assert_eq!(form["code_verifier"], "private-verifier");
+            assert_eq!(form["code"], "private-grant");
         }
-        let form = params(&format!("http://localhost/?{}", calls[4].1));
+        v.stop().await;
+        let key = key(&result.account_id);
+        let db = library(&h);
+        let saved = db.saved("codex").unwrap().get(&key).unwrap();
+        let primary = read(&h, ".codex/auth.json");
+        assert_eq!(seat(&saved).unwrap(), "ws-one");
+        assert!(!saved.login.on);
+        assert_eq!(primary["tokens"]["account_id"], "ws-one");
+        assert_eq!(primary["tokens"]["refresh_token"], "rotate-private-access");
         assert_eq!(
-            form["redirect_uri"],
-            format!("http://{}/deviceauth/callback", v.addr)
+            serde_json::from_str::<Value>(saved.record.get()).unwrap()["auth"],
+            primary
         );
-        assert_eq!(form["code_verifier"], "private-verifier");
-        assert_eq!(form["code"], "private-grant");
+        assert_primary(&rt, &key);
     }
     let h = home();
     let v = Vendor::serve(vec![(404, json!({"error":"private-error"}))]).await;
@@ -367,7 +413,29 @@ async fn device_requires_no_listener_accepts_both_spellings_and_pending_response
     sign.shutdown().await;
     assert_eq!(v.calls.lock().unwrap().len(), 1);
     assert!(!h.path("logins.json").exists());
+    v.stop().await;
 }
+
+fn assert_primary(rt: &Runtime, key: &AccountKey) {
+    rt.reload().unwrap();
+    let frame = rt.pin();
+    let accounts = frame
+        .accounts
+        .as_ref()
+        .unwrap()
+        .snapshot(&frame.generation.providers, Timestamp::UNIX_EPOCH)
+        .unwrap();
+    let active: Vec<_> = accounts.accounts["codex"]
+        .iter()
+        .filter(|row| row.login.active)
+        .map(|row| &row.login.key)
+        .collect();
+    assert_eq!(active, [key]);
+}
+
+#[path = "device.rs"]
+mod device;
+
 async fn respond(listener: &TcpListener, reply: Option<(u16, Value)>) {
     let (mut stream, _) = timeout(LIMIT, listener.accept()).await.unwrap().unwrap();
     let mut bytes = [0; 8192];
@@ -379,13 +447,21 @@ async fn respond(listener: &TcpListener, reply: Option<(u16, Value)>) {
             > 0
     );
     if let Some((status, body)) = reply {
-        let content = body.to_string();
-        let text = format!(
-            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",
-            content.len()
-        );
-        stream.write_all(text.as_bytes()).await.unwrap();
+        write_reply(&mut stream, status, body).await.unwrap();
     }
+}
+
+async fn write_reply(
+    stream: &mut tokio::net::TcpStream,
+    status: u16,
+    body: Value,
+) -> std::io::Result<()> {
+    let content = body.to_string();
+    let text = format!(
+        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",
+        content.len()
+    );
+    stream.write_all(text.as_bytes()).await
 }
 #[tokio::test]
 async fn device_stops_after_five_consecutive_transport_failures_but_pending_resets_them() {

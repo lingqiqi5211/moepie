@@ -197,7 +197,7 @@ impl<'a> Expansion<'a> {
         }
     }
     pub fn decision(&self, m: &Member) -> bool {
-        super::decision_model(self.generation, &m.provider, &m.model)
+        self.generation.groups.decision(&m.provider, &m.model)
     }
     pub fn direct(&self, target: &str, name: &str) -> Result<Member, NoRoute> {
         let groups = &self.generation.groups;

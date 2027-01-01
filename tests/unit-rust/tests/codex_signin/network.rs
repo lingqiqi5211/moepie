@@ -6,7 +6,7 @@ mod grants;
 mod review;
 use axum::{
     Router,
-    http::{StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri},
     routing::post,
 };
 use moepie_core::accounts::codex::Auth;
@@ -17,12 +17,15 @@ use std::{
 use tokio::{
     io::AsyncWriteExt,
     net::TcpListener,
+    task::JoinHandle,
     time::{sleep, timeout},
 };
 const LIMIT: Duration = Duration::from_secs(30);
+type Call = (String, String, Option<String>);
 struct Vendor {
     addr: SocketAddr,
-    calls: Arc<Mutex<Vec<(String, String)>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
+    server: JoinHandle<std::io::Result<()>>,
 }
 impl Vendor {
     async fn serve(replies: Vec<(u16, Value)>) -> Self {
@@ -31,15 +34,28 @@ impl Vendor {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let log = calls.clone();
         let replies = Arc::new(replies);
-        let app = Router::new().fallback(post(move |uri: Uri, body: String| {
-            let mut log = log.lock().unwrap();
-            let i = log.len();
-            log.push((uri.path().to_owned(), body));
-            let (status, body) = replies.get(i).cloned().unwrap_or((500, Value::Null));
-            async move { (StatusCode::from_u16(status).unwrap(), body.to_string()) }
-        }));
-        tokio::spawn(axum::serve(listener, app).into_future());
-        Self { addr, calls }
+        let app =
+            Router::new().fallback(post(move |uri: Uri, headers: HeaderMap, body: String| {
+                let mut log = log.lock().unwrap();
+                let i = log.len();
+                let originator = headers
+                    .get("originator")
+                    .map(|v| v.to_str().unwrap().to_owned());
+                log.push((uri.path().to_owned(), body, originator));
+                let (status, body) = replies.get(i).cloned().unwrap_or((500, Value::Null));
+                async move { (StatusCode::from_u16(status).unwrap(), body.to_string()) }
+            }));
+        let server = tokio::spawn(axum::serve(listener, app).into_future());
+        Self {
+            addr,
+            calls,
+            server,
+        }
+    }
+
+    async fn stop(self) {
+        self.server.abort();
+        assert!(self.server.await.unwrap_err().is_cancelled());
     }
 }
 fn host(root: &Path, addr: SocketAddr, port: u16) -> (Arc<ChatGpt>, Arc<Runtime>) {

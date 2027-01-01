@@ -70,6 +70,20 @@ fn draft_validation() {
     );
 }
 #[test]
+fn draft_distinguishes_empty_answers_from_invalid_json() {
+    let s = snap(json!({}));
+    let fail = |text: &str| s.draft(text, &["a/x".into()], "", None).unwrap_err();
+    for text in ["no", "{bad JSON}", "<think>private reasoning</think>no"] {
+        assert_eq!(fail(text), Error::Invalid("draft JSON"));
+    }
+    for text in ["", " \n", "<think>private reasoning</think>\n"] {
+        let error = fail(text);
+        assert_eq!(error.to_string(), "the model answered with nothing");
+        assert!(!format!("{error:?}").contains("private reasoning"));
+    }
+}
+
+#[test]
 fn draft_errors() {
     let s = snap(json!({}));
     let fail = |v: serde_json::Value| {

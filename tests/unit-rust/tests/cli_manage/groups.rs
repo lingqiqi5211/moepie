@@ -18,6 +18,45 @@ fn rejected(s: &TestSandbox, commands: &[&str]) {
     }
 }
 #[test]
+fn unlisted_decision_members_follow_provider_enablement_and_survive_edits() {
+    let s = fixture();
+    seed(&s);
+    let mut judge = ProviderSettings::new("judge");
+    judge.decide = Some("http://127.0.0.1:12345/decide".into());
+    judge.models = vec!["manual".into()];
+    judge.add_key("synthetic-judge", None).unwrap();
+    providers(&s).insert(judge).unwrap();
+    let added = run(
+        s.home(),
+        &[
+            "group",
+            "add",
+            "Judges",
+            "models=judge/unlisted,judge/manual",
+        ],
+    );
+    assert!(added.is_ok(), "{added:?}");
+    assert_eq!(group(&s).members, ["judge/unlisted", "judge/manual"]);
+    rejected(
+        &s,
+        &[
+            "group set judges models+=relay/a",
+            "group add Mixed models=relay/a,judge/other",
+            "group add Ordinary models=relay/other",
+        ],
+    );
+    invoke(&s, "provider off judge");
+    rejected(&s, &["group set judges models+=judge/another"]);
+    invoke(
+        &s,
+        "group set judges name=Review models=judge/unlisted,judge/manual",
+    );
+    let edited = group(&s);
+    assert_eq!(edited.name, "Review");
+    assert_eq!(edited.members, ["judge/unlisted", "judge/manual"]);
+}
+
+#[test]
 fn fallback_uses_the_same_targets_as_routing() {
     let s = fixture();
     seed(&s);

@@ -135,6 +135,8 @@ pub enum Error {
     Missing,
     #[error("unknown group: {0}")]
     MissingGroup(String),
+    #[error("the model answered with nothing")]
+    EmptyDraft,
     #[error("unoffered draft members: {0}")]
     DraftMembers(String),
     #[error("invalid draft routing: {0}")]

@@ -2,6 +2,94 @@ mod groups;
 use groups::*;
 use moepie_core::{catalog::Preferences, routes::groups::*};
 use serde_json::{json, value::to_raw_value};
+fn decision_inputs() -> Inputs {
+    let mut dedicated = provider("judge", &["manual"]);
+    dedicated.decide = Some("http://127.0.0.1:12345/decide".into());
+    dedicated.endpoints = Default::default();
+    let mut disabled = dedicated.clone();
+    disabled.id = "off".into();
+    disabled.enabled = false;
+    // Snapshot construction never sends requests. Loopback is ready without a key.
+    let mut local = dedicated.clone();
+    local.id = "local".into();
+    local.keys.clear();
+    let mut idle = local.clone();
+    idle.id = "idle".into();
+    idle.decide = Some("https://idle.example.invalid/decide".into());
+    let mut chat = provider("chat", &["ordinary"]);
+    chat.endpoints.chat = Some("http://127.0.0.1:12345/chat".into());
+    chat.decide = dedicated.decide.clone();
+    inputs(
+        vec![dedicated, disabled, idle, local, chat],
+        Preferences::default(),
+    )
+}
+
+#[test]
+fn unlisted_decision_members_cannot_mix_with_chat_even_when_off_or_idle() {
+    let inputs = decision_inputs();
+    let listed = inputs.catalog.listing("off").unwrap().decisions[0]
+        .id
+        .clone();
+    let s = Snapshot::build(inputs, Config::default());
+    let kept = ["off/unlisted".to_owned(), "idle/unlisted".to_owned()];
+    for id in &kept {
+        assert_eq!(s.member_id(id, &kept), Ok(id.clone()));
+    }
+    let local = "local/unlisted";
+    assert_eq!(s.member_id(local, &[]), Ok(local.to_owned()));
+    let refused = [
+        "off/unlisted",
+        "idle/unlisted",
+        listed.as_str(),
+        "chat/unlisted",
+        "judge/ ",
+        "missing/unlisted",
+    ];
+    assert_eq!(
+        refused.map(|id| (id, s.member_id(id, &[]))),
+        refused.map(|id| (id, Err(Error::Invalid("unknown model"))))
+    );
+    for member in [
+        "judge/unlisted",
+        "judge/manual",
+        "off/unlisted",
+        "idle/unlisted",
+    ] {
+        let mixed = group(json!({"id":"mixed","members":[member,"chat/ordinary"]}));
+        assert_eq!(
+            s.save(mixed),
+            Err(Error::Invalid(
+                "decision group cannot mix conversation settings"
+            )),
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn decision_group_accepts_qualified_names_outside_the_picks_but_is_not_chat() {
+    let s = Snapshot::build(decision_inputs(), Config::default());
+    let member = "judge/unlisted";
+    assert_eq!(s.member_id(member, &[]), Ok(member.to_owned()));
+    assert_eq!(s.route(member), Some(("judge".into(), "unlisted".into())));
+    assert_eq!(s.route("chat/unlisted"), None);
+    let config = s
+        .save(group(
+            json!({"id":"judges","members":[member,"judge/manual"]}),
+        ))
+        .unwrap();
+    let saved = Snapshot::build(decision_inputs(), config);
+    let (_, members) = saved.find("group/judges").unwrap();
+    assert_eq!(paths(members), ["judge/unlisted", "judge/manual"]);
+    assert!(saved.entries().iter().all(|entry| entry.group != "judges"));
+    let nested = group(json!({"id":"parent","members":["group/judges"]}));
+    assert_eq!(
+        saved.save(nested).unwrap_err(),
+        Error::Invalid("nested decision group")
+    );
+}
+
 #[test]
 fn auto_identity() {
     let mut prefs = Preferences::default();

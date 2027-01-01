@@ -36,6 +36,8 @@ mod continuing;
 mod counts;
 #[path = "run/credentials.rs"]
 mod credentials;
+#[path = "run/decision.rs"]
+mod decision;
 #[path = "run/deferred.rs"]
 mod deferred;
 #[path = "run/disclosure.rs"]

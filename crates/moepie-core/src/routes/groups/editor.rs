@@ -45,7 +45,7 @@ impl Snapshot {
         }
         self.save(group)
     }
-    /// Only offered models can become new members. A temporarily unavailable
+    /// New decision members need a routable provider. A temporarily unavailable
     /// saved member can still be retained when the rest of the group changes.
     pub fn member_id(&self, name: &str, keep: &[String]) -> Result<String, Error> {
         let name = unprefix(name);
@@ -64,7 +64,7 @@ impl Snapshot {
         } else if keep.iter().any(|s| s == base)
             || base
                 .split_once('/')
-                .is_some_and(|(p, m)| self.decision(p, m))
+                .is_some_and(|(p, m)| self.routable.contains(p) && self.decision(p, m))
         {
             base.into()
         } else if let Some(e) = self.models.iter().find(|e| e.id.eq_ignore_ascii_case(base)) {

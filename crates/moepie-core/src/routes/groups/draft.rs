@@ -57,6 +57,9 @@ impl Snapshot {
         before: Option<&Group>,
     ) -> Result<Draft, Error> {
         let text = answer.split_once("</think>").map_or(answer, |(_, s)| s);
+        if text.trim().is_empty() {
+            return Err(Error::EmptyDraft);
+        }
         let invalid = Error::Invalid("draft JSON");
         let mut obj: serde_json::Value =
             serde_json::from_str(share::object(text).ok_or_else(|| invalid.clone())?)

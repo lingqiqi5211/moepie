@@ -9,7 +9,14 @@ struct Walk {
     at: usize,
 }
 impl Snapshot {
-    pub(super) fn decision(&self, p: &str, m: &str) -> bool {
+    /// A dedicated decision endpoint accepts names beyond its catalog. Saved
+    /// members keep this identity even when their provider is off or idle.
+    pub fn decision(&self, p: &str, m: &str) -> bool {
+        if let Some(&i) = self.providers.get(p)
+            && catalog::decisions_only(&self.inputs.providers.providers[i])
+        {
+            return !m.trim().is_empty();
+        }
         self.inputs
             .catalog
             .listing(p)

@@ -122,6 +122,20 @@ async fn listed_seats_show_only_their_models_and_obey_restricted_grants() {
         Default::default(),
         &["fixture".into()].into(),
     ));
+    // A plugin publishes account-only chat models without a conversation URL.
+    // That alone must never turn it into a dedicated decision provider.
+    assert_eq!(
+        g.groups.member_id("fixture/left", &[]),
+        Ok("fixture/left".into())
+    );
+    let chat = g.groups.check(groups::Group {
+        id: "plugin-chat".into(),
+        members: vec!["fixture/left".into(), "fixture/right".into()],
+        levels: vec!["low".into(), "high".into()],
+        ..Default::default()
+    });
+    assert!(chat.is_ok(), "plugin chat group rejected: {chat:?}");
+    assert_eq!(chat.unwrap().levels, ["low", "high"]);
     let frame = Arc::new(Frame::new(Arc::new(g), None));
     let mut services = Services::memory(Arc::new(SystemClock));
     services.accounts = Some(Arc::new(HostAccounts));

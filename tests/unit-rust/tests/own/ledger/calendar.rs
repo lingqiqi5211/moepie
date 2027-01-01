@@ -146,6 +146,136 @@ async fn group_order_and_row_paging() {
     assert_eq!(v["groups"][199]["id"], "none");
     assert_eq!(v["rows"][0]["session"], "s2");
 }
+const SESSION_FIRST: &str = "2026-09-10T10:00:00.123456Z";
+const SESSION_LAST: &str = "2026-09-30T11:30:00.987654Z";
+const SWITCHED: &str = "2026-09-20T11:00:00Z";
+const REJECTED: &str = "2026-09-20T11:01:00Z";
+const SECOND_SESSION: &str = "2026-09-15T12:00:00Z";
+const NO_SESSION: &str = "2026-09-18T12:00:00Z";
+
+#[tokio::test]
+async fn session_groups_survive_ungrouped_reads_and_sqlite_reopen() {
+    let h = TestSandbox::new();
+    let db = SqliteLedger::open(h.home()).unwrap();
+    for (time, session, input, output, cache_read, served, status) in [
+        (SESSION_FIRST, "s1", 100, 20, 50, "", 200),
+        (SWITCHED, "s1", 200, 40, 0, "gpt-6-mini", 200),
+        (REJECTED, "s1", 900, 90, 0, "", 429),
+        (SECOND_SESSION, "s2", 300, 60, 0, "", 200),
+        (NO_SESSION, "", 50, 10, 0, "", 200),
+        (SESSION_LAST, "s1", 400, 80, 0, "", 200),
+    ] {
+        let (agent, provider, model) = if session == "s2" {
+            ("claude-code", "anthropic", "claude-sonnet-5")
+        } else {
+            ("codex", "relay", "gpt-6")
+        };
+        let row = Record {
+            time: time.into(),
+            session: session.into(),
+            agent: agent.into(),
+            provider: provider.into(),
+            model: model.into(),
+            served: served.into(),
+            input,
+            output,
+            cache_read,
+            status,
+            rejected: status == 429,
+            cost: Some(0.25),
+            ..Default::default()
+        };
+        db.try_append(row.recorded().unwrap()).unwrap();
+    }
+    db.flush().unwrap();
+    check_session_groups(&db, "2026-09-30T12:00:00Z").await;
+    db.close().unwrap();
+
+    let reopened = SqliteLedger::open(h.home()).unwrap();
+    check_session_groups(&reopened, "2026-10-01T12:00:00Z").await;
+    reopened.close().unwrap();
+}
+
+async fn check_session_groups(db: &SqliteLedger, now: &str) {
+    let mut data = source(db);
+    data.time.now = now.parse().unwrap();
+    let plain = query(&data, "period=all").await;
+    assert!(plain.get("groups").is_none());
+    assert_eq!(plain["total"], 6);
+    assert_eq!(plain["calls"], 5);
+    assert_eq!(plain["input"], 1050);
+    assert_eq!(plain["output"], 210);
+    assert_eq!(plain["cache_read"], 50);
+    assert_eq!(plain["cost"], 1.25);
+    assert_eq!(plain["swaps"], 1);
+
+    let grouped = query(&data, "period=all&group=session&offset=1&limit=2").await;
+    for field in [
+        "total",
+        "calls",
+        "input",
+        "output",
+        "cache_read",
+        "cost",
+        "swaps",
+    ] {
+        assert_eq!(grouped[field], plain[field], "{field}");
+    }
+    assert_eq!(grouped["offset"], 1);
+    let rows = grouped["rows"].as_array().unwrap();
+    assert_eq!(rows.as_slice(), &plain["rows"].as_array().unwrap()[1..3]);
+    assert_eq!(rows[0]["t"], REJECTED);
+    assert_eq!(rows[0]["status"], 429);
+    assert_eq!(rows[1]["t"], SWITCHED);
+    assert_eq!(rows[1]["swapped"], true);
+
+    assert_eq!(grouped["groupCount"], 3);
+    let groups = grouped["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 3);
+    for (g, (id, first, last, rows, calls, input, output, cache_read, cost)) in groups.iter().zip([
+        (
+            "s1",
+            "2026-09-10T10:00:00.123Z",
+            "2026-09-30T11:30:00.987Z",
+            4,
+            3,
+            700,
+            140,
+            50,
+            0.75,
+        ),
+        ("s2", SECOND_SESSION, SECOND_SESSION, 1, 1, 300, 60, 0, 0.25),
+        ("none", NO_SESSION, NO_SESSION, 1, 1, 50, 10, 0, 0.25),
+    ]) {
+        for (field, expected) in [
+            ("id", json!(id)),
+            ("first", json!(first)),
+            ("last", json!(last)),
+            ("rows", json!(rows)),
+            ("calls", json!(calls)),
+            ("input", json!(input)),
+            ("output", json!(output)),
+            ("cache_read", json!(cache_read)),
+            ("cost", json!(cost)),
+        ] {
+            assert_eq!(g[field], expected, "{id} {field}");
+        }
+    }
+
+    let swapped = query(&data, "period=all&group=session&mismatch=1").await;
+    assert_eq!(swapped["total"], 1);
+    assert_eq!(swapped["calls"], 1);
+    assert_eq!(swapped["input"], 200);
+    assert_eq!(swapped["output"], 40);
+    assert_eq!(swapped["cost"], 0.25);
+    assert_eq!(swapped["swaps"], 1);
+    assert_eq!(swapped["rows"], json!([rows[1]]));
+    assert_eq!(swapped["groupCount"], 1);
+    let mut expected_group = groups[0].clone();
+    expected_group["rows"] = json!(1);
+    assert_eq!(swapped["groups"], json!([expected_group]));
+}
+
 #[test]
 fn backdated_write_waits_for_next_read() {
     let h = TestSandbox::new();

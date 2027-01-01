@@ -166,6 +166,102 @@ fn codex_exports_report_every_position_and_keep_workspaces_separate() {
     assert!(!s.path("logins.json.bak").exists());
 }
 
+#[test]
+fn codex_offline_import_keeps_subscription_and_workspace_proxy_routes() {
+    use moepie_core::logins::proxy::Route;
+    use serde_json::value::to_raw_value;
+
+    let s = sandbox();
+    let export = |email, workspace| {
+        json!({"auth_mode":"chatgpt","tokens":codex_tokens(email, workspace, FRESH, workspace)})
+            .to_string()
+    };
+    let first = export("team@example.test", "workspace-a");
+    let sibling = export("sibling@example.test", "workspace-b");
+    let seeded = run(
+        &s,
+        Provider::Codex,
+        &[File::Content(&first), File::Content(&sibling)],
+    )
+    .unwrap();
+    assert_eq!(seeded.len(), 2);
+    assert!(
+        seeded
+            .iter()
+            .all(|row| matches!(row.outcome, Outcome::Added(_)))
+    );
+    let original = saved(&s);
+    let subscription = "http://127.0.0.1:10001";
+    let own = ["http://127.0.0.1:10002", "http://127.0.0.1:10003"];
+    let settings = s.path("v2/providers.json");
+    let providers = ProviderFile::open(&settings).unwrap();
+    let revision = providers.snapshot().get("codex").unwrap().revision();
+    let overrides = to_raw_value(&json!({
+        (original[0]["user"].as_str().unwrap()):own[0],
+        (original[1]["user"].as_str().unwrap()):own[1],
+    }))
+    .unwrap();
+    providers
+        .update("codex", &revision, |provider| {
+            provider.proxy = Some(subscription.into());
+            provider.accounts.insert("accountProxies".into(), overrides);
+            Ok(())
+        })
+        .unwrap();
+    let settings_before = fs::read(&settings).unwrap();
+    fs::create_dir(s.path(".codex")).unwrap();
+    fs::write(s.path(".codex/auth.json"), &first).unwrap();
+
+    let third = export("new@example.test", "workspace-c");
+    let fourth = export("team@example.test", "workspace-d");
+    let imported = run(
+        &s,
+        Provider::Codex,
+        &[File::Content(&third), File::Content(&fourth)],
+    )
+    .unwrap();
+    assert_eq!(imported.len(), 2);
+    let current = saved(&s);
+    assert_eq!(current.len(), 4);
+    assert_eq!(fs::read(&settings).unwrap(), settings_before);
+    assert_eq!(file_text(&s, ".codex/auth.json"), first);
+    let providers = ProviderFile::open(&settings).unwrap().snapshot();
+    let provider = providers.get("codex").unwrap();
+    assert_eq!(provider.proxy.as_deref(), Some(subscription));
+    for (record, proxy) in original.iter().zip(own) {
+        assert!(current.contains(record));
+        assert_eq!(
+            Route::choose(provider, record["user"].as_str(), None)
+                .unwrap()
+                .choice(),
+            Some(proxy)
+        );
+    }
+    for (row, expected) in imported.iter().zip(["workspace-c", "workspace-d"]) {
+        let Outcome::Added(key) = &row.outcome else {
+            panic!("{expected}: {:?}", row.outcome);
+        };
+        let record = current
+            .iter()
+            .find(|record| record["id"] == key.id)
+            .unwrap();
+        assert_eq!(record["auth"]["tokens"]["account_id"], expected);
+        assert!(
+            original
+                .iter()
+                .all(|prior| prior["id"] != record["id"] && prior["user"] != record["user"])
+        );
+        assert_eq!(record["accessOnly"], true);
+        assert!(record["auth"]["tokens"].get("refresh_token").is_none());
+        assert_eq!(
+            Route::choose(provider, record["user"].as_str(), None)
+                .unwrap()
+                .choice(),
+            Some(subscription)
+        );
+    }
+}
+
 fn cli(root: &Path, args: &[&str], ask: impl FnOnce() -> io::Result<String>) -> io::Result<String> {
     let command = parse(args.iter().map(Into::into).collect())
         .map_err(|error| io::Error::other(error.text))?;

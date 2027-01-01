@@ -37,7 +37,7 @@ Each row gives the Rust test names under `tests/unit-rust/tests` for that file. 
 | `group_test.go` AutoGroupsSameModel, GroupImages, GroupImagesFromAMemberThatSees, CodexListedKeepsGroups, GroupSharesKimiFacts | `auto_identity`, `auto_names`, `entry_capabilities` | Equivalent IDs, provider labels, images and common Kimi facts. Codex list serialization belongs to 7 |
 | `group_unlists_test.go` GroupUnlistsItsModels | `unlisted_members` | Hide direct members, skip nested or disabled owners, keep group-only providers routable and include their capabilities. Filtering each agent's list belongs to 7. |
 | `groupdraft_test.go` DraftGroupIsCheckedNotSaved, DraftGroupChangesADraft, DraftGroupChangesASavedGroup | `draft_validation` | Decode one answer, filter roles, preserve IDs and validate without saving |
-| `groupdraft_test.go` DraftGroupAsksAgainWithWhy, DraftGroupNeedsWordsAndModels, DraftModelsCutARouter | `draft_validation`, `draft_errors` for invalid answers, T2 drafting caller for request construction | Prompts, retries, offer truncation and model invocation require the drafting service |
+| `groupdraft_test.go` DraftGroupAsksAgainWithWhy, DraftGroupNeedsWordsAndModels, DraftModelsCutARouter | `draft_validation`, `draft_errors` for invalid answers | T3-3 owns the editor and its drafting service. It selects offers, builds prompts and reports progress for up to three model calls in total. Each retry includes the previous rejection reason. |
 | `groupeffort_test.go` MemberEffortParsing, SaveGroupMemberEfforts, GroupMemberWithEffort, GroupLevelsWithFixedMembers, MemberEffortLooksOncePerHold, MemberSeveralLevels | `effort_suffix`, `entry_reasoning` | Fixed and multiple levels, literal suffixes and snapshot reuse. CLI shorthand belongs to 9 |
 | `groupfast_test.go` CanFast, OwnFast, SaveGroupFast | `fast_members` | Service tiers, address vs official hosts, suffix, rename and refusal. Subscription and plugin discovery belong to T2 |
 | `groupfound_off_test.go` FoundGroupStaysWithAProviderOff, FoundGroupRemovedWithAProviderOff | `auto_availability` | Disabled, removed, returned and hidden providers |
@@ -66,6 +66,20 @@ Each row gives the Rust test names under `tests/unit-rust/tests` for that file. 
 | `groupweight_test.go` SaveGroupWeights | `member_weights`, `share_missing`, `rename_model_refs` | Limits, defaults, remapping and import |
 
 `Config::rename_model` updates exact model references in all stored groups. The management caller updates provider fallbacks in the provider file separately. `draft_errors` covers the bounded list of unoffered identifiers and routing diagnostics. `share_errors` checks the version in a newer envelope and the missing member list before classifier resolution.
+
+## Decision members and drafts in 0.1.20
+
+T2-22 follows `b50fe316f4`. A provider with only a decision endpoint accepts any nonblank qualified model name. Other providers use the decision entries in the catalog. The CLI can add a decision member only while the provider is routable. This also closes a gap that allowed adding a listed decision from a disabled provider. A loopback endpoint can be ready without a key. Saved members retain their decision identity even if the provider is disabled or no longer ready.
+
+| Tests under `tests/unit-rust/tests` | What they check |
+| --- | --- |
+| `group_snapshot.rs` — `unlisted_decision_members_cannot_mix_with_chat_even_when_off_or_idle`, `decision_group_accepts_qualified_names_outside_the_picks_but_is_not_chat` | Reject mixed groups, retain saved decisions, accept a pure decision group and omit it from conversation entries. |
+| `cli_manage/groups.rs` — `unlisted_decision_members_follow_provider_enablement_and_survive_edits` | Add and edit a group through the CLI. Rejected changes leave its file intact. |
+| `run/decision.rs` — `qualified_decisions_and_their_group_reject_chat_before_count_estimation`, `restricted_key_cannot_learn_an_unlisted_decision_name` | Chat and token counting both return 400 for qualified decisions and pure decision groups. A restricted key gets a redacted 403. |
+| `run/decision.rs` — `bare_decision_pick_is_unknown_and_counted_locally`, `chat_namesakes_exclude_the_decision_pick_from_auto_groups` | An unknown bare name yields 404 for chat and a local estimate for token counting. A conversation model sharing the name remains usable directly and in an automatic group. |
+| `run/decision.rs` — `saved_mixed_group_skips_decision_before_usage_and_admission`, `missing_decision_classifier_keeps_the_main_chat_available` | The conversation succeeds without trying a decision endpoint, reading its balance, consuming its limits or setting a cooldown. T4-5 owns classifier requests to the decision service and the `/v1/systemone` route. |
+| `plugin_gateway.rs` — `listed_seats_show_only_their_models_and_obey_restricted_grants` | Plugin conversation models remain valid conversation members. |
+| `group_author.rs` — `draft_distinguishes_empty_answers_from_invalid_json` | Empty, whitespace-only and thinking-only answers get a separate diagnostic. Malformed nonempty answers keep the JSON error. Neither diagnostic echoes the answer. T3-3 owns generation and retries. |
 
 ## Integration contract
 

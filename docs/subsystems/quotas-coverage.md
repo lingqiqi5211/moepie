@@ -10,6 +10,10 @@ The check-in tests use synthetic accounts. On both MiniMax sites, an account's `
 
 The built-in action follows `internal/provider/minimax_checkin.go` in `b50fe316f4`. A missing day, status 3 (already claimed) or status 4 (closed) stops the action before a claim. Other numeric statuses, including 1 and unknown values, lead to a claim. The Go implementation displayed the provider's business code and message. Bun classifies a nonzero business code as `vendor_refused` even on HTTP errors and keeps the raw message private. The existing RPC returns only the sanitized reward and supported failure flags.
 
+A successful status reply with no `data` object yields `invalid_reply`. The Go decoder treated a missing object as an inactive panel. Requiring the object distinguishes malformed replies from an actual panel with no day for today, which still yields `inactive`. Neither case sends a claim.
+
+Source inspection of `@magpie-community/opencode-minimax-auth` found no `auth.checkin` in 0.1.0 or 0.1.1. Versions 0.1.2–0.1.5, 0.2.0–0.2.9, 0.2.20, 0.2.27, 0.2.28 and 0.2.30 have the hook. The two early loaders may try to refresh when less than two minutes remain or resend after a 401. The fixed request policy may block those operations. Only 0.1.1 of those two exposes a separate `auth.refresh`. Check normal, near-expiry and 401 behavior with the released packages during account acceptance.
+
 ## Plans, balances, key scope and peer reports
 
 | Go source | Go test | Rust or Bun evidence | Remaining checks |
