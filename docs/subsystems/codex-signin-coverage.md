@@ -152,6 +152,22 @@ both bookmarks and the login file intact. A new switch after clearing the
 fault succeeds. The fixture reports operation names, timings, exit codes,
 I/O errors and byte counts only.
 
+The refused-write fixture observes changes in the serialized `accessOnly`,
+`home`, `on`, `paused`, `plan` and `seen` fields. The outgoing credential,
+logical switch state and pause deadline are restored. The other row is
+unchanged. If the second capture fails after saving the outgoing account,
+the switch reports `Conflict`. With one failed read, the third read confirms
+ownership and compensation restores `on=false`. When that read also fails,
+`on=true` remains on the outgoing row, as can happen in 0.1.20. Both cases
+preserve the credentials and allow a new switch once reads work again.
+
+`failed_long_create_preserves_auto_fallback_and_does_not_delete_a_concurrent_item`
+exercises [long writes](signin-coverage.md#macos-keychain-writes). After a
+refused or timed-out second write, successful placeholder cleanup and a
+confirmed missing item allow `auto` to save the new login in `auth.json`.
+A changed item or refused cleanup leaves the old file intact and fails the
+save. A remaining `{}` can mask the file until the item is repaired.
+
 The first iDroid failure remains unexplained. Empty and truncated reads do
 not account for that `Unavailable`. A nonzero exit, failure to start, timeout,
 signal or pipe error could account for it. The observer cannot see the cache's

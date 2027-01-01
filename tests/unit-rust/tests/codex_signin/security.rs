@@ -156,11 +156,13 @@ fn rotate_and_refuse(
     assert!(read(h, "item")["agent_identity"] == original["agent_identity"]);
     assert!(!fs::read(h.path("item")).unwrap().contains(&b'\n'));
     assert_eq!(calls(h, "put"), 1);
+    let previous = diagnostics::checkpoint(&db);
     fs::write(h.path("deny-write"), []).unwrap();
     let refusal = local.switch(&db, &key("two"), NOW);
     assert_eq!(refusal, Err(Error::Storage), "{}", trace.summary(h));
     assert_eq!(calls(h, "put"), 2, "{}", trace.summary(h));
     trace.assert_refused(h);
+    diagnostics::assert_compensated(&db, previous);
     assert!(read(h, "item")["tokens"]["access_token"] == "fresh");
     assert!(
         !db.saved("codex")
@@ -304,6 +306,49 @@ fn auto_signout_deletes_the_verified_fallback_and_preserves_a_concurrent_change(
             assert!(!h.path(".codex/auth.json").exists());
             assert_eq!(read(&h, "logins.json"), json!([]));
             assert!(copies.is_empty());
+        }
+    }
+}
+
+#[test]
+fn failed_long_create_preserves_auto_fallback_and_does_not_delete_a_concurrent_item() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [
+        "refuse-second",
+        "changed",
+        "delete-refused",
+        "second-timeout",
+    ] {
+        let h = home();
+        let local = with_helper(&h, "auto", |program| {
+            fs::remove_file(program).unwrap();
+            for tool in ["security", "runner"] {
+                fs::write(h.path(tool), include_bytes!("../signin_security/tool.py")).unwrap();
+                fs::set_permissions(h.path(tool), fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let wait = Duration::from_secs(if mode == "second-timeout" { 6 } else { 10 });
+            Security::fixture(program, wait, wait)
+                .unwrap()
+                .with_script(&h.path("runner"))
+                .unwrap()
+        });
+        fs::write(h.path("mode"), mode).unwrap();
+        put(&h, ".codex", auth("ws-one", "prior"));
+        let next = "long".repeat(1200);
+        let outcome = save(&h, &local, &next);
+        let history = fs::read_to_string(h.path("events")).unwrap();
+        assert!(history.contains("script\ncreate\nscript\nfind\n"));
+        assert!(!history.contains("argument"));
+        if matches!(mode, "refuse-second" | "second-timeout") {
+            assert!(history.contains("script\ncreate\nscript\nfind\ndelete\n"));
+            assert!(outcome.is_ok());
+            assert!(!h.path("item").exists());
+            assert!(read(&h, ".codex/auth.json") == auth("ws-one", &next));
+        } else {
+            assert!(outcome.is_err());
+            assert!(read(&h, ".codex/auth.json") == auth("ws-one", "prior"));
+            let left = if mode == "changed" { "other" } else { "{}" };
+            assert!(fs::read(h.path("item")).unwrap() == left.as_bytes());
         }
     }
 }

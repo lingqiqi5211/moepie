@@ -7,6 +7,7 @@ use crate::{
     accounts::Error,
     fs_store::{self, Access},
     proc::Command as Tool,
+    secrets::{self, Mode},
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,6 +19,7 @@ use std::{
 #[derive(Clone)]
 pub struct Security {
     program: PathBuf,
+    script: Option<PathBuf>,
     account: String,
 }
 
@@ -34,8 +36,16 @@ impl Security {
         };
         Self {
             program,
+            script: None,
             account: account.into(),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_script(mut self, script: &Path) -> Self {
+        assert!(script.is_absolute() && self.script.is_none());
+        self.script = Some(script.to_owned());
+        self
     }
 
     fn command(&self, op: &str, service: &str) -> Tool {
@@ -71,22 +81,24 @@ impl Security {
     }
 
     async fn put(&self, service: &str, value: Option<&Value>) -> Result<(), Error> {
-        let cmd = match value {
-            Some(v) => self
-                .command("add-generic-password", service)
-                .args(["-U", "-w"])
-                .arg(v.to_string()),
-            None => self.command("delete-generic-password", service),
-        };
-        let out = cmd
-            .output(Duration::from_secs(15))
-            .await
-            .map_err(|_| Error::Write)?;
-        if out.status.success() || value.is_none() && out.status.code() == Some(44) {
-            Ok(())
-        } else {
-            Err(Error::Write)
+        let store = secrets::Security::commands(
+            self.program.clone(),
+            self.script.clone(),
+            Duration::from_secs(15),
+        );
+        match value {
+            Some(v) => {
+                store
+                    .write(
+                        (service, &self.account),
+                        v.to_string().as_bytes(),
+                        Mode::Upsert,
+                    )
+                    .await
+            }
+            None => store.remove(service, &self.account).await,
         }
+        .map_err(|_| Error::Write)
     }
 }
 

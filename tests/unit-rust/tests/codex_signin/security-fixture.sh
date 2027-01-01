@@ -11,7 +11,11 @@ item_path() {
     item="items/$1"
 }
 case "$1" in
-add-generic-password) [ "$2" = -U ] && [ "$3" = -s ] && [ "$4" = 'Codex Auth' ] && [ "$5" = -a ] && [ "$7" = -w ] || exit 2
+-i) [ "$#" = 1 ] || exit 2
+    # The interactive command escapes each non-word byte with a backslash.
+    LC_ALL=C IFS=' ' read verb flag s service a account w value
+    [ "$verb" = add-generic-password ] && [ "$flag" = -U ] && [ "$s" = -s ] && [ "$service" = 'Codex Auth' ] && [ "$a" = -a ] && [ "$w" = -w ] || exit 2
+    set -- "$verb" "$flag" "$s" "$service" "$a" "$account" "$w" "$value"
     printf 'put %s\n' "$6" >> calls
     [ ! -e deny-write ] || exit 51
     if [ -d items ]; then item_path "$6"; fi
@@ -43,6 +47,13 @@ find-generic-password|delete-generic-password)
     if [ "${6-}" = -w ]; then
         printf 'get %s\n' "$5" >> calls
         [ ! -e deny-read ] || exit 51
+        if [ -e recapture-once ] || [ -e recapture-always ]; then
+            if [ -e captured ]; then
+                /bin/rm -f recapture-once
+                exit 51
+            fi
+            : > captured
+        fi
         if [ -e empty-read ]; then exit 0; fi
         if [ -e short-read ]; then printf '{'; exit 0; fi
         if [ -e deny-read-after-bookmark ] && [ -e logins.json ]; then exit 51; fi

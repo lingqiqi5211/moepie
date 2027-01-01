@@ -73,6 +73,93 @@ fn bookmarks(db: &Arc<Library>) -> [String; 2] {
     ["one", "two"].map(|id| saved.get(&key(id)).unwrap().record.get().to_owned())
 }
 
+pub(super) fn checkpoint(db: &Arc<Library>) -> [SavedLogin; 2] {
+    let saved = db.saved("codex").unwrap();
+    ["one", "two"].map(|id| saved.get(&key(id)).unwrap())
+}
+
+pub(super) fn assert_compensated(db: &Arc<Library>, [one, two]: [SavedLogin; 2]) {
+    let [now, other] = checkpoint(db);
+    assert!(two.record.get() == other.record.get());
+    assert_eq!(one.login.on, now.login.on);
+    assert_eq!(one.login.paused, now.login.paused);
+    assert_eq!(one.login.off_until, now.login.off_until);
+    let row = |login: SavedLogin| serde_json::from_str::<Value>(login.record.get()).unwrap();
+    let (before, after) = (row(one), row(now));
+    assert!(before["auth"].is_object() && before["auth"] == after["auth"]);
+    let fields = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    let mut changed = fields(&before);
+    changed.extend(fields(&after));
+    changed.sort();
+    changed.dedup();
+    changed.retain(|k| before.get(k) != after.get(k));
+    println!("compensated fields={changed:?}");
+    assert!(changed.iter().all(|k| matches!(
+        k.as_str(),
+        "on" | "paused"
+            | "offUntil"
+            | "agent"
+            | "user"
+            | "plan"
+            | "seen"
+            | "home"
+            | "accessOnly"
+            | "lapsed"
+            | "refused"
+    )));
+}
+
+fn recapture(marker: &str) {
+    let h = home();
+    let (local, trace) = observed(&h);
+    let db = rotate_and_refuse(&h, &local, &trace);
+    let [before, two] = checkpoint(&db);
+    let item = fs::read(h.path("item")).unwrap();
+    let start = trace.0.lock().unwrap().len();
+    fs::write(h.path(marker), []).unwrap();
+    let result = local.switch(&db, &key("two"), NOW);
+    let reads: Vec<_> = trace.0.lock().unwrap()[start..]
+        .iter()
+        .filter_map(|&(_, op, ev)| match (op, ev) {
+            ("find", FixtureEvent::Exit { code, .. }) => Some(code),
+            _ => None,
+        })
+        .collect();
+    let [after, other] = checkpoint(&db);
+    println!(
+        "{marker} result={result:?} find={reads:?} on={}",
+        after.login.on
+    );
+    assert_eq!(result, Err(Error::Conflict), "{}", trace.summary(&h));
+    let persistent = marker == "recapture-always";
+    assert_eq!(
+        reads,
+        [Some(0), Some(51), Some(if persistent { 51 } else { 0 })]
+    );
+    assert!(two.record.get() == other.record.get());
+    let auth =
+        |s: SavedLogin| serde_json::from_str::<Value>(s.record.get()).unwrap()["auth"].clone();
+    assert!(!before.login.on && after.login.on == persistent);
+    assert!(auth(before) == auth(after));
+    assert!(fs::read(h.path("item")).unwrap() == item);
+    assert_eq!((calls(&h, "put"), calls(&h, "delete")), (2, 0));
+    assert!(!h.path(".codex/auth.json").exists());
+    if persistent {
+        fs::remove_file(h.path(marker)).unwrap();
+    }
+    trace.verify_switch(&h, &local, &db);
+}
+
+#[test]
+fn one_failed_recapture_allows_compensation() {
+    recapture("recapture-once");
+}
+
+#[test]
+fn persistent_recapture_failure_leaves_outgoing_state_pending() {
+    recapture("recapture-always");
+}
+
 fn failed_read(marker: &str, expected: Error, op: &str, outcome: FixtureEvent) {
     let h = home();
     let (local, trace) = observed(&h);

@@ -2,7 +2,7 @@ use super::Track;
 use crate::{
     fs_store::{self, Access},
     logins::{Error, Secret},
-    secrets::Security,
+    secrets::{Mode, Security},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
@@ -316,8 +316,7 @@ impl Entry for Security {
         })
     }
     fn check_write(&self, slot: Slot, bytes: &[u8], update: bool) -> Result<(), Error> {
-        self.interactive_put_line((SERVICE, slot.account()), bytes, update)
-            .map(drop)
+        self.check_put((SERVICE, slot.account()), bytes, update)
             .map_err(secret_error)
     }
 
@@ -330,10 +329,14 @@ impl Entry for Security {
         Box::pin(async move {
             require_value(self.read(slot).await?, expected)?;
             if let Some(bytes) = replacement {
-                let line = self
-                    .interactive_put_line((SERVICE, slot.account()), bytes, expected.is_some())
-                    .map_err(secret_error)?;
-                self.run_interactive(line).await.map_err(secret_error)
+                let mode = if expected.is_some() {
+                    Mode::Replace
+                } else {
+                    Mode::Create
+                };
+                self.write((SERVICE, slot.account()), bytes, mode)
+                    .await
+                    .map_err(secret_error)
             } else {
                 self.remove(SERVICE, slot.account())
                     .await
@@ -354,6 +357,7 @@ fn require_value(actual: Option<Secret>, expected: Option<&[u8]>) -> Result<(), 
 fn secret_error(error: crate::secrets::Error) -> Error {
     use crate::secrets::Error as Host;
     match error {
+        Host::Duplicate | Host::Missing => Error::Conflict,
         Host::Refused | Host::Locked => Error::Refused,
         Host::Timeout => Error::Timeout,
         _ => Error::Storage,

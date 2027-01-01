@@ -443,11 +443,17 @@ async fn fake_keychain_missing_denied_hex_and_write_failure() {
         "security",
         r#"
 d=${0%/*}
+if [ "$1" = -i ]; then
+    [ "$#" = 1 ] || exit 7
+    LC_ALL=C IFS=' ' read verb update s service a user w value
+    [ "$verb $update $s $a $user $w" = 'add-generic-password -U -s -a synthetic -w' ] || exit 7
+    printf '%s\n' "$service" >> "$d/services"
+    exit 8
+fi
 [ "$2" = -s ] && [ "$4" = -a ] && [ "$5" = synthetic ] || exit 7
 printf '%s\n' "$3" >> "$d/services"
 case "$1" in
  find-generic-password) [ ! -f "$d/denied" ] || exit 36; [ -f "$d/$3" ] || exit 44; cat "$d/$3";;
- add-generic-password) exit 8;;
  delete-generic-password) exit 44;;
  *) exit 1;;
 esac"#,
@@ -481,6 +487,45 @@ esac"#,
             .lines()
             .any(|s| s == service)
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn long_keychain_switch_uses_the_explicit_script_and_preserves_the_profile() {
+    use std::os::unix::fs::PermissionsExt;
+    let (tmp, _) = setup();
+    let root = tmp.path();
+    let mut login = row("a");
+    login["auth"]["claudeAiOauth"]["accessToken"] = Value::String("synthetic".repeat(600));
+    put(root.join("logins.json"), &json!([login]));
+    fs::write(root.join("mode"), "claude").unwrap();
+    for name in ["security", "runner"] {
+        fs::write(
+            root.join(name),
+            include_bytes!("../signin_security/tool.py"),
+        )
+        .unwrap();
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let security =
+        Security::new(root.join("security"), "synthetic").with_script(&root.join("runner"));
+    let h = host(root, Some(security));
+    let result = h.switch(&key("a")).await;
+    let events = fs::read_to_string(root.join("events")).unwrap();
+    assert!(!events.contains("argument"), "unexpected password argument");
+    assert_eq!(result, Ok(()));
+    assert!(get(root.join("item")) == login["auth"]);
+    assert!(get(root.join("home/.claude.json"))["oauthAccount"] == login["profile"]);
+    assert!(events.contains("script\ncreate\nscript\n"));
+    let routes = fs::read_to_string(root.join("routes")).unwrap();
+    assert!(routes.contains(
+        "home script absent\nhome create absent\nhome script present\nhome find present\n"
+    ));
+    assert!(routes.ends_with("staged find absent\nstaged delete absent\n"));
+    assert_eq!(routes.matches("staged find absent\n").count(), 2);
+    assert_eq!(routes.matches("staged ").count(), 3);
+    assert!(!routes.contains("home delete"));
+    assert!(!root.join("staged-item").exists());
 }
 
 #[cfg(unix)]
@@ -610,8 +655,12 @@ case "$1" in
     fi
     [ -f "$root/$3" ] || exit 44
     cat "$root/$3";;
- add-generic-password)
-    printf '%s' "$8" > "$root/$3"
+ -i)
+    [ "$#" = 1 ] || exit 8
+    LC_ALL=C IFS=' ' read verb update s service a user w value
+    [ "$verb $update $s $a $user $w" = 'add-generic-password -U -s -a synthetic -w' ] || exit 8
+    set -- "$verb" "$s" "$service"
+    printf '%s' "$value" > "$root/$3"
     if [ -f "$root/next-profile" ]; then
         mv "$root/next-profile" "$root/home/.claude.json"
     fi

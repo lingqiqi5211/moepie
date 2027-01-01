@@ -4,18 +4,20 @@ use crate::{logins::Secret, proc::Command as Tool};
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::Output,
     time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    time::timeout,
-};
+use tokio::time::Instant;
+
+mod write;
+pub(crate) use write::Mode;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum Error {
     #[error("no keychain item")]
     Missing,
+    #[error("keychain item already exists")]
+    Duplicate,
     #[error("keychain access refused")]
     Refused,
     #[error("keychain locked or interaction not allowed")]
@@ -45,20 +47,32 @@ type Observer = dyn Fn(&'static str, FixtureEvent) + Send + Sync;
 
 pub struct Security {
     observer: Option<Box<Observer>>,
+    script: Option<PathBuf>,
     program: PathBuf,
     keychain: Option<PathBuf>,
     ask: Duration,
     wait: Duration,
 }
 impl Security {
+    pub(crate) fn commands(program: PathBuf, script: Option<PathBuf>, wait: Duration) -> Self {
+        Self {
+            observer: None,
+            program,
+            script,
+            keychain: None,
+            ask: wait,
+            wait,
+        }
+    }
     #[cfg(target_os = "macos")]
     pub fn system() -> Self {
         Self {
-            observer: None,
-            program: "/usr/bin/security".into(),
-            keychain: None,
             ask: Duration::from_secs(120),
-            wait: Duration::from_secs(10),
+            ..Self::commands(
+                "/usr/bin/security".into(),
+                Some("/usr/bin/osascript".into()),
+                Duration::from_secs(10),
+            )
         }
     }
     /// CI can exercise a newly created, explicitly named temporary keychain.
@@ -79,12 +93,18 @@ impl Security {
             return Err(Error::Unavailable);
         }
         Ok(Self {
-            observer: None,
-            program: program.into(),
-            keychain: None,
             ask,
-            wait,
+            ..Self::commands(program.into(), None, wait)
         })
+    }
+    /// A synthetic backend never looks up a script runner on the host.
+    #[doc(hidden)]
+    pub fn with_script(mut self, script: &Path) -> Result<Self, Error> {
+        if !script.is_absolute() || self.script.is_some() {
+            return Err(Error::Unavailable);
+        }
+        self.script = Some(script.to_owned());
+        Ok(self)
     }
     #[doc(hidden)]
     pub fn observed_fixture(
@@ -126,83 +146,8 @@ impl Security {
             .ok_or(Error::Unavailable)
     }
     pub async fn put(&self, service: &str, account: &str, secret: &Secret) -> Result<(), Error> {
-        let value = std::str::from_utf8(&secret.0).map_err(|_| Error::Unavailable)?;
-        self.execute(service, account, Action::Put(value))
+        self.write((service, account), &secret.0, Mode::Upsert)
             .await
-            .map(drop)
-    }
-    pub(crate) fn interactive_put_line(
-        &self,
-        (service, account): (&str, &str),
-        bytes: &[u8],
-        update: bool,
-    ) -> Result<String, Error> {
-        fn word(value: &str) -> bool {
-            !value.is_empty()
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:+/=".contains(&b))
-        }
-        use std::fmt::Write as _;
-        if ![service, account].into_iter().all(word) {
-            return Err(Error::Unavailable);
-        }
-        let flag = if update { " -U" } else { "" };
-        let mut line = format!("add-generic-password{flag} -s {service} -a {account}");
-        if let Some(value) = std::str::from_utf8(bytes).ok().filter(|text| word(text)) {
-            write!(&mut line, " -w {value}").map_err(|_| Error::Unavailable)?;
-        } else {
-            line.push_str(" -X ");
-            for byte in bytes {
-                write!(&mut line, "{byte:02x}").map_err(|_| Error::Unavailable)?;
-            }
-        }
-        if let Some(path) = &self.keychain {
-            let path = path
-                .to_str()
-                .filter(|path| word(path))
-                .ok_or(Error::Unavailable)?;
-            write!(&mut line, " {path}").map_err(|_| Error::Unavailable)?;
-        }
-        line.push('\n');
-        // The interactive reader uses a 4096-byte buffer including its NUL.
-        if line.len() > 4095 {
-            return Err(Error::Unavailable);
-        }
-        Ok(line)
-    }
-
-    /// `security -i` can exit zero after reporting a command failure.
-    pub(crate) async fn run_interactive(&self, line: String) -> Result<(), Error> {
-        let mut child = Tool::new(&self.program)
-            .arg("-i")
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .map_err(|_| Error::Unavailable)?;
-        let mut stdin = child.stdin.take().ok_or(Error::Unavailable)?;
-        let stderr = child.stderr.take().ok_or(Error::Unavailable)?;
-        let mut diagnostic = Vec::new();
-        let write = async move { stdin.write_all(line.as_bytes()).await };
-        let read = async { stderr.take(16384).read_to_end(&mut diagnostic).await };
-        let result = timeout(self.wait, async {
-            tokio::try_join!(child.wait(), write, read)
-        })
-        .await;
-        match result {
-            Ok(Ok((status, (), _))) if status.success() && !interactive_error(&diagnostic) => {
-                Ok(())
-            }
-            Ok(_) => {
-                let _ = child.kill().await;
-                Err(Error::Unavailable)
-            }
-            Err(_) => {
-                let _ = child.kill().await;
-                Err(Error::Timeout)
-            }
-        }
     }
     pub async fn remove(&self, service: &str, account: &str) -> Result<(), Error> {
         match self.execute(service, account, Action::Remove).await {
@@ -215,6 +160,22 @@ impl Security {
         service: &str,
         account: &str,
         action: Action<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        let limit = if matches!(action, Action::Find) {
+            self.ask
+        } else {
+            self.wait
+        };
+        self.execute_until(service, account, action, Instant::now() + limit)
+            .await
+    }
+
+    async fn execute_until(
+        &self,
+        service: &str,
+        account: &str,
+        action: Action<'_>,
+        deadline: Instant,
     ) -> Result<Vec<u8>, Error> {
         if service.trim().is_empty() || account.trim().is_empty() {
             return Err(Error::Unavailable);
@@ -234,21 +195,36 @@ impl Security {
         if let Some(path) = &self.keychain {
             command = command.arg(path);
         }
-        let limit = if matches!(action, Action::Find) {
-            self.ask
-        } else {
-            self.wait
-        };
         let operation = match action {
             Action::Find => "find",
             Action::Stat => "stat",
             Action::Put(_) => "put",
             Action::Remove => "delete",
         };
+        let out = self
+            .observe(operation, deadline, async {
+                command
+                    .output(deadline.saturating_duration_since(Instant::now()))
+                    .await
+            })
+            .await?;
+        exit_status(&out)?;
+        Ok(out.stdout)
+    }
+
+    async fn observe(
+        &self,
+        operation: &'static str,
+        deadline: Instant,
+        run: impl Future<Output = std::io::Result<Output>>,
+    ) -> Result<Output, Error> {
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
         if let Some(report) = &self.observer {
             report(operation, FixtureEvent::Start);
         }
-        let result = command.output(limit).await;
+        let result = run.await;
         if let Some(report) = &self.observer {
             report(
                 operation,
@@ -265,30 +241,24 @@ impl Security {
                 },
             );
         }
-        let out = result.map_err(|e| match e.kind() {
+        result.map_err(|e| match e.kind() {
             ErrorKind::TimedOut => Error::Timeout,
             _ => Error::Unavailable,
-        })?;
-        // security exits with the low byte of the OSStatus.
-        match out.status.code() {
-            Some(0) => Ok(out.stdout),
-            Some(44) => Err(Error::Missing),
-            Some(51 | 128) => Err(Error::Refused),
-            Some(36) => Err(Error::Locked),
-            _ => Err(Error::Unavailable),
-        }
+        })
     }
 }
-fn interactive_error(diagnostic: &[u8]) -> bool {
-    String::from_utf8_lossy(diagnostic).lines().any(|line| {
-        let line = line.trim();
-        line.starts_with("security:")
-            || ["SecKeychain", "SecItem", "OSStatus", "errSec"]
-                .iter()
-                .any(|mark| line.contains(mark))
-    })
-}
 
+// security exits with the low byte of the OSStatus.
+fn exit_status(out: &Output) -> Result<(), Error> {
+    match out.status.code() {
+        Some(0) => Ok(()),
+        Some(44) => Err(Error::Missing),
+        Some(45) => Err(Error::Duplicate),
+        Some(51 | 128) => Err(Error::Refused),
+        Some(36) => Err(Error::Locked),
+        _ => Err(Error::Unavailable),
+    }
+}
 enum Action<'a> {
     Find,
     Stat,

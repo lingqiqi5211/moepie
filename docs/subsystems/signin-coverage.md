@@ -111,9 +111,10 @@ Windows Credential Manager writes raw UTF-8 JSON once per changed slot to
 `gemini:antigravity` or `gemini:antigravity-unified` with Local persistence.
 Its native worker keeps the operation gate until the dispatched call ends.
 macOS restores the original go-keyring item bytes, unwrapping the hex printed
-by `security -w` when needed. Writes use `security -i` stdin. Both the update
-and its rollback must fit into the 4095-byte interactive command line before
-any slot is changed.
+by `security -w` when needed. Before changing either slot, preflight the
+forward write and rollback through the [shared writer](#macos-keychain-writes).
+Compare the current bytes immediately before writing. If a slot was absent,
+create without replacement. A competing creation stops the switch.
 Linux selects the `login` collection by path or the `default` alias when
 `login` is absent. It uses `service=gemini` and `username=<slot>` with raw
 UTF-8 JSON. The session D-Bus probe allows two seconds and each Secret
@@ -128,6 +129,46 @@ either item. File-backed creation publishes only into a vacant path. A write
 with an unknown outcome stops the switch and retains the recovery copies.
 Native credential semantics still need verification in isolated platform
 sessions.
+
+## macOS keychain writes
+
+Codex, Claude and Antigravity share `secrets/write.rs`. The complete escaped
+command, including its newline, can use at most 4,095 bytes on `security -i`
+stdin. Check stderr even on exit zero. Empty values, control bytes and longer
+commands take the script path. `/usr/bin/osascript` receives the 0.1.20
+`keychain_long.js` script and its input on stdin to update an item in place.
+Only a missing or unparseable status before the deadline permits the old
+argument fallback. That fallback exposes the value to process inspection.
+An explicit status blocks fallback even if the runner exits unsuccessfully.
+The isolated CI keychain disables fallback. Fixtures require an explicit runner.
+
+For a new long value, `security` creates `{}` without `-U`, then the script
+updates the value. Codex and Claude allow a competing creator. After a
+non-timeout creation error they try the update once more, independent of the
+error language. If the item is still missing, return the creation error.
+Antigravity requires a successful creation when the slot was absent.
+
+One deadline covers writing, including any fallback. The production limit
+is 10 seconds for Codex and Antigravity and 15 seconds for Claude. After a
+failed second write, allow up to two additional seconds for cleanup. Remove
+only a placeholder this call created and read back unchanged. A refused
+cleanup can leave the placeholder in place. The writer still returns the
+write failure. This cleanup and the handling of explicit statuses on nonzero
+exit differ from 0.1.20. Readback and removal are separate operations.
+
+The Unix `signin_security::write` tests use synthetic processes for both
+commands. They check the byte boundary, late stderr, explicit statuses,
+concurrent changes, deadlines, cleanup and diagnostic redaction.
+`claude::accounts::long_keychain_switch_uses_the_explicit_script_and_preserves_the_profile`
+checks the home and staged entries separately. See [Codex switch recovery](codex-signin-coverage.md#diagnosing-a-failed-switch).
+The hosted `github_temporary_keychain` test checks two non-ASCII long values,
+access-list markers, the other account, the default keychain and search list.
+Local fixtures do not verify the system script or the native access list.
+Code inspection confirms that `isolated` blocks argument fallback and that
+`system()` and `system_security()` select `/usr/bin/osascript`. The hosted
+check compares the inherited search list and default before and after the
+run. It also checks that the sandbox settings have no temporary entry after
+deletion. A missing default is permitted.
 
 ## Calling the hosts
 
@@ -251,7 +292,7 @@ as a fallback. See [account storage](accounts-coverage.md).
 | `TestAgySwitchWritesTheUnifiedSignInItKeeps`, `TestAgySwitchWithoutUnifiedNoAppTakesTheFlag`, `TestAgySwitchWithoutUnifiedLeavesTheAppItsSignIn`, `TestAgyFailedSwitchPutsBackBothEntriesAndTheFlag` | `antigravity::switch` covers the two slots, Desktop preservation, selection, backup and byte-exact rollback. |
 | `TestAntigravityLiveSwitchAndAntiOverwriteGuard`, `TestAgyGuardPutsBackBothEntriesAndTheFlag`, `TestAgyGuardLeavesTheAppsUnifiedSignIn` | The switch tests supply process liveness and exercise refreshed displaced credentials, successive switches, current-account renewal, selector-only edits, external grants and preservation of the previous guard after clean rollback. |
 | `TestSwitchAgyLoginAndGuardRecordActiveTimeline`, `TestAgyGuardStatZeroPromptBackoffAndCancel` | `antigravity/host_switch.rs` exercises explicit switch readback, a displaced writer clearing the selector, repeated selection, a retained Desktop login, external timeline records, PID reuse, denied-write backoff and timeline write failure. The native process probe belongs to F2. |
-| `TestAgyMacKeychainRead`, macOS interactive write boundary | `antigravity::switch::mac` uses a fake `security` executable to verify hex readback, byte-exact rollback via stdin and preflight refusal for an oversized command. The hosted temporary keychain test additionally exercises a named keychain. |
+| `TestAgyMacKeychainRead`, macOS interactive write boundary | `antigravity::switch::mac` checks hex readback, byte-exact scripted rollback and preflight refusal when a required runner is absent. `signin_security::write` checks both sides of the stdin limit and competing creators. |
 | Legacy Linux file selection and standalone discovery recovery | `antigravity_linux` tests address and WSL marker selection without opening a bus. `transient_damage_keeps_virtual_provider_until_an_empty_primary_is_confirmed` covers failures with and without a valid empty backup. |
 | `TestAgyProcKind`, `TestAgyGuardStatZeroPromptBackoffAndCancel` | Live process detection, native diagnostics and scheduled guard calls belong to host integration. |
 | `TestAgySignInFallsBackToLegacyWithoutAgyCLI`, `TestAgySignInChainsLegacyThenAgyCLIWhenAsked`, `TestAgySignInChainedMismatchFails` | New sign-in is unified-only and refuses a CLI through 1.5.29. The adapter checks a targeted sign-in's account identity. Legacy rows still support discovery and switching. |

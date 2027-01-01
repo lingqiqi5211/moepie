@@ -38,6 +38,7 @@ pub fn system_security() -> claude::Security {
             .flatten()
             .map(|user| user.name)
     })
+    .with_script(std::path::Path::new("/usr/bin/osascript"))
 }
 
 #[cfg(target_os = "macos")]

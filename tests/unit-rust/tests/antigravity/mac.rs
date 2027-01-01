@@ -12,6 +12,14 @@ find-generic-password)
     od -An -v -tx1 "$item" | tr -d ' \n'
     printf '\n'
     ;;
+-l)
+    [ "$#" = 3 ] && [ "$2" = JavaScript ] && [ "$3" = - ] || exit 5
+    original=$(base64 < "$0.original" | tr -d '\r\n')
+    case $(cat) in
+        *\"secret\":\""$original"\"*) cp "$0.original" "$0.antigravity"; echo 0;;
+        *) echo -1;;
+    esac
+    ;;
 -i)
     [ "$#" = 1 ]
     : > "$0.dispatched"
@@ -28,21 +36,14 @@ find-generic-password)
         exit 0
     fi
     [ "$update" = true ] && [ -f "$item" ]
-    case "$5" in
-    -w) printf '%s' "$6" > "$item" ;;
-    -X)
-        hex=$(od -An -v -tx1 "$0.original" | tr -d ' \n')
-        [ "$6" = "$hex" ] || exit 2
-        cp "$0.original" "$item"
-        ;;
-    *) exit 3 ;;
-    esac
+    [ "$5" = -w ] || exit 3
+    printf '%s' "$6" > "$item"
     ;;
 *) exit 4 ;;
 esac
 "#;
 
-fn keychain(h: &TestSandbox, original: &str) -> Location {
+fn keychain(h: &TestSandbox, original: &str, has_runner: bool) -> Location {
     let program = h.path("security-fixture");
     fs::write(&program, SCRIPT).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
@@ -50,6 +51,11 @@ fn keychain(h: &TestSandbox, original: &str) -> Location {
     put(h, "security-fixture.original", original);
     let security =
         Security::fixture(&program, Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+    let security = if has_runner {
+        security.with_script(&program).unwrap()
+    } else {
+        security
+    };
     Location::keyring(h.home(), Platform::Mac, Arc::new(security))
 }
 
@@ -57,7 +63,7 @@ fn keychain(h: &TestSandbox, original: &str) -> Location {
 async fn rollback_restores_hex_printed_go_keyring_bytes_over_stdin() {
     let (h, rt, key) = scene(true);
     let original = "go-keyring-base64:eyJ0b2tlbiI6eyJyZWZyZXNoX3Rva2VuIjoib2xkLWxlZ2FjeSJ9LCJpZF90b2tlbl9lbWFpbCI6Im9sZEBleGFtcGxlLmludmFsaWQifQ==\n";
-    let location = keychain(&h, original);
+    let location = keychain(&h, original, true);
     assert_eq!(
         location.read(Slot::Legacy).await.unwrap().as_deref(),
         Some(OLD)
@@ -88,7 +94,7 @@ async fn oversized_rollback_is_refused_before_any_keychain_write() {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let original = format!("go-keyring-encoded:{hex}");
-    let location = keychain(&h, &original);
+    let location = keychain(&h, &original, false);
     assert!(matches!(
         switch(rt, key, location, Desktop::Absent).await,
         Err(Error::Storage)

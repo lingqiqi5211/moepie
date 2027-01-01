@@ -6,10 +6,13 @@ use moepie_core::{
 use moepie_unit_tests::TestSandbox;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
+#[path = "signin_security/write.rs"]
+mod write;
+
 const SCRIPT: &str = r#"#!/bin/sh
 printf '%s\n' private-diagnostic >&2
 case "$1" in
-add-generic-password) [ "$2" = -U ] && [ "$3" = -s ] && [ "$4" = fake ] && [ "$5" = -a ] && [ "$6" = row ] && [ "$7" = -w ] && [ "$8" = 'private-test' ] || exit 1; exit 0;;
+-i) [ "$#" = 1 ] || exit 1; IFS= read -r line; [ "$line" = 'add-generic-password -U -s fake -a row -w private-test' ] || exit 1; exit 0;;
 find-generic-password|delete-generic-password) [ "$2" = -s ] && [ "$3" = fake ] && [ "$4" = -a ] || exit 1;;
 *) exit 1;;
 esac
@@ -99,18 +102,67 @@ async fn github_temporary_keychain() {
         Ok("github-hosted")
     );
     let h = TestSandbox::new();
-    let path = h.path("fixture.keychain-db");
+    let path = h.path("fixture 临时.keychain-db");
     assert!(!path.exists());
     let limit = Duration::from_secs(15);
     let command = || h.command("/usr/bin/security");
-    let create = command()
-        .args(["create-keychain", "-p", "temporary-test"])
-        .arg(&path)
-        .output(limit)
-        .await
-        .unwrap();
-    assert!(create.status.success());
+    let configuration = async |sandbox: bool, query: &str| {
+        let (scope, tool) = if sandbox {
+            ("sandbox", command())
+        } else {
+            (
+                "inherited",
+                moepie_core::proc::Command::new("/usr/bin/security"),
+            )
+        };
+        let out = tool
+            .arg(query)
+            .output(limit)
+            .await
+            .unwrap_or_else(|_| panic!("cannot run {scope} {query}"));
+        // An empty HOME need not have a default keychain.
+        assert!(
+            out.status.code().is_some() && (query == "default-keychain" || out.status.success()),
+            "cannot read {scope} {query}"
+        );
+        (out.status, out.stdout)
+    };
+    let mut original = Vec::new();
+    for query in ["list-keychains", "default-keychain"] {
+        original.push((
+            query,
+            configuration(false, query).await,
+            configuration(true, query).await,
+        ));
+    }
+    let access = || async {
+        let out = command()
+            .args(["dump-keychain", "-a"])
+            .arg(&path)
+            .output(limit)
+            .await
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        out.status.success().then(|| {
+            [
+                "applications (1):",
+                "/usr/bin/security (OK)",
+                "applications: <null>",
+                "applications (0):",
+            ]
+            .map(|entry| text.matches(entry).count())
+        })
+    };
     let result = async {
+        let create = command()
+            .args(["create-keychain", "-p", "temporary-test"])
+            .arg(&path)
+            .output(limit)
+            .await
+            .ok()?;
+        if !create.status.success() {
+            return None;
+        }
         let unlock = command()
             .args(["unlock-keychain", "-p", "temporary-test"])
             .arg(&path)
@@ -121,11 +173,38 @@ async fn github_temporary_keychain() {
             return None;
         }
         let k = Security::isolated(&path).ok()?;
+        let empty = access().await?;
         k.put("fixture", "row", &Secret(b"dummy".to_vec()))
             .await
             .ok()?;
         let token = k.find("fixture", "row").await.ok()?;
         let date = k.stat("fixture", "row").await.ok()?;
+        let before = access().await?;
+        let long = |word: &str| {
+            Secret(
+                serde_json::json!({"test":word.repeat(1500)})
+                    .to_string()
+                    .into_bytes(),
+            )
+        };
+        let first_long = long("合成值");
+        let next_long = long("新建\\\"");
+        k.put("fixture", "row", &first_long).await.ok()?;
+        if before[1] != empty[1] + 1
+            || access().await? != before
+            || k.find("fixture", "row").await.ok()?.0 != first_long.0
+        {
+            return Some(false);
+        }
+        k.put("fixture", "测试", &next_long).await.ok()?;
+        let both = access().await?;
+        if (0..4).any(|i| both[i] + empty[i] != 2 * before[i])
+            || k.find("fixture", "测试").await.ok()?.0 != next_long.0
+            || k.find("fixture", "row").await.ok()?.0 != first_long.0
+        {
+            return Some(false);
+        }
+        k.remove("fixture", "测试").await.ok()?;
         k.remove("fixture", "row").await.ok()?;
         let slot = Slot::Unified;
         let first = b"go-keyring-base64:e30=";
@@ -143,12 +222,29 @@ async fn github_temporary_keychain() {
         )
     }
     .await;
-    let deleted = command()
-        .arg("delete-keychain")
-        .arg(&path)
-        .output(limit)
-        .await
-        .unwrap();
-    assert!(deleted.status.success());
+    if path.exists() {
+        let deleted = command()
+            .arg("delete-keychain")
+            .arg(&path)
+            .output(limit)
+            .await
+            .unwrap();
+        assert!(deleted.status.success() && !path.exists());
+    }
+    // Match the unique ASCII folder even if the tool quotes the non-ASCII filename.
+    let folder = h.home().file_name().unwrap().as_encoded_bytes();
+    for (query, inherited, sandbox) in original {
+        assert!(
+            configuration(false, query).await == inherited,
+            "inherited {query} changed"
+        );
+        let current = configuration(true, query).await;
+        for output in [&sandbox.1, &current.1] {
+            assert!(
+                !output.windows(folder.len()).any(|part| part == folder),
+                "sandbox {query} contains the temporary keychain"
+            );
+        }
+    }
     assert_eq!(result, Some(true));
 }
