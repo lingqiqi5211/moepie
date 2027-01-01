@@ -185,10 +185,7 @@ pub(super) struct Workspace {
 
 impl Workspace {
     pub(super) fn create(path: PathBuf) -> io::Result<Self> {
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(&path)?;
-        #[cfg(not(unix))]
-        fs::create_dir(&path)?;
+        moepie_core::fs_store::create_private_workspace(&path)?;
         Self::pin(path)
     }
 

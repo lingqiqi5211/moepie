@@ -1,6 +1,10 @@
 use super::remove_when_unshared;
 use std::{cell::Cell, fs, io, path::PathBuf};
 
+#[cfg(windows)]
+#[path = "windows_workspaces.rs"]
+mod private_work;
+
 struct Scratch(PathBuf);
 
 impl Scratch {

@@ -35,6 +35,13 @@ pub(crate) use atomic::{
 pub use lock::FileLock;
 pub use state::{Loaded, StateFile, StoreError};
 
+/// Create a fresh process workspace without copying named grants from a template.
+/// Existing paths fail. Remote and non-ACL Windows volumes use their own defaults.
+#[doc(hidden)]
+pub fn create_private_workspace(path: &std::path::Path) -> std::io::Result<()> {
+    create_private_dir(path, None)
+}
+
 /// Append one diagnostic to a private log without replacing existing records.
 pub fn append_private(path: &std::path::Path, record: &[u8]) -> std::io::Result<()> {
     AppendFile::open(path)?.append(record)

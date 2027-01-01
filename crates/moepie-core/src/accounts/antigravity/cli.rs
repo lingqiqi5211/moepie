@@ -88,10 +88,7 @@ impl Cli {
 
     pub fn home(&self, root: &Path) -> Result<Home, Error> {
         let directory = root.join(format!(".agy-{}", nonce()?));
-        let builder = &mut std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
-        builder.create(&directory).map_err(|_| Error::Storage)?;
+        crate::fs_store::create_private_workspace(&directory).map_err(|_| Error::Storage)?;
         let home = Home {
             directory,
             cli: self.clone(),

@@ -40,10 +40,7 @@ impl Temp {
         let parent = root.join("claude-accounts");
         location::create(&parent)?;
         let dir = parent.join(format!("{prefix}-{}", nonce()?));
-        let builder = &mut fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
-        builder.create(&dir).map_err(|_| Error::Storage)?;
+        crate::fs_store::create_private_workspace(&dir).map_err(|_| Error::Storage)?;
         Ok(Self(dir))
     }
 }

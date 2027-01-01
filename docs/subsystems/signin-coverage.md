@@ -27,6 +27,19 @@ older `auth` when the row has usable legacy credentials and updates the
 `agyUnified` sidecar. The login write preserves sibling rows as raw JSON,
 including their existing IDs, pause fields and unknown fields.
 
+Antigravity homes, Claude account workspaces and Claude reply directories
+use `fs_store::create_private_workspace`. On a local Windows volume with
+persistent ACLs, creation grants full access to the current user, SYSTEM
+and Administrators. Files and subdirectories inherit these grants. The
+workspace inherits no grants from a shared parent. Remote and non-ACL
+volumes keep their own defaults. Unix requests mode `0700`.
+
+[Windows workspace tests](../../tests/unit-rust/src/private/windows_workspaces.rs)
+check the three directories under a shared parent before writing a marker,
+then verify cleanup. They also check that the parent retains its permissions
+and a second creation at the same reply path fails without changing its file.
+`cancel_drains_the_credential_home_before_wait_done` covers cancellation on Unix.
+
 Before querying a local Windows program, `Home::check_version` reads up to
 4 KiB. If the PE32 or PE32+ header identifies a GUI executable, sign-in
 returns `Unavailable` without starting it. A missing, unreadable or

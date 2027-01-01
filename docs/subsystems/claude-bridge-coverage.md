@@ -90,6 +90,12 @@ must also have a local companion row listing every staged path in order.
 An unrecognized transformation fails verification. The live reader and the
 continuation check use the same rules.
 
+The reply directory uses the same [private workspace permissions](signin-coverage.md)
+as the account tools. `reply_is_private_before_staging_and_refuses_reuse`
+checks the empty directory on Windows before staging. A separate Windows
+and WSL check verified that the guest could read, append, create and rename
+synthetic files, then the host could remove the workspace after guest exit.
+
 A verified input lets the host release the files while retaining the session.
 An unconfirmed WSL shutdown keeps unread images with the protected workspace.
 The legacy `TestDropLeft` removed old temporary folders by age. This version
