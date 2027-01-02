@@ -122,9 +122,10 @@ const providerUsage = `usage:
                                           still rests it
   magpie provider listed <id> yes|no      no: its models serve only through routing groups, not in the list
   magpie provider off|on <id>             switch it off (kept, but no agent or request uses it), or on again
-  magpie provider test <id> [--as codex|claude-code] [model…]
+  magpie provider test <id> [--as codex|claude-code] [--user <account>] [model…]
                                           send a tiny request through each endpoint, or to each model;
-                                          --as asks it as that agent does, for a relay that serves only it
+                                          --as asks it as that agent does, for a relay that serves only it;
+                                          --user tests one specific Google subscription account (e.g. antigravity)
   magpie provider rm <id>                 remove a provider
 
   e.g. magpie provider add "My Relay" url=https://relay.example.com/v1 key=sk-…
@@ -587,8 +588,8 @@ func providerCmd(args []string) error {
 		return nil
 	case "test":
 		// with models named, a request to each of them; else one per endpoint
-		// --as codex|claude-code, anywhere after test: asked as that agent asks
-		as := ""
+		// --as codex|claude-code, --user <email|alias>, anywhere after test
+		as, user := "", ""
 		for i := 0; i < len(rest); i++ {
 			if v, ok := strings.CutPrefix(rest[i], "--as="); ok {
 				as, rest = v, slices.Delete(slices.Clone(rest), i, i+1)
@@ -596,14 +597,27 @@ func providerCmd(args []string) error {
 			} else if rest[i] == "--as" && i+1 < len(rest) {
 				as, rest = rest[i+1], slices.Delete(slices.Clone(rest), i, i+2)
 				i--
+			} else if v, ok := strings.CutPrefix(rest[i], "--user="); ok {
+				user, rest = v, slices.Delete(slices.Clone(rest), i, i+1)
+				i--
+			} else if rest[i] == "--user" && i+1 < len(rest) {
+				user, rest = rest[i+1], slices.Delete(slices.Clone(rest), i, i+2)
+				i--
 			}
 		}
 		if len(rest) < 1 {
-			return fmt.Errorf("magpie provider test <id> [--as codex|claude-code] [model…]")
+			return fmt.Errorf("magpie provider test <id> [--as codex|claude-code] [--user <account>] [model…]")
 		}
 		p, err := provider.Find(rest[0])
 		if err != nil {
 			return err
+		}
+		if user != "" {
+			q, err := p.ForAccount(user)
+			if err != nil {
+				return err
+			}
+			p = &q
 		}
 		res, wait := p.Test, 30*time.Second
 		if models := rest[1:]; len(models) > 0 {
@@ -613,8 +627,12 @@ func providerCmd(args []string) error {
 		defer cancel()
 		ok := true
 		for _, r := range res(ctx) {
+			who := ""
+			if user != "" && r.Account != "" {
+				who = " [" + r.Account + "]"
+			}
 			if r.OK {
-				fmt.Printf("  %s %-10s %s\n", green.Render("✓"), r.Protocol, muted.Render(fmt.Sprintf("%d ms · %s", r.Millis, r.Model)))
+				fmt.Printf("  %s %-10s %s\n", green.Render("✓"), r.Protocol, muted.Render(fmt.Sprintf("%d ms · %s%s", r.Millis, r.Model, who)))
 			} else {
 				ok = false
 				msg := r.Error
@@ -623,6 +641,9 @@ func providerCmd(args []string) error {
 				}
 				if len(rest) > 1 {
 					msg = r.Model + " · " + msg
+				}
+				if who != "" {
+					msg = r.Account + " · " + msg
 				}
 				fmt.Printf("  %s %-10s %s\n", amber.Render("✗"), r.Protocol, msg)
 			}

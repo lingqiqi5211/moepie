@@ -32,7 +32,7 @@ func accountsCmd(args []string) error {
 	if len(args) > 1 && args[1] == "discovery" {
 		return accountsDiscoveryCmd(args[2:])
 	}
-	const usage = "usage: magpie accounts [claude|codex|grok|copilot|gemini|antigravity|zed|factory|mimo|<plugin>] [--json] | magpie accounts add <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> | magpie accounts add copilot [--host <name>.ghe.com] | magpie accounts import <codex|claude|antigravity|factory> <file>... [--yes] | magpie accounts import codex <file>... --access-only [--yes] | magpie accounts access-only codex <email> [on|off] | magpie accounts refresh [--json] | magpie accounts checkin [--json] | magpie accounts switch|forget <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> <email> | magpie accounts switch <claude|codex> next | magpie accounts switch|forget copilot <login>[@<name>.ghe.com] [--host <name>.ghe.com] | magpie accounts project <gemini|antigravity> <email> <gcp-project-id> | magpie accounts alias <agent|<plugin>> <email> [<name>|--clear] | magpie accounts switch-only <codex|claude> [on|off]"
+	const usage = "usage: magpie accounts [claude|codex|grok|copilot|gemini|antigravity|zed|factory|mimo|<plugin>] [--json] | magpie accounts add <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> | magpie accounts add copilot [--host <name>.ghe.com] | magpie accounts check [antigravity] [--user <email|alias>] [--local-only] [--force] [--json] | magpie accounts import <codex|claude|antigravity|factory> <file>... [--yes] | magpie accounts import codex <file>... --access-only [--yes] | magpie accounts access-only codex <email> [on|off] | magpie accounts refresh [--json] | magpie accounts checkin [--json] | magpie accounts switch|forget <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> <email> | magpie accounts switch <claude|codex> next | magpie accounts switch|forget copilot <login>[@<name>.ghe.com] [--host <name>.ghe.com] | magpie accounts project <gemini|antigravity> <email> <gcp-project-id> | magpie accounts alias <agent|<plugin>> <email> [<name>|--clear] | magpie accounts switch-only <codex|claude> [on|off]"
 	agentID := func(s string) (string, error) {
 		switch strings.ToLower(s) {
 		case "claude", "cc":
@@ -123,6 +123,9 @@ func accountsCmd(args []string) error {
 	}
 	if len(args) > 1 && args[1] == "access-only" {
 		return accessOnlyCmd(args[2:])
+	}
+	if len(args) > 1 && args[1] == "check" {
+		return checkAccountsCmd(args[2:])
 	}
 	if len(args) > 1 && args[1] == "refresh" {
 		return refreshAccounts(len(args) > 2 && args[2] == "--json")
@@ -519,11 +522,48 @@ func addAccount(agentID string) error {
 	if st.Code != "" {
 		fmt.Println("and confirm the code", st.Code)
 	}
-	if !linkOnly {
+	if !linkOnly && !st.Opened {
 		openInBrowser(st.URL)
 	}
 	ctx, stop := interruptContext()
 	defer stop()
+	waitDone := make(chan struct{})
+	pollDone := make(chan struct{})
+	var stopPoll sync.Once
+	endPoll := func() {
+		stopPoll.Do(func() { close(waitDone) })
+		<-pollDone
+	}
+	defer endPoll()
+	var verifyMu sync.Mutex
+	shownVerify := ""
+	go func(id string) {
+		defer close(pollDone)
+		t := time.NewTicker(500 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-waitDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				cur, ok := provider.SignInStatus(id)
+				if !ok || cur.State != "waiting" {
+					return
+				}
+				if cur.VerifyURL != "" {
+					verifyMu.Lock()
+					if cur.VerifyURL != shownVerify {
+						shownVerify = cur.VerifyURL
+						fmt.Println(amber.Render("!"), "Account verification required — open or copy this URL:")
+						fmt.Println(" ", termsafe.Text(cur.VerifyURL))
+					}
+					verifyMu.Unlock()
+				}
+			}
+		}
+	}(st.ID)
 	if st.PasteCallback || st.PasteCode {
 		switch {
 		case st.PasteCode:
@@ -552,6 +592,7 @@ func addAccount(agentID string) error {
 		}()
 	}
 	st, err = provider.WaitSignIn(ctx, st.ID)
+	endPoll()
 	if err != nil {
 		return err
 	}
@@ -569,9 +610,119 @@ func addAccount(agentID string) error {
 		}
 		return nil
 	case "failed":
+		verifyMu.Lock()
+		already := shownVerify
+		verifyMu.Unlock()
+		if st.VerifyURL != "" && st.VerifyURL != already {
+			fmt.Println(amber.Render("!"), "Account verification required — open or copy this URL:")
+			fmt.Println(" ", termsafe.Text(st.VerifyURL))
+		}
 		return fmt.Errorf("sign-in didn't finish: %s", st.Error)
 	}
 	return fmt.Errorf("sign-in canceled")
+}
+
+// checkAccountsCmd: `magpie accounts check [antigravity] [--user <email|alias>] [--local-only] [--force] [--json]`
+// probes saved Antigravity accounts serially (0 inference quota, honoring each
+// account's configured proxy and randomized pacing) to surface revoked tokens,
+// verification URLs, ToS suspensions, ineligible tiers, and empty model pools.
+func checkAccountsCmd(args []string) error {
+	const usage = "usage: magpie accounts check [antigravity] [--user <email|alias>] [--local-only] [--force] [--json]"
+	var (
+		opts   provider.AccountCheckOptions
+		asJSON bool
+	)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--json":
+			asJSON = true
+		case a == "--local-only":
+			opts.LocalOnly = true
+		case a == "--force":
+			opts.ForceNetwork = true
+		case strings.HasPrefix(a, "--user="):
+			u := strings.TrimSpace(strings.TrimPrefix(a, "--user="))
+			if u == "" {
+				return fmt.Errorf("%s", usage)
+			}
+			opts.Users = append(opts.Users, u)
+		case a == "--user":
+			if i+1 >= len(args) {
+				return fmt.Errorf("%s", usage)
+			}
+			i++
+			u := strings.TrimSpace(args[i])
+			if u == "" {
+				return fmt.Errorf("%s", usage)
+			}
+			opts.Users = append(opts.Users, u)
+		case strings.EqualFold(a, "antigravity") || strings.EqualFold(a, "ag") || strings.EqualFold(a, "agy"):
+			// default target
+		default:
+			return fmt.Errorf("unknown argument %q\n%s", a, usage)
+		}
+	}
+
+	printOne := func(r provider.AccountCheck) {
+		who := r.User
+		if r.Alias != "" && !strings.EqualFold(r.Alias, r.User) {
+			who = r.Alias + " · " + r.User
+		}
+		var mark string
+		switch r.Status {
+		case provider.HealthOK:
+			mark = green.Render("✓")
+		case provider.HealthVerifyRequired, provider.HealthQuotaExhausted, provider.HealthTransient:
+			mark = amber.Render("!")
+		default:
+			mark = bold.Render("✗")
+		}
+		meta := string(r.Status)
+		if r.Track != "" {
+			meta += " · " + r.Track
+		}
+		if r.Millis > 0 {
+			meta += fmt.Sprintf(" · %dms", r.Millis)
+		}
+		line := fmt.Sprintf("  %s %s  %s", mark, who, muted.Render("["+meta+"]"))
+		if r.Message != "" {
+			line += "  " + termsafe.Text(r.Message)
+		}
+		fmt.Println(termsafe.Frame(line))
+		if r.VerifyURL != "" {
+			fmt.Println("    " + amber.Render("Verify URL:") + " " + termsafe.Text(r.VerifyURL))
+		}
+	}
+
+	ctx, stop := interruptContext()
+	defer stop()
+	if !asJSON {
+		opts.OnResult = printOne
+	}
+	results := provider.CheckAntigravityAccounts(ctx, opts)
+	if asJSON {
+		b, _ := json.MarshalIndent(results, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	if len(results) == 0 {
+		if len(opts.Users) > 0 {
+			return fmt.Errorf("no matching Antigravity account found")
+		}
+		fmt.Println(muted.Render("no Antigravity accounts saved"))
+		return nil
+	}
+	okCount, abnormal := 0, 0
+	for _, r := range results {
+		if r.OK {
+			okCount++
+		} else {
+			abnormal++
+		}
+	}
+	fmt.Println(faint.Render(fmt.Sprintf("  checked %d account(s): %d ok, %d abnormal/attention", len(results), okCount, abnormal)))
+	return nil
 }
 
 // importUsage is how `magpie accounts import` is run.
