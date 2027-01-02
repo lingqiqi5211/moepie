@@ -1016,7 +1016,7 @@ func Verification(b []byte) (link string, ok bool) {
 	if m := verifyLink.FindSubmatch(b); link == "" && m != nil {
 		link = string(m[1]) // said already, by VerifyMessage
 	}
-	if u, err := url.Parse(link); err != nil || u.Scheme != "https" || u.Host == "" {
+	if u, err := url.Parse(link); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 		link = ""
 	}
 	return link, true

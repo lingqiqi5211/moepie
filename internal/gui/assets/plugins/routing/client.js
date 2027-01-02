@@ -4968,7 +4968,15 @@ function routingPage(part) {
         const fix = el("div", "fix"), rest = lifts[0];
         let link = "";
         try { const u = new URL(rest.link); if (u.protocol === "https:" && !u.username && !u["pass" + "word"]) link = u.href; } catch {}
-        if (link) { const b = el("button", "link", t("Open verification")); b.onclick = () => api("open", { url: link }).catch((err) => status(err.message, "err")); fix.append(b); }
+        if (link) {
+          const b = el("button", "link", t("Open verification"));
+          b.type = "button";
+          b.onclick = () => api("open", { url: link }).catch((err) => status(err.message, "err"));
+          const cp = el("button", "link", t("Copy verification link"));
+          cp.type = "button";
+          cp.onclick = () => copy(link, t("Verification link"));
+          fix.append(b, cp);
+        }
         const go = el("button", "link", t(rest.why === "restricted" ? "The restriction is lifted — try it again"
           : rest.why === "verify" ? "It's verified — try it again" : "Try now"));
         if (rest.why !== "restricted" && rest.why !== "verify") go.title = t("Ends the rest: the next request asks it again. Refused again, it rests again.");

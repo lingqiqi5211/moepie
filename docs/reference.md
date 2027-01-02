@@ -344,6 +344,7 @@ magpie provider refresh deepseek        # re-fetch it, and drop picks it no long
 magpie provider refresh-every relay 6h  # the gateway fetches its list every 6h (1d, 30m; off; at least 10m; a Remote magpie 10m unless set)
 magpie provider auto-include relay 'gpt-*' 're:claude-.*'  # a newly listed model these match is exposed (none clears)
 magpie provider test deepseek           # one tiny request per API, with latency
+magpie provider test antigravity --user me@example.com   # the same on one Google account of several
 magpie provider key deepseek sk-…       # replace the key
 magpie provider rm deepseek
 magpie models                           # the catalog agents see
@@ -2010,6 +2011,14 @@ Assist Standard and Enterprise, which need a Google Cloud project named
 `GOOGLE_CLOUD_PROJECT` in `~/.gemini/.env`). Google may suspend an
 Antigravity account it sees used outside Antigravity, so magpie asks before
 adding one; use an account you can afford to lose.
+
+To find the Antigravity accounts that need attention (signed out, to be
+verified, suspended, with no models or no quota left), choose *Check accounts
+for issues* under Antigravity's accounts, or run `magpie accounts check
+[--user <email|alias>] [--local-only] [--force] [--json]`. Accounts are
+checked one after another, with a pause between them, and no model is asked.
+An account that passes can still be refused on a real request: *Test request*
+under its ⋯, or `magpie provider test antigravity --user <email>`, sends one.
 
 Accounts signed in elsewhere can be imported from their files instead of
 signed in again: *Import accounts from a file…* under a subscription's

@@ -6826,10 +6826,58 @@ function flashCopied(b) {
 
 function copyBtn(text, what, message) {
   const b = el("button", "copy");
+  b.type = "button";
   b.title = t("Copy");
+  b.setAttribute("aria-label", what ? t("Copy {what}", { what }) : t("Copy"));
   b.append(svg(COPY_ICON, 12, 1.5));
   b.onclick = (ev) => { ev.stopPropagation(); copy(text, what, b, message); };
   return b;
+}
+
+function safeVerifyURL(raw) {
+  const s = String(raw || "").trim().replace(/[.,;:)\]}>"']+$/, "");
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "https:" || u.username || u.password) return "";
+    return u.href;
+  } catch { return ""; }
+}
+
+function verifyLinkOf(err, explicit) {
+  const direct = safeVerifyURL(explicit);
+  if (direct) return direct;
+  const s = String(err || "").replace(/\\u0026/gi, "&");
+  if (!/(needs to be verified|verify your account|verify account|validation_required|accounts\.google\.com\/signin\/continue)/i.test(s)) return "";
+  for (const m of s.matchAll(/https:\/\/[^\s"'<>\\]+/g)) {
+    const u = safeVerifyURL(m[0]);
+    if (u && !/^https:\/\/(support\.google\.com|oauth2\.googleapis\.com)\//i.test(u) && !/^https:\/\/accounts\.google\.com\/o\/oauth2\//i.test(u)) return u;
+  }
+  return "";
+}
+
+function verifyLinkRow(url) {
+  const link = el("span", "signlink verify-link");
+  const u = el("code", "", url);
+  u.title = t("Open it in another browser or profile: copy it there");
+  const cp = copyBtn(url, t("Verification link"));
+  cp.title = t("Copy verification link");
+  const open = el("button", "link", t("Open verification"));
+  open.type = "button";
+  open.onclick = (ev) => { ev.stopPropagation(); api("open", { url }).catch((e) => status(e.message, "err")); };
+  link.append(u, cp, open);
+  return link;
+}
+
+function verifyInlineActions(url) {
+  const wrap = el("span", "verify-inline");
+  const open = el("button", "quota-fix", t("Open verification"));
+  open.type = "button";
+  open.onclick = (ev) => { ev.stopPropagation(); api("open", { url }).catch((e) => status(e.message, "err")); };
+  const cp = copyBtn(url, t("Verification link"));
+  cp.title = t("Copy verification link");
+  wrap.append(" ", open, cp);
+  return wrap;
 }
 
 // a decision model on the list: one only System One asks, never an agent
@@ -11170,15 +11218,14 @@ function renderModels(p) {
     drawLost();
     verification.replaceChildren();
     for (const x of Object.values(modelTests[p.id] || {})) {
-      const link = !x?.ok && x?.error?.match(/this Google account needs to be verified: open (https:\/\/\S+) in a browser/)?.[1];
+      const link = !x?.ok && verifyLinkOf(x?.error);
       if (!link) continue;
-      try {
-        const url = new URL(link);
-        if (url.protocol !== "https:" || url.username || url.password) continue;
-      } catch { continue; }
       const open = el("button", "text action", t("Open verification"));
+      open.type = "button";
       open.onclick = () => api("open", { url: link }).catch((e) => status(e.message, "err"));
-      verification.append(el("span", "", x.error), open);
+      const cp = copyBtn(link, t("Verification link"));
+      cp.title = t("Copy verification link");
+      verification.append(el("span", "", x.error), open, cp);
       break;
     }
     verification.hidden = !verification.childNodes.length;
@@ -12207,7 +12254,7 @@ async function followSignIn(id) {
           if (signing?.id === id) { signing = { ...signing, openError: e.message }; renderProviders(); }
         });
       }
-      if (signing.state !== st.state || signing.url !== st.url || signing.code !== st.code) { signing = { ...st, ...signingKept() }; renderProviders(); }
+      if (signing.state !== st.state || signing.url !== st.url || signing.code !== st.code || signing.verifyURL !== st.verifyURL) { signing = { ...st, ...signingKept() }; renderProviders(); }
       continue;
     }
     if (st.state === "done") return signedIn(st);
@@ -12219,7 +12266,7 @@ async function followSignIn(id) {
 
 // signingKept: a sign-in's site, way, account and proxy across updates
 function signingKept() {
-  return { site: signing.site, method: signing.method, inputs: signing.inputs, forUser: signing.forUser, picked: signing.picked, askProxy: signing.askProxy, customProxy: signing.customProxy, openError: signing.openError, linkOnly: signing.linkOnly };
+  return { site: signing.site, method: signing.method, inputs: signing.inputs, forUser: signing.forUser, picked: signing.picked, askProxy: signing.askProxy, customProxy: signing.customProxy, openError: signing.openError, linkOnly: signing.linkOnly, callbackURL: signing.callbackURL, callbackSubmitting: signing.callbackSubmitting, callbackSubmitted: signing.callbackSubmitted, callbackError: signing.callbackError };
 }
 
 // signInProxyOf: the proxy an account's sign-in goes through when none is
@@ -12665,7 +12712,10 @@ function renderSigning(sub) {
   if (signing.state === "method" || signing.state === "prompt" || signing.state === "key") return renderPluginAsk(sub);
   if (signing.state === "failed") {
     box.append(el("span", "mark", "!"));
-    tt.append(el("span", "n", t("Sign-in didn't finish")), el("span", "s", signing.error || ""));
+    const vurl = verifyLinkOf(signing.error, signing.verifyURL);
+    const errText = vurl ? String(signing.error || "").replace(/\s*—\s*this Google account needs to be verified:.*$/i, "").trim() : (signing.error || "");
+    tt.append(el("span", "n", t("Sign-in didn't finish")), el("span", "s", errText));
+    if (vurl) tt.append(verifyLinkRow(vurl));
     box.append(tt);
     const again = el("button", "text primary", t("Try again"));
     const o = { user: signing.forUser, proxy: signing.picked };
@@ -12706,6 +12756,12 @@ function renderSigning(sub) {
     const code = el("span", "devcode");
     code.append(el("code", "", signing.code), copyBtn(signing.code, t("Code")));
     tt.append(code);
+  }
+  if (signing.verifyURL) {
+    const vurl = safeVerifyURL(signing.verifyURL);
+    if (vurl) {
+      tt.append(el("span", "s why", t("Google requires account verification — open or copy the link below:")), verifyLinkRow(vurl));
+    }
   }
   box.append(tt);
   if (signing.url) {
@@ -12762,19 +12818,23 @@ function renderSigning(sub) {
         : t("Another program has port {port}, where the sign-in comes back, so the page the browser ends on won't finish the sign-in. Copy its whole address and paste it here.", { port: flow.callbackPort })));
     } else if (!flow.pasteCode) tt.append(el("span", "s", t("If the page the browser ends on won't load (magpie runs on a server or in Docker), copy its whole address and paste it here.")));
     const form = el("form", "callback-form");
+    const busy = !!flow.callbackSubmitted || !!flow.callbackSubmitting;
     const url = input(flow.callbackURL || "", what, flow.pasteKey ? "password" : "text");
     url.setAttribute("aria-label", what);
     url.autocomplete = "off";
-    url.disabled = !!flow.callbackSubmitted || !!flow.callbackSubmitting;
+    url.disabled = busy;
     const submit = el("button", "text primary", t("Finish sign-in"));
     submit.type = "submit";
-    submit.disabled = url.disabled || !url.value.trim();
+    if (busy) saving(submit, t("Finishing sign-in…"));
+    submit.disabled = busy || !url.value.trim();
     const why = el("span", "s why", flow.callbackError || "");
     url.oninput = () => { flow.callbackURL = url.value; submit.disabled = !!flow.callbackSubmitted || !!flow.callbackSubmitting || !url.value.trim(); };
     const finish = async (e) => {
       e.preventDefault();
       if (flow.callbackSubmitted || flow.callbackSubmitting || signing !== flow) return;
       flow.callbackSubmitting = true;
+      flow.callbackError = "";
+      saving(submit, t("Finishing sign-in…"));
       submit.disabled = true;
       url.disabled = true;
       why.textContent = "";
@@ -12785,10 +12845,16 @@ function renderSigning(sub) {
       } catch (err) {
         if (signing !== flow) return;
         flow.callbackError = why.textContent = err.message;
+        doneSaving(submit);
         url.disabled = false;
         submit.disabled = !url.value.trim();
       } finally {
         flow.callbackSubmitting = false;
+        if (signing === flow && !flow.callbackSubmitted && submit.classList.contains("saving")) {
+          doneSaving(submit);
+          url.disabled = false;
+          submit.disabled = !url.value.trim();
+        }
       }
     };
     form.onsubmit = finish;
@@ -12912,7 +12978,7 @@ function arrangeAccountRows(list, p) {
     row.onpointerdown = (e) => {
       if (accountArranging || e.target.closest("input, textarea, select, a, [contenteditable=true], button:not(.rename)")) return;
       // Text selection is native; drag the row's background/empty space instead.
-      if (e.target.closest(".n:not(button), .plan, .aq, .acct-models")) return;
+      if (e.target.closest(".n:not(button), .plan, .aq, .acct-models, .agy-check-line")) return;
       const current = [...list.children].filter((r) => r.dataset.accountId);
       accountArranging = dragRows(e, row, row, list, current, (to) => move(row, to), () => {},
         () => { if (!accountSaving) accountArrangementDone(); });
@@ -13126,6 +13192,14 @@ function renderAccounts(a, p) {
     if (quota && !l.lapsed) line.querySelector(".plan").after(accountRefresh(a.agent, p, l.user));
     row.append(accountQuota(l.lapsed ? { [l.user]: { error: t(l.lapsed) } } : quota, l.user, capFor, p ? (m, w) => windowCapMeter(m, p, l.user, w) : null));
     row.classList.add("with-aq"); // not :has(.aq), which Safari 15.0 lacks (#220)
+    if (p && a.agent === "antigravity") {
+      if (window.agyCheckRenderRow) window.agyCheckRenderRow(row, l.user, line);
+      const deep = el("button", "amodels agy-test-btn", t("Test request"));
+      deep.type = "button";
+      deep.title = t("Send one minimal test request using only this account to detect inference-only blocks or verification prompts");
+      deep.onclick = (ev) => { ev.stopPropagation(); import("./agycheck.js").then(() => window.agyTestOne(p, l.user), statusErr); };
+      tools.append(deep);
+    }
     // Remove goes under ⋯ too, but beside Sign in again while signed out
     if (!row.classList.contains("signed-out")) tools.append(...line.querySelectorAll(":scope > .text.quiet"));
     if (tools.childElementCount) {
@@ -13242,7 +13316,16 @@ function renderAccounts(a, p) {
     list.append(addRow(t(sub.single && sub.plugin ? "Sign in again" : sub.single ? "Sign in to another {name} account" : "Add another {name} account", { name: sub.name }), () => startSignIn(a.agent)));
     if (cx && !sub.plugin) list.append(addRow(t("Sign in with a device code"), () => startSignIn(a.agent, false, "device")));
     // TEMPORARY: agy 1.5.29 and older (agy_legacy_signin.go)
-    if (a.agent === "antigravity") { const [l, c] = tick(t("Also sign in for agy 1.5.29 and older"), !!providers?.agyLegacy); c.onchange = () => accountAction("signin/agylegacy", { on: c.checked }, t("Saved")); list.append(el("div", "pool-ends", l)); }
+    if (a.agent === "antigravity") {
+      if (p && ls.length) {
+        const chk = addRow(window.agyCheckState?.running ? t("Checking accounts…") : t("Check accounts for issues"), () => import("./agycheck.js").then(() => window.agyCheckRun(p), statusErr));
+        chk.querySelector(".dot")?.replaceChildren(svg(CHECK, 10, 1.8));
+        chk.title = t("Serially checks each Antigravity account with zero model quota (revoked sign-in, verification link, suspension, empty models)");
+        if (window.agyCheckState?.running) chk.disabled = true;
+        list.append(chk);
+      }
+      const [l, c] = tick(t("Also sign in for agy 1.5.29 and older"), !!providers?.agyLegacy); c.onchange = () => accountAction("signin/agylegacy", { on: c.checked }, t("Saved")); list.append(el("div", "pool-ends", l));
+    }
     if (sub.importable) {
       const imp = addRow(importSay(a.agent).row || t("Import accounts from a file…"), () => startImport(a.agent));
       imp.title = importSay(a.agent).from;
@@ -13653,7 +13736,11 @@ function accountQuota(data, user, capFor = () => 0, settable = null) {
   }
   if (!q || q.error || !q.windows?.length) {
     line.append(el("span", "aq-none", [...noPlan, q?.error ? quotaError(q.error, q) : t("No allowance reported")].join(" · ")));
-    if (q?.error) line.title = q.error;
+    if (q?.error) {
+      line.title = q.error;
+      const vurl = verifyLinkOf(q.error);
+      if (vurl) line.append(verifyInlineActions(vurl));
+    }
     return line;
   }
   if (q.balance) {
@@ -17278,7 +17365,10 @@ function panelQuotaCard(q) {
   card.title = [q.name, q.alias, q.user, q.seat && q.seat !== q.alias && "≡ " + q.seat, q.plan, q.until ? planTerm(q) : "", q.balance && t("Balance") + " " + q.balance].filter(Boolean).join(" · ");
   if (q.error) {
     card.classList.add("err");
-    card.append(pqLine(quotaError(q.error, q), q, " err"));
+    const vurl = verifyLinkOf(q.error);
+    const say = el("span", "pq-say", quotaError(q.error, q));
+    if (vurl) say.append(verifyInlineActions(vurl));
+    card.append(pqLine(say, q, " err"));
     card.title += "\n" + q.error;
     return card;
   }
@@ -18287,6 +18377,8 @@ function quotaWindows(sub) {
       go.onclick = (ev) => { ev.stopPropagation(); key ? openProvider(sub.provider) : api("open", { url: sub.seeAt }).catch(() => {}); };
       e.append(" ", go);
     }
+    const vurl = verifyLinkOf(sub.error);
+    if (vurl) e.append(verifyInlineActions(vurl));
     // read again from here too: a failed reading is the one most wanted
     e.append(quotaRefresh(sub));
     return e;

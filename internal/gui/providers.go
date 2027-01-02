@@ -1532,6 +1532,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// As, for test: the agent the request is asked as
 			// (provider.TestAs: "codex", "claude-code"), "" as magpie
 			As string `json:"as"`
+			// User, for test: one specific subscription account (email or alias)
+			// to test instead of the primary account.
+			User string `json:"user"`
 			// Run, for test and teststop: the window's name for one
 			// test, which its Stop ends (testRuns)
 			Run string `json:"run"`
@@ -2295,6 +2298,14 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				q := typed(*p, in, req.Proxy, req.InsecureTLS)
 				p = &q
 			}
+			if strings.TrimSpace(req.User) != "" {
+				q, err := p.ForAccount(req.User)
+				if err != nil {
+					fail(rw, err)
+					return
+				}
+				p = &q
+			}
 			if len(req.Test) > 0 {
 				// an image model's test draws a picture, which takes longer
 				ctx, cancel := context.WithTimeout(provider.TestAs(ctx, req.As), 3*time.Minute)
@@ -2476,6 +2487,38 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
 		writeJSON(rw, provider.WithCapped(provider.LoginUsage(ctx, r.URL.Query().Get("agent"))))
+	})
+	// On-demand, serial, zero-inference-quota health check for saved
+	// Antigravity accounts (revoked tokens, verification URLs, suspensions,
+	// ineligible tiers, empty model pools).
+	mux.HandleFunc("POST /api/login/check", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Agent     string   `json:"agent"`
+			User      string   `json:"user"`
+			Users     []string `json:"users"`
+			LocalOnly bool     `json:"localOnly"`
+			Force     bool     `json:"force"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.Agent != "" && !strings.EqualFold(in.Agent, "antigravity") {
+			fail(rw, fmt.Errorf("account health check is currently supported for antigravity, not %s", in.Agent))
+			return
+		}
+		users := append([]string(nil), in.Users...)
+		if strings.TrimSpace(in.User) != "" {
+			users = append(users, strings.TrimSpace(in.User))
+		}
+		opts := provider.AccountCheckOptions{
+			Users:        users,
+			LocalOnly:    in.LocalOnly,
+			ForceNetwork: in.Force,
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		writeJSON(rw, map[string]any{"results": provider.CheckAntigravityAccounts(ctx, opts)})
 	})
 	// Switching the account an agent is signed in to, among those magpie
 	// remembers, and forgetting one.

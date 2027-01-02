@@ -54,7 +54,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ['chromium',
       await page.waitForFunction(() => !document.querySelector('.model-verification button').classList.contains('busy'));
       assert.deepEqual(posts, [{ url: link }]);
       openFails = true;
-      await notice.getByRole('button').click();
+      await notice.getByRole('button', { name: L['Open verification'], exact: true }).click();
       await page.waitForFunction(() => document.querySelector('#status').textContent.includes('fixture open failed'));
       assert(await notice.isVisible(), 'an opening error keeps the action available');
       for (const invalid of ['http://example.invalid/verify', 'javascript:alert(1)', 'https://', 'https://user:password@example.invalid/']) {
