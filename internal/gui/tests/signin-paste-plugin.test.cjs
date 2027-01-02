@@ -76,7 +76,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.getByRole("button", { name: w.key }).waitFor();
       }
       const input = page.getByRole("textbox", { name: cc ? w.apiKey : w.field });
-      const submit = page.getByRole("button", { name: w.finish });
+      // by its place: its words change while the sign-in finishes
+      const submit = page.locator(".callback-form button[type=submit]");
+      assert((await submit.textContent()).includes(w.finish));
       assert(await submit.isDisabled());
       const value = cc ? "user_cc_key1" : pasted;
       await input.fill(value);

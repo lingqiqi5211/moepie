@@ -237,6 +237,7 @@ test("Antigravity account check, single-account deep test, and selectable/copyab
     await verifyRow.locator(".acc-line .agy-check-tag.warn").waitFor();
     await verifyRow.locator(".agy-check-line .verify-link").waitFor();
     assert.equal(srv.checked.length, 1);
+    assert.equal(srv.checked[0].force, true, "a check by hand asks Google, not only the rest");
     const msgSelect = await verifyRow.locator(".agy-check-msg").evaluate((e) => getComputedStyle(e).userSelect);
     assert.equal(msgSelect, "text");
     await verifyRow.locator(".agy-check-line .verify-link button.copy").click();
@@ -252,7 +253,7 @@ test("Antigravity account check, single-account deep test, and selectable/copyab
     // 3. Single-account deep test under ⋯ tools menu.
     await verifyRow.locator("button.acc-more").click();
     const testBtn = verifyRow.locator(".acc-tools button", { hasText: lang === "zh" ? "单号实测" : "Test request" });
-    await testBtn.click();
+    await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/provider/test")), testBtn.click()]);
     await page.waitForFunction(() => document.querySelectorAll(".agy-check-line").length >= 1);
     assert.equal(srv.tested.length, 1);
     assert.equal(srv.tested[0].user, "verify@example.com");

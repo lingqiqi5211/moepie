@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -619,5 +620,33 @@ func TestAgyProbeReviewRegressions(t *testing.T) {
 	}
 	if loadCalls != 2 {
 		t.Fatalf("stale@x.com loadCodeAssist calls = %d, want 2 (stale 401 + refreshed 200)", loadCalls)
+	}
+
+	// Forced, Google is asked. Passing says nothing of model requests, so
+	// the live rest still shows, with how to end it.
+	mu.Lock()
+	seenTokens = nil
+	mu.Unlock()
+	checks = CheckAntigravityAccounts(context.Background(), AccountCheckOptions{
+		Users:        []string{"first@x.com", "second@x.com"},
+		ForceNetwork: true,
+		DelayMin:     -1,
+		DelayMax:     -1,
+	})
+	byUser = map[string]AccountCheck{}
+	for _, c := range checks {
+		byUser[c.User] = c
+	}
+	mu.Lock()
+	asked := slices.Contains(seenTokens, "Bearer at-first")
+	mu.Unlock()
+	if !asked {
+		t.Fatal("a forced check of first@x.com didn't ask Google")
+	}
+	if c := byUser["first@x.com"]; c.OK || c.Status != HealthVerifyRequired || c.VerifyURL != liveVerifyURL || !strings.Contains(c.Message, "passes now") || !strings.Contains(c.Message, "Routing page") {
+		t.Fatalf("first@x.com forced = %+v, want its rest and that Google's check passes", c)
+	}
+	if c := byUser["second@x.com"]; !c.OK || c.Status != HealthOK {
+		t.Fatalf("second@x.com forced = %+v, want ok", c)
 	}
 }

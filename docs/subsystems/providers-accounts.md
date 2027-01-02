@@ -331,10 +331,13 @@ macOS and Linux alike. Where agy uses files, the same names end in
 reads the entry agy reads, or the other when that one is empty; an entry or
 flag it can't read is an error, never "signed out".
 magpie's own Antigravity sign-in delegates to the locally installed `agy`
-CLI (`agy login`, or `agy login --no-browser` when link-only or headless,
-in an isolated temp home with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`,
-`agy_cli_signin.go`) so magpie carries no unified OAuth client secret of
-its own, falling back to Antigravity's older OAuth client when `agy` isn't
+CLI (`agy login`, or `agy login --no-browser` on Windows, WSL and Android,
+when link-only or headless (`agyNoBrowserFor`), in an isolated temp home
+with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, `agy_cli_signin.go`). magpie
+opens the page itself, in the user's own browser: agy's launcher would use
+the temp home's empty profile. A verification link agy prints is kept in
+`SignInState.VerifyURL`, to open or copy. Delegating to agy, magpie
+carries no unified OAuth client secret of its own, falling back to Antigravity's older OAuth client when `agy` isn't
 installed. The unified sign-in is kept in agy's own shape as
 `savedLogin.AgyUnified` in `logins.json` (`googleAuth.Client` `"unified"`)
 and renewed by `agy usage --json` in an isolated temporary home
@@ -351,6 +354,20 @@ The CLI's shared pools also supply per-model routing windows. A model's
 own pool takes priority over its family. An exhausted week or a missing
 5-hour window makes the weekly reading decisive. Model discovery failure
 leaves the shared windows available.
+
+`CheckAntigravityAccounts` ([`agy_probe.go`](../../internal/provider/agy_probe.go))
+checks the saved Antigravity accounts one at a time, each through its own
+proxy, without a model request. The window's *Check accounts for issues*
+always asks Google; without `--force`, `magpie accounts check` reports a
+restriction kept in `rests.json` without asking. When Google's check passes
+but the gateway still rests the account for a verification or restriction,
+that is reported: the check can't tell whether model requests are accepted.
+The rest ends when it expires, or from the Routing page. `Provider.ForAccount` sends a real
+test request on one named account.
+An account Google refuses outright (`isAccountFatalError`) shows that
+refusal as its usage and model-list error. A request on the older client
+still goes out on the project kept with the sign-in, so that Google's own
+403 decides how the gateway rests the account.
 
 The unified client uses Google's AI Code API (`aicodeBase`, `agy_aicode.go`).
 Models come from `GET /v1alpha:fetchConfig` (`availableExperiences`).

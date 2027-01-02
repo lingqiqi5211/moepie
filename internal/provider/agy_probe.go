@@ -329,19 +329,7 @@ func checkOneAntigravityAccount(ctx context.Context, l Login, sl savedLogin, res
 			res.Message = cmp.Or(l.Lapsed, "saved sign-in was revoked; sign in again")
 			return finish(false)
 		}
-		if rest.By == "disabled" || rest.Why == "restricted" {
-			res.Status = HealthSuspended
-			res.Source = "rest"
-			res.ReasonCode = "TOS_DISABLED"
-			res.Message = cmp.Or(rest.Said, "account is marked restricted/disabled in rests.json")
-			return finish(false)
-		}
-		if rest.Why == "verify" {
-			res.Status = HealthVerifyRequired
-			res.Source = "rest"
-			res.ReasonCode = "VALIDATION_REQUIRED"
-			res.VerifyURL = safeVerifyHTTPS(rest.Link)
-			res.Message = cmp.Or(rest.Said, "account requires Google verification")
+		if restVerdict(rest, &res) {
 			return finish(false)
 		}
 	}
@@ -371,7 +359,37 @@ func checkOneAntigravityAccount(ctx context.Context, l Login, sl savedLogin, res
 	} else {
 		checkLegacyAntigravity(acctCtx, g, &res)
 	}
+	// This check sends no model request, so it can pass while Google still
+	// refuses those, and the gateway goes on resting the account either way.
+	if res.OK && restVerdict(rest, &res) {
+		res.OK = false
+		until := ""
+		if !rest.Until.IsZero() {
+			until = " until " + rest.Until.Local().Format("Jan 2 15:04")
+		}
+		res.Message = "Google's account check passes now, but the last request was refused and magpie rests the account" + until + "; if that is settled, end its rest on the Routing page"
+	}
 	return finish(true)
+}
+
+// restVerdict puts in res what the gateway's rest says of the account, and
+// whether it is one the user has to settle (verification, a restriction).
+func restVerdict(rest localRestEntry, res *AccountCheck) bool {
+	switch {
+	case rest.By == "disabled" || rest.Why == "restricted":
+		res.Status = HealthSuspended
+		res.ReasonCode = "TOS_DISABLED"
+		res.Message = cmp.Or(rest.Said, "account is marked restricted/disabled in rests.json")
+	case rest.Why == "verify":
+		res.Status = HealthVerifyRequired
+		res.ReasonCode = "VALIDATION_REQUIRED"
+		res.VerifyURL = safeVerifyHTTPS(rest.Link)
+		res.Message = cmp.Or(rest.Said, "account requires Google verification")
+	default:
+		return false
+	}
+	res.Source = "rest"
+	return true
 }
 
 func checkUnifiedAntigravity(ctx context.Context, g googleAccount, res *AccountCheck) {

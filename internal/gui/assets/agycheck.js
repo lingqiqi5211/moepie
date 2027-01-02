@@ -31,7 +31,9 @@ window.agyCheckRun = async function agyCheckRun(p, opts = {}) {
   st.running = true;
   renderProviders(true);
   try {
-    const r = await api("login/check", { agent: "antigravity", ...opts });
+    // asked for by hand, perhaps just after verifying: ask Google again, not
+    // only the rest the last refusal left
+    const r = await api("login/check", { agent: "antigravity", force: true, ...opts });
     const list = r?.results || [];
     if (!opts.users?.length) st.byUser = {};
     for (const item of list) {

@@ -595,3 +595,58 @@ func TestAntigravityQuotaRestsUntilItsReset(t *testing.T) {
 		}
 	}
 }
+
+// An account on Antigravity's older client whose loadCodeAssist Google
+// refuses too is still asked, on the project kept with its sign-in: the
+// refusal of the request rests it as what it is. Not signing the request
+// was a 502, retried 14 times and resting nothing, or a minute in a group.
+func TestAntigravityRefusedAccountRestsAsRefused(t *testing.T) {
+	const link = "https://accounts.google.com/signin/continue?sarp=1&rest=1"
+	for _, x := range []struct{ name, refusal, why, by, link string }{
+		{"verify", `{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED","domain":"cloudcode-pa.googleapis.com","metadata":{"validation_url":"` + link + `"}}]}}`, failVerify, "verify", link},
+		{"disabled", `{"error":{"code":403,"message":"This service has been disabled in this account for violation of Terms of Service.","status":"PERMISSION_DENIED"}}`, failRestricted, "disabled", ""},
+	} {
+		for _, model := range []string{"antigravity/m", "group/g"} {
+			t.Run(x.name+" "+model, func(t *testing.T) {
+				const user = "u@example.com"
+				asked, loads := 0, 0
+				s, _ := antigravityGroupFor(t, []string{user}, "m", func(w http.ResponseWriter, r *http.Request) {
+					asked++
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					io.WriteString(w, x.refusal)
+				})
+				// another refresh token, whose project isn't known yet
+				if err := os.WriteFile(filepath.Join(filepath.Dir(provider.Path()), "logins.json"), mustJSON([]map[string]any{{
+					"agent": "antigravity", "user": user, "on": true,
+					"auth": map[string]any{"access_token": user, "refresh_token": "ref-" + t.Name(), "project": "p1",
+						"expiry_date": time.Now().Add(time.Hour).UnixMilli()},
+				}}), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				before := http.DefaultClient.Transport
+				http.DefaultClient = &http.Client{Transport: countTransport(func(r *http.Request) (*http.Response, error) {
+					if !strings.Contains(r.URL.Path, ":loadCodeAssist") {
+						return before.RoundTrip(r)
+					}
+					loads++
+					return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Header: make(http.Header), Body: io.NopCloser(strings.NewReader(x.refusal))}, nil
+				})}
+				want := http.StatusForbidden
+				if model == "group/g" {
+					want = http.StatusOK
+				}
+				if code, out := turnOn(t, s, `{"model":"`+model+`","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`); code != want {
+					t.Fatalf("the turn: %d %s, want %d", code, out, want)
+				}
+				if asked != 1 || loads != 1 {
+					t.Errorf("Google was asked %d times and for the project %d times, want once each", asked, loads)
+				}
+				r, ok := restOf("antigravity@" + user)
+				if !ok || r.Why != x.why || r.By != x.by || r.Link != x.link {
+					t.Errorf("the account rests %v as %q by %q, link %q; want %q by %q, link %q", ok, r.Why, r.By, r.Link, x.why, x.by, x.link)
+				}
+			})
+		}
+	}
+}

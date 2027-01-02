@@ -1776,6 +1776,12 @@ func googleProvider(g googleAccount, plan string) Provider {
 			return g.aicodeSign(req, body, tok)
 		}
 		p, err := g.project(ctx)
+		if err != nil && g.auth.Project != "" && isAccountFatalError(err) {
+			// Google's answer to the request itself says the same with its
+			// own status, which the gateway rests the account by. Failing
+			// to sign is a 502: it is tried over and rests nothing.
+			p, err = googleProject{id: g.auth.Project}, nil
+		}
 		if err != nil {
 			return err
 		}
