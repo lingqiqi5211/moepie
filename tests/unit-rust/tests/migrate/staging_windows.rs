@@ -2,12 +2,31 @@
 use super::{Control, Locate, Upgrade, permissions, rights, shared_parent, sibling};
 use std::{cell::RefCell, fs, path::Path, rc::Rc};
 
-fn published_rights(root: &Path, v2: &Path, snapshot: &Path, phase: &str) -> Vec<String> {
-    let user = permissions::powershell(
-        root,
-        "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+#[test]
+fn local_administrator_alias_requires_the_same_user_sid() {
+    let result = permissions::powershell(
+        Path::new("."),
+        concat!(
+            include_str!("../../../support/windows_user.ps1"),
+            r#"
+$admin = [Security.Principal.SecurityIdentifier]::new('LA')
+$other = [Security.Principal.SecurityIdentifier]::new('S-1-5-21-1-2-3-500')
+$rules = 'D:P(A;OICI;FA;;;LA)(A;;FR;;;S-1-5-21-1-2-3-500)(D;;FW;;;S-1-5-21-1-2-3-5000)'
+Format-TestAcl $rules $admin
+Format-TestAcl $rules $other
+"#
+        ),
     );
-    assert!(user.starts_with("S-1-"));
+    assert_eq!(
+        result.lines().collect::<Vec<_>>(),
+        [
+            "D:P(A;OICI;FA;;;ME)(A;;FR;;;S-1-5-21-1-2-3-500)(D;;FW;;;S-1-5-21-1-2-3-5000)",
+            "D:P(A;OICI;FA;;;LA)(A;;FR;;;ME)(D;;FW;;;S-1-5-21-1-2-3-5000)",
+        ]
+    );
+}
+
+fn published_rights(root: &Path, v2: &Path, snapshot: &Path, phase: &str) -> Vec<String> {
     let mut missing = vec![];
     for (role, dir, file) in [
         ("root", root, "providers.json"),
@@ -15,7 +34,13 @@ fn published_rights(root: &Path, v2: &Path, snapshot: &Path, phase: &str) -> Vec
         ("snapshot", snapshot, "data/providers.json"),
     ] {
         for (kind, path) in [("dir", dir.to_owned()), ("file", dir.join(file))] {
-            let mode = rights(&path).replace(&user, "ME");
+            let mode = permissions::powershell(
+                &path,
+                concat!(
+                    include_str!("../../../support/windows_user.ps1"),
+                    "\nFormat-TestAcl (ReadRules $p)"
+                ),
+            );
             let id = format!("{phase}/{role}/{kind}");
             println!("published {id} {mode}");
             assert!(!mode.contains("(D;"), "{id}");

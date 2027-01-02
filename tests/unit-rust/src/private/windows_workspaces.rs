@@ -13,7 +13,8 @@ fn rules(path: &Path, share: bool) -> String {
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let out = Command::new(program)
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-        .arg(
+        .arg(concat!(
+            include_str!("../../../support/windows_user.ps1"),
             r#"
 $ErrorActionPreference = 'Stop'
 $p = $env:WORK_TEST_ROOT
@@ -24,9 +25,9 @@ if ($env:SHARE_TEST_ROOT -eq 'true') {
     [IO.Directory]::SetAccessControl($p, $acl)
 }
 $acl = [IO.Directory]::GetAccessControl($p, 'Access')
-$acl.GetSecurityDescriptorSddlForm('Access').Replace($me + ')', 'ME)')
-"#,
-        )
+Format-TestAcl ($acl.GetSecurityDescriptorSddlForm('Access'))
+"#
+        ))
         .env("WORK_TEST_ROOT", path)
         .env("SHARE_TEST_ROOT", share.to_string())
         .output()
