@@ -179,6 +179,44 @@ func loadRests() {
 	restingUntil.Unlock()
 }
 
+func init() {
+	provider.ActiveRestsVia(activeRestsForAgent)
+}
+
+// activeRestsForAgent returns live, non-expired in-memory rests (including
+// failVerify and disabled rests) for agent, keyed by lower-cased user.
+func activeRestsForAgent(agent string) map[string]provider.ActiveRest {
+	loadRests()
+	now := time.Now()
+	out := map[string]provider.ActiveRest{}
+	restingUntil.Lock()
+	for k, until := range restingUntil.m {
+		if !until.After(now) {
+			continue
+		}
+		r, ok := restingUntil.note[k]
+		if !ok || !strings.EqualFold(r.agent, agent) || r.user == "" {
+			continue
+		}
+		if r.Why != failVerify && r.Why != failRestricted {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(r.user))
+		prev, exists := out[key]
+		if !exists || r.By == "disabled" || prev.By != "disabled" {
+			out[key] = provider.ActiveRest{
+				Why:   string(r.Why),
+				By:    r.By,
+				Until: until,
+				Link:  r.Link,
+				Said:  r.said,
+			}
+		}
+	}
+	restingUntil.Unlock()
+	return out
+}
+
 // restKeysStored says whether a rest key — a provider's id, or id#key,
 // either followed by /model — names a key providers.json still has.
 func restKeysStored() (func(string) bool, error) {

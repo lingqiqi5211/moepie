@@ -87,6 +87,9 @@ type SignInState struct {
 	// than a new account added (#413)
 	Again bool   `json:"again,omitempty"`
 	Error string `json:"error,omitempty"`
+	// VerifyURL is a vendor verification link emitted during sign-in
+	// (such as Google VALIDATION_REQUIRED), shown to open or copy.
+	VerifyURL string `json:"verifyURL,omitempty"`
 	// CallbackBlocked says why the port the browser is sent back to
 	// couldn't be opened: "reserved" (Windows keeps it for Hyper-V, WSL or
 	// Docker) or "busy" (another program has it). The sign-in goes on
@@ -679,6 +682,16 @@ func (s *signInFlow) finish(out SignInState) bool {
 		s.mu.Lock()
 	}
 	out.ID, out.Agent, out.URL, out.Code, out.Proxy = s.st.ID, s.st.Agent, s.st.URL, s.st.Code, s.st.Proxy
+	if out.State == "failed" {
+		if out.VerifyURL == "" {
+			out.VerifyURL = s.st.VerifyURL
+		}
+		if out.VerifyURL == "" && out.Error != "" {
+			if link, ok := Verification([]byte(out.Error)); ok && link != "" {
+				out.VerifyURL = safeVerifyHTTPS(link)
+			}
+		}
+	}
 	s.st = out
 	stop, srv := s.stop, s.srv
 	s.mu.Unlock()

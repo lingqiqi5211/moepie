@@ -145,6 +145,9 @@ func (g googleAccount) aicodeModelsAndQuota(ctx context.Context, withQuota bool)
 				groups = qr.QuotaSummary.Groups
 			}
 		} else {
+			if isAccountFatalError(err) {
+				return nil, nil, err
+			}
 			log.Printf("antigravity %s: fetchQuotaStatus at %s: %v", g.user, g.app.base, err)
 		}
 	}

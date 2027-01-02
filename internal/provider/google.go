@@ -705,6 +705,7 @@ type loadCodeAssistReply struct {
 		ReasonMessage          string `json:"reasonMessage"`
 		TierID                 string `json:"tierId"`
 		ValidationErrorMessage string `json:"validationErrorMessage"`
+		ValidationURL          string `json:"validationUrl"`
 	} `json:"ineligibleTiers"`
 }
 
@@ -835,6 +836,29 @@ func (g googleAccount) needsProject(why string) error {
 	return errors.New(msg)
 }
 
+// isAccountFatalError reports whether err is a definitive account-level refusal
+// (revoked token, Google verification required, ToS suspension, inactive
+// account, or unsupported region) rather than a transient network/5xx failure.
+func isAccountFatalError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var tr *tokenRefused
+	if errors.As(err, &tr) {
+		return true
+	}
+	msg := err.Error()
+	if _, ok := Verification([]byte(msg)); ok {
+		return true
+	}
+	low := strings.ToLower(msg)
+	return strings.Contains(low, "disabled in this account for violation of terms of service") ||
+		strings.Contains(low, "account_inactive") ||
+		strings.Contains(low, "user location is not supported for the api use") ||
+		strings.Contains(low, "invalid_grant") ||
+		strings.Contains(low, "expired or revoked")
+}
+
 // antigravityProject sets the account up as Antigravity does.
 // A project kept with the sign-in is still the one used, but the account's
 // tiers are asked for all the same: fetchAvailableModels names them.
@@ -853,6 +877,9 @@ func (g googleAccount) antigravityProject(ctx context.Context) (googleProject, e
 	cur, paid := load.tiers()
 	if g.auth.Project != "" {
 		if err != nil {
+			if isAccountFatalError(err) {
+				return googleProject{}, err
+			}
 			log.Printf("antigravity %s: loadCodeAssist: %v; using the project kept with the sign-in, its tier not known", g.user, err)
 			return googleProject{id: g.auth.Project}, nil
 		}
@@ -1854,6 +1881,85 @@ func googleAccountOf(agent string) (Provider, bool) {
 		return Provider{}, false
 	}
 	return googleProvider(ls[0].acct, ls[0].Plan), true
+}
+
+// forgetGoogleToken drops a cached in-memory access token so the next
+// g.token(ctx) call performs a fresh OAuth refresh.
+func forgetGoogleToken(refreshToken string) {
+	if refreshToken == "" {
+		return
+	}
+	googleState.Lock()
+	delete(googleState.tokens, refreshToken)
+	googleState.Unlock()
+}
+
+// googleAccountFor returns the provider bound to one named account of agent.
+func googleAccountFor(agent, user string) (Provider, googleAccount, bool) {
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return Provider{}, googleAccount{}, false
+	}
+	for _, l := range googleLogins(agent) {
+		if strings.EqualFold(l.User, user) {
+			return googleProvider(l.acct, l.Plan), l.acct, true
+		}
+	}
+	return Provider{}, googleAccount{}, false
+}
+
+// ForAccount returns a copy of p targeting one specific subscription account
+// for single-account testing (e.g. `magpie provider test antigravity --user`).
+// Its model fetch hook is strictly isolated to that single account so calling
+// Provider.Test never fans out across other accounts in antigravityPoolModels
+// or mutates the shared catalog cache.
+func (p Provider) ForAccount(user string) (Provider, error) {
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return p, nil
+	}
+	if p.Account == nil || p.IsPlugin() {
+		return Provider{}, fmt.Errorf("%s is not a built-in subscription account provider", p.ID)
+	}
+	agent := p.Account.Agent
+	if _, ok := googleAppOf(agent); !ok {
+		return Provider{}, fmt.Errorf("testing a specific account is only supported for Google subscriptions (antigravity, gemini), not %s", agent)
+	}
+	ls := Logins(agent)
+	users := make([]string, 0, len(ls))
+	for _, l := range ls {
+		users = append(users, l.User)
+	}
+	resolved := ""
+	// Match exact email first; otherwise resolve unambiguously by user alias.
+	for _, u := range users {
+		if strings.EqualFold(u, user) {
+			resolved = u
+			break
+		}
+	}
+	if resolved == "" {
+		byName, err := AccountByName(agent, users, user)
+		if err != nil {
+			return Provider{}, err
+		}
+		if byName != "" {
+			resolved = byName
+		} else {
+			resolved = user
+		}
+	}
+	target, acctObj, ok := googleAccountFor(agent, resolved)
+	if !ok {
+		return Provider{}, fmt.Errorf("no %s account %q", agent, user)
+	}
+	out := p
+	acctCopy := *target.Account
+	acctCopy.fetch = func(ctx context.Context) ([]catalog.Model, error) {
+		return acctObj.models(ctx)
+	}
+	out.Account = &acctCopy
+	return out, nil
 }
 
 // googleAlsoOn is the app's accounts in use behind the first.

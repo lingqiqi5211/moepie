@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,6 +25,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/settings"
@@ -166,15 +166,269 @@ var agyLogins sync.WaitGroup
 
 // agyNoBrowser says `agy login` should run with --no-browser (printing the
 // link and taking the pasted code/URL on stdin instead of launching a local
-// browser).
+// browser). On Windows and WSL `agy` invokes rundll32 / wslview under the
+// isolated temp HOME/LOCALAPPDATA, which spawns a blank browser profile;
+// --no-browser lets magpie open the link in the user's real default browser
+// (or show it link-only when SignInLinkOnly is set).
 func agyNoBrowser() bool {
+	return agyNoBrowserFor(runtime.GOOS, false)
+}
+
+func agyNoBrowserFor(goos string, wsl bool) bool {
 	if settings.Load().SignInLinkOnly {
 		return true
 	}
-	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+	if goos == "windows" || goos == "android" || wsl {
+		return true
+	}
+	if goos == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
 		return true
 	}
 	return false
+}
+
+// agyURLPattern matches https URLs while stopping at JSON/HTML delimiters
+// (quotes, angle brackets, backslashes) so embedded JSON fields cannot bleed
+// into an extracted URL.
+var agyURLPattern = lazyre.New(`https://[^\s"'<>\\]+`)
+
+// trimLoginURL removes trailing sentence punctuation from a matched https URL.
+func trimLoginURL(u string) string {
+	return strings.TrimRight(u, ".,;:)]}>\"'")
+}
+
+// safeVerifyHTTPS validates that raw is an https URL without embedded
+// credentials, suitable for opening or copying in the UI.
+func safeVerifyHTTPS(raw string) string {
+	raw = trimLoginURL(strings.TrimSpace(raw))
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return u.String()
+}
+
+// looksLikeVerifyContext reports whether a line or nearby lines indicate
+// Google account verification (VALIDATION_REQUIRED / agy's prompt).
+func looksLikeVerifyContext(s string) bool {
+	low := strings.ToLower(s)
+	return strings.Contains(low, "validation_required") ||
+		strings.Contains(low, "verify your account") ||
+		strings.Contains(low, "verify account") ||
+		strings.Contains(low, "verification required") ||
+		strings.Contains(low, "validation_url") ||
+		strings.Contains(low, "validationurl")
+}
+
+// isExcludedVerifyURL rejects Google OAuth authorize/token endpoints and
+// generic help pages so they are never mistaken for account verification links.
+func isExcludedVerifyURL(u string, normInitial string) bool {
+	if u == "" || (normInitial != "" && u == normInitial) {
+		return true
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+		return true
+	}
+	host := strings.ToLower(parsed.Hostname())
+	switch host {
+	case "support.google.com", "oauth2.googleapis.com":
+		return true
+	case "accounts.google.com":
+		if strings.HasPrefix(parsed.Path, "/o/oauth2/") {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeGoogleVerifyURL reports whether u is a Google verification URL
+// (never matching standard /o/oauth2/ PKCE code_challenge URLs or arbitrary hosts).
+func looksLikeGoogleVerifyURL(u, initialURL string) bool {
+	norm := safeVerifyHTTPS(u)
+	normInitial := safeVerifyHTTPS(initialURL)
+	if isExcludedVerifyURL(norm, normInitial) {
+		return false
+	}
+	parsed, err := url.Parse(norm)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "accounts.google.com" {
+		return true
+	}
+	if strings.HasSuffix(host, ".google.com") {
+		p := strings.ToLower(parsed.Path)
+		return strings.Contains(p, "verify") || strings.Contains(p, "challenge") || strings.Contains(p, "validation")
+	}
+	return false
+}
+
+// extractEmbeddedErrorJSON slices a complete JSON object starting at
+// `{"error":` even when surrounded by CLI log prefixes or trailing text.
+func extractEmbeddedErrorJSON(b []byte) []byte {
+	s := string(b)
+	idx := strings.Index(s, `{"error":`)
+	if idx < 0 {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(s[idx:]))
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); err != nil {
+		return nil
+	}
+	return raw
+}
+
+// extractAgyVerifyURL pulls a safe verification URL from agy CLI output lines,
+// preferring structured JSON decoding (so \u0026 is unescaped cleanly) and
+// ignoring the initial OAuth sign-in URL.
+func extractAgyVerifyURL(lines []string, initialURL string) string {
+	normInitial := safeVerifyHTTPS(initialURL)
+	joined := strings.Join(lines, "\n")
+	for _, candidate := range [][]byte{[]byte(joined), extractEmbeddedErrorJSON([]byte(joined))} {
+		if len(candidate) == 0 {
+			continue
+		}
+		if link, ok := Verification(candidate); ok && link != "" {
+			if safe := safeVerifyHTTPS(link); safe != "" && !isExcludedVerifyURL(safe, normInitial) {
+				return safe
+			}
+		}
+	}
+	sawVerify := false
+	for _, line := range lines {
+		if obj := extractEmbeddedErrorJSON([]byte(line)); len(obj) > 0 {
+			if link, ok := Verification(obj); ok && link != "" {
+				if safe := safeVerifyHTTPS(link); safe != "" && !isExcludedVerifyURL(safe, normInitial) {
+					return safe
+				}
+			}
+		}
+		if looksLikeVerifyContext(line) {
+			sawVerify = true
+		}
+		for _, m := range agyURLPattern.FindAllString(line, -1) {
+			u := safeVerifyHTTPS(m)
+			if isExcludedVerifyURL(u, normInitial) {
+				continue
+			}
+			if sawVerify || looksLikeGoogleVerifyURL(u, normInitial) {
+				return u
+			}
+		}
+	}
+	return ""
+}
+
+// hasAgySecret guards against echoing OAuth token fields or JWTs if agy prints
+// diagnostic JSON on error.
+func hasAgySecret(s string) bool {
+	if strings.Contains(s, "eyJ") {
+		return true
+	}
+	low := strings.ToLower(s)
+	return strings.Contains(low, "refresh_token") ||
+		strings.Contains(low, "access_token") ||
+		strings.Contains(low, "id_token") ||
+		strings.Contains(low, "client_secret") ||
+		strings.Contains(low, "ya29.") ||
+		strings.Contains(low, "1//") ||
+		strings.Contains(low, "bearer ")
+}
+
+// agyLoginFailureMessage summarizes non-secret diagnostic lines from a failed
+// `agy login` run, preserving any verification URL instead of truncating to
+// only the final line.
+func agyLoginFailureMessage(tail []string, verifyURL string) string {
+	if verifyURL != "" {
+		return VerifyMessage("Antigravity: Verify your account to continue.", verifyURL)
+	}
+	var kept []string
+	for _, line := range tail {
+		line = strings.TrimSpace(line)
+		if line == "" || hasAgySecret(line) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(kept) == 0 {
+		return "agy login didn't finish"
+	}
+	if len(kept) > 3 {
+		kept = kept[len(kept)-3:]
+	}
+	return strings.Join(kept, "\n")
+}
+
+// classifyAgyCLIError turns `agy usage --json` stderr/stdout into a structured
+// provider error without leaking saved credentials.
+func classifyAgyCLIError(stderr, stdout []byte, exitErr error) error {
+	combined := append(append([]byte(nil), stderr...), '\n')
+	combined = append(combined, stdout...)
+	low := strings.ToLower(string(combined))
+	if strings.Contains(low, "expired or revoked") ||
+		strings.Contains(low, "invalid_grant") ||
+		strings.Contains(low, "invalid_rapt") {
+		return &tokenRefused{status: http.StatusBadRequest, msg: "saved credentials are expired or revoked"}
+	}
+	// Parse any embedded Google RPC JSON object first so \u0026 in validation_url
+	// and real HTTP error.code (e.g. 401 vs 403) are decoded accurately.
+	if obj := extractEmbeddedErrorJSON(combined); len(obj) > 0 {
+		if link, ok := Verification(obj); ok {
+			safe := safeVerifyHTTPS(link)
+			if isExcludedVerifyURL(safe, "") {
+				safe = ""
+			}
+			return &codeAssistError{status: http.StatusForbidden, msg: VerifyMessage("Antigravity: Verify your account to continue.", safe)}
+		}
+		var rpc struct {
+			Error struct {
+				Code json.RawMessage `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(obj, &rpc)
+		status := http.StatusForbidden
+		var strCode string
+		if len(rpc.Error.Code) > 0 {
+			var num int
+			if err := json.Unmarshal(rpc.Error.Code, &num); err == nil && num >= 400 && num <= 599 {
+				status = num
+			} else {
+				_ = json.Unmarshal(rpc.Error.Code, &strCode)
+			}
+		}
+		if !hasAgySecret(string(obj)) {
+			if msg := APIError(obj, ""); msg != "" {
+				if strCode != "" && !strings.Contains(strings.ToLower(msg), strings.ToLower(strCode)) {
+					msg += " (" + strCode + ")"
+				}
+				return &codeAssistError{status: status, msg: "Antigravity: " + msg}
+			}
+		}
+	}
+	lines := strings.Split(ansi.ReplaceAllString(string(combined), ""), "\n")
+	if link := extractAgyVerifyURL(lines, ""); link != "" {
+		return &codeAssistError{status: http.StatusForbidden, msg: VerifyMessage("Antigravity: Verify your account to continue.", link)}
+	}
+	if _, ok := Verification(combined); ok {
+		return &codeAssistError{status: http.StatusForbidden, msg: VerifyMessage("Antigravity: Verify your account to continue.", "")}
+	}
+	if strings.Contains(low, "disabled in this account for violation of terms of service") {
+		return &codeAssistError{status: http.StatusForbidden, msg: "Antigravity: This service has been disabled in this account for violation of Terms of Service."}
+	}
+	if strings.Contains(low, "account_inactive") {
+		return &codeAssistError{status: http.StatusForbidden, msg: "Antigravity: account is not active (account_inactive)"}
+	}
+	if strings.Contains(low, "user location is not supported for the api use") {
+		return &codeAssistError{status: http.StatusForbidden, msg: "Antigravity: User location is not supported for the API use."}
+	}
+	if strings.Contains(low, "reauth") {
+		return &tokenRefused{status: http.StatusBadRequest, msg: "saved credentials are expired or revoked"}
+	}
+	// Diagnostics may contain the sign-in. Only report the process error.
+	return fmt.Errorf("agy usage --json failed: %w", exitErr)
 }
 
 // startAgyCLISignIn runs `agy login` (or `agy login --no-browser`) in an
@@ -194,7 +448,7 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 	for _, sub := range []string{".config", ".cache", filepath.Join(".local", "share"), filepath.Join("AppData", "Roaming"), filepath.Join("AppData", "Local")} {
 		_ = os.MkdirAll(filepath.Join(dir, sub), 0o700)
 	}
-	noBrowser := agyNoBrowser()
+	noBrowser := agyNoBrowserFor(runtime.GOOS, cli.wsl != nil)
 	args := []string{"login"}
 	if noBrowser {
 		args = append(args, "--no-browser")
@@ -203,7 +457,7 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 	cmd := cli.command(ctx, args...)
 	cmd.Dir = dir
 	cmd.Env = netproxy.EnvWith(s.proxy, cli.env(os.Environ(), dir))
-	opensItself := !noBrowser && cli.wsl == nil && agyBrowserShim(dir, cmd)
+	shimmed := !noBrowser && cli.wsl == nil && agyBrowserShim(dir, cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -236,26 +490,69 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 		defer cleanup()
 		sc := bufio.NewScanner(out)
 		var tail []string
+		initialURL := ""
+		verifyURL := ""
+		sawVerify := false
 		for sc.Scan() {
 			line := strings.TrimSpace(ansi.ReplaceAllString(sc.Text(), ""))
-			if u := cursorLoginURL.FindString(line); u != "" {
-				select {
-				case printed <- u:
-				default:
-				}
-			}
 			if line != "" {
 				tail = append(tail, line)
 				said.set(line)
+				if looksLikeVerifyContext(line) {
+					sawVerify = true
+				}
+				if verifyURL == "" {
+					for _, cand := range [][]byte{[]byte(line), extractEmbeddedErrorJSON([]byte(line))} {
+						if len(cand) == 0 {
+							continue
+						}
+						if link, ok := Verification(cand); ok && link != "" {
+							if safe := safeVerifyHTTPS(link); !isExcludedVerifyURL(safe, safeVerifyHTTPS(initialURL)) {
+								verifyURL = safe
+								s.mu.Lock()
+								if s.st.State == "waiting" {
+									s.st.VerifyURL = verifyURL
+								}
+								s.mu.Unlock()
+								break
+							}
+						}
+					}
+				}
+			}
+			for _, m := range agyURLPattern.FindAllString(line, -1) {
+				u := trimLoginURL(m)
+				if u == "" {
+					continue
+				}
+				if initialURL == "" {
+					initialURL = u
+					select {
+					case printed <- u:
+					default:
+					}
+					continue
+				}
+				if verifyURL == "" {
+					safe := safeVerifyHTTPS(u)
+					if !isExcludedVerifyURL(safe, safeVerifyHTTPS(initialURL)) && (sawVerify || looksLikeGoogleVerifyURL(safe, initialURL)) {
+						verifyURL = safe
+						s.mu.Lock()
+						if s.st.State == "waiting" {
+							s.st.VerifyURL = verifyURL
+						}
+						s.mu.Unlock()
+					}
+				}
 			}
 		}
 		err := cmd.Wait()
 		cancel()
 		forgetAccountCaches()
-		msg := "agy login didn't finish"
-		if n := len(tail); n > 0 {
-			msg = tail[n-1]
+		if verifyURL == "" {
+			verifyURL = extractAgyVerifyURL(tail, initialURL)
 		}
+		msg := agyLoginFailureMessage(tail, verifyURL)
 		if err == nil {
 			user, plan, lerr := agyCLISignedIn(s, dir, expectUser)
 			if lerr == nil {
@@ -268,7 +565,7 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 		case exited <- msg:
 		default:
 		}
-		s.finish(SignInState{State: "failed", Error: msg})
+		s.finish(SignInState{State: "failed", Error: msg, VerifyURL: verifyURL})
 	}()
 
 	grace := time.After(linkWait)
@@ -278,16 +575,13 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 		ac.mu.Lock()
 		ac.port = port
 		ac.mu.Unlock()
-		if opensItself {
-			// agy's own launcher got the temp home: on Linux that opened a
-			// fresh browser profile at its first-run terms, not the reader's
-			if err := proc.OpenBrowser(u); err != nil {
-				log.Printf("agy: opening the sign-in page: %v", err)
-			}
-		}
+		// When agyBrowserShim intercepted agy's launcher, agy opened nothing;
+		// keep st.Opened = false so desktop openSignIn, magpie web's window.open,
+		// CLI's openInBrowser, and chained 302 redirects open u in the user's
+		// real browser, surface openError, and honor SignInLinkOnly uniformly.
 		s.mu.Lock()
 		s.st.URL = u
-		s.st.Opened = !noBrowser
+		s.st.Opened = !noBrowser && !shimmed
 		s.st.PasteCode = noBrowser
 		s.st.PasteCallback = !noBrowser && port != ""
 		s.mu.Unlock()
@@ -557,12 +851,8 @@ func agyUsageCLI(ctx context.Context, raw string, renew bool) (agyUsageResult, e
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			msg := strings.ToLower(string(exit.Stderr) + string(out))
-			if strings.Contains(msg, "expired or revoked") || strings.Contains(msg, "invalid_grant") {
-				return agyUsageResult{}, &tokenRefused{status: http.StatusBadRequest, msg: "saved credentials are expired or revoked"}
-			}
+			return agyUsageResult{}, classifyAgyCLIError(exit.Stderr, out, err)
 		}
-		// Diagnostics may contain the sign-in. Only report the process error.
 		return agyUsageResult{}, fmt.Errorf("agy usage --json failed: %w", err)
 	}
 	refreshed, err := slots.unified.Read(ctx)
