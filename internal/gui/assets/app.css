@@ -147,7 +147,7 @@ body {
    specificity, so a view's own rule (a list being sorted, a blurred value)
    still decides; a field typed into stays a field. An account's or a key's
    name is text, though a click renames it (`.acc .rename`). */
-:where(p, pre, code, kbd, samp, dd, td, .hint, .note, .why, .err, .error, [class*="-err "], [class$="-err"], [class*="-error"], .empty-state, .sess-talk, .rt-log, .rt-steps, .rt-time) { user-select: text; -webkit-user-select: text; }
+:where(p, pre, code, kbd, samp, dd, td, .hint, .note, .why, .err, .error, [class*="-err "], [class$="-err"], [class*="-error"], .empty-state, .sess-talk, .rt-log, .rt-steps, .rt-time, .signing .s, .aq-none, .agy-check-msg) { user-select: text; -webkit-user-select: text; }
 :where(button, label, summary, select, nav, menu, [role="tab"], [role="menu"], [role="menuitem"], [role="option"], [role="switch"], [draggable="true"], .pop, .seg, .opt, .grip),
 :where(button, label, summary, select, nav, menu, [role="tab"], [role="menu"], [role="menuitem"], [role="option"], [role="switch"], [draggable="true"], .pop, .seg, .opt, .grip) * { user-select: none; -webkit-user-select: none; }
 :where(input, textarea, [contenteditable="true"], [contenteditable=""]) { user-select: text; -webkit-user-select: text; }
@@ -3455,12 +3455,29 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .signing .devcode { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; }
 .signing .devcode code { font: var(--code-style, normal) 600 17px/1.2 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); letter-spacing: .12em; padding: 4px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); user-select: all; }
 /* the sign-in link, one line, selected whole with a click */
-.signing .signlink { display: flex; align-items: center; gap: 4px; margin: 5px 0 1px; min-width: 0; }
-.signing .signlink code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--code-style, normal) var(--code-weight, 400) 11px/1.3 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); user-select: all; -webkit-user-select: all; cursor: text; }
+.signing .signlink, .agy-check-line .signlink { display: flex; align-items: center; gap: 4px; margin: 5px 0 1px; min-width: 0; }
+.signing .signlink.verify-link, .agy-check-line .signlink.verify-link { flex-wrap: wrap; }
+.signing .signlink code, .agy-check-line .signlink code { flex: 1 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--code-style, normal) var(--code-weight, 400) 11px/1.3 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); user-select: all; -webkit-user-select: all; cursor: text; }
+.verify-link .link { flex: none; white-space: nowrap; }
+.verify-inline { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; flex: none; vertical-align: middle; }
+.verify-inline .quota-fix { font: inherit; color: var(--accent); padding: 0; background: none; border: 0; cursor: pointer; }
+.agy-check-line { flex: 1 0 calc(100% - 25px); box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; margin: 4px 0 2px 25px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card-2); font-size: 11.5px; min-width: 0; }
+.agy-check-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.agy-check-badge { flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; line-height: 1.5; }
+.acc-line > .agy-check-tag { flex: none; margin-left: -4px; white-space: nowrap; }
+@media (max-width: 600px) { .acc-line.has-agy-tag { flex-wrap: wrap; row-gap: 4px; } }
+.agy-check-badge.ok { color: var(--green); background: var(--green-soft); }
+.agy-check-badge.warn { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
+.agy-check-badge.bad { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
+.agy-check-track { flex: none; font-size: 10.5px; color: var(--faint); }
+.agy-check-msg { flex: 1 1 140px; min-width: 0; color: var(--fg-2); overflow-wrap: anywhere; }
+.agy-check-dismiss { flex: none; width: 20px; height: 20px; border-radius: 4px; border: 0; background: none; color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1; }
+@media (hover: hover) { .agy-check-dismiss:hover { background: var(--pill-hover); color: var(--fg); } }
 .signing .callback-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
 .signing .callback-form input { flex: 1; min-width: 120px; width: 100%; height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--fg); font-size: 12px; }
 /* the field's button: as tall as the field, with the same corners */
 .signing .callback-form > button { height: 28px; padding: 0 12px; border-radius: 7px; }
+.signing .callback-form > button.saving:disabled { opacity: .88; }
 .signing .why { color: var(--red); }
 /* a plugin's ways to sign in: the question keeps the row, the choices
    wrap beneath it at whatever length the plugin names them */

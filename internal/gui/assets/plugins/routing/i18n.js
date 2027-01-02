@@ -2,6 +2,8 @@
 // kernel adds them to i18n.js's (magpie.strings).
 magpie.strings({
   zh: {
+    "Copy verification link": "复制验证链接",
+    "Verification link": "验证链接",
     "Canvas height": "画布高度",
     "Compact canvas": "紧凑画布",
     "Standard canvas": "标准画布",
@@ -838,6 +840,8 @@ magpie.strings({
     "Allow and save": "允许保存",
   },
   "zh-TW": {
+    "Copy verification link": "複製驗證連結",
+    "Verification link": "驗證連結",
     "Canvas height": "畫布高度",
     "Compact canvas": "緊湊畫布",
     "Standard canvas": "標準畫布",
@@ -1674,6 +1678,8 @@ magpie.strings({
     "Allow and save": "允許儲存",
   },
   ja: {
+    "Copy verification link": "確認リンクをコピー",
+    "Verification link": "確認リンク",
     "Canvas height": "キャンバスの高さ",
     "Compact canvas": "小さいキャンバス",
     "Standard canvas": "標準キャンバス",
@@ -2510,6 +2516,8 @@ magpie.strings({
     "Allow and save": "保存を許可",
   },
   de: {
+    "Copy verification link": "Bestätigungslink kopieren",
+    "Verification link": "Bestätigungslink",
     "Canvas height": "Höhe der Zeichenfläche",
     "Compact canvas": "Kompakte Zeichenfläche",
     "Standard canvas": "Normale Zeichenfläche",
